@@ -192,8 +192,12 @@ export interface OpencodeServerConnection {
   /** `session.switchModel`. The server does not validate it; the caller checks `listModels`. */
   switchModel(sessionID: string, model: OpencodeModelRef): Promise<void>;
   switchAgent(sessionID: string, agent: string): Promise<void>;
-  /** Set (string) or clear (null) one runtime instruction entry for the session. */
-  setInstructions(sessionID: string, key: string, value: string | null, signal?: AbortSignal): Promise<void>;
+  /**
+   * Set (string) or clear (null) one runtime instruction entry for the session. Takes no abort signal on
+   * purpose: aborting cannot take a request back, and this call settling is the only proof that a later
+   * write lands after it (`noticewrites.ts`). A caller that cannot wait stops waiting instead.
+   */
+  setInstructions(sessionID: string, key: string, value: string | null): Promise<void>;
   abortSession(sessionID: string): Promise<void>;
   /**
    * Stop a running command the model sent to the background. On this machine's own server the process is
@@ -304,6 +308,20 @@ export const UNAVAILABLE_RETRY_DELAYS_MS: ReadonlyArray<number> = [250, 750, 1_0
 export function isServerUnreachable(cause: unknown): boolean {
   for (let error: unknown = cause, depth = 0; error instanceof Error && depth < 4; error = error.cause, depth += 1) {
     if ((error as { reason?: unknown }).reason === "Transport") return true;
+  }
+  return false;
+}
+
+/**
+ * The request ended without the server saying it is done with it: nothing answered (`Transport`), or a
+ * timeout or 5xx that something in front of the server may have sent while the server still holds the
+ * request. A mutation that fails this way may still apply later.
+ */
+export function isUnansweredRequest(cause: unknown): boolean {
+  if (isServerUnreachable(cause)) return true;
+  for (let error: unknown = cause, depth = 0; asRecord(error) && depth < 4; error = asRecord(error)?.cause, depth += 1) {
+    const status = asNumber(asRecord(error)?.status);
+    if (status !== undefined && (status === 408 || status >= 500)) return true;
   }
   return false;
 }
@@ -618,9 +636,7 @@ export class LiveOpencodeServerConnection implements OpencodeServerConnection {
     await request("session.switchAgent", () => this.client.session.switchAgent({ sessionID, agent }));
   }
 
-  async setInstructions(sessionID: string, key: string, value: string | null, signal?: AbortSignal): Promise<void> {
-    const aborted = (): boolean => signal?.aborted === true;
-    if (aborted()) throw new CliError("NOTICE_ABORTED", "The usage notice was cancelled.");
+  async setInstructions(sessionID: string, key: string, value: string | null): Promise<void> {
     if (value === null) {
       await request("session.instructions.entry.remove", () =>
         this.client.session.instructions.entry.remove({ sessionID, key }),
@@ -630,9 +646,6 @@ export class LiveOpencodeServerConnection implements OpencodeServerConnection {
         this.client.session.instructions.entry.put({ sessionID, key, value }),
       );
     }
-    // HTTP aborts cannot prove a mutation the server already received did not
-    // execute; the driver's epoch fence decides what may publish ownership.
-    if (aborted()) throw new CliError("NOTICE_ABORTED", "The usage notice was cancelled.");
   }
 
   async abortSession(sessionID: string): Promise<void> {

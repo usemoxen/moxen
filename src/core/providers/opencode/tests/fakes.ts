@@ -251,6 +251,7 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
   }): Promise<{ messageID: string }> {
     this.failChecked("session.prompt");
     this.calls.push({ method: "session.prompt", args: input });
+    this.promptNotices.push({ sessionID: input.sessionID, notice: this.noticeOn(input.sessionID) });
     if (this.promptGate) await this.promptGate;
     // Like the real endpoint, the id is caller-assigned.
     return { messageID: input.messageID ?? "opencode-message-1" };
@@ -265,10 +266,33 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
     this.calls.push({ method: "session.switchAgent", args: { sessionID, agent } });
   }
 
-  async setInstructions(sessionID: string, key: string, value: string | null, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted === true) throw new Error("aborted");
+  /** Each session's instruction entries as the server holds them: a write counts once it applied. */
+  readonly instructionEntries = new Map<string, Map<string, string>>();
+  /**
+   * Parks a write after the server has it: it applies and answers when the returned promise resolves, and
+   * a rejection is the request dying with it unapplied. Null lets the write through.
+   */
+  instructionGate: ((sessionID: string, key: string, value: string | null) => Promise<void> | null) | null = null;
+  /** What `moxen-usage-notice` held on the prompted session as each prompt arrived. */
+  readonly promptNotices: Array<{ sessionID: string; notice: string | null }> = [];
+
+  noticeOn(sessionID: string): string | null {
+    return this.instructionEntries.get(sessionID)?.get("moxen-usage-notice") ?? null;
+  }
+
+  applyInstruction(sessionID: string, key: string, value: string | null): void {
+    const entries = this.instructionEntries.get(sessionID) ?? new Map<string, string>();
+    if (value === null) entries.delete(key);
+    else entries.set(key, value);
+    this.instructionEntries.set(sessionID, entries);
+  }
+
+  async setInstructions(sessionID: string, key: string, value: string | null): Promise<void> {
     this.calls.push({ method: "session.instructions", args: { sessionID, key, value } });
     this.failChecked("session.instructions");
+    const held = this.instructionGate?.(sessionID, key, value);
+    if (held) await held;
+    this.applyInstruction(sessionID, key, value);
   }
 
   async stopShell(shellID: string): Promise<void> {
@@ -293,7 +317,10 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
     this.failChecked("session.fork");
     this.calls.push({ method: "session.fork", args: { sessionID, messageID } });
     this.forks += 1;
-    return { sessionID: this.forks === 1 ? "opencode-session-fork" : `opencode-session-fork-${this.forks}` };
+    const forked = this.forks === 1 ? "opencode-session-fork" : `opencode-session-fork-${this.forks}`;
+    // A fork copies the session's instruction entries as they are at that moment.
+    this.instructionEntries.set(forked, new Map(this.instructionEntries.get(sessionID)));
+    return { sessionID: forked };
   }
 
   async summarizeSession(sessionID: string): Promise<void> {

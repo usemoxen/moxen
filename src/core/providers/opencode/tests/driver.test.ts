@@ -5,7 +5,7 @@ import * as Stream from "effect/Stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CliError } from "../../../errors.js";
-import type { ProviderRuntimeEvent } from "../../spi.js";
+import type { NoticeReconcileRequest, ProviderRuntimeEvent } from "../../spi.js";
 import type { RuntimeMode } from "../../../types.js";
 import type { McpServerSpec, InProcessMcpTool } from "../../../mcp.js";
 import { userInputActivityRow } from "../../../threads/requestactivity.js";
@@ -201,6 +201,152 @@ describe("opencode driver", () => {
     expect(methods.indexOf("session.instructions")).toBeGreaterThanOrEqual(0);
     expect(methods.indexOf("session.instructions")).toBeLessThan(methods.indexOf("session.prompt"));
     expect(server.callsTo("session.instructions").at(-1)?.args).toMatchObject({ key: "moxen-usage-notice", value: null });
+  });
+
+  describe("a usage-notice write still on the wire (MXN-417)", () => {
+    const STALE = "<moxen-usage-notice>stop safely</moxen-usage-notice>";
+    const ARM = { kind: "arm", account: "codex", key: "codex:session@x", attemptId: "a1", text: STALE } as const;
+    const CLEAR = { kind: "clear", conditional: false } as const;
+
+    async function setup() {
+      const transport = new FakeOpencodeTransport();
+      const driver = new OpenCodeDriver({ transport, env: { ANTHROPIC_API_KEY: "test-key" }, noticeSettleWaitMs: 40 });
+      drivers.push(driver);
+      await startSession(driver);
+      const server = transport.servers[0]!;
+      const reconcile = (request: NoticeReconcileRequest, signal?: AbortSignal) =>
+        Effect.runPromise(driver.reconcileNotice("thread-1", request, signal));
+      /** Park the next notice write once the server has it. */
+      const parkNext = () => {
+        let release!: () => void;
+        let fail!: (cause: unknown) => void;
+        const held = new Promise<void>((resolve, reject) => { release = resolve; fail = reject; });
+        server.instructionGate = (_session, key) => {
+          if (key !== "moxen-usage-notice") return null;
+          server.instructionGate = null;
+          return held;
+        };
+        return { release, fail };
+      };
+      /** Send a notice write, park it on the server and give up on it, as the turn runner's timeout does. */
+      const abandon = async (request: NoticeReconcileRequest) => {
+        const parked = parkNext();
+        const controller = new AbortController();
+        const sent = server.callsTo("session.instructions").length;
+        const outcome = reconcile(request, controller.signal).then((value) => value, (cause: unknown) => cause);
+        await waitFor("the write to reach the server", () => server.callsTo("session.instructions").length > sent);
+        controller.abort();
+        return { ...parked, outcome };
+      };
+      const send = () => Effect.runPromise(driver.sendTurn({ threadId: "thread-1", prompt: "next" }));
+      return { driver, server, reconcile, parkNext, abandon, send };
+    }
+
+    it.each([
+      { name: "an older write undo a newer clear", older: ARM, newer: CLEAR, outcome: "cleared", expected: null },
+      { name: "an older clear undo a newer write", older: CLEAR, newer: ARM, outcome: "issued", expected: STALE },
+    ] as const)("does not let $name before the next prompt", async ({ older, newer, outcome, expected }) => {
+      const { driver, server, reconcile, abandon, send } = await setup();
+      const parked = await abandon(older);
+      const next = reconcile(newer);
+      // Long enough for a newer write that did not wait to have been applied first.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      parked.release();
+      expect(await next).toBe(outcome);
+      await send();
+      expect(server.promptNotices.at(-1)).toEqual({ sessionID: "opencode-session-1", notice: expected });
+      expect(driver.resumeCursor("thread-1")).toBe("opencode-session-1");
+      expect(await parked.outcome).toMatchObject({ code: "NOTICE_ABORTED" });
+    });
+
+    it("keeps one write on the wire when two reconciles wait behind the same one", async () => {
+      const { server, reconcile, parkNext } = await setup();
+      const first = parkNext();
+      const writes = [reconcile(ARM)];
+      await waitFor("the write to reach the server", () => server.callsTo("session.instructions").length === 1);
+      writes.push(reconcile(CLEAR), reconcile({ ...ARM, attemptId: "a2" }));
+      // Park whatever is sent next, so a second write sent beside it would be seen with it unanswered.
+      const second = parkNext();
+      first.release();
+      await waitFor("the next write", () => server.callsTo("session.instructions").length > 1);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(server.callsTo("session.instructions")).toHaveLength(2);
+      second.release();
+      await Promise.all(writes);
+      expect(server.noticeOn("opencode-session-1")).toBe(STALE);
+    });
+
+    it.each([
+      { where: "on the same session", rewind: false, prompted: "opencode-session-1" },
+      { where: "on a rewound copy", rewind: true, prompted: "opencode-session-fork" },
+    ])("clears an abandoned write that landed late before prompting $where, with no newer reconcile", async ({ rewind, prompted }) => {
+      const { driver, server, abandon, send } = await setup();
+      const parked = await abandon(ARM);
+      parked.release();
+      await waitFor("the late write", () => server.noticeOn("opencode-session-1") === STALE);
+      if (rewind) {
+        server.messages = assistantMessages();
+        await Effect.runPromise(driver.rollbackThread("thread-1", 1));
+      }
+      await send();
+      expect(server.promptNotices.at(-1)).toEqual({ sessionID: prompted, notice: null });
+    });
+
+    it.each(["a newer clear", "the next prompt"])("moves to a copy of the session when a write stays unanswered at %s", async (first) => {
+      const { driver, server, reconcile, abandon, send } = await setup();
+      const parked = await abandon(ARM);
+      if (first === "a newer clear") expect(await reconcile(CLEAR)).toBe("cleared");
+      await send();
+      const moved = driver.resumeCursor("thread-1")!;
+      expect(moved).toBe("opencode-session-fork");
+      expect(server.promptNotices).toEqual([{ sessionID: moved, notice: null }]);
+      // The old write can only reach the session nothing is sent to any more.
+      parked.release();
+      await waitFor("the late write", () => server.noticeOn("opencode-session-1") === STALE);
+      expect(server.noticeOn(moved)).toBeNull();
+    });
+
+    it("moves to a copy of the session when a write fails without the server's answer", async () => {
+      const { server, reconcile, parkNext, send } = await setup();
+      const parked = parkNext();
+      const armed = reconcile(ARM);
+      await waitFor("the write to reach the server", () => server.callsTo("session.instructions").length === 1);
+      parked.fail(Object.assign(new Error("Transport: socket closed"), { reason: "Transport" }));
+      await expect(armed).rejects.toMatchObject({ code: "OPENCODE_NOTICE_FAILED" });
+      expect(await reconcile(CLEAR)).toBe("cleared");
+      // The server had the request all along, and applies it now.
+      server.applyInstruction("opencode-session-1", "moxen-usage-notice", STALE);
+      await send();
+      expect(server.promptNotices.at(-1)).toEqual({ sessionID: "opencode-session-fork", notice: null });
+    });
+
+    it("refuses to steer a running turn past an unanswered write, sends nothing more while it waits, and holds up no other thread", async () => {
+      const { driver, server, reconcile, abandon, send } = await setup();
+      await Effect.runPromise(driver.startSession({ threadId: "thread-2", workingDirectory: "/repo", resumeCursor: "other-session" }));
+      await send();
+      const parked = await abandon(ARM);
+      // Repeated timeouts behind it: each gives up, none reaches the server, and the running session is not replaced.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const controller = new AbortController();
+        const waiting = reconcile(CLEAR, controller.signal);
+        const rejected = expect(waiting).rejects.toMatchObject({ code: "NOTICE_ABORTED" });
+        setTimeout(() => controller.abort(), 5);
+        await rejected;
+      }
+      await expect(reconcile(CLEAR)).rejects.toMatchObject({ code: "OPENCODE_NOTICE_UNSETTLED" });
+      await expect(Effect.runPromise(driver.steerTurn("thread-1", "and this"))).rejects.toMatchObject({ code: "OPENCODE_NOTICE_UNSETTLED" });
+      expect(server.callsTo("session.instructions").filter((call) => (call.args as { key: string }).key === "moxen-usage-notice")).toHaveLength(1);
+      expect(server.callsTo("session.fork")).toEqual([]);
+      expect(server.promptNotices).toHaveLength(1);
+      expect(await Effect.runPromise(driver.reconcileNotice("thread-2", CLEAR))).toBe("cleared");
+
+      parked.release();
+      await waitFor("the late write", () => server.noticeOn("opencode-session-1") === STALE);
+      // A maintenance clear naming the owner must not skip a slot an abandoned write left in doubt.
+      expect(await reconcile({ kind: "clear", conditional: true, account: "codex", key: ARM.key })).toBe("cleared");
+      await Effect.runPromise(driver.steerTurn("thread-1", "and this"));
+      expect(server.promptNotices.at(-1)).toEqual({ sessionID: "opencode-session-1", notice: null });
+    });
   });
 
   it("starts its server with the tools the setting switches off, and restarts it once nothing runs when the setting changes", async () => {

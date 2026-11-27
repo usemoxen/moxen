@@ -460,9 +460,19 @@ rather than act. A provider control such as `/compact` is left bare and carries
 the wait to the next ordinary automatic input. A provider-native wake has
 already been issued when Moxen learns of it and cannot be changed; its next
 controllable boundary carries the reminder instead. Provider notice operations
-are bounded to two seconds; aborting an HTTP call cannot prove a mutation
-OpenCode already received did not execute, so local bookkeeping is fenced and
-the next controllable request reconciles the entry again. A prepared warning is
+are bounded to two seconds. On OpenCode, aborting an HTTP call does not take
+back a write the server already received, and its API cannot order or
+condition two writes, so Moxen sends one instruction-entry write for the notice
+at a time per session and sends the next only after the server has answered. A
+write that was given up on holds back later writes and prompts (a send or a
+steer) until it is answered; once it is, the entry is set or removed again
+before anything is prompted. If it stays unanswered about a second longer, or
+its request fails without the server's answer (a dropped connection, a timeout
+or a 5xx), Moxen moves the thread to a copy of the session (`session.fork`),
+which the old write cannot reach, and applies the session state there. While a
+turn or background task is running the session is not replaced: the notice
+change or steer fails with `OPENCODE_NOTICE_UNSETTLED` or the two-second
+timeout, and nothing is prompted. A prepared warning is
 checked again just before the send: a mode change, another window, a reset that
 has passed or a wait that has ended drops it from the prompt or clears the
 provider's slot. On Codex it is part of the user input whether or not Moxen's

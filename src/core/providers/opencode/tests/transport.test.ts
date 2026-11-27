@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { LiveOpencodeServerConnection, SUBSCRIBE_READY_MS, newOpencodeMessageId, request } from "../transport.js";
+import { OpenCode } from "@opencode/client";
+
+import { LiveOpencodeServerConnection, SUBSCRIBE_READY_MS, isUnansweredRequest, newOpencodeMessageId, request } from "../transport.js";
 
 describe("newOpencodeMessageId", () => {
   it("matches the server's msg_ + 12 hex + 14 base62 format", () => {
@@ -44,6 +46,29 @@ describe("request, when the server answers 503", () => {
     let calls = 0;
     await expect(request("session.prompt", async () => { calls += 1; throw unavailable(); }, [0, 0])).rejects.toThrow();
     expect(calls).toBe(1);
+  });
+});
+
+describe("an instruction entry write that failed (MXN-417)", () => {
+  /** The real client over a scripted `fetch`, so the error shapes are the SDK's own. */
+  async function failureOf(respond: () => Promise<Response>): Promise<unknown> {
+    const client = OpenCode.make({ baseUrl: "http://127.0.0.1:1", fetch: respond as unknown as typeof fetch });
+    const connection = new LiveOpencodeServerConnection("http://127.0.0.1:1", "2.0.0", true, client, null, "/repo", {});
+    return await connection.setInstructions("ses_1", "moxen-usage-notice", "stop").then(
+      () => { throw new Error("the write did not fail"); },
+      (cause: unknown) => cause,
+    );
+  }
+  const status = (code: number) => async () => new Response("{}", { status: code, headers: { "content-type": "application/json" } });
+
+  it.each([
+    { name: "a request that got no response", respond: async (): Promise<Response> => { throw new TypeError("fetch failed"); }, unanswered: true },
+    { name: "a gateway timeout", respond: status(504), unanswered: true },
+    { name: "a bad gateway", respond: status(502), unanswered: true },
+    { name: "a refusal the server declares", respond: status(400), unanswered: false },
+    { name: "a server without the route", respond: status(405), unanswered: false },
+  ])("reads $name as unanswered: $unanswered", async ({ respond, unanswered }) => {
+    expect(isUnansweredRequest(await failureOf(respond))).toBe(unanswered);
   });
 });
 
