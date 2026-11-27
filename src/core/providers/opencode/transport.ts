@@ -84,6 +84,22 @@ export interface OpencodeSessionState {
 }
 
 /** One model's token limits, as the server reports them (`Model.limit`). */
+export interface OpencodePermissionRule {
+  readonly action: string;
+  readonly resource: string;
+  readonly effect: "allow" | "deny" | "ask";
+}
+
+/** What a session was given that a new one standing in for it must be given too. */
+export interface OpencodeSessionSetup {
+  readonly title?: string | null;
+  readonly agent?: string;
+  readonly model?: OpencodeModelRef;
+  /** The session's own permission rules; absent when it has none. */
+  readonly permissions?: ReadonlyArray<OpencodePermissionRule>;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
 export interface OpencodeModelLimit {
   readonly context: number;
   readonly input?: number;
@@ -119,7 +135,16 @@ export interface OpencodeServerConnection {
    */
   readonly closed: Promise<void>;
   /** Untitled when `title` is absent, so OpenCode's own `title` agent names it after the first step. */
-  createSession(input: { title?: string }): Promise<OpencodeSessionState>;
+  createSession(input: {
+    title?: string;
+    permissions?: ReadonlyArray<OpencodePermissionRule>;
+    metadata?: Readonly<Record<string, unknown>>;
+  }): Promise<OpencodeSessionState>;
+  /**
+   * A session's settings, for making another like it. Fails rather than leave anything out: rules or metadata
+   * in a shape not understood are an unreadable session, never one without them.
+   */
+  sessionSetup(sessionID: string): Promise<OpencodeSessionSetup>;
   /** The session's title as the server has it, null while it has none (or the session is gone). */
   sessionTitle(sessionID: string): Promise<string | null>;
   /** `session.update` with a title. */
@@ -362,6 +387,13 @@ export async function request<T>(label: string, run: () => Promise<T>, retryDela
 }
 
 type SdkClient = ReturnType<typeof OpenCode.make>;
+type SessionCreateBody = NonNullable<Parameters<SdkClient["session"]["create"]>[0]>;
+
+function isPermissionRule(value: unknown): value is OpencodePermissionRule {
+  const rule = asRecord(value);
+  return !!rule && typeof rule.action === "string" && typeof rule.resource === "string"
+    && (rule.effect === "allow" || rule.effect === "deny" || rule.effect === "ask");
+}
 
 const sessionStateOf = (label: string, data: unknown): OpencodeSessionState => {
   const record = asRecord(data);
@@ -413,12 +445,44 @@ export class LiveOpencodeServerConnection implements OpencodeServerConnection {
     return { directory: this.directory };
   }
 
-  async createSession(input: { title?: string }): Promise<OpencodeSessionState> {
+  async createSession(input: {
+    title?: string;
+    permissions?: ReadonlyArray<OpencodePermissionRule>;
+    metadata?: Readonly<Record<string, unknown>>;
+  }): Promise<OpencodeSessionState> {
     // The location goes in the body: v2 ignores the directory header on create.
     const data = await request("session.create", () =>
-      this.client.session.create({ ...(input.title ? { title: input.title } : {}), location: this.location }),
+      this.client.session.create({
+        ...(input.title ? { title: input.title } : {}),
+        ...(input.permissions ? { permissions: input.permissions } : {}),
+        ...(input.metadata ? { metadata: input.metadata as NonNullable<SessionCreateBody["metadata"]> } : {}),
+        location: this.location,
+      }),
     );
     return sessionStateOf("session.create", data);
+  }
+
+  async sessionSetup(sessionID: string): Promise<OpencodeSessionSetup> {
+    return await request("session.get", async () => {
+      const data: unknown = await this.client.session.get({ sessionID });
+      const record = asRecord(data);
+      if (!record || asString(record.id) === null) throw new Error("the reply holds no session");
+      const { permissions, metadata } = record;
+      if (permissions !== undefined && permissions !== null && !(Array.isArray(permissions) && permissions.every(isPermissionRule))) {
+        throw new Error("its permission rules are in a shape Moxen does not know");
+      }
+      if (metadata !== undefined && metadata !== null && !asRecord(metadata)) {
+        throw new Error("its metadata is in a shape Moxen does not know");
+      }
+      const state = sessionStateOf("session.get", record);
+      return {
+        title: asString(record.title)?.trim() || null,
+        ...(state.agent ? { agent: state.agent } : {}),
+        ...(state.model ? { model: state.model } : {}),
+        ...(Array.isArray(permissions) ? { permissions: permissions as OpencodePermissionRule[] } : {}),
+        ...(asRecord(metadata) ? { metadata: asRecord(metadata)! } : {}),
+      };
+    });
   }
 
   async sessionTitle(sessionID: string): Promise<string | null> {

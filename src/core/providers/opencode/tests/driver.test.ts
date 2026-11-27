@@ -257,7 +257,23 @@ describe("opencode driver", () => {
       };
       const outcomeOf = (promise: Promise<unknown>) => promise.then((value) => ({ value }), (error: unknown) => ({ error }));
       const removed = () => server.callsTo("session.remove").map((call) => (call.args as { sessionID: string }).sessionID);
-      return { driver, server, reconcile, parkNext, abandon, send, holdForks, outcomeOf, removed };
+      /** Hold every native abort until released; each still lands when it is. */
+      const holdAborts = () => {
+        const held: Array<() => void> = [];
+        const deliver = server.abortSession.bind(server);
+        server.abortSession = async (sessionID: string) => {
+          await new Promise<void>((resolve) => { held.push(resolve); });
+          await deliver(sessionID);
+        };
+        return {
+          held,
+          releaseAll: () => {
+            server.abortSession = deliver;
+            for (const release of held.splice(0)) release();
+          },
+        };
+      };
+      return { transport, driver, server, reconcile, parkNext, abandon, send, holdForks, holdAborts, outcomeOf, removed };
     }
 
     const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -272,7 +288,9 @@ describe("opencode driver", () => {
           await writeFile(path.join(skill, SKILL_ROUTING_FILE), JSON.stringify({ providers: ["claude"] }));
           const { driver, server, reconcile, parkNext, send } = await setup({}, { workingDirectory: root, instructions: "Be brief.", interactionMode: "research" });
           const model = { providerID: "anthropic", modelID: "claude-sonnet-4-6" };
-          server.sessionStates.set("opencode-session-1", { agent: "reviewer", model });
+          const permissions = [{ action: "bash", resource: "*", effect: "deny" as const }];
+          const metadata = { owner: "someone-else", nested: { keep: true } };
+          server.sessionStates.set("opencode-session-1", { agent: "reviewer", model, permissions, metadata });
           server.title = "My thread";
           server.emptySessions.add("opencode-session-1");
           server.nextSessionIDs = ["opencode-session-fresh"];
@@ -285,7 +303,10 @@ describe("opencode driver", () => {
 
           expect(await reconcile(CLEAR)).toBe("cleared");
           expect(driver.resumeCursor("thread-1")).toBe("opencode-session-fresh");
-          expect(server.callsTo("session.create").at(-1)?.args).toEqual({ title: "My thread" });
+          // The session's own rules and metadata go in with it, so it is never without them; Moxen's denials follow.
+          expect(server.callsTo("session.create").at(-1)?.args).toEqual({ title: "My thread", permissions, metadata });
+          expect(server.calls.indexOf(server.callsTo("session.update").at(-1)!))
+            .toBeGreaterThan(server.calls.indexOf(server.callsTo("session.create").at(-1)!));
           expect(server.callsTo("session.switchModel").at(-1)?.args).toEqual({ sessionID: "opencode-session-fresh", model });
           expect(server.callsTo("session.switchAgent").at(-1)?.args).toEqual({ sessionID: "opencode-session-fresh", agent: "reviewer" });
           expect(server.callsTo("session.update").at(-1)?.args).toMatchObject({ sessionID: "opencode-session-fresh", permissions: [{ resource: "elsewhere", effect: "deny" }] });
@@ -299,6 +320,141 @@ describe("opencode driver", () => {
         } finally {
           await rm(root, { recursive: true, force: true });
         }
+      });
+    });
+
+    it("makes no fresh session when the old one's permission rules cannot be read", async () => {
+      const { driver, server, reconcile, abandon, send } = await setup();
+      const parked = await abandon(ARM);
+      server.emptySessions.add("opencode-session-1");
+      server.nextSessionIDs = ["opencode-session-fresh"];
+      server.setupFailure = new Error("session.get failed");
+      await expect(reconcile(CLEAR)).rejects.toMatchObject({ code: "OPENCODE_NOTICE_UNSETTLED" });
+      await expect(send()).rejects.toMatchObject({ code: "OPENCODE_NOTICE_UNSETTLED" });
+      expect(server.callsTo("session.create")).toHaveLength(1);
+      expect(server.callsTo("session.prompt")).toEqual([]);
+      expect(driver.resumeCursor("thread-1")).toBe("opencode-session-1");
+      server.setupFailure = null;
+      await send();
+      expect(driver.resumeCursor("thread-1")).toBe("opencode-session-fresh");
+      parked.release();
+    });
+
+    it.each([
+      { when: "while a caller waits for it", caller: "waiting", cleanup: "after the new server is up" },
+      { when: "after its caller gave up", caller: "gone", cleanup: "after the new server is up" },
+      { when: "after its caller gave up", caller: "gone", cleanup: "before any new server is up" },
+    ] as const)("recovers on a new server when the one making a copy is dropped $when, and removes the late copy $cleanup", async ({ caller, cleanup }) => {
+      const { transport, driver, server, reconcile, abandon, holdForks } = await setup();
+      const parked = await abandon(ARM);
+      const release = holdForks();
+      const controller = new AbortController();
+      const first = reconcile(CLEAR, caller === "gone" ? controller.signal : undefined).then((value) => value, (cause: unknown) => cause);
+      await waitFor("the fork", () => server.callsTo("session.fork").length === 1);
+      if (caller === "gone") {
+        controller.abort();
+        expect(await first).toMatchObject({ code: "NOTICE_ABORTED" });
+      }
+      server.endStream();
+      await waitFor("the server to be dropped", () => server.disposed);
+      if (cleanup === "before any new server is up") {
+        release();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(caller === "waiting" ? await first : await reconcile(CLEAR)).toBe("cleared");
+      const next = transport.servers[1]!;
+      expect(next.callsTo("session.fork")).toHaveLength(1);
+      expect(driver.resumeCursor("thread-1")).toBe("opencode-session-fork-2");
+      release();
+      await waitFor("the old copy to go", () => next.callsTo("session.remove").length === 1);
+      expect(next.callsTo("session.remove")[0]?.args).toEqual({ sessionID: "opencode-session-fork" });
+      parked.release();
+    });
+
+    describe("an abort still on its way", () => {
+      const quick = { abortWaitMs: 30, interruptAckTimeoutMs: 30, noticeSettleWaitMs: 500 } as const;
+
+      it("holds the next prompt, though a terminal error ended the stopped send's turn first", async () => {
+        const { driver, server, abandon, send, holdAborts, outcomeOf } = await setup(quick);
+        await send();
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+        const parked = await abandon(ARM);
+        const stoppedSend = outcomeOf(send());
+        await pause(10);
+        const aborts = holdAborts();
+        const stopping = Effect.runPromise(driver.interruptTurn("thread-1"));
+        await waitFor("the abort", () => aborts.held.length === 1);
+        await server.push({ type: "session.error", properties: { sessionID: "opencode-session-1", error: { message: "boom" } } });
+        parked.release();
+        await stopping;
+        expect(await stoppedSend).toHaveProperty("error");
+        // The turn is over and the notice write answered: only the abort stands in the way.
+        await expect(send()).rejects.toMatchObject({ code: "TURN_BUSY" });
+        expect(server.callsTo("session.prompt")).toHaveLength(1);
+        // A Stop pressed while a send waits behind the abort stops that send too.
+        const stopped = outcomeOf(send());
+        await pause(5);
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+        const held = outcomeOf(send());
+        await pause(10);
+        expect(server.callsTo("session.prompt")).toHaveLength(1);
+        aborts.releaseAll();
+        expect(await stopped).toMatchObject({ error: { code: "TURN_ABORTED" } });
+        expect(await held).toHaveProperty("value");
+        expect(server.callsTo("session.prompt")).toHaveLength(2);
+      });
+
+      it("is the only one two Stops send, and holds the next prompt until it finishes", async () => {
+        const { driver, server, send, holdAborts, outcomeOf } = await setup(quick);
+        await send();
+        const aborts = holdAborts();
+        const stops = [Effect.runPromise(driver.interruptTurn("thread-1")), Effect.runPromise(driver.interruptTurn("thread-1"))];
+        await waitFor("the abort", () => aborts.held.length > 0);
+        await pause(10);
+        expect(aborts.held).toHaveLength(1);
+        await Promise.all(stops);
+        const next = outcomeOf(send());
+        await pause(10);
+        expect(server.callsTo("session.prompt")).toHaveLength(1);
+        aborts.releaseAll();
+        expect(await next).toHaveProperty("value");
+        expect(server.callsTo("session.prompt")).toHaveLength(2);
+      });
+
+      it("takes no steer, and keeps the session from being replaced", async () => {
+        const { driver, server, reconcile, abandon, send, holdAborts } = await setup({ ...quick, noticeSettleWaitMs: 20 });
+        const fail = () => server.push({ type: "session.error", properties: { sessionID: "opencode-session-1", error: { message: "boom" } } });
+        await send();
+        const aborts = holdAborts();
+        const stopping = Effect.runPromise(driver.interruptTurn("thread-1"));
+        await waitFor("the abort", () => aborts.held.length === 1);
+        await fail();
+        await stopping;
+        // A turn the server starts by itself while the abort is still out takes no input either.
+        await server.push({ type: "message.part.updated", properties: { sessionID: "opencode-session-1", part: { id: "p-w", messageID: "msg_woken", type: "text", text: "woke" } } });
+        // The woken turn is open, so a steer has something to go into.
+        await expect(send()).rejects.toMatchObject({ code: "TURN_BUSY" });
+        await expect(Effect.runPromise(driver.steerTurn("thread-1", "and this"))).rejects.toMatchObject({ code: "TURN_NOT_RUNNING" });
+        expect(server.callsTo("session.prompt")).toHaveLength(1);
+        await fail();
+        const parked = await abandon(ARM);
+        await expect(reconcile(CLEAR)).rejects.toMatchObject({ code: "OPENCODE_NOTICE_UNSETTLED" });
+        expect(server.callsTo("session.fork")).toEqual([]);
+        aborts.releaseAll();
+        expect(await reconcile(CLEAR)).toBe("cleared");
+        parked.release();
+      });
+
+      it("from stopping the session still holds the prompt of the one that resumes it", async () => {
+        const { driver, server, send, holdAborts, outcomeOf } = await setup(quick);
+        const aborts = holdAborts();
+        await Effect.runPromise(driver.stopSession("thread-1"));
+        await Effect.runPromise(driver.startSession({ threadId: "thread-1", workingDirectory: "/repo", resumeCursor: "opencode-session-1" }));
+        const next = outcomeOf(send());
+        await pause(10);
+        expect(server.callsTo("session.prompt")).toEqual([]);
+        aborts.releaseAll();
+        expect(await next).toHaveProperty("value");
       });
     });
 

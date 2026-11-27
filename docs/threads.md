@@ -471,13 +471,21 @@ its request fails without the server's answer (a dropped connection, a timeout
 or a 5xx), Moxen moves the thread to a copy of the session (`session.fork`),
 which the old write cannot reach, and applies the session state there. OpenCode
 refuses to fork a session with no message, so that one is replaced by a new
-session with the same title, model, agent and excluded skills. At most one
+session with the same permission rules, metadata, title, model, agent and
+excluded skills; if the old session's rules and settings cannot be read, none
+is made and the change fails with `OPENCODE_NOTICE_UNSETTLED`. At most one
 replacement per session is on the way at a time, and one that nobody is still
-waiting for, or that cannot be set up or used, is removed. While a turn or
-background task is running the session is not replaced: the notice change or
+waiting for, or that cannot be set up or used, is removed. One asked of a
+server that has since been dropped is not waited for: the next server is asked
+again, and the late copy is still removed. While a turn, background task or
+interrupt is running the session is not replaced: the notice change or
 steer fails with `OPENCODE_NOTICE_UNSETTLED` or the two-second timeout, and
 nothing is prompted. Stopping a turn also stops its input that is still waiting
-here: no send, steer or overflow continuation goes out afterwards. A refusal
+here: no send, steer or overflow continuation goes out afterwards. Nothing
+new goes into a session while an abort sent to it is unfinished, even if its
+turn has already ended: a steer is refused, and a send waits about as long as
+an interrupt normally takes and then fails with `TURN_BUSY`. Stops pressed
+together send one abort. A refusal
 OpenCode answers (a 4xx) changes nothing, so the notice it held before keeps
 its owner; a refused removal is tried again before the next prompt. A rewind
 whose copy may hold an older notice sets or removes the entry again before

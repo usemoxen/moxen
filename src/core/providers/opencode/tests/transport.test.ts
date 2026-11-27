@@ -89,6 +89,31 @@ describe("replacing a session (MXN-417)", () => {
     expect(isEmptyForkRefusal(await failure("Message not found: msg_1"))).toBe(false);
   });
 
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  const permissions = [{ action: "bash", resource: "*", effect: "deny" as const }];
+
+  it("reads a session's permission rules and metadata, and creates a session with them", async () => {
+    const bodies: unknown[] = [];
+    const fetched = async (_input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST") bodies.push(JSON.parse(String(init.body)));
+      return json({ data: { id: "ses_1", title: "Mine", agent: "build", model: { id: "m", providerID: "p" }, permissions, metadata: { a: 1 } } });
+    };
+    const client = OpenCode.make({ baseUrl: "http://127.0.0.1:1", fetch: fetched as unknown as typeof fetch });
+    const connection = new LiveOpencodeServerConnection("http://127.0.0.1:1", "2.4.2", true, client, null, "/repo", {});
+    expect(await connection.sessionSetup("ses_1")).toEqual({ title: "Mine", agent: "build", model: { providerID: "p", modelID: "m" }, permissions, metadata: { a: 1 } });
+    await connection.createSession({ title: "Mine", permissions, metadata: { a: 1 } });
+    expect(bodies[0]).toMatchObject({ title: "Mine", permissions, metadata: { a: 1 } });
+  });
+
+  it.each([
+    { name: "rules in a shape it does not know", data: { id: "ses_1", permissions: { bash: "deny" } } },
+    { name: "a rule with no effect", data: { id: "ses_1", permissions: [{ action: "bash", resource: "*" }] } },
+    { name: "metadata that is not an object", data: { id: "ses_1", metadata: ["a"] } },
+    { name: "no session", data: null },
+  ])("refuses to read a session's settings from $name, rather than dropping them", async ({ data }) => {
+    await expect(over(() => json({ data })).sessionSetup("ses_1")).rejects.toMatchObject({ code: "OPENCODE_REQUEST_FAILED" });
+  });
+
   it("removes a session by its id", async () => {
     const requests: string[] = [];
     await over((url, method) => {
