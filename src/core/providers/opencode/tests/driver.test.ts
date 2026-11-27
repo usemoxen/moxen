@@ -456,6 +456,109 @@ describe("opencode driver", () => {
         aborts.releaseAll();
         expect(await next).toHaveProperty("value");
       });
+
+      it("opens the gate and reconnects when the server process exits while an abort is hung", async () => {
+        const { transport, driver, server, send, holdAborts } = await setup(quick);
+        await send();
+        const aborts = holdAborts();
+        const stopping = Effect.runPromise(driver.interruptTurn("thread-1"));
+        await waitFor("the abort", () => aborts.held.length === 1);
+        server.kill();
+        await stopping;
+        // Confirmed process death releases the obsolete abort gate immediately;
+        // the next prompt reconnects onto server 2 and goes out.
+        const next = await send();
+        expect(next.turnId).toBeTruthy();
+        expect(transport.servers).toHaveLength(2);
+        expect(transport.servers[1]!.callsTo("session.prompt")).toHaveLength(1);
+      });
+
+      it("reconnects after event-stream loss without admitting input on the old native id until the abort settles", async () => {
+        const { transport, driver, server, send, holdAborts } = await setup(quick);
+        await send();
+        const aborts = holdAborts();
+        const stopping = Effect.runPromise(driver.interruptTurn("thread-1"));
+        await waitFor("the abort", () => aborts.held.length === 1);
+        server.endStream();
+        await stopping;
+        // Stream drop without confirmed process exit still reconnects to server 2,
+        // while keeping input blocked behind the unsettled abort on the old native id.
+        await expect(send()).rejects.toMatchObject({ code: "TURN_BUSY" });
+        expect(transport.servers).toHaveLength(2);
+        expect(transport.servers[1]!.callsTo("session.prompt")).toHaveLength(0);
+        aborts.releaseAll();
+        const next = await send();
+        expect(next.turnId).toBeTruthy();
+        expect(transport.servers[1]!.callsTo("session.prompt")).toHaveLength(1);
+      });
+
+      it("waits for and consumes the old interrupt acknowledgment even after a terminal error settled the stopped turn", async () => {
+        const { driver, server, send, holdAborts, outcomeOf } = await setup(
+          { abortWaitMs: 30, interruptAckTimeoutMs: 200, noticeSettleWaitMs: 500 },
+          {},
+          { confirmInterrupts: false },
+        );
+        const first = await send();
+        const firstOutcome = driver.awaitTurn("thread-1", first.turnId);
+        const aborts = holdAborts();
+        const stopping = Effect.runPromise(driver.interruptTurn("thread-1"));
+        await waitFor("the abort", () => aborts.held.length === 1);
+        // Terminal error settles the stopped turn while the abort HTTP reply is still out.
+        await server.push({ type: "session.error", properties: { sessionID: "opencode-session-1", error: { message: "boom" } } });
+        await expect(firstOutcome).resolves.toMatchObject({ status: "failed" });
+        // Abort HTTP reply arrives before the stream's `session.interrupted`.
+        aborts.releaseAll();
+        const nextPending = outcomeOf(send());
+        await pause(20);
+        // Still waiting for the stream acknowledgment: the second prompt has not gone out yet.
+        expect(server.callsTo("session.prompt")).toHaveLength(1);
+        await server.push({ type: "session.interrupted", properties: { sessionID: "opencode-session-1" } });
+        await stopping;
+        const next = await nextPending;
+        expect(next).toHaveProperty("value");
+        const secondTurnId = (next as { value: { turnId: string } }).value.turnId;
+        let settled = false;
+        const secondOutcome = driver.awaitTurn("thread-1", secondTurnId).then((res) => {
+          settled = true;
+          return res;
+        });
+        await pause(20);
+        expect(settled).toBe(false);
+        expect(server.callsTo("session.prompt")).toHaveLength(2);
+        await server.push({ type: "session.idle", properties: { sessionID: "opencode-session-1" } });
+        await expect(secondOutcome).resolves.toMatchObject({ status: "completed" });
+      });
+
+      it("consumes a post-timeout late interrupt acknowledgment so it never completes the successor turn", async () => {
+        const { driver, server, send, holdAborts } = await setup(
+          { abortWaitMs: 30, interruptAckTimeoutMs: 20, noticeSettleWaitMs: 500 },
+          {},
+          { confirmInterrupts: false },
+        );
+        const first = await send();
+        const firstOutcome = driver.awaitTurn("thread-1", first.turnId);
+        const aborts = holdAborts();
+        const stopping = Effect.runPromise(driver.interruptTurn("thread-1"));
+        await waitFor("the abort", () => aborts.held.length === 1);
+        await server.push({ type: "session.error", properties: { sessionID: "opencode-session-1", error: { message: "boom" } } });
+        await expect(firstOutcome).resolves.toMatchObject({ status: "failed" });
+        aborts.releaseAll();
+        // Let `interruptAckTimeoutMs` expire before `session.interrupted` arrives.
+        await stopping;
+        const second = await send();
+        let settled = false;
+        const secondOutcome = driver.awaitTurn("thread-1", second.turnId).then((res) => {
+          settled = true;
+          return res;
+        });
+        // Late `session.interrupted` from the old abort must be consumed, not complete turn 2.
+        await server.push({ type: "session.interrupted", properties: { sessionID: "opencode-session-1" } });
+        await pause(20);
+        expect(settled).toBe(false);
+        expect(server.callsTo("session.prompt")).toHaveLength(2);
+        await server.push({ type: "session.idle", properties: { sessionID: "opencode-session-1" } });
+        await expect(secondOutcome).resolves.toMatchObject({ status: "completed" });
+      });
     });
 
     describe("an interrupt while input waits on the notice", () => {

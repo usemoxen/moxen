@@ -181,9 +181,6 @@ interface OpenCodeTurn {
   interruptDelivered?: Promise<void>;
   /** Set once an interrupt is on its way: the server's idle then acknowledges it rather than completes the turn. */
   interrupting: boolean;
-  /** The server has confirmed the interrupt (recorded even when it beats the HTTP reply, before anyone waits). */
-  interruptAcked: boolean;
-  interruptAck: (() => void) | null;
   /** A `/compact` turn: it asks the server to compact instead of prompting, and ends when the compaction does. */
   compacting?: boolean;
   /** The compaction request a compacting turn sent was accepted by the server (`session.compact` resolved). */
@@ -248,6 +245,13 @@ interface OpenCodeSession {
   context: ContextWindowUsage | null;
   /** Output arriving before this is the tail of a run we just interrupted, not a run the server started itself. */
   ignoreOutputUntil?: number;
+  /**
+   * An interrupt whose HTTP abort went out on `connection` without its stream
+   * confirmation arriving before `interruptAckTimeoutMs`: consume one late
+   * `session.interrupted` on that same connection & native session so it
+   * cannot complete the successor turn.
+   */
+  unackedInterrupt?: { readonly connection: OpencodeServerConnection; readonly nativeSessionId: string; expiresAt: number } | null;
   /** Commands the model sent to the background that have not ended, by shell id. */
   backgroundShells?: Map<string, { readonly command: string; readonly startedAt: string }>;
   /** Every message id whose parts this session has handled: late updates to a finished message are not a new run. */
@@ -333,6 +337,12 @@ const NOTICE_SETTLE_WAIT_MS = 1_000;
 /** See `noticeCopyWaitMs`. */
 const NOTICE_COPY_WAIT_MS = 10_000;
 
+/** Stream confirmation state for an interrupt in flight, independent of whether the stopped turn is still open. */
+interface InterruptAck {
+  acked: boolean;
+  wake: (() => void) | null;
+}
+
 /**
  * What stands between a native session and new input: a Stop being carried out, and native aborts that have not
  * finished. An abort on its way stops whatever run it finds when it lands, so nothing goes in behind it,
@@ -345,6 +355,8 @@ interface InterruptGate {
   readonly release: () => void;
   /** The Stop being carried out, which later ones for the same turn join. */
   stop: { readonly turn: OpenCodeTurn | null; readonly delivered: Promise<void> } | null;
+  /** Stream confirmation for the Stop on this gate; recorded even if the stopped turn has already settled. */
+  ack: InterruptAck | null;
 }
 
 /** A session being made to replace one whose notice writes cannot be ordered (see `replaceNoticeSession`). */
@@ -742,6 +754,10 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
   private readonly unremovedCopies = new Map<string, Set<string>>();
   /** By native session id, so a thread that stops and resumes the same one is still behind it. */
   private readonly interruptGates = new Map<string, InterruptGate>();
+  /** Connections whose server process has exited: aborts sent to them can never land. */
+  private readonly closedConnections = new WeakSet<OpencodeServerConnection>();
+  /** Active abort-gate release callbacks tied to a server connection. */
+  private readonly connectionAborts = new WeakMap<OpencodeServerConnection, Set<() => void>>();
   private readonly stallTimers = new Map<TurnId, ReturnType<typeof setTimeout>>();
   private readonly sessions = new Map<ThreadId, OpenCodeSession>();
   /** Starts in flight, by thread: a stop waits for the start bounded, then abandons it (see `abandonStart`). */
@@ -875,7 +891,11 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       this.liveConnections.set(key, connection);
       this.removeLeftoverCopies(key, connection);
       // A spawned server that exits is forgotten, so the next call respawns it.
-      void connection.closed.then(() => this.dropConnection(key, connection, "the server exited"));
+      // Aborts sent to the dead process can never land, so their gates open too.
+      void connection.closed.then(() => {
+        this.releaseConnectionAborts(connection);
+        this.dropConnection(key, connection, "the server exited");
+      });
       await this.ensurePump(key, connection);
       return connection;
     } catch (cause) {
@@ -1123,7 +1143,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
     if (!gate) {
       let release!: () => void;
       const released = new Promise<void>((resolve) => { release = resolve; });
-      gate = { holds: 0, released, release, stop: null };
+      gate = { holds: 0, released, release, stop: null, ack: null };
       this.interruptGates.set(nativeSessionId, gate);
     }
     const held = gate;
@@ -1139,14 +1159,36 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
     };
   }
 
+  /** Release every abort-gate hold tied to a server whose process is confirmed gone. */
+  private releaseConnectionAborts(connection: OpencodeServerConnection): void {
+    this.closedConnections.add(connection);
+    const holds = this.connectionAborts.get(connection);
+    if (!holds) return;
+    this.connectionAborts.delete(connection);
+    for (const free of holds) free();
+  }
+
   /**
-   * Abort a thread's own native session. The gate is held until the request itself settles, however long the
-   * caller is prepared to wait for it.
+   * Abort a thread's own native session. The gate is held until the request itself settles — or until the server
+   * process that received it exits, since an abort sent to a dead process can never land.
    */
   private abortNative(connection: OpencodeServerConnection, nativeSessionId: string): Promise<void> {
+    if (this.closedConnections.has(connection)) {
+      return (async () => await connection.abortSession(nativeSessionId))();
+    }
     const free = this.holdInterruptGate(nativeSessionId);
+    let holds = this.connectionAborts.get(connection);
+    if (!holds) {
+      holds = new Set();
+      this.connectionAborts.set(connection, holds);
+    }
+    const release = (): void => {
+      holds.delete(release);
+      free();
+    };
+    holds.add(release);
     const aborted = (async () => await connection.abortSession(nativeSessionId))();
-    aborted.then(free, free);
+    aborted.then(release, release);
     return aborted;
   }
 
@@ -1504,9 +1546,22 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
         });
       };
       assertIdle();
+      const stops = session.stops;
+      // Reconnect a dropped server before waiting behind an in-flight abort:
+      // an external server or unconfirmed stream drop still holds the old
+      // native ID's gate so input is never admitted behind an abort that may
+      // still land, while re-establishing the live connection right away.
+      if (!this.liveConnections.has(session.workingDirectory)) {
+        await this.connectionFor(session);
+        if (session.closed || session.stops !== stops) {
+          throw new CliError("TURN_ABORTED", `Thread ${input.threadId} was stopped before this turn was sent.`, {
+            details: { threadId: input.threadId },
+          });
+        }
+        assertIdle();
+      }
       // Waited for before the turn exists: what the abort still stirs up on the server must not end this one.
       if (this.interruptGates.has(session.nativeSessionId)) {
-        const stops = session.stops;
         await this.awaitInterrupts(session);
         if (session.closed || session.stops !== stops) {
           throw new CliError("TURN_ABORTED", `Thread ${input.threadId} was stopped before this turn was sent.`, {
@@ -1544,8 +1599,6 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
         activeTools: new Set(),
         halted: new AbortController(),
         interrupting: false,
-        interruptAcked: false,
-        interruptAck: null,
         ...(isCompactCommand(input.prompt) ? { compacting: true } : {}),
       };
       session.turns.set(turn.id, turn);
@@ -1700,7 +1753,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       const free = this.holdInterruptGate(target);
       const gate = this.interruptGates.get(target)!;
       if (turn) turn.interrupting = true;
-      const delivered = this.deliverInterrupt(session, turn, target).finally(free);
+      const delivered = this.deliverInterrupt(session, turn, target, gate).finally(free);
       gate.stop = { turn, delivered };
       if (turn) {
         turn.interruptDelivered = delivered.catch(() => undefined);
@@ -1711,47 +1764,85 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
     });
 
   /** What an interrupt does with the server, ending the turn if the server does not (see `interruptTurn`). */
-  private async deliverInterrupt(session: OpenCodeSession, turn: OpenCodeTurn | null, target: string): Promise<void> {
-    // Parked permission/question prompts hold the turn open server-side;
-    // reject them first so abort settles instead of hanging.
-    // Only a connection that needs no spawn can have anything to stop:
-    // never start a server just to deliver an abort.
-    const connection = await this.connectionForAbort(session);
-    await this.rejectParked(session, connection);
-    if (connection) {
-      try {
-        // Every wait here is bounded: a wedged server must not hang the interrupt.
-        if (turn) await withinMs(this.cancelQueuedInput(session, connection, turn), this.abortWaitMs);
-        await withinMs(this.abortNative(connection, target), this.abortWaitMs);
-        // The parent's turn is waiting on its subagents (a foreground call
-        // returns only when its child does), and aborting the parent does not
-        // reach them: they would run on, unseen. Stop them with it.
-        await withinMs(this.stopChildren(session, connection), this.abortWaitMs);
-      } catch (cause) {
-        if (!session.closed) throw cause;
+  private async deliverInterrupt(
+    session: OpenCodeSession,
+    turn: OpenCodeTurn | null,
+    target: string,
+    gate: InterruptGate,
+  ): Promise<void> {
+    // Track stream confirmation on the interrupt operation itself so a turn
+    // settling mid-abort (e.g. via `session.error`) never causes us to drop
+    // the wait and let the old `session.interrupted` complete the next turn.
+    const ack: InterruptAck = { acked: false, wake: null };
+    gate.ack = ack;
+    let connection: OpencodeServerConnection | null = null;
+    let abortDone: Promise<void> | null = null;
+    try {
+      // Parked permission/question prompts hold the turn open server-side;
+      // reject them first so abort settles instead of hanging.
+      // Only a connection that needs no spawn can have anything to stop:
+      // never start a server just to deliver an abort.
+      connection = await this.connectionForAbort(session);
+      await this.rejectParked(session, connection);
+      if (connection) {
+        try {
+          // Every wait here is bounded, and confirmed process exit cuts it short immediately.
+          if (turn) await withinMs(Promise.race([this.cancelQueuedInput(session, connection, turn), connection.closed]), this.abortWaitMs);
+          abortDone = this.abortNative(connection, target);
+          await withinMs(Promise.race([abortDone, connection.closed]), this.abortWaitMs);
+          // The parent's turn is waiting on its subagents (a foreground call
+          // returns only when its child does), and aborting the parent does not
+          // reach them: they would run on, unseen. Stop them with it.
+          await withinMs(Promise.race([this.stopChildren(session, connection), connection.closed]), this.abortWaitMs);
+        } catch (cause) {
+          if (!session.closed) throw cause;
+        }
       }
+      // The server confirms an interrupt with its own event, which arrives
+      // after this call returns. Settling before it would let a prompt sent
+      // right away be completed by the old run's confirmation.
+      // (It may already have: the event can beat the HTTP reply.)
+      // Without a connection — or once that server process exits — no server
+      // can confirm: settle at once. Wait regardless of whether `turn` has
+      // already ended with an error while the abort was on the wire.
+      if (connection && turn && !ack.acked && !this.closedConnections.has(connection)) {
+        await new Promise<void>((resolve) => {
+          const finish = (): void => {
+            clearTimeout(timer);
+            ack.wake = null;
+            resolve();
+          };
+          const timer = setTimeout(finish, this.interruptAckTimeoutMs);
+          (timer as { unref?: () => void }).unref?.();
+          ack.wake = finish;
+          void connection!.closed.then(finish);
+        });
+      }
+    } finally {
+      if (gate.ack === ack) gate.ack = null;
     }
-    // The server confirms an interrupt with its own event, which arrives
-    // after this call returns. Settling before it would let a prompt sent
-    // right away be completed by the old run's confirmation.
-    // (It may already have: the event can beat the HTTP reply.)
-    // Without a connection no server can confirm: settle at once. An abort
-    // that timed out still waits below: its late confirmation must not
-    // complete the next turn.
-    if (connection && turn && turn.status === "running" && !turn.interruptAcked) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, this.interruptAckTimeoutMs);
-        (timer as { unref?: () => void }).unref?.();
-        turn.interruptAck = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-      });
+    if (connection && turn && !ack.acked && !this.closedConnections.has(connection)) {
+      const unacked = {
+        connection,
+        nativeSessionId: target,
+        expiresAt: Date.now() + this.interruptTailMs,
+      };
+      session.unackedInterrupt = unacked;
+      if (abortDone) {
+        void abortDone.then(
+          () => {
+            if (session.unackedInterrupt === unacked) unacked.expiresAt = Date.now() + this.interruptTailMs;
+          },
+          () => undefined,
+        );
+      }
     }
     if (!turn || this.openTurn(session) === turn) {
       // What the aborted run still has in flight is not a new run.
       session.ignoreOutputUntil = Date.now() + this.interruptTailMs;
       this.settleOpenTurn(session, "interrupted", "Interrupted.");
+    } else if (!this.openTurn(session)) {
+      session.ignoreOutputUntil = Date.now() + this.interruptTailMs;
     }
   }
 
@@ -2363,8 +2454,6 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       activeTools: new Set(),
       halted: new AbortController(),
       interrupting: false,
-      interruptAcked: false,
-      interruptAck: null,
     };
     session.turns.set(turn.id, turn);
     this.armStallTimer(session, turn);
@@ -2756,15 +2845,33 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
    * — unless a steer is still queued, whose run will settle it.
    */
   private onSessionInterrupted(session: OpenCodeSession, event: OpencodeSubscribedEvent): void {
-    const turn = this.openTurn(session);
-    if (!turn) return;
-    if (turn.rescuing) return;
-    if (turn.interrupting) {
-      turn.interruptAcked = true;
-      turn.interruptAck?.();
+    const gate = this.interruptGates.get(session.nativeSessionId);
+    if (gate?.ack && !gate.ack.acked) {
+      gate.ack.acked = true;
+      gate.ack.wake?.();
       return;
     }
     const reason = asString(event.properties.reason);
+    const unacked = session.unackedInterrupt;
+    if (unacked) {
+      if (
+        unacked.nativeSessionId === session.nativeSessionId
+        && this.liveConnections.get(session.workingDirectory) === unacked.connection
+        && Date.now() <= unacked.expiresAt
+        && reason !== "inactivity"
+        && reason !== "superseded"
+      ) {
+        session.unackedInterrupt = null;
+        return;
+      }
+      if (Date.now() > unacked.expiresAt || unacked.nativeSessionId !== session.nativeSessionId) {
+        session.unackedInterrupt = null;
+      }
+    }
+    const turn = this.openTurn(session);
+    if (!turn) return;
+    if (turn.rescuing) return;
+    if (turn.interrupting) return;
     if (reason === "inactivity" || reason === "superseded") {
       this.settleOpenTurn(
         session,
@@ -2780,15 +2887,17 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
   }
 
   private onSessionIdle(session: OpenCodeSession): void {
+    const gate = this.interruptGates.get(session.nativeSessionId);
+    if (gate?.ack && !gate.ack.acked) {
+      gate.ack.acked = true;
+      gate.ack.wake?.();
+      return;
+    }
     const turn = this.openTurn(session);
     if (!turn) return;
     // The failed run's idle, while the compaction that makes room is under way, is not the end of the turn.
     if (turn.rescuing) return;
-    if (turn.interrupting) {
-      turn.interruptAcked = true;
-      turn.interruptAck?.();
-      return;
-    }
+    if (turn.interrupting) return;
     let settle = true;
     // Best-effort usage: read the latest assistant message tokens off the
     // server. Failures stay silent — usage is advisory, never load-bearing.
@@ -3310,7 +3419,6 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
     if (open) {
       this.clearStallTimer(open.id);
       open.halted.abort();
-      open.interruptAck?.();
       open.status = status;
       open.error = status === "completed" ? null : detail;
       if (status !== "completed") open.text = open.text || detail;
