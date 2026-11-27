@@ -9,8 +9,10 @@ store is still the source of truth.
 **Status:** step 1 (MXN-392) landed the connection, schema v1, the migration
 runner and the row mapping under `src/core/threads/sqlite/`; step 2 (MXN-393)
 landed the [importer](#importing-the-jsonl-store), run with
-`moxen store import`. Nothing in production reads the database yet, and only
-the importer writes it. The rollout is in [Rollout](#rollout).
+`moxen store import`; step 3 (MXN-394) landed the
+[reader](#reading-from-the-database), which the server uses only behind a
+development flag. Production still reads the JSONL store, and only the
+importer writes the database. The rollout is in [Rollout](#rollout).
 
 ## Why
 
@@ -305,7 +307,10 @@ round-trip invariant for every table, including exact scalar keys, a sliced
 emoji kept through the display metadata, a half-step queue order, unicode
 surrogates and nulls, and two rows with the same id in append order for each
 table whose uniqueness is not guaranteed (turns, messages, activities,
-checkpoints, delegations).
+checkpoints, delegations). The reader's tests compare every read with the JSONL
+store's for the same imported files, commit between a transcript's queries,
+move the version tokens from this connection and from another, and pin each
+read's query plan; the server's drive the development flag on and off.
 
 ## Importing the JSONL store
 
@@ -381,6 +386,56 @@ The JSONL store keeps changing after an import, so `complete` describes the
 store as it was read, not as it is now. The cut-over imports again with nothing
 else writing. An import run beside live turns can quarantine a line caught half
 written; the next run replaces it.
+
+## Reading from the database
+
+`SqliteThreadReader` (`sqlite/read.ts`) is the read half of `ThreadStore`, the
+`ThreadReads` type in `store.ts`. It answers what the JSONL store answers:
+`null` for a missing thread, `[]` for one with no rows, `INVALID_THREAD_ID`
+for a name that could not be a folder, and every ledger and delegation row in
+`seq` order. The store has no filtered delegation lookup: replay still scans
+`readDelegations()` from the end (`operations.ts`), so the newest match wins.
+It differs in three places: `listThreadIds()` is sorted by id where JSONL
+answers in directory order; it lists imported threads only, so a quarantined
+record is absent rather than reported as a store problem; and a row it cannot
+decode fails the read. The importer writes no such row.
+
+`readTranscript` reads the record and the four ledgers in one deferred
+transaction, so no writer lands between them. Each query is keyed by a schema
+v1 index (a test pins the plans); only the delegations and thread-id reads
+walk a whole table.
+
+**Versions.** `threadVersion` and `shellVersion` answer one token for the whole
+database: the connection's own id, `PRAGMA data_version` and
+`total_changes()`. `data_version` moves when any other connection commits,
+here or in another process, but never for the connection's own writes, which
+`total_changes()` counts. Neither touches a table. The token never misses a
+change, but a write to one thread moves every thread's: schema v1 records
+nothing that says which thread changed. After such a move the sidebar poll
+rereads every thread's turns, about 17 ms on a synthetic 983-thread store with
+ten turns each, on top of 4 ms for the records. Only an import writes today.
+Step 4 needs a per-thread version before the daemon writes here as turns
+stream, or that poll breaks its 15 ms budget.
+
+**The development flag.** `MOXEN_SQLITE_READS=1` in the server's environment
+(or `sqliteReads` on `DirectConnection`, for tests) serves these from
+`store.db`: both subscriptions' thread data, `threads.list`, `thread.inspect`,
+`thread.read` and the turn diff. Everything else, from every write to
+scheduling, orphan recovery, running-turn tracking and the other queries,
+stays on the JSONL store. So what those views show is the last import:
+**anything written since, including turns run with the flag on, is missing
+from them until the next `moxen store import`**, which they then pick up
+without a restart. The sidebar poll also notices due turns only in what it
+reads, so one that only the JSONL store holds is left to its timer. It is not
+a user setting, and not for daily use.
+
+`ThreadReads` keeps writes apart: a JSONL write reads a ledger and replaces it
+with the rows it read, so rows from an older snapshot would delete the newer
+ones. Write paths take a `ThreadStore`, which the reader is not.
+
+The reader opens its own connection with `query_only` on. It refuses a store
+with no finished import (`STORE_NOT_IMPORTED`) without creating a database,
+and the next read tries again. Opening migrates an older schema.
 
 ## Performance budget
 

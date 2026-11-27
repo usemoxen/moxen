@@ -75,7 +75,7 @@ import { buildRuntimeInstructions, describeInstructionsChange, instructionMetaOf
 import { memoryStartupText } from "../memory/memory.js";
 import { modeChange, modeChangeBlock, withModeChange } from "./modes.js";
 import { ranTurns, toThreadEnvelope } from "./project.js";
-import type { ThreadStore } from "./store.js";
+import type { ThreadReads, ThreadStore } from "./store.js";
 import { readThread, threadStatus } from "./threads.js";
 import {
   adoptProviderTitle,
@@ -153,13 +153,20 @@ import {
 } from "./views.js";
 
 /** A thread with its full ledger projected — messages, activities, checkpoints. */
-export async function threadWithLedger(store: ThreadStore, threadId: string): Promise<ThreadEnvelope> {
+export async function threadWithLedger(store: Pick<ThreadReads, "readTranscript">, threadId: string): Promise<ThreadEnvelope> {
   const read = await readThread(store, threadId, { view: "messages" });
   return toThreadEnvelope(read.thread, read.turns, {
     messages: read.messages,
     activities: read.activities,
     checkpoints: read.checkpoints,
   });
+}
+
+/** What the thread views read through. A server may hand them a store that only reads (`ThreadReads`). */
+export interface ViewContext {
+  readonly store: ThreadReads;
+  readonly storeRoot: string;
+  readonly config: CliConfig;
 }
 
 /** What every operation runs against. One per connection (or CLI process). */
@@ -5008,7 +5015,7 @@ export interface ThreadListQuery {
   readonly status?: ThreadListStatus;
 }
 
-export async function listThreadsView(ctx: OperationContext, query: ThreadListQuery = {}) {
+export async function listThreadsView(ctx: ViewContext, query: ThreadListQuery = {}) {
   const requestedProjectId = query.projectId?.trim();
   if (query.projectId !== undefined && !requestedProjectId) {
     throw new CliError("PROJECT_ID_REQUIRED", "--project requires a non-empty project id.", { exitCode: 2 });
@@ -5052,7 +5059,7 @@ export async function listThreadsView(ctx: OperationContext, query: ThreadListQu
 export type ThreadList = Awaited<ReturnType<typeof listThreadsView>>;
 
 export async function inspectThreadView(
-  ctx: OperationContext,
+  ctx: ViewContext,
   rawThreadId: string,
 ): Promise<{ project: StoredProject | null; thread: ThreadInspection }> {
   const thread = await threadWithLedger(ctx.store, requireThreadId(rawThreadId));
@@ -5060,7 +5067,7 @@ export async function inspectThreadView(
 }
 
 export async function readThreadView(
-  ctx: OperationContext,
+  ctx: ViewContext,
   rawThreadId: string,
   options: { readonly lastTurn?: boolean; readonly view?: ThreadReadView } = {},
 ): Promise<{ project: StoredProject | null; thread: ThreadReading }> {

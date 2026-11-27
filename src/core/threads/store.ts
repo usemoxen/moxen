@@ -112,7 +112,8 @@ export function isThreadId(threadId: string): boolean {
   return THREAD_ID.test(threadId);
 }
 
-function checkThreadId(threadId: string): void {
+/** Refuse a thread id that could not name a folder: both readers answer it the same way. */
+export function checkThreadId(threadId: string): void {
   if (!isThreadId(threadId)) {
     throw new CliError("INVALID_THREAD_ID", `Invalid thread id: ${JSON.stringify(threadId)}.`, {
       exitCode: 2,
@@ -184,6 +185,36 @@ function canonicalRowKey(row: unknown): string {
     return "";
   }
 }
+
+/** One thread's record and its four ledgers, each in append order. */
+export interface ThreadTranscript {
+  readonly thread: StoredThread;
+  readonly turns: StoredTurn[];
+  readonly messages: StoredMessage[];
+  readonly activities: StoredActivity[];
+  readonly checkpoints: StoredCheckpoint[];
+}
+
+/**
+ * The read half of the store: all a view needs, and all the SQLite reader
+ * implements (`sqlite/read.ts`). A write path takes a `ThreadStore`, never
+ * this: it rewrites the JSONL ledgers from the rows it read, so rows read
+ * from anywhere else would drop what the ledgers hold beyond them.
+ */
+export type ThreadReads = Pick<
+  ThreadStore,
+  | "nowIso"
+  | "listThreadIds"
+  | "readThreadRecord"
+  | "readTurns"
+  | "readMessages"
+  | "readActivities"
+  | "readCheckpoints"
+  | "readDelegations"
+  | "readTranscript"
+  | "threadVersion"
+  | "shellVersion"
+>;
 
 export class ThreadStore {
   private readonly locks = new Map<string, Promise<void>>();
@@ -863,6 +894,23 @@ export class ThreadStore {
 
   async readCheckpoints(threadId: string): Promise<StoredCheckpoint[]> {
     return await this.readLedger<StoredCheckpoint>(threadId, "checkpoints");
+  }
+
+  /**
+   * What a transcript is drawn from, or null for no thread. Here it is five
+   * independent file reads, so a writer can land between them; the SQLite
+   * reader answers from one snapshot.
+   */
+  async readTranscript(threadId: string): Promise<ThreadTranscript | null> {
+    const thread = await this.readThreadRecord(threadId);
+    if (!thread) return null;
+    const [turns, messages, activities, checkpoints] = await Promise.all([
+      this.readTurns(threadId),
+      this.readMessages(threadId),
+      this.readActivities(threadId),
+      this.readCheckpoints(threadId),
+    ]);
+    return { thread, turns, messages, activities, checkpoints };
   }
 
   private delegationsFile(): string {

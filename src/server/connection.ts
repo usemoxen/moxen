@@ -57,7 +57,7 @@ import { UPDATABLE_PROVIDERS, type LatestVersions, type ProviderUpdateAllItem } 
 import { EMPTY_SKILL_INVENTORY, type ProviderSummary, type ProviderUsageLimits } from "../core/catalog/summary.js";
 import { loadModelPrefs, providerModelPreferences, setModelHidden } from "../core/catalog/prefs.js";
 import { defaultRuntimeMode, followUpSelection, resolveModelSelection, type ModelRequest } from "../core/catalog/selection.js";
-import { appHomeDir, applyEnvironmentOverrides, defaultConfigPath, loadConfig, normalizeFileConfig, saveConfig, setConfigValueSecure, type ConfigProblem, type LoadedConfig, type SkippedConfigEntry, configKeyCoversPath } from "../core/config.js";
+import { appEnv, appHomeDir, applyEnvironmentOverrides, defaultConfigPath, loadConfig, normalizeFileConfig, saveConfig, setConfigValueSecure, type ConfigProblem, type LoadedConfig, type SkippedConfigEntry, configKeyCoversPath } from "../core/config.js";
 import { duplicateListItem } from "../core/configlist.js";
 import { DEFAULT_REMOTE_PORT, describeAllAccountSettings, describeSettings, listTarget } from "../core/configschema.js";
 import { HarnessDriver } from "../core/providers/harness/driver.js";
@@ -188,11 +188,13 @@ import {
   noteAutoContinueCancelled,
   type BuiltinMcpOptions,
   type OperationContext,
+  type ViewContext,
   type StartedTurn,
 } from "../core/threads/operations.js";
 import { ranTurns, toThreadEnvelope } from "../core/threads/project.js";
 import { backfillNativeSubagents, subagentTranscript } from "../core/threads/subagents.js";
-import { openThreadStore, resolveStoreRoot, type ThreadStore } from "../core/threads/store.js";
+import { openThreadStore, resolveStoreRoot, type ThreadReads, type ThreadStore } from "../core/threads/store.js";
+import { SqliteThreadReader } from "../core/threads/sqlite/read.js";
 import type { StoreImportReport } from "../core/threads/sqlite/import.js";
 import { startImportJob, type ImportJob } from "../core/threads/sqlite/import-job.js";
 import { isKnownTurnStatus } from "../core/threads/problems.js";
@@ -397,6 +399,13 @@ export interface DirectConnectionOptions {
   readonly rollbackApp?: (options: UpdateOptions) => Promise<RollbackResult>;
   /** The file the store import's worker starts from (tests: one that holds the import at a chosen step). */
   readonly storeImportWorker?: string;
+  /**
+   * Development and tests only (MXN-394): serve the thread list, thread
+   * records and transcripts from the imported `store.db`; everything else,
+   * every write included, stays on the JSONL store. Defaults to
+   * `MOXEN_SQLITE_READS=1`.
+   */
+  readonly sqliteReads?: boolean;
   /** The `fetch` the harness test and probe use; tests hand in a fake server. */
   readonly harnessFetch?: typeof fetch;
   /** Optional OAuth dependencies override (tests) for Sign in with ChatGPT login/logout. */
@@ -474,6 +483,8 @@ export class DirectConnection implements ClientApi {
   /** The JSONL import in flight, if any, in its worker: two at once would replace each other's rows. */
   private storeImport: ImportJob | null = null;
   private readonly storeImportWorker: string | undefined;
+  private readonly sqliteReads: boolean;
+  private sqliteReader: SqliteThreadReader | null = null;
   private migrationPromise: Promise<void> | null = null;
   /** Set once an update or rollback has landed: the running code is stale. */
   private restartPending = false;
@@ -513,6 +524,7 @@ export class DirectConnection implements ClientApi {
     this.factories = options.drivers ?? {};
     this.harnessFetch = options.harnessFetch;
     this.storeImportWorker = options.storeImportWorker;
+    this.sqliteReads = options.sqliteReads ?? appEnv("SQLITE_READS") === "1";
     this.chatgptOAuth = options.chatgptOAuth;
     this.probeCodexCompanionFn = options.probeCodexCompanion;
     this.providerAccountLoginDeps = options.providerAccountLoginDeps;
@@ -1070,6 +1082,24 @@ export class DirectConnection implements ClientApi {
   private async store(): Promise<ThreadStore> {
     if (!this.storePromise) this.storePromise = openThreadStore(this.storeRoot);
     return await this.storePromise;
+  }
+
+  /**
+   * Where the reads a client is shown come from: the JSONL store, or the
+   * imported `store.db` behind `sqliteReads`. Never for deciding or writing:
+   * until the cut-over, `store.db` is only as new as its last import.
+   */
+  private async reads(): Promise<ThreadReads> {
+    const store = await this.store();
+    if (!this.sqliteReads) return store;
+    if (this.closed) throw new CliError("CONNECTION_CLOSED", "The direct connection is closed.");
+    // A refusal is not kept: the next read finds an import that has landed since.
+    this.sqliteReader ??= SqliteThreadReader.open(this.storeRoot);
+    return this.sqliteReader;
+  }
+
+  private async viewContext(ctx: OperationContext): Promise<ViewContext> {
+    return { store: await this.reads(), storeRoot: ctx.storeRoot, config: ctx.config };
   }
 
   private async importStore(): Promise<StoreImportReport> {
@@ -1671,11 +1701,12 @@ export class DirectConnection implements ClientApi {
       polling = true;
       try {
         const store = await this.store();
-        const [version, projects] = await Promise.all([store.shellVersion(), listStoredProjects(this.storeRoot)]);
+        const reads = await this.reads();
+        const [version, projects] = await Promise.all([reads.shellVersion(), listStoredProjects(this.storeRoot)]);
         if (stopped || this.closed) return;
         const fingerprint = `${version}#${this.researchRevision}#${JSON.stringify(projects)}`;
         if (fingerprint === lastFingerprint && Date.now() < nextDueAt) return;
-        const records = await listThreads(store, { status: "all", includeArchived: true });
+        const records = await listThreads(reads, { status: "all", includeArchived: true });
         const threads = records.filter((thread) => thread.archivedAt == null);
         const archivedThreads = records
           .filter((thread) => thread.archivedAt != null && thread.hidden !== true)
@@ -1684,7 +1715,7 @@ export class DirectConnection implements ClientApi {
         const now = Date.now();
         nextDueAt = Number.POSITIVE_INFINITY;
         // Who delegated whom: the sidebar nests a task under its parent.
-        const delegations = await store.readDelegations().catch(() => []);
+        const delegations = await reads.readDelegations().catch(() => []);
         const parents = new Map(delegations.map((row) => [row.childThreadId, row.parentThreadId] as const));
         // Use the latest live link, matching the thread.delegation query.
         const notifications = new Map(delegations.filter((row) => row.continuedIn === undefined).map((row) => [row.childThreadId, row.notify === true] as const));
@@ -1694,9 +1725,9 @@ export class DirectConnection implements ClientApi {
             seen.add(entry.id);
             // Only the changed ledgers are reread: `threadVersion` stats five
             // small files, while `readTurns` parses megabytes of history.
-            const version = await store.threadVersion(entry.id);
+            const version = await reads.threadVersion(entry.id);
             const cached = turnCache.get(entry.id);
-            const turns = cached && cached.version === version ? cached.turns : await store.readTurns(entry.id);
+            const turns = cached && cached.version === version ? cached.turns : await reads.readTurns(entry.id);
             if (!cached || cached.version !== version) turnCache.set(entry.id, { version, turns });
             // Stuck turns surface as warnings with a fix (stop the turn),
             // not as a blank sidebar: a status no build writes, or a
@@ -1793,7 +1824,7 @@ export class DirectConnection implements ClientApi {
         // stringify them only when a stat says something was written.
         // (Recovering an orphaned turn comes first — it is what writes.)
         await recoverOrphanedTurn(await this.context(), threadId);
-        const version = await (await this.store()).threadVersion(threadId);
+        const version = await (await this.reads()).threadVersion(threadId);
         if (stopped || this.closed) return;
         if (version === lastVersion) return;
         const detail = await this.threadDetail(threadId);
@@ -1932,8 +1963,8 @@ export class DirectConnection implements ClientApi {
   }
 
   private async threadDetail(threadId: string): Promise<ThreadDetail | null> {
-    const store = await this.store();
-    const read = await readThread(store, threadId, { view: "messages" }).catch(() => null);
+    const reads = await this.reads();
+    const read = await readThread(reads, threadId, { view: "messages" }).catch(() => null);
     if (!read) return null;
     const thread = toThreadEnvelope(read.thread, read.turns, {
       messages: read.messages,
@@ -3363,7 +3394,7 @@ export class DirectConnection implements ClientApi {
   // -- reads -----------------------------------------------------------------
 
   async turnDiff(threadId: string, toTurnCount: number): Promise<string | null> {
-    const store = await this.store();
+    const store = await this.reads();
     const [turns, checkpoints] = await Promise.all([
       store.readTurns(threadId).catch(() => []),
       store.readCheckpoints(threadId).catch(() => []),
@@ -3412,7 +3443,7 @@ export class DirectConnection implements ClientApi {
         return await resolveProjectView(ctx, query);
       case "threads.list": {
         const { type: _type, ...filter } = query;
-        return await listThreadsView(ctx, filter);
+        return await listThreadsView(await this.viewContext(ctx), filter);
       }
       case "threads.search": {
         const { type: _type, ...request } = query;
@@ -3450,10 +3481,10 @@ export class DirectConnection implements ClientApi {
         return { ...this.embeddingRuntime.status, validation: this.embeddingRuntime.status.validation ?? await this.embeddingRuntime.readValidation(), busy: this.embeddingSetup !== null, indexed: this.embeddingIndexed };
       case "thread.inspect":
         await recoverOrphanedTurn(ctx, query.threadId);
-        return await inspectThreadView(ctx, query.threadId);
+        return await inspectThreadView(await this.viewContext(ctx), query.threadId);
       case "thread.read":
         await recoverOrphanedTurn(ctx, query.threadId);
-        return await readThreadView(ctx, query.threadId, {
+        return await readThreadView(await this.viewContext(ctx), query.threadId, {
           ...(query.view !== undefined ? { view: query.view } : {}),
           ...(query.lastTurn !== undefined ? { lastTurn: query.lastTurn } : {}),
         });
@@ -3822,6 +3853,8 @@ export class DirectConnection implements ClientApi {
     // An import closes its database and its worker exits before the store is
     // handed on; it stays marked unfinished, and running it again completes it.
     await importing?.report.catch(() => undefined);
+    this.sqliteReader?.close();
+    this.sqliteReader = null;
     // The store is free for the next server: without this a fast restart
     // would meet this process's own lock and have to take it over.
     await this.releaseStore().catch(() => undefined);

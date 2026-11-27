@@ -15,8 +15,9 @@
  * and migrations run, and a rejected writable handle is closed before that
  * reader is released.
  *
- * Nothing in production opens it yet: the JSONL ledgers are still the source
- * of truth until the cut-over issue. See docs/sqlite-store.md.
+ * The JSONL ledgers are still the source of truth until the cut-over issue:
+ * only the importer, and the reader behind its development flag, open the
+ * database. See docs/sqlite-store.md.
  */
 import fs from "node:fs";
 import path from "node:path";

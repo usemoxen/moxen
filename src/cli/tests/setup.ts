@@ -22,6 +22,8 @@ const name = `moxen-test-${process.pid}-${Math.random().toString(36).slice(2, 8)
 const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path.join(os.tmpdir(), `${name}.sock`);
 process.env.MOXEN_SERVER_ENDPOINT = endpoint;
 delete process.env.MOXEN_SERVER;
+// A developer's own SQLite-reads flag would serve every test from a database it never imported.
+delete process.env.MOXEN_SQLITE_READS;
 
 afterAll(() => stopTestServer(endpoint));
 
