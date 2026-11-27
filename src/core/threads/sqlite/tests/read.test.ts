@@ -3,7 +3,7 @@
  * writers and imported, so every comparison is with what the JSONL store
  * answers for the same files: that is the read contract being replaced.
  */
-import { existsSync } from "node:fs";
+import { existsSync, statSync, writeFileSync } from "node:fs";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -282,6 +282,7 @@ describe.skipIf(!underBun)("the SQLite thread reader", () => {
     );
     expect(plans).toStrictEqual({
       // The two whole-table reads: every thread id, and the delegations ledger, which is read whole today too.
+      importState: ["SEARCH meta USING INDEX sqlite_autoindex_meta_1 (key=?)"],
       threadIds: ["SCAN threads USING COVERING INDEX sqlite_autoindex_threads_1"],
       delegations: ["SCAN delegations"],
       thread: ["SEARCH threads USING INDEX sqlite_autoindex_threads_1 (id=?)"],
@@ -290,5 +291,56 @@ describe.skipIf(!underBun)("the SQLite thread reader", () => {
       activities: ["SEARCH activities USING INDEX activities_thread (thread_id=?)"],
       checkpoints: ["SEARCH checkpoints USING INDEX checkpoints_thread (thread_id=?)"],
     });
+  });
+
+  it("refuses a zero-byte store.db without initializing or modifying it", async () => {
+    const root = temporaryRoot("read-zero-byte");
+    await openThreadStore(root);
+    const dbFile = storeDatabasePath(root);
+    writeFileSync(dbFile, "");
+
+    expect(() => SqliteThreadReader.open(root)).toThrowError(expect.objectContaining({ code: "STORE_NOT_IMPORTED" }));
+    expect(statSync(dbFile).size).toBe(0);
+  });
+
+  it("refuses a cold open on an unfinished import without waiting on a writer holding BEGIN IMMEDIATE", async () => {
+    const { root } = await sourceStore("read-writer-lock");
+    const writer = openForTest(root);
+    writer.exec("UPDATE meta SET value = 'running' WHERE key = 'import_state'");
+    writer.exec("BEGIN IMMEDIATE");
+    try {
+      const started = Date.now();
+      expect(() => SqliteThreadReader.open(root)).toThrowError(expect.objectContaining({ code: "STORE_NOT_IMPORTED" }));
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      writer.exec("ROLLBACK");
+    }
+  });
+
+  it("refuses reads on an already-open reader when a re-import is interrupted, then resumes once complete", async () => {
+    const { root, store } = await sourceStore("read-interrupted-reimport");
+    const reader = openReader(root);
+    expect((await reader.readThreadRecord("thread-1"))!.title).toContain("sliced");
+
+    await store.writeThreadRecord({ ...fullThread(), title: "updated-1" });
+    await store.writeThreadRecord({ ...sparseThread(), title: "updated-2" });
+    const controller = new AbortController();
+    await expect(
+      importJsonlStore(root, {
+        signal: controller.signal,
+        onStep: (step) => {
+          if (step.phase === "committed" && step.threadId === "thread-1") controller.abort();
+        },
+      }),
+    ).rejects.toMatchObject({ code: "STORE_IMPORT_INTERRUPTED" });
+
+    await expect(reader.listThreadIds()).rejects.toMatchObject({ code: "STORE_NOT_IMPORTED" });
+    await expect(reader.readThreadRecord("thread-1")).rejects.toMatchObject({ code: "STORE_NOT_IMPORTED" });
+    await expect(reader.readTranscript("thread-1")).rejects.toMatchObject({ code: "STORE_NOT_IMPORTED" });
+    await expect(reader.shellVersion()).rejects.toMatchObject({ code: "STORE_NOT_IMPORTED" });
+
+    await importJsonlStore(root);
+    expect((await reader.readThreadRecord("thread-1"))!.title).toBe("updated-1");
+    expect((await reader.readThreadRecord("thread-2"))!.title).toBe("updated-2");
   });
 });

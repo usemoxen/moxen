@@ -182,4 +182,35 @@ describe.skipIf(!underBun)("the server's SQLite reads", () => {
     expect((await harness.store.readMessages("thread-1")).map((message) => message.text)).toEqual(NEW.texts);
     expect(await queried(connection)).toEqual([OLD, OLD]);
   });
+
+  it("refuses a warm connection when a re-import is interrupted mid-way instead of serving mixed titles", async () => {
+    const harness = await source();
+    await addThread(harness, "thread-2", "old-2");
+    await importJsonlStore(harness.root);
+
+    const warm = connect(harness, { sqliteReads: true });
+    expect((await warm.query({ type: "threads.list" })).threads.map((t) => t.title).sort()).toEqual(["old-2", IMPORTED]);
+
+    await harness.store.writeThreadRecord({ ...(await harness.store.readThreadRecord("thread-1"))!, title: "new-1" });
+    await harness.store.writeThreadRecord({ ...(await harness.store.readThreadRecord("thread-2"))!, title: "new-2" });
+
+    const controller = new AbortController();
+    await expect(
+      importJsonlStore(harness.root, {
+        signal: controller.signal,
+        onStep: (step) => {
+          if (step.phase === "committed" && step.threadId === "thread-1") controller.abort();
+        },
+      }),
+    ).rejects.toMatchObject({ code: "STORE_IMPORT_INTERRUPTED" });
+
+    await expect(warm.query({ type: "threads.list" })).rejects.toMatchObject({ code: "STORE_NOT_IMPORTED" });
+    await expect(warm.query({ type: "thread.read", threadId: "thread-1" })).rejects.toMatchObject({ code: "STORE_NOT_IMPORTED" });
+
+    const fresh = connect(harness, { sqliteReads: true });
+    await expect(fresh.query({ type: "threads.list" })).rejects.toMatchObject({ code: "STORE_NOT_IMPORTED" });
+
+    await importJsonlStore(harness.root);
+    expect((await warm.query({ type: "threads.list" })).threads.map((t) => t.title).sort()).toEqual(["new-1", "new-2"]);
+  });
 });

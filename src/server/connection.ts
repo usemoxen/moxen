@@ -1715,7 +1715,10 @@ export class DirectConnection implements ClientApi {
         const now = Date.now();
         nextDueAt = Number.POSITIVE_INFINITY;
         // Who delegated whom: the sidebar nests a task under its parent.
-        const delegations = await reads.readDelegations().catch(() => []);
+        const delegations = await reads.readDelegations().catch((cause) => {
+          if (cause instanceof CliError && cause.code === "STORE_NOT_IMPORTED") throw cause;
+          return [];
+        });
         const parents = new Map(delegations.map((row) => [row.childThreadId, row.parentThreadId] as const));
         // Use the latest live link, matching the thread.delegation query.
         const notifications = new Map(delegations.filter((row) => row.continuedIn === undefined).map((row) => [row.childThreadId, row.notify === true] as const));
@@ -1753,6 +1756,10 @@ export class DirectConnection implements ClientApi {
           }),
         );
         for (const id of [...turnCache.keys()]) if (!seen.has(id)) turnCache.delete(id);
+        if (this.sqliteReads && (await reads.shellVersion()) !== version) {
+          turnCache.clear();
+          return;
+        }
         const visible = rows.filter(isVisibleThread);
         const researchRuns = threads.flatMap((thread) => [...(thread.pastResearchRuns ?? []), ...(thread.researchRun ? [thread.researchRun] : [])]);
         const researchProposals = [...this.researchProposals.values()].map((entry) => entry.proposal).filter((proposal) => answering.has(proposal.threadId));
@@ -1766,6 +1773,10 @@ export class DirectConnection implements ClientApi {
           });
         }
       } catch (cause) {
+        if (cause instanceof CliError && cause.code === "STORE_NOT_IMPORTED") {
+          turnCache.clear();
+          if (lastFingerprint !== null) return;
+        }
         if (!stopped && !this.closed) onError(cause);
       } finally {
         polling = false;
@@ -1846,6 +1857,7 @@ export class DirectConnection implements ClientApi {
           onItem({ kind: "snapshot", snapshot: { snapshotSequence: 0, thread: detail } });
         }
       } catch (cause) {
+        if (cause instanceof CliError && cause.code === "STORE_NOT_IMPORTED" && !firstPoll) return;
         if (!stopped && !this.closed) onError(cause);
       } finally {
         polling = false;
@@ -1964,7 +1976,10 @@ export class DirectConnection implements ClientApi {
 
   private async threadDetail(threadId: string): Promise<ThreadDetail | null> {
     const reads = await this.reads();
-    const read = await readThread(reads, threadId, { view: "messages" }).catch(() => null);
+    const read = await readThread(reads, threadId, { view: "messages" }).catch((cause) => {
+      if (cause instanceof CliError && cause.code === "STORE_NOT_IMPORTED") throw cause;
+      return null;
+    });
     if (!read) return null;
     const thread = toThreadEnvelope(read.thread, read.turns, {
       messages: read.messages,
@@ -3395,16 +3410,16 @@ export class DirectConnection implements ClientApi {
 
   async turnDiff(threadId: string, toTurnCount: number): Promise<string | null> {
     const store = await this.reads();
-    const [turns, checkpoints] = await Promise.all([
-      store.readTurns(threadId).catch(() => []),
-      store.readCheckpoints(threadId).catch(() => []),
-    ]);
-    const turn = ranTurns(turns)[toTurnCount - 1];
+    const transcript = await store.readTranscript(threadId).catch((cause) => {
+      if (cause instanceof CliError && cause.code === "STORE_NOT_IMPORTED") throw cause;
+      return null;
+    });
+    if (!transcript) return null;
+    const turn = ranTurns(transcript.turns)[toTurnCount - 1];
     if (!turn) return null;
-    const checkpoint = checkpoints.find((row) => row.turnId === turn.id);
+    const checkpoint = transcript.checkpoints.find((row) => row.turnId === turn.id);
     if (!checkpoint || checkpoint.status !== "available" || !checkpoint.ref || !checkpoint.baseRef) return null;
-    const thread = await store.readThreadRecord(threadId).catch(() => null);
-    const cwd = thread?.env.path?.trim() ? thread.env.path : null;
+    const cwd = transcript.thread.env.path?.trim() ? transcript.thread.env.path : null;
     if (!cwd) return null;
     return await diffCheckpointRange(cwd, checkpoint.baseRef, checkpoint.ref);
   }
@@ -3443,7 +3458,15 @@ export class DirectConnection implements ClientApi {
         return await resolveProjectView(ctx, query);
       case "threads.list": {
         const { type: _type, ...filter } = query;
-        return await listThreadsView(await this.viewContext(ctx), filter);
+        const reads = await this.reads();
+        const viewCtx: ViewContext = { store: reads, storeRoot: ctx.storeRoot, config: ctx.config };
+        if (!this.sqliteReads) return await listThreadsView(viewCtx, filter);
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const before = await reads.shellVersion();
+          const result = await listThreadsView(viewCtx, filter);
+          if ((await reads.shellVersion()) === before) return result;
+        }
+        throw new CliError("STORE_NOT_IMPORTED", "The SQLite store changed while listing threads; retry once the import finishes.");
       }
       case "threads.search": {
         const { type: _type, ...request } = query;

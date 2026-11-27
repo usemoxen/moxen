@@ -14,14 +14,13 @@
  * `MOXEN_SQLITE_READS` development flag.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 
 import type { Database } from "bun:sqlite";
 
 import { CliError } from "../../errors.js";
 import { checkThreadId, type ThreadReads, type ThreadTranscript } from "../store.js";
 import type { StoredActivity, StoredCheckpoint, StoredDelegation, StoredMessage, StoredThread, StoredTurn } from "../types.js";
-import { openStoreDatabase, storeDatabasePath } from "./connection.js";
+import { openStoreDatabaseReadOnly, STORE_DATABASE_NAME, storeDatabasePath } from "./connection.js";
 import {
   decodeActivity,
   decodeCheckpoint,
@@ -39,6 +38,7 @@ import {
 
 /** Every statement that reads rows, so the plan test explains exactly what runs. */
 export const READ_QUERIES = {
+  importState: "SELECT value FROM meta WHERE key = 'import_state'",
   threadIds: "SELECT id FROM threads ORDER BY id",
   thread: "SELECT * FROM threads WHERE id = ?",
   turns: "SELECT * FROM turns WHERE thread_id = ? ORDER BY seq",
@@ -53,6 +53,10 @@ export type TranscriptTable = "threads" | "turns" | "messages" | "activities" | 
 export interface SqliteReaderOptions {
   /** Milliseconds since epoch; injectable for tests. */
   readonly clock?: () => number;
+  /** Milliseconds a reader waits on SQLite contention. Tests shorten it. */
+  readonly busyTimeoutMs?: number;
+  /** Display path used in `STORE_NOT_IMPORTED` errors when known. */
+  readonly databasePath?: string;
   /** Test seam: runs inside `readTranscript`'s transaction, after each table's query. Production never sets it. */
   readonly onTranscriptQuery?: (table: TranscriptTable) => void;
 }
@@ -60,33 +64,35 @@ export interface SqliteReaderOptions {
 export class SqliteThreadReader implements ThreadReads {
   /** Names this connection in its version tokens: `data_version` means nothing on another one. */
   private readonly epoch = randomUUID();
+  private readonly databasePath: string;
 
   /** Reads through `db`, which stays the caller's: a connection that also writes gets its own writes versioned. */
   constructor(
     private readonly db: Database,
     private readonly options: SqliteReaderOptions = {},
-  ) {}
+  ) {
+    this.databasePath = options.databasePath ?? STORE_DATABASE_NAME;
+  }
 
   /**
-   * A reader on its own connection to `root`'s imported `store.db`, which
-   * refuses every write (`query_only`). A store with no finished import is
-   * refused, and no database is created for it: an empty or half-filled one
-   * would read as threads that are gone. Opening migrates an older schema.
+   * A read-only reader on its own connection to `root`'s imported `store.db`.
+   * Opens through the read-only, non-creating path so it never creates a
+   * missing database, mutates a zero-byte file, runs migrations, or acquires a
+   * writer lock. Refuses with `STORE_NOT_IMPORTED` when no finished import is
+   * present.
    */
   static open(root: string, options: SqliteReaderOptions = {}): SqliteThreadReader {
     const database = storeDatabasePath(root);
-    if (!existsSync(database)) throw notImported(database);
-    const db = openStoreDatabase(root);
+    const db = openStoreDatabaseReadOnly(root, options.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: options.busyTimeoutMs });
+    if (db === null) throw notImported(database);
+    const reader = new SqliteThreadReader(db, { ...options, databasePath: database });
     try {
-      if (db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'import_state'").get()?.value !== "complete") {
-        throw notImported(database);
-      }
-      db.exec("PRAGMA query_only = ON");
+      reader.assertCompleteImport();
     } catch (error) {
       db.close();
       throw error;
     }
-    return new SqliteThreadReader(db, options);
+    return reader;
   }
 
   /** Close the connection. Only for a reader that owns it (`open`). */
@@ -100,37 +106,37 @@ export class SqliteThreadReader implements ThreadReads {
 
   /** Sorted by id. The JSONL store promises no order: it answers in its directory's. */
   async listThreadIds(): Promise<string[]> {
-    return this.db.query<{ id: string }, []>(READ_QUERIES.threadIds).all().map((row) => row.id);
+    return this.inSnapshot(() => this.db.query<{ id: string }, []>(READ_QUERIES.threadIds).all().map((row) => row.id));
   }
 
   async readThreadRecord(threadId: string): Promise<StoredThread | null> {
     checkThreadId(threadId);
-    return this.thread(threadId);
+    return this.inSnapshot(() => this.thread(threadId));
   }
 
   async readTurns(threadId: string): Promise<StoredTurn[]> {
     checkThreadId(threadId);
-    return this.turns(threadId);
+    return this.inSnapshot(() => this.turns(threadId));
   }
 
   async readMessages(threadId: string): Promise<StoredMessage[]> {
     checkThreadId(threadId);
-    return this.messages(threadId);
+    return this.inSnapshot(() => this.messages(threadId));
   }
 
   async readActivities(threadId: string): Promise<StoredActivity[]> {
     checkThreadId(threadId);
-    return this.activities(threadId);
+    return this.inSnapshot(() => this.activities(threadId));
   }
 
   async readCheckpoints(threadId: string): Promise<StoredCheckpoint[]> {
     checkThreadId(threadId);
-    return this.checkpoints(threadId);
+    return this.inSnapshot(() => this.checkpoints(threadId));
   }
 
   /** Append order, like the ledger: a lookup that wants the newest match scans from the end. */
   async readDelegations(): Promise<StoredDelegation[]> {
-    return this.db.query<DelegationRow, []>(READ_QUERIES.delegations).all().map(decodeDelegation);
+    return this.inSnapshot(() => this.db.query<DelegationRow, []>(READ_QUERIES.delegations).all().map(decodeDelegation));
   }
 
   /** The record and all four ledgers as one moment had them: no writer can land between them. */
@@ -140,6 +146,7 @@ export class SqliteThreadReader implements ThreadReads {
     let transcript: ThreadTranscript | null = null;
     // Deferred: the snapshot starts at the first query and takes no write lock. Nothing in it may await.
     this.db.transaction(() => {
+      this.assertCompleteImport();
       const thread = this.thread(threadId);
       queried("threads");
       if (thread === null) return;
@@ -166,17 +173,35 @@ export class SqliteThreadReader implements ThreadReads {
   }
 
   /**
-   * One token for the whole database, for both questions, read without
-   * touching a table. `data_version` moves when another connection (in this
-   * process or any other) commits, and never for this one's own writes, which
-   * `total_changes()` counts. So it never misses a change, but a write to one
-   * thread also moves every other thread's token: schema v1 holds nothing
-   * that says which thread changed.
+   * One token for the whole database, for both questions, read in the same
+   * snapshot that verifies import completion. `data_version` moves when
+   * another connection (in this process or any other) commits, and never for
+   * this one's own writes, which `total_changes()` counts. So it never misses
+   * a change, but a write to one thread also moves every other thread's token:
+   * schema v1 holds nothing that says which thread changed.
    */
   private version(): string {
-    const others = this.db.query<{ data_version: number }, []>("PRAGMA data_version").get()!.data_version;
-    const own = this.db.query<{ changes: number }, []>("SELECT total_changes() AS changes").get()!.changes;
-    return `sqlite:${this.epoch}:${others}:${own}`;
+    return this.inSnapshot(() => {
+      const others = this.db.query<{ data_version: number }, []>("PRAGMA data_version").get()!.data_version;
+      const own = this.db.query<{ changes: number }, []>("SELECT total_changes() AS changes").get()!.changes;
+      return `sqlite:${this.epoch}:${others}:${own}`;
+    });
+  }
+
+  /** Run a read inside a deferred snapshot after verifying `import_state = 'complete'` in that same snapshot. */
+  private inSnapshot<T>(read: () => T): T {
+    let result!: T;
+    this.db.transaction(() => {
+      this.assertCompleteImport();
+      result = read();
+    }).deferred();
+    return result;
+  }
+
+  private assertCompleteImport(): void {
+    if (this.db.query<{ value: string }, []>(READ_QUERIES.importState).get()?.value !== "complete") {
+      throw notImported(this.databasePath);
+    }
   }
 
   private thread(threadId: string): StoredThread | null {

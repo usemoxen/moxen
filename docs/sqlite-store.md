@@ -433,9 +433,12 @@ a user setting, and not for daily use.
 with the rows it read, so rows from an older snapshot would delete the newer
 ones. Write paths take a `ThreadStore`, which the reader is not.
 
-The reader opens its own connection with `query_only` on. It refuses a store
-with no finished import (`STORE_NOT_IMPORTED`) without creating a database,
-and the next read tries again. Opening migrates an older schema.
+The reader opens its own connection read-only (`readonly: true`, `query_only` on)
+without creating a database, mutating a zero-byte file, taking a writer lock, or
+running migrations. It refuses a store with no finished import (`STORE_NOT_IMPORTED`)
+and re-verifies `import_state = 'complete'` inside every read snapshot so an open
+reader never serves an unfinished re-import; the next read tries again once an import
+finishes. Schema migrations run only through explicit setup or `moxen store import`.
 
 ## Performance budget
 
