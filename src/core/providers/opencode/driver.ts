@@ -245,13 +245,6 @@ interface OpenCodeSession {
   context: ContextWindowUsage | null;
   /** Output arriving before this is the tail of a run we just interrupted, not a run the server started itself. */
   ignoreOutputUntil?: number;
-  /**
-   * An interrupt whose HTTP abort went out on `connection` without its stream
-   * confirmation arriving before `interruptAckTimeoutMs`: consume one late
-   * `session.interrupted` on that same connection & native session so it
-   * cannot complete the successor turn.
-   */
-  unackedInterrupt?: { readonly connection: OpencodeServerConnection; readonly nativeSessionId: string; expiresAt: number } | null;
   /** Commands the model sent to the background that have not ended, by shell id. */
   backgroundShells?: Map<string, { readonly command: string; readonly startedAt: string }>;
   /** Every message id whose parts this session has handled: late updates to a finished message are not a new run. */
@@ -754,6 +747,15 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
   private readonly unremovedCopies = new Map<string, Set<string>>();
   /** By native session id, so a thread that stops and resumes the same one is still behind it. */
   private readonly interruptGates = new Map<string, InterruptGate>();
+  /**
+   * Native sessions whose interrupt was never confirmed by OpenCode before
+   * `interruptAckTimeoutMs` expired (keyed by native session id → the server
+   * that received the abort). Since `session.execution.interrupted` carries no
+   * execution id, the next prompt replaces the session rather than risking a
+   * late acknowledgment completing the successor turn — unless the server
+   * confirms while idle or its process exits first.
+   */
+  private readonly unackedInterrupts = new Map<string, OpencodeServerConnection>();
   /** Connections whose server process has exited: aborts sent to them can never land. */
   private readonly closedConnections = new WeakSet<OpencodeServerConnection>();
   /** Active abort-gate release callbacks tied to a server connection. */
@@ -1159,9 +1161,12 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
     };
   }
 
-  /** Release every abort-gate hold tied to a server whose process is confirmed gone. */
+  /** Release every abort-gate hold and unconfirmed-interrupt mark tied to a server whose process is confirmed gone. */
   private releaseConnectionAborts(connection: OpencodeServerConnection): void {
     this.closedConnections.add(connection);
+    for (const [nativeId, conn] of this.unackedInterrupts) {
+      if (conn === connection) this.unackedInterrupts.delete(nativeId);
+    }
     const holds = this.connectionAborts.get(connection);
     if (!holds) return;
     this.connectionAborts.delete(connection);
@@ -1610,10 +1615,28 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
         this.assertTakesInput(session, turn);
         turn.credentialHint = await this.missingCredentialHint(model, connection);
         this.assertTakesInput(session, turn);
-        // No prompt goes out while the usage-notice entry is in doubt (MXN-417). Settling that can move the
-        // thread to a copy of the session, which then needs this state applied to it; so can a notice write
-        // given up on while the state was being applied.
+        // No prompt goes out while the usage-notice entry is in doubt (MXN-417) or while an earlier
+        // interrupt on this native session was never confirmed by OpenCode. Settling either can move
+        // the thread to a copy of the session, which then needs this state applied to it.
         for (let round = 0; ; round += 1) {
+          if (this.unackedInterrupts.has(session.nativeSessionId)) {
+            await this.replaceUnackedInterruptSession(session, turn);
+            const current = await this.connectionFor(session);
+            if (current !== connection) {
+              connection = current;
+              await this.registerMcpServers(connection, session.mcpServers, session.checklist, session.threadId);
+            }
+            if (this.unackedInterrupts.has(session.nativeSessionId)) {
+              if (round === 2) {
+                throw new CliError(
+                  "TURN_BUSY",
+                  `An earlier interrupt of thread ${session.threadId} was never confirmed by OpenCode, and its session could not be replaced. Nothing was sent; try again.`,
+                  { details: { threadId: session.threadId } },
+                );
+              }
+              continue;
+            }
+          }
           if (this.noticeWrites.doubt(session.nativeSessionId)) {
             await this.settleNoticeForPrompt(session, turn, turn.id);
             const current = await this.connectionFor(session);
@@ -1625,7 +1648,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
           this.assertTakesInput(session, turn);
           await this.applySessionState(session, connection, model, input.interactionMode, turn.credentialHint);
           this.assertTakesInput(session, turn);
-          if (!this.noticeWrites.doubt(session.nativeSessionId)) break;
+          if (!this.noticeWrites.doubt(session.nativeSessionId) && !this.unackedInterrupts.has(session.nativeSessionId)) break;
           if (round === 2) throw this.noticeUnsettled(session, "it keeps changing");
         }
         if (turn.compacting) {
@@ -1776,7 +1799,6 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
     const ack: InterruptAck = { acked: false, wake: null };
     gate.ack = ack;
     let connection: OpencodeServerConnection | null = null;
-    let abortDone: Promise<void> | null = null;
     try {
       // Parked permission/question prompts hold the turn open server-side;
       // reject them first so abort settles instead of hanging.
@@ -1788,8 +1810,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
         try {
           // Every wait here is bounded, and confirmed process exit cuts it short immediately.
           if (turn) await withinMs(Promise.race([this.cancelQueuedInput(session, connection, turn), connection.closed]), this.abortWaitMs);
-          abortDone = this.abortNative(connection, target);
-          await withinMs(Promise.race([abortDone, connection.closed]), this.abortWaitMs);
+          await withinMs(Promise.race([this.abortNative(connection, target), connection.closed]), this.abortWaitMs);
           // The parent's turn is waiting on its subagents (a foreground call
           // returns only when its child does), and aborting the parent does not
           // reach them: they would run on, unseen. Stop them with it.
@@ -1822,20 +1843,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       if (gate.ack === ack) gate.ack = null;
     }
     if (connection && turn && !ack.acked && !this.closedConnections.has(connection)) {
-      const unacked = {
-        connection,
-        nativeSessionId: target,
-        expiresAt: Date.now() + this.interruptTailMs,
-      };
-      session.unackedInterrupt = unacked;
-      if (abortDone) {
-        void abortDone.then(
-          () => {
-            if (session.unackedInterrupt === unacked) unacked.expiresAt = Date.now() + this.interruptTailMs;
-          },
-          () => undefined,
-        );
-      }
+      this.unackedInterrupts.set(target, connection);
     }
     if (!turn || this.openTurn(session) === turn) {
       // What the aborted run still has in flight is not a new run.
@@ -2851,27 +2859,14 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       gate.ack.wake?.();
       return;
     }
-    const reason = asString(event.properties.reason);
-    const unacked = session.unackedInterrupt;
-    if (unacked) {
-      if (
-        unacked.nativeSessionId === session.nativeSessionId
-        && this.liveConnections.get(session.workingDirectory) === unacked.connection
-        && Date.now() <= unacked.expiresAt
-        && reason !== "inactivity"
-        && reason !== "superseded"
-      ) {
-        session.unackedInterrupt = null;
-        return;
-      }
-      if (Date.now() > unacked.expiresAt || unacked.nativeSessionId !== session.nativeSessionId) {
-        session.unackedInterrupt = null;
-      }
-    }
     const turn = this.openTurn(session);
-    if (!turn) return;
+    if (!turn) {
+      this.unackedInterrupts.delete(session.nativeSessionId);
+      return;
+    }
     if (turn.rescuing) return;
     if (turn.interrupting) return;
+    const reason = asString(event.properties.reason);
     if (reason === "inactivity" || reason === "superseded") {
       this.settleOpenTurn(
         session,
@@ -2894,7 +2889,10 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       return;
     }
     const turn = this.openTurn(session);
-    if (!turn) return;
+    if (!turn) {
+      this.unackedInterrupts.delete(session.nativeSessionId);
+      return;
+    }
     // The failed run's idle, while the compaction that makes room is under way, is not the end of the turn.
     if (turn.rescuing) return;
     if (turn.interrupting) return;
@@ -3235,6 +3233,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       }
       refuseWhileBusy();
       this.noticeReplacements.delete(from);
+      this.unackedInterrupts.delete(from);
       // All session state is applied again before the next prompt, and the notice entry starts in doubt:
       // a fork copies whatever the old session's entry held.
       session.applied = {
@@ -3245,6 +3244,64 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       };
       this.noticeWrites.distrust(copy.sessionID);
       session.noticeSlot = "unknown";
+      session.nativeSessionId = copy.sessionID;
+    } finally {
+      replacement.waiters -= 1;
+      this.removeUnusedNoticeCopy(from, replacement);
+    }
+  }
+
+  /**
+   * Move the thread off a native session whose interrupt was never confirmed
+   * by OpenCode: `session.execution.interrupted` carries no execution id, so
+   * reusing the same native id would let the old abort's late confirmation
+   * complete the successor turn (even across a stream reconnect or after any
+   * elapsed time). Reuses the copy/fork machinery used for notice recovery,
+   * preserving history, permissions, metadata, title, model and agent.
+   */
+  private async replaceUnackedInterruptSession(session: OpenCodeSession, turn: OpenCodeTurn): Promise<void> {
+    const from = session.nativeSessionId;
+    const { signal } = turn.halted;
+    const fail = (why: string): CliError =>
+      new CliError(
+        "TURN_BUSY",
+        `An earlier interrupt of thread ${session.threadId} was never confirmed by OpenCode, and ${why}. Nothing was sent; try again.`,
+        { details: { threadId: session.threadId } },
+      );
+    const refuseWhileBusy = (): void => {
+      const busy = session.closed
+        || this.interruptGates.has(from)
+        || session.parked.size > 0
+        || [...session.turns.values()].some((candidate) => candidate.status === "running" && candidate.id !== turn.id)
+        || this.backgroundTasks(session.threadId).length > 0;
+      if (busy) throw fail("the session cannot be replaced while work or an interrupt is running on it");
+    };
+    refuseWhileBusy();
+    const connection = await untilNoticeAbort(this.connectionFor(session), signal);
+    this.assertTakesInput(session, turn);
+    if (session.nativeSessionId !== from || !this.unackedInterrupts.has(from)) return;
+    refuseWhileBusy();
+    const replacement = this.noticeReplacementFor(session, connection, from);
+    replacement.waiters += 1;
+    try {
+      const copy = await untilNoticeAbort(withinMs(Promise.race([replacement.ready, replacement.retired]), this.noticeCopyWaitMs), signal);
+      if (copy === TIMED_OUT) throw fail("the session could not be copied in time");
+      if (copy === null || replacement.isRetired) return;
+      this.assertTakesInput(session, turn);
+      if (session.nativeSessionId !== from || !this.unackedInterrupts.has(from) || this.noticeReplacements.get(from) !== replacement) return;
+      refuseWhileBusy();
+      this.noticeReplacements.delete(from);
+      this.unackedInterrupts.delete(from);
+      session.applied = {
+        model: copy.model,
+        agent: copy.agent ?? session.applied.agent,
+        instructions: undefined,
+        mode: undefined,
+      };
+      if (this.noticeWrites.doubt(from) || session.noticeSlot !== "empty") {
+        this.noticeWrites.distrust(copy.sessionID);
+        session.noticeSlot = "unknown";
+      }
       session.nativeSessionId = copy.sessionID;
     } finally {
       replacement.waiters -= 1;

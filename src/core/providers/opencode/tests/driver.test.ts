@@ -529,8 +529,8 @@ describe("opencode driver", () => {
         await expect(secondOutcome).resolves.toMatchObject({ status: "completed" });
       });
 
-      it("consumes a post-timeout late interrupt acknowledgment so it never completes the successor turn", async () => {
-        const { driver, server, send, holdAborts } = await setup(
+      it("replaces an unconfirmed-interrupt native session before the next prompt so a late acknowledgment never completes the successor, even after reconnect", async () => {
+        const { transport, driver, server, send, holdAborts } = await setup(
           { abortWaitMs: 30, interruptAckTimeoutMs: 20, noticeSettleWaitMs: 500 },
           {},
           { confirmInterrupts: false },
@@ -542,22 +542,50 @@ describe("opencode driver", () => {
         await waitFor("the abort", () => aborts.held.length === 1);
         await server.push({ type: "session.error", properties: { sessionID: "opencode-session-1", error: { message: "boom" } } });
         await expect(firstOutcome).resolves.toMatchObject({ status: "failed" });
-        aborts.releaseAll();
-        // Let `interruptAckTimeoutMs` expire before `session.interrupted` arrives.
+        // Drop the event stream without killing the server, then let the abort reply settle
+        // after `interruptAckTimeoutMs` has expired with no `session.interrupted` ever seen.
+        server.endStream();
         await stopping;
+        aborts.releaseAll();
+
         const second = await send();
+        expect(transport.servers).toHaveLength(2);
+        const server2 = transport.servers[1]!;
+        // The ambiguous native session was replaced rather than reused.
+        const newSessionId = driver.resumeCursor("thread-1");
+        expect(newSessionId).toBeTruthy();
+        expect(newSessionId).not.toBe("opencode-session-1");
+        expect(server2.callsTo("session.prompt")).toMatchObject([{ args: { sessionID: newSessionId } }]);
+
         let settled = false;
         const secondOutcome = driver.awaitTurn("thread-1", second.turnId).then((res) => {
           settled = true;
           return res;
         });
-        // Late `session.interrupted` from the old abort must be consumed, not complete turn 2.
-        await server.push({ type: "session.interrupted", properties: { sessionID: "opencode-session-1" } });
+        // Even on the reconnected stream (and independent of any elapsed time),
+        // the old `session.execution.interrupted` names the retired session and
+        // cannot complete turn 2.
+        await server2.pushRaw({ type: "session.execution.interrupted", data: { sessionID: "opencode-session-1", reason: "user" } });
         await pause(20);
         expect(settled).toBe(false);
-        expect(server.callsTo("session.prompt")).toHaveLength(2);
-        await server.push({ type: "session.idle", properties: { sessionID: "opencode-session-1" } });
+        await server2.push({ type: "session.idle", properties: { sessionID: newSessionId! } });
         await expect(secondOutcome).resolves.toMatchObject({ status: "completed" });
+      });
+
+      it("keeps the original native session when the unconfirmed interrupt's acknowledgment arrives while idle", async () => {
+        const { driver, server, send } = await setup(
+          { abortWaitMs: 30, interruptAckTimeoutMs: 20, noticeSettleWaitMs: 500 },
+          {},
+          { confirmInterrupts: false },
+        );
+        await send();
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+        // Late confirmation arrives while idle, before any successor prompt.
+        await server.pushRaw({ type: "session.execution.interrupted", data: { sessionID: "opencode-session-1", reason: "user" } });
+        await send();
+        // No replacement needed: the confirmation was observed while idle.
+        expect(driver.resumeCursor("thread-1")).toBe("opencode-session-1");
+        expect(server.callsTo("session.fork")).toEqual([]);
       });
     });
 
