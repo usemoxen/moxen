@@ -11,10 +11,109 @@ import { fail } from "../helpers.js";
  * blockquote renders as a grid, not as raw pipes — while a fenced code block
  * full of pipes stays verbatim code, numbered prose is not reinterpreted as a
  * list, prose after a fenced quote stays outside the quote, and a blank line
- * between blocks renders as exactly one blank row. Any list or quote that
- * holds a task item (`- [x]`) anywhere is never split structurally: it renders
- * byte-identically to a plain `<markdown>` of the same text, markers intact.
+ * between blocks renders as exactly one blank row.
+ *
+ * LOCAL-033: a container that also holds a task item (`- [x]`) now splits too.
+ * OpenTUI's structural list renderer draws no checkbox at all, so each task
+ * item's marker is replaced by a ballot box taken from that item's own parsed
+ * token — never guessed across items, so an unchecked item cannot borrow the
+ * next item's check, and a fenced or plain-bracket `[x]` is never rewritten.
+ * A container whose markers cannot be placed exactly (a task item behind a
+ * quote inside the list) still renders byte-identically to plain markdown.
  */
+
+/** One checklist frame: the item text each marker must sit on, and the box that item must draw. */
+interface Checklist {
+  name: string;
+  text: string;
+  /** Item text and its own marker's box. */
+  items: Array<[text: string, box: string]>;
+  /** Lines that must survive byte-for-byte (code samples, plain bracket text). */
+  verbatim: string[];
+  /** Whether the list sits inside a quote border. */
+  quoted?: boolean;
+}
+
+const CHECKLISTS: Checklist[] = [
+  {
+    name: "table in a task list",
+    text: "- [x] done item\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- [ ] todo item",
+    items: [
+      ["done item", "☒"],
+      ["todo item", "☐"],
+    ],
+    verbatim: [],
+  },
+  {
+    name: "unchecked item before a checked one",
+    text: "- [ ] first todo\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- [x] second done",
+    items: [
+      ["first todo", "☐"],
+      ["second done", "☒"],
+    ],
+    verbatim: [],
+  },
+  {
+    name: "loose task items around a table",
+    text: "- [x] loose done\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- [ ] loose todo",
+    items: [
+      ["loose done", "☒"],
+      ["loose todo", "☐"],
+    ],
+    verbatim: [],
+  },
+  {
+    name: "nested task items around a table",
+    text: "- outer\n  - [x] nested done\n  | a | b |\n  |---|---|\n  | 1 | 2 |",
+    items: [["nested done", "☒"]],
+    verbatim: [],
+  },
+  {
+    name: "fenced samples holding markers",
+    text: "- [ ] real task\n  ```\n  - [x] fenced not a task\n  [ ] plain marker\n  ```\n  | a | b |\n  |---|---|\n  | 1 | 2 |",
+    items: [["real task", "☐"]],
+    verbatim: ["- [x] fenced not a task", "[ ] plain marker"],
+  },
+  {
+    name: "plain bracket text beside a real task",
+    text: "- [x]literal\n- see [x] here\n- [ ] x item\n  | a | b |\n  |---|---|\n  | 1 | 2 |",
+    items: [["x item", "☐"]],
+    verbatim: ["xliteral", "see x here"],
+  },
+  {
+    name: "blockquote holding a task list and a table",
+    text: "> - [x] quoted task\n> - [ ] quoted todo\n> | a | b |\n> |---|---|\n> | 1 | 2 |",
+    items: [
+      ["quoted task", "☒"],
+      ["quoted todo", "☐"],
+    ],
+    verbatim: [],
+    quoted: true,
+  },
+];
+
+/**
+ * Containers whose task markers cannot be placed exactly: a quote's inner text
+ * is not a substring of its raw, so such a list stays whole and renders
+ * exactly as ordinary markdown does — raw pipes included.
+ */
+const MARKER_FALLBACKS: Record<string, string> = {
+  quotedTaskInList: "- [x] outer done\n  > - [ ] quoted task\n- [ ] sibling task\n  | a | b |\n  |---|---|\n  | 1 | 2 |",
+};
+
+/** A captured frame, settled twice: a cold renderer can paint list text a frame after its table. */
+async function settledFrame(node: React.ReactNode, width: number, height: number): Promise<string> {
+  const setup = await render(node, width, height);
+  try {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      await setup.flush();
+    });
+    return setup.captureCharFrame();
+  } finally {
+    await act(async () => setup.renderer.destroy());
+  }
+}
 
 const REPLY = [
   "INTRO TEXT",
@@ -62,16 +161,6 @@ const REPLY = [
   "|--------|--------|",
   "```",
 ].join("\n");
-
-/** Sequences that hold a task item somewhere: never split, rendered as plain markdown. */
-const TASK_SEQUENCES: Record<string, string> = {
-  quotedTask: "- [x] outer done\n  > - [ ] quoted task\n- [ ] sibling task\n  | a | b |\n  |---|---|\n  | 1 | 2 |",
-  fenceTask: "- [ ] real task\n  ```\n  - [x] fenced not a task\n  ```\n  | a | b |\n  |---|---|\n  | 1 | 2 |",
-  literalTask: "- [x]literal\n-\t[x]\tyes\n- [ ] task\n  | a | b |\n  |---|---|\n  | 1 | 2 |",
-  looseTask: "- [x] loose done\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- [ ] loose todo",
-  nestedTask: "- outer\n  - [x] nested done\n  | a | b |\n  |---|---|\n  | 1 | 2 |",
-  quoteTask: "> - [x] quoted task\n> - [ ] quoted todo\n> | a | b |\n> |---|---|\n> | 1 | 2 |",
-};
 
 function reply(text: string, streaming: boolean) {
   const state = emptyThreadState();
@@ -175,34 +264,56 @@ export async function runMarkdownTables(): Promise<void> {
     await act(async () => crlf.renderer.destroy());
   }
 
-  // Any container holding a task item renders byte-identically to a plain
-  // `<markdown>` of the same text — no splitting, no marker changes.
-  for (const [name, sequence] of Object.entries(TASK_SEQUENCES)) {
-    const viaWrapper = await render(
+  // A table inside a task list renders as a grid, and each item draws its own
+  // marker's state: exactly one box per task item, on that item's own row.
+  for (const checklist of CHECKLISTS) {
+    const frame = await settledFrame(
+      <MarkdownView content={checklist.text} fg={COLOR.text} syntaxStyle={markdownSyntaxStyle()} selectable />,
+      60,
+      20,
+    );
+    console.log(`--- task checklist: ${checklist.name} ---`);
+    console.log(frame);
+    const rows = frame.split("\n");
+    for (const [text, box] of checklist.items) {
+      const row = rows.find((line) => line.includes(text));
+      if (row === undefined) fail(`"${checklist.name}": item "${text}" did not render`);
+      if (!row.includes(box)) fail(`"${checklist.name}": item "${text}" did not draw its own ${box} marker`);
+      const other = box === "☒" ? "☐" : "☒";
+      if (row.includes(other)) fail(`"${checklist.name}": item "${text}" drew another item's ${other} marker`);
+      if (checklist.quoted === true && !row.includes("│")) fail(`"${checklist.name}": item "${text}" rendered outside the quote border`);
+    }
+    if (!gridRow(rows, "a", "b", checklist.quoted === true)) fail(`"${checklist.name}": table header did not render as a grid`);
+    if (!gridRow(rows, "1", "2", checklist.quoted === true)) fail(`"${checklist.name}": table cells did not render as a grid`);
+    const boxes = frame.match(/[☒☐]/gu) ?? [];
+    if (boxes.length !== checklist.items.length) {
+      fail(`"${checklist.name}": drew ${boxes.length} markers for ${checklist.items.length} task items`);
+    }
+    for (const keep of checklist.verbatim) {
+      if (!frame.includes(keep)) fail(`"${checklist.name}": lost the verbatim line ${JSON.stringify(keep)}`);
+    }
+    const strayPipes = rows.filter((line) => line.includes("|") && !checklist.verbatim.some((keep) => line.includes(keep)));
+    if (strayPipes.length > 0) fail(`"${checklist.name}": raw pipes rendered outside a code sample: ${JSON.stringify(strayPipes[0])}`);
+  }
+
+  // A container whose task markers cannot be placed exactly stays whole and
+  // renders byte-identically to a plain `<markdown>` of the same text — raw
+  // pipes and untouched markers included, never a marker rewritten.
+  for (const [name, sequence] of Object.entries(MARKER_FALLBACKS)) {
+    const wrapperFrame = await settledFrame(
       <MarkdownView content={sequence} fg={COLOR.text} syntaxStyle={markdownSyntaxStyle()} selectable />,
       60,
       20,
     );
-    let wrapperFrame: string;
-    try {
-      wrapperFrame = viaWrapper.captureCharFrame();
-    } finally {
-      await act(async () => viaWrapper.renderer.destroy());
-    }
-    const viaPlain = await render(
+    const plainFrame = await settledFrame(
       <markdown content={sequence} fg={COLOR.text} syntaxStyle={markdownSyntaxStyle()} selectable />,
       60,
       20,
     );
-    let plainFrame: string;
-    try {
-      plainFrame = viaPlain.captureCharFrame();
-    } finally {
-      await act(async () => viaPlain.renderer.destroy());
-    }
-    console.log(`--- task sequence ${name}: wrapper vs plain <markdown> ---`);
+    console.log(`--- unmappable task markers ${name}: wrapper vs plain <markdown> ---`);
     console.log(wrapperFrame);
     if (wrapperFrame !== plainFrame) fail(`task sequence "${name}" did not render byte-identically to plain markdown`);
-    if (!wrapperFrame.includes("[x]") && !wrapperFrame.includes("[ ]")) fail(`task sequence "${name}" lost its markers`);
+    if (!wrapperFrame.includes("[x]") || !wrapperFrame.includes("[ ]")) fail(`task sequence "${name}" lost its markers`);
+    if ((wrapperFrame.match(/[☒☐]/gu) ?? []).length > 0) fail(`task sequence "${name}" drew a box for an unmappable marker`);
   }
 }

@@ -25,30 +25,73 @@ describe("splitting markdown into TUI blocks", () => {
     ]);
   });
 
-  it("does not split a list holding both a table and a task item — it renders as ordinary markdown, markers untouched", () => {
+  it("splits a list holding both a table and task items, drawing each item's own marker as a box", () => {
     const text = "- [x] done item\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- [ ] todo item";
-    expect(splitMarkdownBlocks(text)).toEqual([{ kind: "text", text, gapBefore: false }]);
+    expect(splitMarkdownBlocks(text)).toEqual([
+      { kind: "list", text: "- ☒ done item\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- ☐ todo item", gapBefore: false },
+    ]);
   });
 
-  it("keeps loose and nested task lists with a table unsplit (blank line before the table, nested items)", () => {
+  it("draws each task item's own state, never handing an unchecked item the next item's check", () => {
+    const text = "- [ ] first todo\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- [x] second done";
+    expect(splitMarkdownBlocks(text)).toEqual([
+      { kind: "list", text: "- ☐ first todo\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- ☒ second done", gapBefore: false },
+    ]);
+  });
+
+  it("splits loose, nested and deeply nested task lists with a table, every item keeping its own state", () => {
     const loose = "- [x] loose done\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- [ ] loose todo";
-    expect(splitMarkdownBlocks(loose)).toEqual([{ kind: "text", text: loose, gapBefore: false }]);
+    expect(splitMarkdownBlocks(loose)).toEqual([
+      { kind: "list", text: "- ☒ loose done\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- ☐ loose todo", gapBefore: false },
+    ]);
     const nested = "- outer\n  - [x] nested done\n  | a | b |\n  |---|---|\n  | 1 | 2 |";
-    expect(splitMarkdownBlocks(nested)).toEqual([{ kind: "text", text: nested, gapBefore: false }]);
+    expect(splitMarkdownBlocks(nested)).toEqual([
+      { kind: "list", text: "- outer\n  - ☒ nested done\n  | a | b |\n  |---|---|\n  | 1 | 2 |", gapBefore: false },
+    ]);
+    const deep = "- [x] outer\n  - [ ] mid\n    - [x] inner\n      | a | b |\n      |---|---|\n      | 1 | 2 |";
+    expect(splitMarkdownBlocks(deep)).toEqual([
+      { kind: "list", text: "- ☒ outer\n  - ☐ mid\n    - ☒ inner\n      | a | b |\n      |---|---|\n      | 1 | 2 |", gapBefore: false },
+    ]);
   });
 
-  it("keeps the review's adversarial task sequences unsplit: quoted task, fenced `- [x]`, literal/tab markers", () => {
-    const quotedTask = "- [x] outer done\n  > - [ ] quoted task\n- [ ] sibling task\n  | a | b |\n  |---|---|\n  | 1 | 2 |";
-    expect(splitMarkdownBlocks(quotedTask)).toEqual([{ kind: "text", text: quotedTask, gapBefore: false }]);
-    const fenceTask = "- [ ] real task\n  ```\n  - [x] fenced not a task\n  ```\n  | a | b |\n  |---|---|\n  | 1 | 2 |";
-    expect(splitMarkdownBlocks(fenceTask)).toEqual([{ kind: "text", text: fenceTask, gapBefore: false }]);
-    const literalTask = "- [x]literal\n-\t[x]\tyes\n- [ ] task\n  | a | b |\n  |---|---|\n  | 1 | 2 |";
-    expect(splitMarkdownBlocks(literalTask)).toEqual([{ kind: "text", text: literalTask, gapBefore: false }]);
+  it("leaves fenced and inline code spans byte-for-byte while drawing the item's own marker", () => {
+    const fenced = "- [ ] real task\n  ```\n  - [x] fenced not a task\n  - [ ] also not a task\n  ```\n  | a | b |\n  |---|---|\n  | 1 | 2 |";
+    expect(splitMarkdownBlocks(fenced)).toEqual([
+      { kind: "list", text: "- ☐ real task\n  ```\n  - [x] fenced not a task\n  - [ ] also not a task\n  ```\n  | a | b |\n  |---|---|\n  | 1 | 2 |", gapBefore: false },
+    ]);
+    const inline = "- [x] run `[x]` now\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- [ ] plain [x] text";
+    expect(splitMarkdownBlocks(inline)).toEqual([
+      { kind: "list", text: "- ☒ run `[x]` now\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- ☐ plain [x] text", gapBefore: false },
+    ]);
   });
 
-  it("does not split a blockquote that holds a task item, even with a table inside", () => {
-    const text = "> - [x] quoted task\n> - [ ] quoted todo\n> | a | b |\n> |---|---|\n> | 1 | 2 |";
+  it("leaves bracket text that is not a task marker untouched: `[x]literal`, tab markers and a lone `[x]`", () => {
+    const text = "- [x]literal\n-\t[x]\tyes\n- [x]\n- [ ] x\n  | a | b |\n  |---|---|\n  | 1 | 2 |";
+    expect(splitMarkdownBlocks(text)).toEqual([
+      { kind: "list", text: "- [x]literal\n-\t[x]\tyes\n- [x]\n- ☐ x\n  | a | b |\n  |---|---|\n  | 1 | 2 |", gapBefore: false },
+    ]);
+  });
+
+  it("keeps a list whole when a task marker cannot be placed exactly: a tab-aligned nested item", () => {
+    const text = "- [x] outer\n\t- [ ]\tnested\n\t  | a | b |\n\t  |---|---|\n\t  | 1 | 2 |";
     expect(splitMarkdownBlocks(text)).toEqual([{ kind: "text", text, gapBefore: false }]);
+  });
+
+  it("keeps a list holding a quoted task item whole, since a quote's inner text is not its raw", () => {
+    const text = "- [x] outer done\n  > - [ ] quoted task\n- [ ] sibling task\n  | a | b |\n  |---|---|\n  | 1 | 2 |";
+    expect(splitMarkdownBlocks(text)).toEqual([{ kind: "text", text, gapBefore: false }]);
+  });
+
+  it("cuts a blockquote holding a task list and a table, whose inner list then splits with its own boxes", () => {
+    const text = "> - [x] quoted task\n> - [ ] quoted todo\n> | a | b |\n> |---|---|\n> | 1 | 2 |";
+    const blocks = splitMarkdownBlocks(text);
+    expect(blocks).toEqual([
+      { kind: "quote", inner: "- [x] quoted task\n- [ ] quoted todo\n| a | b |\n|---|---|\n| 1 | 2 |", gapBefore: false },
+    ]);
+    const inner = blocks[0]!.kind === "quote" ? blocks[0]!.inner : "";
+    expect(splitMarkdownBlocks(inner)).toEqual([
+      { kind: "list", text: "- ☒ quoted task\n- ☐ quoted todo\n| a | b |\n|---|---|\n| 1 | 2 |", gapBefore: false },
+    ]);
   });
 
   it("keeps a task list without a table in the text run, markers untouched", () => {
