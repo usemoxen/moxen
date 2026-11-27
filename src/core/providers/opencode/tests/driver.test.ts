@@ -587,6 +587,59 @@ describe("opencode driver", () => {
         expect(driver.resumeCursor("thread-1")).toBe("opencode-session-1");
         expect(server.callsTo("session.fork")).toEqual([]);
       });
+
+      it("does not let a late acknowledgment cancel a preparing send or let a steer reach the old ambiguous session", async () => {
+        const { driver, server, send, holdForks, outcomeOf } = await setup(
+          { abortWaitMs: 30, interruptAckTimeoutMs: 20, noticeSettleWaitMs: 500 },
+          {},
+          { confirmInterrupts: false },
+        );
+        await send();
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+        const releaseFork = holdForks();
+        const nextPending = outcomeOf(send());
+        await waitFor("the recovery fork", () => server.callsTo("session.fork").length === 1);
+
+        // Steer while recovery is preparing must be refused rather than landing on the old session.
+        await expect(Effect.runPromise(driver.steerTurn("thread-1", "early steer"))).rejects.toMatchObject({ code: "TURN_NOT_RUNNING" });
+        expect(server.callsTo("session.prompt")).toHaveLength(1);
+
+        // Delivering the old interrupt acknowledgment while the fork is still in flight
+        // must consume it against the retired execution instead of aborting the preparing send.
+        await server.pushRaw({ type: "session.execution.interrupted", data: { sessionID: "opencode-session-1", reason: "user" } });
+        releaseFork();
+        const next = await nextPending;
+        expect(next).toHaveProperty("value");
+        expect(server.callsTo("session.prompt")).toHaveLength(2);
+      });
+
+      it("resolves unconfirmed-interrupt recovery before arming a notice so the issued notice reaches the prompt", async () => {
+        const { driver, server, reconcile, send } = await setup(
+          { abortWaitMs: 30, interruptAckTimeoutMs: 20, noticeSettleWaitMs: 500 },
+          {},
+          { confirmInterrupts: false },
+        );
+        await send();
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+
+        // Arming the notice resolves interrupt recovery first and writes onto the replacement session.
+        expect(await reconcile(ARM)).toBe("issued");
+        const replacementId = driver.resumeCursor("thread-1");
+        expect(replacementId).toBeTruthy();
+        expect(replacementId).not.toBe("opencode-session-1");
+
+        await send();
+        expect(driver.resumeCursor("thread-1")).toBe(replacementId);
+        // The replacement session carries the issued notice (never cleared back to null).
+        const noticeWritesOnReplacement = server
+          .callsTo("session.instructions")
+          .filter((call) => {
+            const args = call.args as { sessionID: string; key: string; value: string | null };
+            return args.sessionID === replacementId && args.key === "moxen-usage-notice";
+          })
+          .map((call) => (call.args as { value: string | null }).value);
+        expect(noticeWritesOnReplacement).toEqual([STALE]);
+      });
     });
 
     describe("an interrupt while input waits on the notice", () => {

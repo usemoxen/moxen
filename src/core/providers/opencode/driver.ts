@@ -181,6 +181,8 @@ interface OpenCodeTurn {
   interruptDelivered?: Promise<void>;
   /** Set once an interrupt is on its way: the server's idle then acknowledges it rather than completes the turn. */
   interrupting: boolean;
+  /** True once the turn's prompt/compaction has been dispatched to OpenCode (or observed from the server). */
+  promptDispatched?: boolean;
   /** A `/compact` turn: it asks the server to compact instead of prompting, and ends when the compaction does. */
   compacting?: boolean;
   /** The compaction request a compacting turn sent was accepted by the server (`session.compact` resolved). */
@@ -252,7 +254,7 @@ interface OpenCodeSession {
   /** How many Stops the session has been sent: input waiting to go in does not outlive one. */
   stops: number;
   /** The physical `moxen-usage-notice` entry: unknown until a request reconciles it, and while a write is in doubt. */
-  noticeSlot: "unknown" | "empty" | { readonly account: string; readonly key: string; readonly attemptId: string };
+  noticeSlot: "unknown" | "empty" | { readonly account: string; readonly key: string; readonly attemptId: string; readonly text: string };
   startedAt: string;
 }
 
@@ -1620,7 +1622,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
         // the thread to a copy of the session, which then needs this state applied to it.
         for (let round = 0; ; round += 1) {
           if (this.unackedInterrupts.has(session.nativeSessionId)) {
-            await this.replaceUnackedInterruptSession(session, turn);
+            await this.replaceUnackedInterruptSession(session, { turn, signal: turn.halted.signal });
             const current = await this.connectionFor(session);
             if (current !== connection) {
               connection = current;
@@ -1651,6 +1653,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
           if (!this.noticeWrites.doubt(session.nativeSessionId) && !this.unackedInterrupts.has(session.nativeSessionId)) break;
           if (round === 2) throw this.noticeUnsettled(session, "it keeps changing");
         }
+        turn.promptDispatched = true;
         if (turn.compacting) {
           // Accepted, not done: `session.compaction.ended` (see `onCompacted`) ends the turn.
           await connection.summarizeSession(session.nativeSessionId);
@@ -2462,6 +2465,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       activeTools: new Set(),
       halted: new AbortController(),
       interrupting: false,
+      promptDispatched: true,
     };
     session.turns.set(turn.id, turn);
     this.armStallTimer(session, turn);
@@ -2860,7 +2864,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       return;
     }
     const turn = this.openTurn(session);
-    if (!turn) {
+    if (!turn || !turn.promptDispatched) {
       this.unackedInterrupts.delete(session.nativeSessionId);
       return;
     }
@@ -2889,7 +2893,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       return;
     }
     const turn = this.openTurn(session);
-    if (!turn) {
+    if (!turn || !turn.promptDispatched) {
       this.unackedInterrupts.delete(session.nativeSessionId);
       return;
     }
@@ -2987,7 +2991,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
     this.attempt("OPENCODE_STEER_FAILED", `Could not steer the turn on thread ${threadId}`, async () => {
       const session = this.requireSession(threadId);
       const turn = this.openTurn(session);
-      if (!turn) {
+      if (!turn || !turn.promptDispatched || this.unackedInterrupts.has(session.nativeSessionId)) {
         throw new CliError("TURN_NOT_RUNNING", `Thread ${threadId} has no running turn to steer.`, {
           details: { threadId },
         });
@@ -3003,6 +3007,11 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
           connection = await this.connectionFor(session);
         }
         this.assertTakesInput(session, turn);
+        if (!turn.promptDispatched || this.unackedInterrupts.has(session.nativeSessionId)) {
+          throw new CliError("TURN_NOT_RUNNING", `Thread ${threadId} has no running turn to steer.`, {
+            details: { threadId },
+          });
+        }
         // The session's model, agent and instructions are already those of the running turn.
         await connection.prompt({
           sessionID: session.nativeSessionId,
@@ -3044,8 +3053,19 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       if (aborted()) throw noticeAborted();
       let connection = await this.connectionFor(session);
       // Checked again after every wait, and nothing is awaited between the last check and the send: another
-      // call that waited on the same write may have sent its own first.
-      while (!this.noticeWrites.canWrite(session.nativeSessionId)) {
+      // call that waited on the same write may have sent its own first. Resolve any unconfirmed-interrupt
+      // session replacement once its abort gate has cleared so an `issued` notice lands on the session that
+      // will actually be prompted (and if an abort is still in flight, replacement later preserves confirmed notices).
+      while (
+        (this.unackedInterrupts.has(session.nativeSessionId) && !this.interruptGates.has(session.nativeSessionId))
+        || !this.noticeWrites.canWrite(session.nativeSessionId)
+      ) {
+        if (this.unackedInterrupts.has(session.nativeSessionId) && !this.interruptGates.has(session.nativeSessionId)) {
+          await this.replaceUnackedInterruptSession(session, { turn: null, ...(signal ? { signal } : {}) });
+          if (session.closed) throw new CliError("OPENCODE_NOT_STARTED", `No live OpenCode session exists for thread ${threadId}.`, { details: { threadId } });
+          connection = await this.connectionFor(session);
+          continue;
+        }
         await this.orderNoticeWrites(session, { sending: null, forPrompt: false, ...(signal ? { signal } : {}) });
         if (session.closed) throw new CliError("OPENCODE_NOT_STARTED", `No live OpenCode session exists for thread ${threadId}.`, { details: { threadId } });
         // The server may have been dropped during the wait.
@@ -3078,7 +3098,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
         session.noticeSlot = "empty";
         return "cleared" as const;
       }
-      session.noticeSlot = { account: request.account, key: request.key, attemptId: request.attemptId };
+      session.noticeSlot = { account: request.account, key: request.key, attemptId: request.attemptId, text: request.text };
       return "issued" as const;
     });
 
@@ -3259,26 +3279,33 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
    * elapsed time). Reuses the copy/fork machinery used for notice recovery,
    * preserving history, permissions, metadata, title, model and agent.
    */
-  private async replaceUnackedInterruptSession(session: OpenCodeSession, turn: OpenCodeTurn): Promise<void> {
+  private async replaceUnackedInterruptSession(
+    session: OpenCodeSession,
+    options: { readonly turn: OpenCodeTurn | null; readonly signal?: AbortSignal },
+  ): Promise<void> {
+    const { turn, signal } = options;
     const from = session.nativeSessionId;
-    const { signal } = turn.halted;
     const fail = (why: string): CliError =>
       new CliError(
         "TURN_BUSY",
         `An earlier interrupt of thread ${session.threadId} was never confirmed by OpenCode, and ${why}. Nothing was sent; try again.`,
         { details: { threadId: session.threadId } },
       );
+    const checkCaller = (): void => {
+      if (turn) this.assertTakesInput(session, turn);
+      else assertNoticeWanted(signal);
+    };
     const refuseWhileBusy = (): void => {
       const busy = session.closed
         || this.interruptGates.has(from)
         || session.parked.size > 0
-        || [...session.turns.values()].some((candidate) => candidate.status === "running" && candidate.id !== turn.id)
+        || [...session.turns.values()].some((candidate) => candidate.status === "running" && candidate.id !== turn?.id)
         || this.backgroundTasks(session.threadId).length > 0;
       if (busy) throw fail("the session cannot be replaced while work or an interrupt is running on it");
     };
     refuseWhileBusy();
     const connection = await untilNoticeAbort(this.connectionFor(session), signal);
-    this.assertTakesInput(session, turn);
+    checkCaller();
     if (session.nativeSessionId !== from || !this.unackedInterrupts.has(from)) return;
     refuseWhileBusy();
     const replacement = this.noticeReplacementFor(session, connection, from);
@@ -3287,9 +3314,24 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       const copy = await untilNoticeAbort(withinMs(Promise.race([replacement.ready, replacement.retired]), this.noticeCopyWaitMs), signal);
       if (copy === TIMED_OUT) throw fail("the session could not be copied in time");
       if (copy === null || replacement.isRetired) return;
-      this.assertTakesInput(session, turn);
+      checkCaller();
       if (session.nativeSessionId !== from || !this.unackedInterrupts.has(from) || this.noticeReplacements.get(from) !== replacement) return;
       refuseWhileBusy();
+      // Preserve a confirmed armed notice on the replacement before switching
+      // to it (an empty-session replacement creates a fresh session that does
+      // not copy the notice entry; on a fork re-setting is idempotent).
+      const confirmedNotice = !this.noticeWrites.doubt(from) && typeof session.noticeSlot === "object"
+        ? session.noticeSlot
+        : null;
+      if (confirmedNotice) {
+        await untilNoticeAbort(
+          connection.setInstructions(copy.sessionID, NOTICE_INSTRUCTION_KEY, confirmedNotice.text),
+          signal,
+        );
+        checkCaller();
+        if (session.nativeSessionId !== from || !this.unackedInterrupts.has(from) || this.noticeReplacements.get(from) !== replacement) return;
+        refuseWhileBusy();
+      }
       this.noticeReplacements.delete(from);
       this.unackedInterrupts.delete(from);
       session.applied = {
@@ -3298,7 +3340,7 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
         instructions: undefined,
         mode: undefined,
       };
-      if (this.noticeWrites.doubt(from) || session.noticeSlot !== "empty") {
+      if (this.noticeWrites.doubt(from)) {
         this.noticeWrites.distrust(copy.sessionID);
         session.noticeSlot = "unknown";
       }
