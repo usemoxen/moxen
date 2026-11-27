@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { SIDE_QUESTION_RULES } from "../../sidequestion.js";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -5,11 +8,12 @@ import * as Stream from "effect/Stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CliError } from "../../../errors.js";
-import type { NoticeReconcileRequest, ProviderRuntimeEvent } from "../../spi.js";
+import type { NoticeReconcileRequest, ProviderRuntimeEvent, ProviderSessionStartInput } from "../../spi.js";
 import type { RuntimeMode } from "../../../types.js";
 import type { McpServerSpec, InProcessMcpTool } from "../../../mcp.js";
 import { userInputActivityRow } from "../../../threads/requestactivity.js";
-import { answersFor, OpenCodeDriver, opencodeCompactionThreshold, opencodeContextOf, parseOpencodeModel } from "../driver.js";
+import { answersFor, OpenCodeDriver, opencodeCompactionThreshold, opencodeContextOf, parseOpencodeModel, type OpenCodeDriverOptions } from "../driver.js";
+import { SKILL_ROUTING_FILE } from "../../../skills/routing.js";
 import { translateTimeline } from "../translate.js";
 import { FakeOpencodeTransport } from "./fakes.js";
 import { QUESTION_EVENTS, SHELL_TURN_EVENTS, STEER_AND_CANCEL_EVENTS, TIMELINE_ITEMS } from "./v2samples.js";
@@ -208,11 +212,17 @@ describe("opencode driver", () => {
     const ARM = { kind: "arm", account: "codex", key: "codex:session@x", attemptId: "a1", text: STALE } as const;
     const CLEAR = { kind: "clear", conditional: false } as const;
 
-    async function setup() {
-      const transport = new FakeOpencodeTransport();
-      const driver = new OpenCodeDriver({ transport, env: { ANTHROPIC_API_KEY: "test-key" }, noticeSettleWaitMs: 40 });
+    async function setup(
+      options: Partial<OpenCodeDriverOptions> = {},
+      session: Partial<ProviderSessionStartInput> = {},
+      script: ConstructorParameters<typeof FakeOpencodeTransport>[0] = {},
+    ) {
+      const transport = new FakeOpencodeTransport(script);
+      const driver = new OpenCodeDriver({ transport, env: { ANTHROPIC_API_KEY: "test-key" }, noticeSettleWaitMs: 40, ...options });
       drivers.push(driver);
-      await startSession(driver);
+      await Effect.runPromise(driver.startSession({
+        threadId: "thread-1", workingDirectory: "/repo", modelSelection: { instanceId: "opencode", model: "anthropic/claude-opus-4-6" }, ...session,
+      }));
       const server = transport.servers[0]!;
       const reconcile = (request: NoticeReconcileRequest, signal?: AbortSignal) =>
         Effect.runPromise(driver.reconcileNotice("thread-1", request, signal));
@@ -239,8 +249,287 @@ describe("opencode driver", () => {
         return { ...parked, outcome };
       };
       const send = () => Effect.runPromise(driver.sendTurn({ threadId: "thread-1", prompt: "next" }));
-      return { driver, server, reconcile, parkNext, abandon, send };
+      /** Hold the replies of the forks asked for until released. */
+      const holdForks = () => {
+        let release!: () => void;
+        server.forkGate = new Promise<void>((resolve) => { release = resolve; });
+        return () => { server.forkGate = null; release(); };
+      };
+      const outcomeOf = (promise: Promise<unknown>) => promise.then((value) => ({ value }), (error: unknown) => ({ error }));
+      const removed = () => server.callsTo("session.remove").map((call) => (call.args as { sessionID: string }).sessionID);
+      return { driver, server, reconcile, parkNext, abandon, send, holdForks, outcomeOf, removed };
     }
+
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    describe("replacing a session with nothing in it", () => {
+      it("creates a fresh session set up like the old one, since the server refuses to fork an empty one", async () => {
+        const root = await mkdtemp(path.join(os.tmpdir(), "moxen-notice-empty-"));
+        try {
+          const skill = path.join(root, ".agents", "skills", "elsewhere");
+          await mkdir(skill, { recursive: true });
+          await writeFile(path.join(skill, "SKILL.md"), "---\nname: elsewhere\ndescription: A procedure.\n---\nRead the guide.");
+          await writeFile(path.join(skill, SKILL_ROUTING_FILE), JSON.stringify({ providers: ["claude"] }));
+          const { driver, server, reconcile, parkNext, send } = await setup({}, { workingDirectory: root, instructions: "Be brief.", interactionMode: "research" });
+          const model = { providerID: "anthropic", modelID: "claude-sonnet-4-6" };
+          server.sessionStates.set("opencode-session-1", { agent: "reviewer", model });
+          server.title = "My thread";
+          server.emptySessions.add("opencode-session-1");
+          server.nextSessionIDs = ["opencode-session-fresh"];
+
+          const parked = parkNext();
+          const armed = reconcile(ARM);
+          await waitFor("the write to reach the server", () => server.callsTo("session.instructions").length === 1);
+          parked.fail(Object.assign(new Error("Transport: socket closed"), { reason: "Transport" }));
+          await expect(armed).rejects.toMatchObject({ code: "OPENCODE_NOTICE_FAILED" });
+
+          expect(await reconcile(CLEAR)).toBe("cleared");
+          expect(driver.resumeCursor("thread-1")).toBe("opencode-session-fresh");
+          expect(server.callsTo("session.create").at(-1)?.args).toEqual({ title: "My thread" });
+          expect(server.callsTo("session.switchModel").at(-1)?.args).toEqual({ sessionID: "opencode-session-fresh", model });
+          expect(server.callsTo("session.switchAgent").at(-1)?.args).toEqual({ sessionID: "opencode-session-fresh", agent: "reviewer" });
+          expect(server.callsTo("session.update").at(-1)?.args).toMatchObject({ sessionID: "opencode-session-fresh", permissions: [{ resource: "elsewhere", effect: "deny" }] });
+
+          await send();
+          // The old write stays addressed to the old session, whenever it applies.
+          server.applyInstruction("opencode-session-1", "moxen-usage-notice", STALE);
+          expect(server.promptNotices).toEqual([{ sessionID: "opencode-session-fresh", notice: null }]);
+          expect(server.instructionEntries.get("opencode-session-fresh")?.get("moxen")).toBe("Be brief.");
+          expect(server.instructionEntries.get("opencode-session-fresh")?.has("moxen-research")).toBe(true);
+        } finally {
+          await rm(root, { recursive: true, force: true });
+        }
+      });
+    });
+
+    describe("an interrupt while input waits on the notice", () => {
+      it("sends no steer, and copies no session, once its turn is stopped", async () => {
+        const { driver, server, abandon, send, outcomeOf } = await setup({ noticeSettleWaitMs: 60 });
+        await send();
+        const parked = await abandon(ARM);
+        const steered = outcomeOf(Effect.runPromise(driver.steerTurn("thread-1", "and this")));
+        await pause(5);
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+        expect(await steered).toMatchObject({ error: { code: "TURN_NOT_RUNNING" } });
+        await pause(90);
+        expect(server.callsTo("session.prompt")).toHaveLength(1);
+        expect(server.callsTo("session.fork")).toEqual([]);
+        expect(driver.resumeCursor("thread-1")).toBe("opencode-session-1");
+        parked.release();
+      });
+
+      it("sends no prompt to a copy that arrives after its turn was stopped, and removes the copy", async () => {
+        const { driver, server, abandon, send, holdForks, outcomeOf, removed } = await setup();
+        const parked = await abandon(ARM);
+        const release = holdForks();
+        const sent = outcomeOf(send());
+        await waitFor("the fork", () => server.callsTo("session.fork").length === 1);
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+        release();
+        expect(await sent).toMatchObject({ error: { code: "TURN_ABORTED" } });
+        await waitFor("the unused copy to go", () => removed().length === 1);
+        expect(removed()).toEqual(["opencode-session-fork"]);
+        expect(server.callsTo("session.prompt")).toEqual([]);
+        expect(driver.resumeCursor("thread-1")).toBe("opencode-session-1");
+        parked.release();
+      });
+
+      it("lets no other send in until the interrupt of an unsent one has finished with the server", async () => {
+        const { driver, server, abandon, send, holdForks, outcomeOf } = await setup({ interruptAckTimeoutMs: 60 }, {}, { confirmInterrupts: false });
+        const parked = await abandon(ARM);
+        const release = holdForks();
+        const sent = outcomeOf(send());
+        await waitFor("the fork", () => server.callsTo("session.fork").length === 1);
+        const stopped = Effect.runPromise(driver.interruptTurn("thread-1"));
+        await pause(10);
+        // The abort may still be on its way to the server, where it would end whatever run came next.
+        await expect(send()).rejects.toMatchObject({ code: "TURN_BUSY" });
+        await stopped;
+        expect(await sent).toMatchObject({ error: { code: "TURN_ABORTED" } });
+        release();
+        parked.release();
+      });
+
+      it("sends no overflow continuation once its turn is stopped", async () => {
+        const { driver, server, abandon, send } = await setup({ noticeSettleWaitMs: 60, interruptAckTimeoutMs: 10 });
+        await send();
+        await server.push({ type: "session.error", properties: { sessionID: "opencode-session-1", error: { message: "prompt is too long" } } });
+        await waitFor("the compaction", () => server.callsTo("session.compact").length === 1);
+        const parked = await abandon(ARM);
+        await server.pushRaw({ type: "session.compaction.ended", data: { sessionID: "opencode-session-1", reason: "auto", text: "Kept." } });
+        await pause(5);
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+        await pause(90);
+        expect(server.callsTo("session.prompt")).toHaveLength(1);
+        expect(server.callsTo("session.fork")).toEqual([]);
+        parked.release();
+      });
+    });
+
+    it("does not copy the copy when a second waiter's time runs out on the session already left", async () => {
+      const { driver, server, reconcile, parkNext, abandon } = await setup();
+      const parked = await abandon(ARM);
+      const onTheCopy = parkNext();
+      const first = reconcile({ ...ARM, attemptId: "a2" });
+      await pause(20);
+      const second = reconcile(CLEAR);
+      await waitFor("the first waiter's write on the copy", () => server.callsTo("session.instructions").length === 2);
+      await pause(60);
+      expect(server.callsTo("session.fork")).toHaveLength(1);
+      expect(server.callsTo("session.instructions")).toHaveLength(2);
+      onTheCopy.release();
+      expect(await first).toBe("issued");
+      expect(await second).toBe("cleared");
+      expect(driver.resumeCursor("thread-1")).toBe("opencode-session-fork");
+      expect(server.noticeOn("opencode-session-fork")).toBeNull();
+      parked.release();
+    });
+
+    it("keeps the confirmed owner through a refused arm, and still owes a refused clear before a prompt", async () => {
+      const { driver, server, reconcile, parkNext, send } = await setup();
+      const refuse = async (request: NoticeReconcileRequest) => {
+        const parked = parkNext();
+        const refused = expect(reconcile(request)).rejects.toMatchObject({ code: "OPENCODE_NOTICE_FAILED" });
+        parked.fail(Object.assign(new Error("InvalidRequestError: no"), { name: "InvalidRequestError" }));
+        await refused;
+      };
+      const other = { kind: "arm", account: "claude", key: "claude:week@y", attemptId: "b1", text: "<moxen-usage-notice>other</moxen-usage-notice>" } as const;
+      expect(await reconcile(ARM)).toBe("issued");
+      await refuse(other);
+      expect(await reconcile({ kind: "clear", conditional: true, account: other.account, key: other.key })).toBe("skipped");
+      await send();
+      expect(server.promptNotices.at(-1)?.notice).toBe(STALE);
+
+      await refuse(CLEAR);
+      await Effect.runPromise(driver.steerTurn("thread-1", "and this"));
+      expect(server.promptNotices.at(-1)?.notice).toBeNull();
+    });
+
+    it("does not let a rewind bring back a notice cleared while its fork was on the way", async () => {
+      const { driver, server, reconcile, send, holdForks } = await setup();
+      expect(await reconcile(ARM)).toBe("issued");
+      server.messages = assistantMessages();
+      const release = holdForks();
+      const rewound = Effect.runPromise(driver.rollbackThread("thread-1", 1));
+      await waitFor("the fork", () => server.callsTo("session.fork").length === 1);
+      expect(await reconcile(CLEAR)).toBe("cleared");
+      release();
+      await rewound;
+      await send();
+      expect(server.promptNotices.at(-1)).toEqual({ sessionID: "opencode-session-fork", notice: null });
+    });
+
+    describe("a copy nobody takes", () => {
+      it("removes one that arrives past the deadline, and makes no second copy while it is on the way", async () => {
+        const { driver, server, abandon, send, holdForks, removed } = await setup({ noticeCopyWaitMs: 30 });
+        const parked = await abandon(ARM);
+        const release = holdForks();
+        await expect(send()).rejects.toMatchObject({ code: "OPENCODE_NOTICE_UNSETTLED" });
+        await expect(send()).rejects.toMatchObject({ code: "OPENCODE_NOTICE_UNSETTLED" });
+        expect(server.callsTo("session.fork")).toHaveLength(1);
+        expect(removed()).toEqual([]);
+        release();
+        await waitFor("the unused copy to go", () => removed().length === 1);
+        await send();
+        expect(driver.resumeCursor("thread-1")).toBe("opencode-session-fork-2");
+        expect(removed()).toEqual(["opencode-session-fork"]);
+        parked.release();
+      });
+
+      it("removes one whose reconcile gave up, and gives one still on the way to a retry that waits for it", async () => {
+        const { driver, server, reconcile, abandon, holdForks, removed } = await setup();
+        const parked = await abandon(ARM);
+        let release = holdForks();
+        const giveUp = async () => {
+          const controller = new AbortController();
+          const forks = server.callsTo("session.fork").length;
+          const rejected = expect(reconcile(CLEAR, controller.signal)).rejects.toMatchObject({ code: "NOTICE_ABORTED" });
+          if (forks === 0) await waitFor("the fork", () => server.callsTo("session.fork").length === 1);
+          controller.abort();
+          await rejected;
+        };
+        await giveUp();
+        release();
+        await waitFor("the unused copy to go", () => removed().length === 1);
+
+        release = holdForks();
+        const next = new AbortController();
+        const abandonedWait = expect(reconcile(CLEAR, next.signal)).rejects.toMatchObject({ code: "NOTICE_ABORTED" });
+        await waitFor("the second fork", () => server.callsTo("session.fork").length === 2);
+        const retry = reconcile(CLEAR);
+        // Well past the settle wait, so the retry is waiting on the same copy.
+        await pause(120);
+        next.abort();
+        await abandonedWait;
+        release();
+        expect(await retry).toBe("cleared");
+        expect(server.callsTo("session.fork")).toHaveLength(2);
+        expect(driver.resumeCursor("thread-1")).toBe("opencode-session-fork-2");
+        expect(removed()).toEqual(["opencode-session-fork"]);
+        parked.release();
+      });
+
+      it("does not take one asked for before the session it copies was written to again", async () => {
+        const { driver, server, reconcile, abandon, send, holdForks, removed } = await setup();
+        const first = await abandon(ARM);
+        const release = holdForks();
+        const controller = new AbortController();
+        const gaveUp = expect(reconcile(CLEAR, controller.signal)).rejects.toMatchObject({ code: "NOTICE_ABORTED" });
+        await waitFor("the fork", () => server.callsTo("session.fork").length === 1);
+        controller.abort();
+        await gaveUp;
+        // The old write is answered after all, and the thread goes on where it was: the copy misses that turn.
+        first.release();
+        await waitFor("the late write", () => server.noticeOn("opencode-session-1") === STALE);
+        await send();
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+        const second = await abandon(ARM);
+        const waiting = send();
+        // Well past the settle wait, so the send is waiting on the copy still on its way.
+        await pause(200);
+        server.forkGate = null;
+        release();
+        await waiting;
+        expect(driver.resumeCursor("thread-1")).toBe("opencode-session-fork-2");
+        expect(removed()).toEqual(["opencode-session-fork"]);
+        second.release();
+      });
+
+      it("removes one whose skill setup failed", async () => {
+        const root = await mkdtemp(path.join(os.tmpdir(), "moxen-notice-skills-"));
+        try {
+          const skill = path.join(root, ".agents", "skills", "elsewhere");
+          await mkdir(skill, { recursive: true });
+          await writeFile(path.join(skill, "SKILL.md"), "---\nname: elsewhere\ndescription: A procedure.\n---\nRead the guide.");
+          await writeFile(path.join(skill, SKILL_ROUTING_FILE), JSON.stringify({ providers: ["claude"] }));
+          const { driver, server, abandon, send, removed } = await setup({}, { workingDirectory: root });
+          const parked = await abandon(ARM);
+          server.restrictFailure = new Error("session.update failed");
+          await expect(send()).rejects.toThrow();
+          await waitFor("the unused copy to go", () => removed().length === 1);
+          expect(driver.resumeCursor("thread-1")).toBe("opencode-session-1");
+          expect(server.callsTo("session.prompt")).toEqual([]);
+          parked.release();
+        } finally {
+          await rm(root, { recursive: true, force: true });
+        }
+      });
+
+      it("removes one made while background work started on the old session", async () => {
+        const { driver, server, reconcile, abandon, holdForks, removed } = await setup();
+        const parked = await abandon(ARM);
+        const release = holdForks();
+        const cleared = expect(reconcile(CLEAR)).rejects.toMatchObject({ code: "OPENCODE_NOTICE_UNSETTLED" });
+        await waitFor("the fork", () => server.callsTo("session.fork").length === 1);
+        await server.push({ type: "session.shell.started", properties: { sessionID: "opencode-session-1", shellID: "sh_1", command: "sleep 60" } });
+        await waitFor("the background command", () => driver.backgroundTasks("thread-1").length === 1);
+        release();
+        await cleared;
+        await waitFor("the unused copy to go", () => removed().length === 1);
+        expect(driver.resumeCursor("thread-1")).toBe("opencode-session-1");
+        parked.release();
+      });
+    });
 
     it.each([
       { name: "an older write undo a newer clear", older: ARM, newer: CLEAR, outcome: "cleared", expected: null },

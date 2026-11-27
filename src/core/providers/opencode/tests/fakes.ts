@@ -138,7 +138,11 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
     this.title = title;
   }
 
+  /** While set, `restrictSkills` fails: a copy's skill setup that does not go through. */
+  restrictFailure: Error | null = null;
+
   async restrictSkills(sessionID: string, names: readonly string[]): Promise<void> {
+    if (this.restrictFailure) throw this.restrictFailure;
     this.calls.push({ method: "session.update", args: { sessionID, permissions: names.map((resource) => ({ action: "skill", resource, effect: "deny" })) } });
   }
 
@@ -159,7 +163,16 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
     this.checkReachable();
     this.failChecked("session.create");
     this.calls.push({ method: "session.create", args: input });
-    return { sessionID: this.script.sessionID ?? "opencode-session-1" };
+    return { sessionID: this.nextSessionIDs.shift() ?? this.script.sessionID ?? "opencode-session-1" };
+  }
+
+  /** Ids the next `session.create` calls answer with, ahead of the scripted one. */
+  nextSessionIDs: string[] = [];
+  /** What `getSession` reports per session id, over the scripted state. */
+  readonly sessionStates = new Map<string, { agent?: string; model?: OpencodeModelRef }>();
+
+  async removeSession(sessionID: string): Promise<void> {
+    this.calls.push({ method: "session.remove", args: { sessionID } });
   }
 
   async getSession(sessionID: string): Promise<OpencodeSessionState | null> {
@@ -167,7 +180,7 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
     this.calls.push({ method: "session.get", args: { sessionID } });
     if (this.script.lostSessions?.includes(sessionID)) return null;
     const parentID = this.script.parents?.[sessionID];
-    return { sessionID, ...(parentID ? { parentID } : {}), ...this.script.sessionState };
+    return { sessionID, ...(parentID ? { parentID } : {}), ...this.script.sessionState, ...this.sessionStates.get(sessionID) };
   }
 
   async addMcpServer(name: string, config: unknown): Promise<void> {
@@ -313,13 +326,20 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
     else if (this.script.confirmInterrupts !== false) setTimeout(() => void this.push(confirmed), 5);
   }
 
+  /** Sessions with no message: `session.fork` refuses them, in the words of the server's `ForkEmptyError`. */
+  readonly emptySessions = new Set<string>();
+  /** While set, a fork is made at once but its reply waits for this. */
+  forkGate: Promise<void> | null = null;
+
   async forkSession(sessionID: string, messageID?: string): Promise<OpencodeSessionState> {
     this.failChecked("session.fork");
     this.calls.push({ method: "session.fork", args: { sessionID, messageID } });
+    if (this.emptySessions.has(sessionID)) throw Object.assign(new Error(`Cannot fork empty session: ${sessionID}`), { name: "InvalidRequestError" });
     this.forks += 1;
     const forked = this.forks === 1 ? "opencode-session-fork" : `opencode-session-fork-${this.forks}`;
     // A fork copies the session's instruction entries as they are at that moment.
     this.instructionEntries.set(forked, new Map(this.instructionEntries.get(sessionID)));
+    if (this.forkGate) await this.forkGate;
     return { sessionID: forked };
   }
 

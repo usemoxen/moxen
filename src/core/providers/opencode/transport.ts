@@ -208,6 +208,8 @@ export interface OpencodeServerConnection {
   stopShell(shellID: string): Promise<void>;
   /** `session.fork`: a copy of the session, up to (excluding) `beforeMessageID` when given. */
   forkSession(sessionID: string, beforeMessageID?: string): Promise<OpencodeSessionState>;
+  /** `session.remove`: drops a session Moxen made and then had no use for. */
+  removeSession(sessionID: string): Promise<void>;
   /**
    * `session.generate` (OpenCode's own `/btw`): text from the session's
    * context and model that never enters its history. Without a session,
@@ -322,6 +324,15 @@ export function isUnansweredRequest(cause: unknown): boolean {
   for (let error: unknown = cause, depth = 0; asRecord(error) && depth < 4; error = asRecord(error)?.cause, depth += 1) {
     const status = asNumber(asRecord(error)?.status);
     if (status !== undefined && (status === 408 || status >= 500)) return true;
+  }
+  return false;
+}
+
+/** `session.fork` refusing a session with no message (the server's `Session.ForkEmptyError`). */
+export function isEmptyForkRefusal(cause: unknown): boolean {
+  for (let error = asRecord(cause), depth = 0; error && depth < 4; error = asRecord(error.cause), depth += 1) {
+    const message = asString(error.message);
+    if (message !== null && /cannot fork empty session/iu.test(message)) return true;
   }
   return false;
 }
@@ -664,6 +675,10 @@ export class LiveOpencodeServerConnection implements OpencodeServerConnection {
       }
     }
     await request("shell.remove", () => this.client.shell.remove({ id: shellID, location: this.location }));
+  }
+
+  async removeSession(sessionID: string): Promise<void> {
+    await request("session.remove", () => this.client.session.remove({ sessionID }));
   }
 
   async forkSession(sessionID: string, beforeMessageID?: string): Promise<OpencodeSessionState> {

@@ -469,10 +469,19 @@ steer) until it is answered; once it is, the entry is set or removed again
 before anything is prompted. If it stays unanswered about a second longer, or
 its request fails without the server's answer (a dropped connection, a timeout
 or a 5xx), Moxen moves the thread to a copy of the session (`session.fork`),
-which the old write cannot reach, and applies the session state there. While a
-turn or background task is running the session is not replaced: the notice
-change or steer fails with `OPENCODE_NOTICE_UNSETTLED` or the two-second
-timeout, and nothing is prompted. A prepared warning is
+which the old write cannot reach, and applies the session state there. OpenCode
+refuses to fork a session with no message, so that one is replaced by a new
+session with the same title, model, agent and excluded skills. At most one
+replacement per session is on the way at a time, and one that nobody is still
+waiting for, or that cannot be set up or used, is removed. While a turn or
+background task is running the session is not replaced: the notice change or
+steer fails with `OPENCODE_NOTICE_UNSETTLED` or the two-second timeout, and
+nothing is prompted. Stopping a turn also stops its input that is still waiting
+here: no send, steer or overflow continuation goes out afterwards. A refusal
+OpenCode answers (a 4xx) changes nothing, so the notice it held before keeps
+its owner; a refused removal is tried again before the next prompt. A rewind
+whose copy may hold an older notice sets or removes the entry again before
+anything is prompted. A prepared warning is
 checked again just before the send: a mode change, another window, a reset that
 has passed or a wait that has ended drops it from the prompt or clears the
 provider's slot. On Codex it is part of the user input whether or not Moxen's

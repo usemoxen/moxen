@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { OpenCode } from "@opencode/client";
 
-import { LiveOpencodeServerConnection, SUBSCRIBE_READY_MS, isUnansweredRequest, newOpencodeMessageId, request } from "../transport.js";
+import { LiveOpencodeServerConnection, SUBSCRIBE_READY_MS, isEmptyForkRefusal, isUnansweredRequest, newOpencodeMessageId, request } from "../transport.js";
 
 describe("newOpencodeMessageId", () => {
   it("matches the server's msg_ + 12 hex + 14 base62 format", () => {
@@ -69,6 +69,33 @@ describe("an instruction entry write that failed (MXN-417)", () => {
     { name: "a server without the route", respond: status(405), unanswered: false },
   ])("reads $name as unanswered: $unanswered", async ({ respond, unanswered }) => {
     expect(isUnansweredRequest(await failureOf(respond))).toBe(unanswered);
+  });
+});
+
+describe("replacing a session (MXN-417)", () => {
+  function over(respond: (url: string, method: string) => Response) {
+    const fetched = async (input: string | URL | Request, init?: RequestInit) => respond(String(input), init?.method ?? "GET");
+    const client = OpenCode.make({ baseUrl: "http://127.0.0.1:1", fetch: fetched as unknown as typeof fetch });
+    return new LiveOpencodeServerConnection("http://127.0.0.1:1", "2.4.2", true, client, null, "/repo", {});
+  }
+
+  it("recognises the server's refusal to fork an empty session, and no other refusal", async () => {
+    // The body OpenCode 2.4.2 answers `session.fork` with for a session that has no message.
+    const refusal = (message: string) => () =>
+      new Response(JSON.stringify({ _tag: "InvalidRequestError", message }), { status: 400, headers: { "content-type": "application/json" } });
+    const failure = async (message: string) =>
+      await over(refusal(message)).forkSession("ses_1").then(() => null, (cause: unknown) => cause);
+    expect(isEmptyForkRefusal(await failure("Cannot fork empty session: ses_1."))).toBe(true);
+    expect(isEmptyForkRefusal(await failure("Message not found: msg_1"))).toBe(false);
+  });
+
+  it("removes a session by its id", async () => {
+    const requests: string[] = [];
+    await over((url, method) => {
+      requests.push(`${method} ${new URL(url).pathname}`);
+      return new Response(null, { status: 204 });
+    }).removeSession("ses_copy");
+    expect(requests).toEqual(["DELETE /api/session/ses_copy"]);
   });
 });
 
