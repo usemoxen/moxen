@@ -54,11 +54,24 @@ jobs:
         run: |
           BRANCH="chore/update-opencode-prices"
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BOT_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email "$BOT_EMAIL"
           git checkout -B "$BRANCH"
           git add src/core/usage/opencode-prices.generated.json
           git commit -m "core: refresh OpenCode model prices from models.dev"
-          git push --force-with-lease origin "$BRANCH"
+          # The checkout fetched only main, so the lease has to name the tip it
+          # replaces. An empty tip means the branch must not exist yet. Only a
+          # commit this job made may be replaced.
+          TIP=""
+          if [ -n "$(git ls-remote origin "refs/heads/$BRANCH")" ]; then
+            git fetch --no-tags --depth=1 origin "refs/heads/$BRANCH"
+            TIP="$(git rev-parse FETCH_HEAD)"
+            if [ "$(git log -1 --format=%ce "$TIP")" != "$BOT_EMAIL" ]; then
+              echo "::error::$BRANCH ends in a commit this job did not make ($TIP). Merge or delete that branch, then run the job again."
+              exit 1
+            fi
+          fi
+          git push --force-with-lease="refs/heads/$BRANCH:$TIP" origin "$BRANCH"
           if ! gh pr list --head "$BRANCH" --state open --json number --jq 'length' | grep -q '^1$'; then
             gh pr create \
               --base main \
