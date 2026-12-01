@@ -1399,11 +1399,12 @@ export class DirectConnection implements ClientApi {
       // This connection owns it, so only its own close lifts it.
       startDraining(this);
       const deadline = graceMs > 0 ? new Date(startedAt + graceMs).toISOString() : null;
-      let running = await this.drainRunningTurns(ctx);
-      const wasRunning = running.length;
-      this.setDrainStatus({ running: wasRunning, deadline });
+      let snapshot = await this.drainRunningTurns(ctx);
+      let pending = snapshot.turns.length + snapshot.unaccounted;
+      let wasRunning = pending;
+      this.setDrainStatus({ running: pending, deadline });
       while (
-        !this.restartDrainForced && !this.closed && deadline !== null && running.length > 0 && Date.now() < Date.parse(deadline)
+        !this.restartDrainForced && !this.closed && deadline !== null && pending > 0 && Date.now() < Date.parse(deadline)
       ) {
         const timer = new Promise((resolve) => {
           const handle = setTimeout(resolve, this.drainPollMs);
@@ -1411,17 +1412,33 @@ export class DirectConnection implements ClientApi {
         });
         await timer;
         const next = await this.drainRunningTurns(ctx);
-        if (next.length !== running.length) this.setDrainStatus({ running: next.length, deadline });
-        running = next;
+        const nextPending = next.turns.length + next.unaccounted;
+        if (nextPending !== pending) this.setDrainStatus({ running: nextPending, deadline });
+        if (nextPending > wasRunning) wasRunning = nextPending;
+        snapshot = next;
+        pending = nextPending;
+      }
+      // A forced drain or expired grace with uncached read errors still has
+      // tracked runs we have not resolved to threads: retry briefly so a
+      // transient error can clear before the interrupt stage.
+      for (let retry = 0; retry < 5 && !this.closed && snapshot.unaccounted > 0; retry += 1) {
+        const timer = new Promise((resolve) => {
+          const handle = setTimeout(resolve, this.drainPollMs);
+          handle.unref?.();
+        });
+        await timer;
+        snapshot = await this.drainRunningTurns(ctx);
+        pending = snapshot.turns.length + snapshot.unaccounted;
+        if (pending > wasRunning) wasRunning = pending;
       }
       let interrupted = 0;
-      if (running.length > 0 && !this.closed) {
+      if (snapshot.turns.length > 0 && !this.closed) {
         // Every interrupt runs in parallel, the driver one against the same
         // bound close() pays a driver's stopAll: a provider whose interrupt
         // never returns cannot hold the drain — and the shutdown behind it —
         // hostage. The ledger settle still runs, so the row says how the
         // turn ended however the session took the interrupt.
-        const stops = await Promise.allSettled(running.map((turn) => this.interruptForDrain(ctx, turn)));
+        const stops = await Promise.allSettled(snapshot.turns.map((turn) => this.interruptForDrain(ctx, turn)));
         interrupted = stops.filter((stop) => stop.status === "fulfilled" && stop.value === true).length;
       }
       if (wasRunning > 0 && !this.closed) {
@@ -1429,7 +1446,7 @@ export class DirectConnection implements ClientApi {
         // interrupted to complete their final flushes before reporting drained.
         await flushTurnRunners(this.closeDriverTimeoutMs).catch(() => undefined);
       }
-      return { finished: wasRunning - interrupted, interrupted, waitedMs: Date.now() - startedAt };
+      return { finished: Math.max(0, wasRunning - interrupted), interrupted, waitedMs: Date.now() - startedAt };
     } finally {
       // The gate the drain set is not lifted here: the runners it stopped
       // are still settling, and one of them could otherwise promote the next
@@ -1470,9 +1487,13 @@ export class DirectConnection implements ClientApi {
   }
 
   /** Every turn still `running` under this server's own runners, with the driver each needs. Ledgers are reread only where their version moved. */
-  private async drainRunningTurns(ctx: OperationContext): Promise<readonly { threadId: string; turnId: string; instanceId: string }[]> {
+  private async drainRunningTurns(ctx: OperationContext): Promise<{
+    readonly turns: readonly { threadId: string; turnId: string; instanceId: string }[];
+    readonly unaccounted: number;
+  }> {
     const store = ctx.store;
     const out: Array<{ threadId: string; turnId: string; instanceId: string }> = [];
+    let uncachedErrors = 0;
     const ids = await store.listThreadIds();
     for (const id of ids) {
       const version = await store.threadVersion(id).catch(() => null);
@@ -1487,8 +1508,15 @@ export class DirectConnection implements ClientApi {
         } catch {
           // A transient read failure (e.g., Windows EBUSY/EPERM while the
           // ledger is being atomically replaced) must never look like zero
-          // running turns or poison the cache: keep the last known snapshot.
-          turns = cached?.turns ?? [];
+          // running turns or poison the cache: keep the last known snapshot,
+          // or mark an uncached miss so a cold-cache error on poll 1 cannot
+          // end the drain while this server still tracks live runs.
+          if (cached) {
+            turns = cached.turns;
+          } else {
+            uncachedErrors += 1;
+            turns = [];
+          }
         }
       }
       for (const turn of turns) {
@@ -1505,7 +1533,8 @@ export class DirectConnection implements ClientApi {
       }
     }
     for (const id of [...this.restartDrainTurnCache.keys()]) if (!ids.includes(id)) this.restartDrainTurnCache.delete(id);
-    return out;
+    const unaccounted = uncachedErrors > 0 ? Math.max(0, store.trackedRunCount() - out.length) : 0;
+    return { turns: out, unaccounted };
   }
 
   /** Records the drain's progress and tells every shell subscriber with one event. */

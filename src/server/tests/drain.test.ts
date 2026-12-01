@@ -82,8 +82,8 @@ function parkingDriver(options: { readonly extra?: Partial<TurnDriver> } = {}): 
 }
 
 /** A connection whose one running turn parks, with the drain window the test asks for. */
-async function drainingConnection(options: { readonly grace: string }) {
-  const { driver, release } = parkingDriver();
+async function drainingConnection(options: { readonly grace: string; readonly subscribe?: boolean }) {
+  const { driver, release, prompts } = parkingDriver();
   const factories: TurnDriverFactories = { opencode: () => driver };
   const harness = await testHarness({ drivers: factories });
   const connection = new DirectConnection({
@@ -93,8 +93,11 @@ async function drainingConnection(options: { readonly grace: string }) {
     config: async () => ({ ...harness.config, restartDrainTimeout: options.grace }),
   });
   const frames: ShellFrame[] = [];
-  connection.subscribeShell({}, (frame) => frames.push(frame), () => undefined);
+  if (options.subscribe !== false) {
+    connection.subscribeShell({}, (frame) => frames.push(frame), () => undefined);
+  }
   const created = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "one", threadEnvMode: "local" });
+  await waitUntil(() => Promise.resolve(prompts.includes("one")));
   return { harness, connection, release, frames, threadId: created.threadId };
 }
 
@@ -142,13 +145,15 @@ describe("a restart drains over the server boundary", () => {
   });
 
   it("does not treat a transient ledger read error as zero running turns during a drain", async () => {
-    const { harness, connection, release, threadId } = await drainingConnection({ grace: "2m" });
+    const { harness, connection, release, threadId } = await drainingConnection({ grace: "2m", subscribe: false });
     const origReadTurns = ThreadStore.prototype.readTurns;
     const origThreadVersion = ThreadStore.prototype.threadVersion;
+    let versionCalls = 0;
     let versionTick = 0;
     let injectedFailures = 0;
     const versionSpy = vi.spyOn(ThreadStore.prototype, "threadVersion").mockImplementation(async function (this: ThreadStore, id) {
       const base = await origThreadVersion.call(this, id);
+      if (id === threadId) versionCalls += 1;
       // Poll 1 caches the running turn; polls 2–3 force re-reads that hit EBUSY.
       if (id === threadId && injectedFailures < 2) return `${base}:tick:${++versionTick}`;
       return base;
@@ -162,17 +167,66 @@ describe("a restart drains over the server boundary", () => {
       return await origReadTurns.call(this, id, options);
     });
     try {
-      const drain = connection.drainForRestart();
-      await vi.waitFor(() => expect(injectedFailures).toBe(2), { timeout: 5_000 });
+      let drainedEarly: unknown = null;
+      const drain = connection.drainForRestart().then((result) => {
+        drainedEarly = result;
+        return result;
+      });
+      await vi.waitFor(
+        () => expect(drainedEarly !== null || (injectedFailures === 2 && versionCalls >= 4)).toBe(true),
+        { timeout: 5_000 },
+      );
       // Even after two transient read errors, the drain is still waiting on the running turn.
-      expect(connection.draining).not.toBeNull();
+      expect(drainedEarly).toBeNull();
+      expect(injectedFailures).toBe(2);
+      expect(connection.draining).toMatchObject({ running: 1, deadline: expect.any(String) });
       release();
       expect(await drain).toMatchObject({ finished: 1, interrupted: 0 });
       const rows = await harness.store.readTurns(threadId);
-      expect(rows.filter((turn) => turn.status === "running")).toHaveLength(0);
+      expect(rows).toEqual([expect.objectContaining({ status: "completed" })]);
     } finally {
       readSpy.mockRestore();
       versionSpy.mockRestore();
+      release();
+      await connection.close();
+    }
+  });
+
+  it("does not end a drain early when the first poll hits a transient ledger read error", async () => {
+    const { harness, connection, release, threadId } = await drainingConnection({ grace: "2m", subscribe: false });
+    const origReadTurns = ThreadStore.prototype.readTurns;
+    let injectedFailures = 0;
+    let successfulReads = 0;
+    const readSpy = vi.spyOn(ThreadStore.prototype, "readTurns").mockImplementation(async function (this: ThreadStore, id, options) {
+      if (id === threadId && injectedFailures < 2) {
+        injectedFailures += 1;
+        const err = Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+        throw err;
+      }
+      const turns = await origReadTurns.call(this, id, options);
+      if (id === threadId && injectedFailures === 2) successfulReads += 1;
+      return turns;
+    });
+    try {
+      let drainedEarly: unknown = null;
+      const drain = connection.drainForRestart().then((result) => {
+        drainedEarly = result;
+        return result;
+      });
+      await vi.waitFor(
+        () => expect(drainedEarly !== null || (injectedFailures === 2 && successfulReads >= 1)).toBe(true),
+        { timeout: 5_000 },
+      );
+      // Cold-cache read errors on poll 1–2 must not report zero running turns while a tracked run is live.
+      expect(drainedEarly).toBeNull();
+      expect(injectedFailures).toBe(2);
+      expect(connection.draining).toMatchObject({ running: 1, deadline: expect.any(String) });
+      release();
+      expect(await drain).toMatchObject({ finished: 1, interrupted: 0 });
+      const rows = await harness.store.readTurns(threadId);
+      expect(rows).toEqual([expect.objectContaining({ status: "completed" })]);
+    } finally {
+      readSpy.mockRestore();
       release();
       await connection.close();
     }

@@ -550,6 +550,11 @@ export class ThreadStore {
     return this.aborts.has(turnId);
   }
 
+  /** How many live runs this process currently tracks. */
+  trackedRunCount(): number {
+    return this.aborts.size;
+  }
+
   untrackRunning(turnId: string): void {
     this.aborts.delete(turnId);
   }
