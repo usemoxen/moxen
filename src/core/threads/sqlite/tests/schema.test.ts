@@ -52,6 +52,17 @@ describe.skipIf(!underBun)("schema v1", () => {
     expect(columns).toContainEqual(["control", "INTEGER"]);
   });
 
+  it("adds the per-thread write version to threads in schema v4 (MXN-395)", () => {
+    const db = openForTest(temporaryRoot("v4-column"));
+    const columns = db
+      .query<{ name: string; type: string; dflt_value: string | null; notnull: number }, []>("PRAGMA table_info(threads)")
+      .all()
+      .find((row) => row.name === "version");
+    expect(columns?.type).toBe("INTEGER");
+    expect(columns?.notnull).toBe(1);
+    expect(columns?.dflt_value).toBe("0");
+  });
+
   it("refuses a thread row with no model selection", () => {
     const db = openForTest(temporaryRoot("model"));
     const row = { ...encodeThread(sparseThread()), model_instance: null, model_id: null };

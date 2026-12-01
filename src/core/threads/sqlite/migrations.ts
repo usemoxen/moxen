@@ -37,6 +37,11 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
     name: "queued task notice flag on messages (MXN-393)",
     up: (db) => db.exec("ALTER TABLE messages ADD COLUMN queued_task_notice INTEGER;"),
   },
+  {
+    version: 4,
+    name: "per-thread write version (MXN-395)",
+    up: (db) => db.exec("ALTER TABLE threads ADD COLUMN version INTEGER NOT NULL DEFAULT 0;"),
+  },
 ];
 
 /** The schema version this build reads and writes: the last registered step. */

@@ -39,6 +39,23 @@ describe("problem rows", () => {
     expect(row).not.toHaveProperty("quarantineId");
   });
 
+  it("offers neither stop nor quarantine for pending SQLite delegation write refusals", () => {
+    const [row] = problemRows(
+      [{
+        id: "delegation-write|/s/store.db||t|",
+        kind: "delegation-write",
+        threadId: "t",
+        file: "/s/store.db",
+        message: "Delegation bookkeeping was refused.",
+      }],
+      "/s/config.json",
+      [],
+    );
+    expect(row).toMatchObject({ kind: "delegation-write", location: "/s/store.db", copyText: "/s/store.db" });
+    expect(row).not.toHaveProperty("quarantineId");
+    expect(row).not.toHaveProperty("stop");
+  });
+
   it("addresses a reset only where a key reaches the bad entry", () => {
     expect(configResetKey("ui.theme")).toBe("ui.theme");
     expect(configResetKey("mcpServers.lab")).toBe("mcpServers[lab]");

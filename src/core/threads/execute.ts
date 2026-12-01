@@ -652,7 +652,9 @@ export function executeTurn(args: ExecuteTurnArgs): Promise<void> {
     runExecuteTurn(args)
       .then(() => runPromotedTurn(args))
       // Never the turn's failure: the turn is settled whatever this does.
-      .then(() => args.afterSettle?.().catch(() => undefined)),
+      .then(() => args.afterSettle?.().catch((cause) => {
+        args.store.noteDelegationWriteRefused(cause, args.threadId);
+      })),
   );
 }
 
@@ -2209,7 +2211,9 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
     // Report this attempt’s own settle, regardless of which path started it.
     const settled = (await store.readTurns(threadId).catch(() => [] as StoredTurn[])).find((turn) => turn.id === storeTurnId);
     if (settled !== undefined && settled.status !== "queued" && settled.status !== "running") {
-      await args.onTurnSettled?.(storeTurnId, attemptSeq ?? settled.executionSeq).catch(() => undefined);
+      await args.onTurnSettled?.(storeTurnId, attemptSeq ?? settled.executionSeq).catch((cause) => {
+        store.noteDelegationWriteRefused(cause, threadId);
+      });
     }
   }
 }

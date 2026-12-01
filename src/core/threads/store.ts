@@ -98,7 +98,12 @@ export async function readStoreVersion(root: string): Promise<number> {
   return version;
 }
 
-type LedgerName = "turns" | "messages" | "activity" | "checkpoints";
+/**
+ * The four per-thread ledgers, each an append-order list of records with its
+ * own file in the JSONL store and its own table in the SQLite store
+ * (`sqlite/store.ts` dispatches on the same names).
+ */
+export type LedgerName = "turns" | "messages" | "activity" | "checkpoints";
 
 /**
  * Thread ids are directory names under the store: letters, digits and a
@@ -230,7 +235,12 @@ export class ThreadStore {
    */
   private readonly pendingTorn = new Map<string, { line: number; raw: string }>();
 
-  private constructor(
+  /**
+   * Subclasses (`sqlite/store.ts`) construct through the same shape: the
+   * process-local machinery — the lock map, the event bus, the problem
+   * registry — is engine-neutral and inherited.
+   */
+  protected constructor(
     private readonly root: string,
     options: ThreadStoreOptions = {},
   ) {
@@ -307,6 +317,15 @@ export class ThreadStore {
     this.bus.publish({ type: "backend.thread.changed", threadId, reason });
   }
 
+  /**
+   * Publish a store event from the engine itself (the SQLite store's
+   * context-window update, once the append that carries it has committed).
+   * Callers publish theirs through `emit` after the write has returned.
+   */
+  protected publish(event: BackendEvent): void {
+    this.bus.publish(event);
+  }
+
   subscribe(listener: (event: BackendEvent) => void): () => void {
     return this.bus.subscribe(listener);
   }
@@ -364,6 +383,32 @@ export class ThreadStore {
     return ledgerFile(this.root, threadId, "activity");
   }
 
+  /** Absolute path of the delegations store, for problem reports. */
+  delegationsPath(): string {
+    return this.delegationsFile();
+  }
+
+  /**
+   * Surface a delegation write refused because `MOXEN_SQLITE_WRITES` does not
+   * cover delegations yet (`SQLITE_WRITES_PENDING`) when a best-effort caller
+   * swallows the rejection. Recorded once per affected thread (or once per
+   * store when none is named), so repeated settles or polls never duplicate
+   * it. No-op for any other error, leaving default JSONL mode untouched.
+   */
+  noteDelegationWriteRefused(cause: unknown, threadId?: string): void {
+    if (!(cause instanceof CliError) || cause.code !== "SQLITE_WRITES_PENDING") return;
+    this.noteProblem({
+      kind: "delegation-write",
+      ...(threadId === undefined ? {} : { threadId }),
+      file: this.delegationsPath(),
+      message:
+        "Delegation bookkeeping was refused because MOXEN_SQLITE_WRITES does not write delegations yet: " +
+        "imported running tasks stay marked running (blocking the parent's automatic hand-off and parent settle notifications), " +
+        "cancellation and review updates do not persist, and new non-research delegations are untracked. " +
+        "Turn MOXEN_SQLITE_WRITES off and restart the server.",
+    });
+  }
+
   /**
    * A build never writes data newer than it knows: every mutation re-reads
    * the store's marker (usually stamped at open), so a store that became
@@ -376,7 +421,7 @@ export class ThreadStore {
    * a missing, corrupt, or stale lock is taken over, so this stays a backstop
    * for a swapped marker, not a fence.
    */
-  private async assertStoreWriteable(): Promise<void> {
+  protected async assertStoreWriteable(): Promise<void> {
     await readStoreVersion(this.root);
   }
 
@@ -411,6 +456,9 @@ export class ThreadStore {
     };
     if (problem.kind === "turn-status" || problem.kind === "turn-ownerless") {
       throw new CliError("PROBLEM_NOT_QUARANTINED", `This problem is a stuck turn, not a bad record: stop it with thread.turn.interrupt instead.`, { details: { id } });
+    }
+    if (problem.kind === "delegation-write") {
+      throw new CliError("PROBLEM_NOT_QUARANTINED", `This problem is a pending SQLite write path, not a bad record: turn MOXEN_SQLITE_WRITES off and restart the server instead.`, { details: { id } });
     }
     if (problem.kind === "thread-record") {
       const threadId = problem.threadId!;
