@@ -23,9 +23,12 @@ const LIST_TABLE_OPTIONS = { style: "grid" } as const;
  * a list holding a table renders in `internalBlockMode="top-level"`, where
  * OpenTUI draws list children (tables included) structurally, and a
  * blockquote renders as a bordered box around a recursive render of its inner
- * markdown. Everything else — lists without a table, and any list or quote
- * holding a task item, whose `[x]` markers the structural renderer would
- * drop — takes the exact single-`<markdown>` path it always did.
+ * markdown. A split list's task items carry their marker as a ballot box,
+ * bound to each item's own parsed checkbox token, because the structural
+ * renderer draws no checkbox of its own (LOCAL-033). Lists without a table —
+ * and any list whose task markers cannot be placed exactly, which is left
+ * whole rather than split — take the exact single-`<markdown>` path they
+ * always did.
  */
 export function MarkdownView({ content, fg, syntaxStyle, streaming, selectable }: MarkdownViewProps) {
   const blocks = useMemo(() => splitMarkdownBlocks(content), [content]);
