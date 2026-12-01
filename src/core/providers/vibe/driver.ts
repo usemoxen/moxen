@@ -205,39 +205,37 @@ interface VibeTranscriptTurn {
  * Session policy state table (monotone writes)
  * ============================================
  *
- * Four separate facts, kept deliberately apart (one `policyChain` mutex
+ * Three separate facts, kept deliberately apart (one `policyChain` mutex
  * serializes every `session/approvalPolicy/update` RPC and pre-`turn/start`
  * convergence):
  *
  * (a) `selectedMode` + `selectedEpoch` — the caller's latest selection
  *     (`startSession`, `setRuntimeMode`, or an accepted `sendTurn` with an
  *     explicit `runtimeMode`). Policy writes NEVER mutate it.
- * (b) `writingPolicy` — the wire approval policy currently in flight on
- *     `session/approvalPolicy/update`, or `null` when idle.
- * (c) `acknowledgedPolicy` — the wire approval policy the server DEFINITELY
+ * (b) `acknowledgedPolicy` — the wire approval policy the server DEFINITELY
  *     confirmed (`status === "applied"` AND `runtime.activeApprovalPolicy.name
  *     === target`, per `mistral-vibe` 3.1.5 `RuntimeMutationResponse`), or
  *     `null` whenever uncertain (cleared BEFORE any RPC leaves the peer and
  *     kept `null` on `pending`, mismatch, or error).
- * (d) `liveTurnCeiling` + `deferredWidening` — while a turn is open, the
+ * (c) `liveTurnCeiling` + `deferredWidening` — while a turn is open, the
  *     strictest wire policy applied or attempted for that turn (initialized at
  *     admission and monotonically lowered on every mid-turn narrowing, even
  *     when Vibe replies `pending` or errors). Widening writes are deferred to
  *     `deferredWidening` while any turn is open and replayed only once idle if
  *     still equal to `selectedMode`. Narrowing writes run immediately.
  *
- * | Input / event                        | (a) selected        | (b) writing    | (c) acknowledged  | (d) ceiling / deferred | Outcome |
- * |--------------------------------------|---------------------|----------------|-------------------|------------------------|---------|
- * | startSession(m)                      | m (epoch 0)         | null           | policy(m) or ask  | null / null            | session opens with `agentConfig.approvalPolicy` |
- * | setRuntimeMode(m), idle              | := m (epoch+1)      | policy(m)      | null during RPC   | null / null            | write immediately; skip if superseded by newer epoch |
- * | setRuntimeMode(m), turn open, wider  | := m (epoch+1)      | unchanged      | unchanged         | unchanged / := m       | deferred until turn settles (neither wire nor local gate widens) |
- * | setRuntimeMode(m), turn open, narrow | := m (epoch+1)      | policy(m)      | null during RPC   | := min(ceil,p) / null  | clamp local gate synchronously & write immediately (even during turn/start) |
- * | sendTurn(m?)                         | := m if explicit    | converged      | null during RPC   | := effective / null    | reject with `TURN_BUSY` if open turn; otherwise converge to `min(requested, selected)` and send `turn/start` with zero awaits after final check |
- * | write -> applied & name === target   | unchanged           | null           | := target         | unchanged              | `runtimeMode := min(mode, selected)` |
- * | write -> pending / mismatch / error  | unchanged           | null           | := null           | lowered stays lowered  | fail closed; next turn must write fresh; mid-turn widening still blocked by ceiling |
- * | write -> timeout                     | unchanged           | null           | := null           | cleared                | `terminateSession(failed)` closes peer & gateway, settles all turns & waiters |
- * | turn completes (single `settleTurn`) | unchanged           | unchanged      | unchanged         | null / replay if exact | stops timer, clears callbacks/buffers, settles turn & waiters, replays `deferredWidening` iff still `selectedMode` |
- * | stop / invalidate / peer exit        | unchanged           | null           | := null           | null / null            | single `terminateSession` settles all running rows & waiters, closes peer then gateway |
+ * | Input / event                        | (a) selected        | (b) acknowledged  | (c) ceiling / deferred | Outcome |
+ * |--------------------------------------|---------------------|-------------------|------------------------|---------|
+ * | startSession(m)                      | m (epoch 0)         | policy(m) or ask  | null / null            | session opens with `agentConfig.approvalPolicy` |
+ * | setRuntimeMode(m), idle              | := m (epoch+1)      | null during RPC   | null / null            | write immediately; skip if superseded by newer epoch |
+ * | setRuntimeMode(m), turn open, wider  | := m (epoch+1)      | unchanged         | unchanged / := m       | deferred until turn settles (neither wire nor local gate widens) |
+ * | setRuntimeMode(m), turn open, narrow | := m (epoch+1)      | null during RPC   | := min(ceil,p) / null  | clamp local gate synchronously & write immediately (even during turn/start) |
+ * | sendTurn(m?)                         | := m if explicit    | null during RPC   | := effective / null    | reject with `TURN_BUSY` if open turn; otherwise converge to `min(requested, selected)` and send `turn/start` with zero awaits after final check |
+ * | write -> applied & name === target   | unchanged           | := target         | unchanged              | `runtimeMode := min(mode, selected)` |
+ * | write -> pending / mismatch / error  | unchanged           | := null           | lowered stays lowered  | fail closed; next turn must write fresh; mid-turn widening still blocked by ceiling |
+ * | write -> timeout                     | unchanged           | := null           | cleared                | `terminateSession(failed)` closes peer & gateway, settles all turns & waiters |
+ * | turn completes (single `settleTurn`) | unchanged           | unchanged         | null / replay if exact | stops timer, clears callbacks/buffers, settles turn & waiters, replays `deferredWidening` iff still `selectedMode` |
+ * | stop / invalidate / peer exit        | unchanged           | := null           | null / null            | single `terminateSession` settles all running rows & waiters, closes peer then gateway |
  */
 
 interface ParkedVibeApproval {
@@ -296,11 +294,9 @@ interface VibeSession {
   selectedMode: RuntimeMode;
   /** Monotonic counter bumped on every selection change to skip superseded queued writes. */
   selectedEpoch: number;
-  /** (b) The wire approval policy currently in flight on the peer, or null when idle. */
-  writingPolicy: string | null;
-  /** (c) The wire approval policy the server has definitely acknowledged; null once uncertain. */
+  /** (b) The wire approval policy the server has definitely acknowledged; null once uncertain. */
   acknowledgedPolicy: string | null;
-  /** (d) Strictest wire policy allowed while the current turn runs; null when idle. */
+  /** (c) Strictest wire policy allowed while the current turn runs; null when idle. */
   liveTurnCeiling: string | null;
   /** The widening mode deferred while a turn ran, to replay once idle if still selected. */
   deferredWidening: RuntimeMode | null;
@@ -799,7 +795,6 @@ export class VibeDriver implements ProviderAdapter<CliError> {
             pendingSteers: [],
             selectedMode: runtimeMode,
             selectedEpoch: 0,
-            writingPolicy: null,
             acknowledgedPolicy: approvalPolicy,
             liveTurnCeiling: null,
             deferredWidening: null,
@@ -1884,7 +1879,6 @@ export class VibeDriver implements ProviderAdapter<CliError> {
     }
     session.deferredWidening = null;
     session.liveTurnCeiling = null;
-    session.writingPolicy = null;
     session.acknowledgedPolicy = null;
 
     for (const row of this.runningRows(session)) {
@@ -2431,7 +2425,6 @@ export class VibeDriver implements ProviderAdapter<CliError> {
       return;
     }
     session.acknowledgedPolicy = null;
-    session.writingPolicy = target;
     if (this.hasOpenTurn(session)) {
       session.liveTurnCeiling = session.liveTurnCeiling === null ? target : narrowerPolicy(session.liveTurnCeiling, target);
       session.runtimeMode = narrowerMode(session.runtimeMode, mode);
@@ -2446,7 +2439,6 @@ export class VibeDriver implements ProviderAdapter<CliError> {
         ),
       );
     } catch (cause) {
-      session.writingPolicy = null;
       session.acknowledgedPolicy = null;
       if (cause instanceof CliError && cause.code === "PEER_REQUEST_TIMEOUT") {
         const msg = "Mistral Vibe approval policy update timed out; the session was closed because the server policy is uncertain.";
@@ -2455,7 +2447,6 @@ export class VibeDriver implements ProviderAdapter<CliError> {
       }
       throw cause;
     }
-    session.writingPolicy = null;
     const status = asNonEmptyString(result?.["status"]);
     const reportedPolicy = asNonEmptyString(
       asRecord(asRecord(result?.["runtime"])?.["activeApprovalPolicy"])?.["name"],
