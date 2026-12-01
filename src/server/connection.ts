@@ -196,6 +196,7 @@ import { ranTurns, toThreadEnvelope } from "../core/threads/project.js";
 import { backfillNativeSubagents, subagentTranscript } from "../core/threads/subagents.js";
 import { openThreadStore, resolveStoreRoot, type ThreadReads, type ThreadStore } from "../core/threads/store.js";
 import { SqliteThreadReader } from "../core/threads/sqlite/read.js";
+import { SqliteThreadStore } from "../core/threads/sqlite/store.js";
 import type { StoreImportReport } from "../core/threads/sqlite/import.js";
 import { startImportJob, type ImportJob } from "../core/threads/sqlite/import-job.js";
 import { isKnownTurnStatus } from "../core/threads/problems.js";
@@ -407,6 +408,16 @@ export interface DirectConnectionOptions {
    * `MOXEN_SQLITE_READS=1`.
    */
   readonly sqliteReads?: boolean;
+  /**
+   * Development and tests only (MXN-395): the daemon writes threads, turns,
+   * messages, activities and checkpoints through `store.db` only, and every
+   * read a decision or a view makes comes from the same database, so the two
+   * engines are never mixed. Implies the reads side; the JSONL ledgers stay
+   * frozen while it is on, `store.import` refuses, and the paths SQLite does
+   * not cover yet (delegation writes, moving bad records aside) fail closed
+   * instead. Defaults to `MOXEN_SQLITE_WRITES=1`.
+   */
+  readonly sqliteWrites?: boolean;
   /** The `fetch` the harness test and probe use; tests hand in a fake server. */
   readonly harnessFetch?: typeof fetch;
   /** Optional OAuth dependencies override (tests) for Sign in with ChatGPT login/logout. */
@@ -510,7 +521,9 @@ export class DirectConnection implements ClientApi {
   private storeImport: ImportJob | null = null;
   private readonly storeImportWorker: string | undefined;
   private readonly sqliteReads: boolean;
+  private readonly sqliteWrites: boolean;
   private sqliteReader: SqliteThreadReader | null = null;
+  private sqliteStore: SqliteThreadStore | null = null;
   private migrationPromise: Promise<void> | null = null;
   /** Set once an update or rollback has landed: the running code is stale. */
   private restartPending = false;
@@ -551,6 +564,7 @@ export class DirectConnection implements ClientApi {
     this.harnessFetch = options.harnessFetch;
     this.storeImportWorker = options.storeImportWorker;
     this.sqliteReads = options.sqliteReads ?? appEnv("SQLITE_READS") === "1";
+    this.sqliteWrites = options.sqliteWrites ?? appEnv("SQLITE_WRITES") === "1";
     this.chatgptOAuth = options.chatgptOAuth;
     this.probeCodexCompanionFn = options.probeCodexCompanion;
     this.providerAccountLoginDeps = options.providerAccountLoginDeps;
@@ -1109,22 +1123,37 @@ export class DirectConnection implements ClientApi {
   }
 
   private async store(): Promise<ThreadStore> {
+    if (this.sqliteWrites) {
+      // The daemon is the only writer: one writable connection, and every
+      // read a decision or a view makes comes from it too, so the engines are
+      // never mixed (MXN-395).
+      if (!this.sqliteStore) this.sqliteStore = await SqliteThreadStore.open(this.storeRoot);
+      return this.sqliteStore;
+    }
     if (!this.storePromise) this.storePromise = openThreadStore(this.storeRoot);
     return await this.storePromise;
   }
 
   /**
-   * Where the reads a client is shown come from: the JSONL store, or the
-   * imported `store.db` behind `sqliteReads`. Never for deciding or writing:
-   * until the cut-over, `store.db` is only as new as its last import.
+   * Where the reads a client is shown come from: the JSONL store, the
+   * imported `store.db` behind `sqliteReads`, or — with `sqliteWrites` — the
+   * same SQLite store the daemon writes through, which is the one case where
+   * reads may decide anything. Otherwise, until the cut-over, `store.db` is
+   * only as new as its last import.
    */
   private async reads(): Promise<ThreadReads> {
     const store = await this.store();
-    if (!this.sqliteReads) return store;
+    if (!this.readsFromImportedDatabase()) return store;
+    if (this.sqliteWrites) return store;
     if (this.closed) throw new CliError("CONNECTION_CLOSED", "The direct connection is closed.");
     // A refusal is not kept: the next read finds an import that has landed since.
     this.sqliteReader ??= SqliteThreadReader.open(this.storeRoot);
     return this.sqliteReader;
+  }
+
+  /** Whether a client's reads come from `store.db` rather than the JSONL ledgers. */
+  private readsFromImportedDatabase(): boolean {
+    return this.sqliteReads || this.sqliteWrites;
   }
 
   private async viewContext(ctx: OperationContext): Promise<ViewContext> {
@@ -1132,6 +1161,13 @@ export class DirectConnection implements ClientApi {
   }
 
   private async importStore(): Promise<StoreImportReport> {
+    if (this.sqliteWrites) {
+      throw new CliError(
+        "STORE_IMPORT_REFUSED",
+        "SQLite writes are on, so the import refuses: it would replace what the daemon has written through store.db since the last one. Turn MOXEN_SQLITE_WRITES off and restart the server to import, then turn it back on.",
+        { details: { storeRoot: this.storeRoot } },
+      );
+    }
     // Opened first, so the root carries the store's own marker and gate.
     await this.store();
     if (this.closed) throw new CliError("CONNECTION_CLOSED", "The direct connection is closed.");
@@ -1973,7 +2009,7 @@ export class DirectConnection implements ClientApi {
           }),
         );
         for (const id of [...turnCache.keys()]) if (!seen.has(id)) turnCache.delete(id);
-        if (this.sqliteReads && (await reads.shellVersion()) !== version) {
+        if (this.readsFromImportedDatabase() && (await reads.shellVersion()) !== version) {
           turnCache.clear();
           return;
         }
@@ -3686,13 +3722,16 @@ export class DirectConnection implements ClientApi {
         const { type: _type, ...filter } = query;
         const reads = await this.reads();
         const viewCtx: ViewContext = { store: reads, storeRoot: ctx.storeRoot, config: ctx.config };
+        // The reads flag serves each query from a fresh snapshot, so a store
+        // that changes mid-list can hand back a mix; SQLite writes mode reads
+        // through the one connection the writer uses, like the JSONL default.
         if (!this.sqliteReads) return await listThreadsView(viewCtx, filter);
         for (let attempt = 0; attempt < 3; attempt += 1) {
           const before = await reads.shellVersion();
           const result = await listThreadsView(viewCtx, filter);
           if ((await reads.shellVersion()) === before) return result;
         }
-        throw new CliError("STORE_NOT_IMPORTED", "The SQLite store changed while listing threads; retry once the import finishes.");
+        throw new CliError("STORE_READ_CONTESTED", "The SQLite store kept changing while listing threads; try again once the import finishes.");
       }
       case "threads.search": {
         const { type: _type, ...request } = query;
@@ -4104,6 +4143,10 @@ export class DirectConnection implements ClientApi {
     await importing?.report.catch(() => undefined);
     this.sqliteReader?.close();
     this.sqliteReader = null;
+    // The SQLite store's connection closes last, after every driver has
+    // stopped writing through it; Windows keeps the file locked otherwise.
+    this.sqliteStore?.close();
+    this.sqliteStore = null;
     // The store is free for the next server: without this a fast restart
     // would meet this process's own lock and have to take it over.
     await this.releaseStore().catch(() => undefined);
