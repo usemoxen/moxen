@@ -5,7 +5,7 @@
  * Handshake is `initialize` → `initialized`, followed by `session/start` or
  * `session/resume` (falling back to `session/start` on `not_found`).
  *
- * Protocol invariants verified against `mistral-vibe` v3.1.4:
+ * Protocol invariants verified against `mistral-vibe` v3.1.4/v3.1.5:
  * - `initialize.clientInfo` honestly identifies Moxen (`name: "moxen"`,
  *   `entrypoint: "unknown"`) — never spoofs `"cli"` or `"desktop"`.
  * - `callback/call` is two-phase: acknowledge `{ callbackId, accepted: true }`
@@ -23,14 +23,19 @@
  *   included — is computed exactly and blocked by an anchored pattern;
  *   otherwise the server that holds the excluded tool is not offered rather
  *   than risking a pattern that misses its target.
- * - Policy writes and turn admission share one per-session queue; each turn
- *   carries its own requested mode and is only sent once that policy is
- *   acknowledged, the session is still open, and no newer narrower selection
- *   overtook the admission.
+ * - Overlapping `sendTurn` calls are rejected immediately with `TURN_BUSY`
+ *   before mutating any session state (matching Vibe's `_reject_active_turn`).
+ * - Policy writes and pre-`turn/start` convergence share one per-session
+ *   `policyChain` mutex with monotone rules: widen only when idle, narrow
+ *   immediately (including while `turn/start` is in flight), clear
+ *   `acknowledgedPolicy` before any write leaves the peer, and require both
+ *   `status === "applied"` and `runtime.activeApprovalPolicy.name === target`.
+ * - Every turn completion routes through `settleTurn`, and every session
+ *   shutdown (`stopSession`, `invalidateSession`, peer exit) routes through
+ *   `terminateSession`, so no running turn or `awaitTurn` waiter can hang.
  * - `turn/completed` is routed by server turn id first and otherwise
  *   correlated against the active server turn; an event that arrives before
- *   the turn is identified is buffered, never applied blindly to the open
- *   turn, and never stranded by a queued send behind it.
+ *   the turn is identified is buffered on that turn, never applied blindly.
  * - Startup notices (withheld MCP servers) are held on the session and
  *   published with the first sendTurn, so the turn subscriber — which
  *   attaches after session start — still sees them once.
@@ -168,15 +173,18 @@ interface VibeTranscriptTurn {
   readonly id: TurnId;
   serverTurnId: string | null;
   inputEntryId: string | null;
-  /** An interrupt asked for while the server turn id was still being bound. */
+  /** An interrupt asked for while the turn was starting or binding its server id. */
   interruptRequested: boolean;
   /**
-   * A row only becomes the session's active server turn when its admission
-   * sends turn/start; until then it is a queued send. Events, completions
-   * and interrupts route to the active row, never to a queued one, and a
-   * queued row is settled (interrupted) when the session closes.
+   * A row becomes the session's active server turn when `turn/start` (or
+   * `/compact`) is put on the wire. Events, completions and interrupts prefer
+   * an accepted (bound) admitted turn first, then a binding admitted turn.
    */
   admitted: boolean;
+  /** turn/completed events buffered while this turn's server turn id is not yet bound. */
+  readonly pendingCompletions: Map<string, Record<string, unknown>>;
+  /** turn/started metadata buffered while this turn's server turn id is not yet bound. */
+  readonly pendingStarted: Map<string, Record<string, unknown>>;
   readonly prompt: string;
   readonly items: VibeTranscriptItem[];
   status: "running" | TerminalTurnStatus;
@@ -194,41 +202,42 @@ interface VibeTranscriptTurn {
 }
 
 /**
- * Runtime-mode state for turn admission
- * =====================================
+ * Session policy state table (monotone writes)
+ * ============================================
  *
- * Three separate facts, kept deliberately apart:
+ * Four separate facts, kept deliberately apart (one `policyChain` mutex
+ * serializes every `session/approvalPolicy/update` RPC and pre-`turn/start`
+ * convergence):
  *
- * (a) `desiredMode` — the latest mode a caller selected: `setRuntimeMode`, a
- *     `sendTurn` with an explicit mode, or session start. A mode-less send
- *     borrows it at call time. Policy writes NEVER touch it.
- * (b) the mode being written — local to the `setRuntimeMode` task or turn
- *     admission whose `sessionApprovalPolicyUpdate` request is in flight.
- * (c) `acknowledgedPolicy` — the wire approval policy the server has
- *     DEFINITELY acknowledged for this session; `null` once uncertain:
- *     any `pending`/unrecognized answer, a superseded outcome or an unknown
- *     state means no cached shortcut may admit a turn.
+ * (a) `selectedMode` + `selectedEpoch` — the caller's latest selection
+ *     (`startSession`, `setRuntimeMode`, or an accepted `sendTurn` with an
+ *     explicit `runtimeMode`). Policy writes NEVER mutate it.
+ * (b) `writingPolicy` — the wire approval policy currently in flight on
+ *     `session/approvalPolicy/update`, or `null` when idle.
+ * (c) `acknowledgedPolicy` — the wire approval policy the server DEFINITELY
+ *     confirmed (`status === "applied"` AND `runtime.activeApprovalPolicy.name
+ *     === target`, per `mistral-vibe` 3.1.5 `RuntimeMutationResponse`), or
+ *     `null` whenever uncertain (cleared BEFORE any RPC leaves the peer and
+ *     kept `null` on `pending`, mismatch, or error).
+ * (d) `liveTurnCeiling` + `deferredWidening` — while a turn is open, the
+ *     strictest wire policy applied or attempted for that turn (initialized at
+ *     admission and monotonically lowered on every mid-turn narrowing, even
+ *     when Vibe replies `pending` or errors). Widening writes are deferred to
+ *     `deferredWidening` while any turn is open and replayed only once idle if
+ *     still equal to `selectedMode`. Narrowing writes run immediately.
  *
- * Inputs and outcomes (one admission chain serializes policy writes and
- * turn admissions; admissions run in send order):
- *
- * | Input                              | (a) latest | (b) writing     | (c) ack'd                          | Outcome |
- * |------------------------------------|------------|-----------------|------------------------------------|---------|
- * | session start with mode m          | m          | policy(m) in the start config | policy(m)            | session opens |
- * | setRuntimeMode(m)                  | := m       | queued write of m | unchanged                       | write queued behind the chain |
- * | sendTurn with explicit mode        | := mode    | —               | unchanged                          | admission queued for that mode |
- * | sendTurn without explicit mode     | unchanged  | —               | unchanged                          | admission queued for (a) at call time |
- * | write → `applied`                  | unchanged  | done            | := policy(b)                       | before turn/start, recheck (a): if its wire policy is narrower than the captured mode's, re-write to (a) and start under it; if (a) narrowed again during that re-write, the admission is rejected instead of starting wide |
- * | write → `pending` / unrecognized   | unchanged  | done            | := null (unknown)                  | Vibe 3.1.4 applies the live approval change BEFORE parking the rest of the config, so `pending` does NOT mean the previous policy still holds; this admission fails, the next one writes fresh and needs a definite ack |
- * | write → rejected (error reply)     | unchanged  | done            | unchanged (the previous policy still stands) | admission fails; a later send retries |
- * | write → timeout                    | unchanged  | —               | —                                  | the session is invalidated (peer closed): nothing admits on this peer again |
- * | session stop / restart / peer exit | —          | —               | —                                  | every running transcript row settles, all waiters resolve, admitted-but-unbound turns fail, and pending admissions refuse (`assertAdmissible`) |
- *
- * Invariants this buys: an admission only ever starts a turn once its own
- * write (or the definite-`acknowledgedPolicy` shortcut) holds, and never
- * wider than the latest selection; a `pending` can never leave a stale ack
- * cached; and an older queued task can never overwrite the caller's latest
- * selection.
+ * | Input / event                        | (a) selected        | (b) writing    | (c) acknowledged  | (d) ceiling / deferred | Outcome |
+ * |--------------------------------------|---------------------|----------------|-------------------|------------------------|---------|
+ * | startSession(m)                      | m (epoch 0)         | null           | policy(m) or ask  | null / null            | session opens with `agentConfig.approvalPolicy` |
+ * | setRuntimeMode(m), idle              | := m (epoch+1)      | policy(m)      | null during RPC   | null / null            | write immediately; skip if superseded by newer epoch |
+ * | setRuntimeMode(m), turn open, wider  | := m (epoch+1)      | unchanged      | unchanged         | unchanged / := m       | deferred until turn settles (neither wire nor local gate widens) |
+ * | setRuntimeMode(m), turn open, narrow | := m (epoch+1)      | policy(m)      | null during RPC   | := min(ceil,p) / null  | clamp local gate synchronously & write immediately (even during turn/start) |
+ * | sendTurn(m?)                         | := m if explicit    | converged      | null during RPC   | := effective / null    | reject with `TURN_BUSY` if open turn; otherwise converge to `min(requested, selected)` and send `turn/start` with zero awaits after final check |
+ * | write -> applied & name === target   | unchanged           | null           | := target         | unchanged              | `runtimeMode := min(mode, selected)` |
+ * | write -> pending / mismatch / error  | unchanged           | null           | := null           | lowered stays lowered  | fail closed; next turn must write fresh; mid-turn widening still blocked by ceiling |
+ * | write -> timeout                     | unchanged           | null           | := null           | cleared                | `terminateSession(failed)` closes peer & gateway, settles all turns & waiters |
+ * | turn completes (single `settleTurn`) | unchanged           | unchanged      | unchanged         | null / replay if exact | stops timer, clears callbacks/buffers, settles turn & waiters, replays `deferredWidening` iff still `selectedMode` |
+ * | stop / invalidate / peer exit        | unchanged           | null           | := null           | null / null            | single `terminateSession` settles all running rows & waiters, closes peer then gateway |
  */
 
 interface ParkedVibeApproval {
@@ -283,20 +292,22 @@ interface VibeSession {
   readonly parkedApprovals: Map<ApprovalRequestId, ParkedVibeApproval>;
   readonly parkedInputs: Map<ApprovalRequestId, ParkedVibeUserInput>;
   readonly pendingSteers: PendingSteer[];
-  /** The latest requested mode (see the admission-state table above). */
-  desiredMode: RuntimeMode;
-  /** The widening write the live-turn check deferred, to replay once idle; null when nothing was deferred. */
-  deferredWidening: RuntimeMode | null;
-  /** The wire approval policy the server has definitely acknowledged; null once uncertain. */
+  /** (a) The caller's latest selected runtime mode (see policy state table above). */
+  selectedMode: RuntimeMode;
+  /** Monotonic counter bumped on every selection change to skip superseded queued writes. */
+  selectedEpoch: number;
+  /** (b) The wire approval policy currently in flight on the peer, or null when idle. */
+  writingPolicy: string | null;
+  /** (c) The wire approval policy the server has definitely acknowledged; null once uncertain. */
   acknowledgedPolicy: string | null;
+  /** (d) Strictest wire policy allowed while the current turn runs; null when idle. */
+  liveTurnCeiling: string | null;
+  /** The widening mode deferred while a turn ran, to replay once idle if still selected. */
+  deferredWidening: RuntimeMode | null;
   /** Startup notices (e.g. withheld MCP servers) kept until the first turn subscriber can see them. */
   readonly startupNotices: string[];
-  /** Serialized tail of policy writes and turn admissions (one mutex). */
-  admissionChain: Promise<void>;
-  /** turn/completed events that arrived before the open turn was identified. */
-  readonly pendingCompletions: Map<string, Record<string, unknown>>;
-  /** turn/started metadata that arrived before the open turn was identified. */
-  readonly pendingStarted: Map<string, Record<string, unknown>>;
+  /** Serialized tail of policy writes and pre-`turn/start` convergence (one mutex). */
+  policyChain: Promise<void>;
   readonly usage: VibeUsageAccumulator;
   backgroundProcesses: Map<string, BackgroundTaskSummary>;
   lastWindows: RateLimitWindow[];
@@ -368,6 +379,21 @@ function modeRank(mode: RuntimeMode): number {
 
 function policyRank(policy: string): number {
   return WIRE_POLICY_RANK[policy] ?? 0;
+}
+
+function narrowerMode(a: RuntimeMode, b: RuntimeMode): RuntimeMode {
+  return modeRank(a) <= modeRank(b) ? a : b;
+}
+
+function narrowerPolicyMode(a: RuntimeMode, b: RuntimeMode): RuntimeMode {
+  const rankA = policyRank(vibeApprovalPolicyForRuntimeMode(a));
+  const rankB = policyRank(vibeApprovalPolicyForRuntimeMode(b));
+  if (rankA !== rankB) return rankA < rankB ? a : b;
+  return narrowerMode(a, b);
+}
+
+function narrowerPolicy(a: string, b: string): string {
+  return policyRank(a) <= policyRank(b) ? a : b;
 }
 
 function extractEffortOption(selection: ModelSelection | undefined): string | null {
@@ -771,12 +797,13 @@ export class VibeDriver implements ProviderAdapter<CliError> {
             parkedApprovals: new Map(),
             parkedInputs: new Map(),
             pendingSteers: [],
-            desiredMode: runtimeMode,
-            deferredWidening: null,
+            selectedMode: runtimeMode,
+            selectedEpoch: 0,
+            writingPolicy: null,
             acknowledgedPolicy: approvalPolicy,
-            admissionChain: Promise.resolve(),
-            pendingCompletions: new Map(),
-            pendingStarted: new Map(),
+            liveTurnCeiling: null,
+            deferredWidening: null,
+            policyChain: Promise.resolve(),
             startupNotices,
             usage: new VibeUsageAccumulator(),
             backgroundProcesses: new Map(),
@@ -1022,16 +1049,12 @@ export class VibeDriver implements ProviderAdapter<CliError> {
 
     session.peer.onExit((code) => {
       if (session.closed) return;
-      session.closed = true;
-      this.sessions.delete(session.threadId);
-      void session.gateway?.close().catch(() => undefined);
-      for (const row of this.runningRows(session)) {
-        this.failTurn(
-          session,
-          row,
-          `Mistral Vibe exited unexpectedly${code !== null ? ` (code ${code})` : ""}.`,
-        );
-      }
+      this.terminateSession(session, {
+        turnStatus: "failed",
+        turnError: `Mistral Vibe exited unexpectedly${code !== null ? ` (code ${code})` : ""}.`,
+        closePeer: false,
+        closeGateway: true,
+      });
     });
   }
 
@@ -1190,8 +1213,7 @@ export class VibeDriver implements ProviderAdapter<CliError> {
     // the caller's latest selection: a tightening Vibe answered `pending` is
     // already live on the running turn, and a widening write that is still
     // deferred or unacknowledged must never loosen the local gate.
-    const gatingMode =
-      modeRank(session.desiredMode) < modeRank(session.runtimeMode) ? session.desiredMode : session.runtimeMode;
+    const gatingMode = narrowerMode(session.runtimeMode, session.selectedMode);
     if (approvalShouldAutoAllow(gatingMode, toolName, effectKind, input, session.workingDirectory)) {
       void this.sendCallbackResult(session, callbackId, {
         type: "approval",
@@ -1205,7 +1227,7 @@ export class VibeDriver implements ProviderAdapter<CliError> {
       void this.sendCallbackResult(session, callbackId, {
         type: "approval",
         decision: { type: "deny" },
-        feedback: `Tool ${toolName} requires interactive approval and cannot run in a delegated thread under ${session.runtimeMode}.`,
+        feedback: `Tool ${toolName} requires interactive approval and cannot run in a delegated thread under ${gatingMode}.`,
       });
       return;
     }
@@ -1400,18 +1422,18 @@ export class VibeDriver implements ProviderAdapter<CliError> {
         const sid = asNonEmptyString(turnMeta?.["id"]);
         if (!sid || !this.notificationMatchesSession(session, rec)) break;
         // Only the turn/start response binds the server turn id. Buffer the
-        // metadata by id and consume the matching entry once the RPC binds it,
-        // so an early turn/started keeps its inputEntryId without letting an
-        // uncorrelated one bind or drain anything.
+        // metadata by id on the binding turn and consume the matching entry
+        // once the RPC binds it, so an early turn/started keeps its
+        // inputEntryId without letting an uncorrelated one bind or drain anything.
         const running = this.runningTurn(session);
         if (running && running.serverTurnId === sid) {
           const inputId = asNonEmptyString(turnMeta!["inputEntryId"]);
           if (inputId && !running.inputEntryId) running.inputEntryId = inputId;
         } else if (running && running.serverTurnId === null) {
-          session.pendingStarted.set(sid, turnMeta!);
-          if (session.pendingStarted.size > 16) {
-            const oldest = session.pendingStarted.keys().next().value;
-            if (oldest !== undefined) session.pendingStarted.delete(oldest);
+          running.pendingStarted.set(sid, turnMeta!);
+          if (running.pendingStarted.size > 16) {
+            const oldest = running.pendingStarted.keys().next().value;
+            if (oldest !== undefined) running.pendingStarted.delete(oldest);
           }
         }
         break;
@@ -1420,14 +1442,11 @@ export class VibeDriver implements ProviderAdapter<CliError> {
         const turnMeta = asRecord(rec["turn"]);
         if (!turnMeta || !this.notificationMatchesSession(session, rec)) break;
         const sid = asNonEmptyString(turnMeta["id"]);
-        // A completion for an identified running turn settles THAT turn, even
-        // when a later send queued another row: routing by server turn id
-        // first keeps a queued admission from stranding the previous turn's
-        // completion (its awaiter would hang forever otherwise).
+        // A completion for an identified running turn settles THAT turn first.
         if (sid) {
-          const bound = [...session.transcript]
-            .reverse()
-            .find((turn) => turn.status === "running" && turn.serverTurnId === sid);
+          const bound = session.transcript.find(
+            (turn) => turn.status === "running" && turn.serverTurnId === sid,
+          );
           if (bound) {
             this.onTurnCompleted(session, bound, turnMeta);
             break;
@@ -1438,20 +1457,21 @@ export class VibeDriver implements ProviderAdapter<CliError> {
         if (running.serverTurnId === null) {
           // The start response has not identified the turn yet. Drop
           // completions for turns already settled here (verifiably stale) and
-          // hold the rest until the id is known. The cap counts only new
-          // distinct ids — a duplicate replaces its entry without a slot. On a
-          // genuine overflow fail the turn and close the session, so a server
-          // turn that may have been accepted is not left running behind a
-          // locally failed row.
+          // hold the rest on THIS turn until the id is known. The cap counts
+          // only new distinct ids — a duplicate replaces its entry without a
+          // slot. On a genuine overflow terminate the session through the
+          // single cleanup path so a server turn that may have been accepted
+          // is not left running behind a locally failed row.
           if (sid && !this.isSettledServerTurn(session, sid)) {
-            if (session.pendingCompletions.has(sid)) {
-              session.pendingCompletions.set(sid, turnMeta);
-            } else if (session.pendingCompletions.size >= 16) {
-              session.pendingCompletions.clear();
-              this.failTurn(session, running, "Too many uncorrelated turn completions arrived before the turn was identified.");
-              this.invalidateSession(session);
+            if (running.pendingCompletions.has(sid)) {
+              running.pendingCompletions.set(sid, turnMeta);
+            } else if (running.pendingCompletions.size >= 16) {
+              this.invalidateSession(
+                session,
+                "Too many uncorrelated turn completions arrived before the turn was identified.",
+              );
             } else {
-              session.pendingCompletions.set(sid, turnMeta);
+              running.pendingCompletions.set(sid, turnMeta);
             }
           }
           break;
@@ -1712,8 +1732,8 @@ export class VibeDriver implements ProviderAdapter<CliError> {
 
   /** Apply a completion buffered before the turn was identified, if it names this turn. */
   private drainBufferedCompletion(session: VibeSession, turn: VibeTranscriptTurn): void {
-    const buffered = turn.serverTurnId ? session.pendingCompletions.get(turn.serverTurnId) : undefined;
-    session.pendingCompletions.clear();
+    const buffered = turn.serverTurnId ? turn.pendingCompletions.get(turn.serverTurnId) : undefined;
+    turn.pendingCompletions.clear();
     if (buffered && turn.status === "running") this.onTurnCompleted(session, turn, buffered);
   }
 
@@ -1727,15 +1747,6 @@ export class VibeDriver implements ProviderAdapter<CliError> {
     const errRec = asRecord(turnMeta["error"]);
     const errCode = asNonEmptyString(errRec?.["code"]);
     const rawErrMsg = asNonEmptyString(errRec?.["message"]);
-
-    // Settle any remaining generation timer.
-    if (running.generationStartedAt !== null) {
-      running.generationMs += Math.max(0, Date.now() - running.generationStartedAt);
-      running.generationStartedAt = null;
-    }
-
-    // Cancel any parked callbacks left behind.
-    this.clearParkedCallbacks(session);
 
     const status: TerminalTurnStatus =
       rawStatus === "interrupted"
@@ -1765,56 +1776,135 @@ export class VibeDriver implements ProviderAdapter<CliError> {
         ? answerSegments.map((s) => s.text).join("\n\n")
         : [...running.segments.values()].at(-1)?.text ?? "";
 
-    const usage = session.usage.take(running.id);
-    settleAndPublishTurn({
-      open: running,
-      waiters: session.waiters,
+    this.settleTurn(session, running, {
       status,
-      apply: (turn) => {
-        turn.status = status;
-        turn.text = text;
-        turn.error = error;
-        turn.usage = usage;
-        if (text.length > 0) {
-          turn.items.push({ kind: "assistant", text });
+      text,
+      error,
+      appendAssistantItem: true,
+      eventRaw: {
+        ...(error ? { error } : {}),
+        raw: turnMeta,
+      },
+    });
+  }
+
+  /**
+   * Single turn-completion path for every terminal transition (`turn/completed`,
+   * `/compact`, admission/start failures, pre-start interrupts, `stopSession`,
+   * `invalidateSession`, and unexpected peer exit). Idempotent: a second call
+   * for an already-settled turn is a no-op.
+   */
+  private settleTurn(
+    session: VibeSession,
+    turn: VibeTranscriptTurn,
+    options: {
+      readonly status: TerminalTurnStatus;
+      readonly text?: string;
+      readonly error?: string | null;
+      readonly appendAssistantItem?: boolean;
+      readonly eventRaw?: unknown;
+      readonly replayDeferredWhenIdle?: boolean;
+    },
+  ): boolean {
+    if (turn.status !== "running") return false;
+    if (turn.generationStartedAt !== null) {
+      turn.generationMs += Math.max(0, Date.now() - turn.generationStartedAt);
+      turn.generationStartedAt = null;
+    }
+    turn.pendingCompletions.clear();
+    turn.pendingStarted.clear();
+    turn.interruptRequested = false;
+    this.clearParkedCallbacks(session);
+
+    const text = options.text ?? turn.text;
+    const error = options.error ?? null;
+    const usage = session.usage.take(turn.id);
+    const settled = settleAndPublishTurn({
+      open: turn,
+      waiters: session.waiters,
+      status: options.status,
+      apply: (openTurn) => {
+        openTurn.status = options.status;
+        openTurn.text = text;
+        openTurn.error = error;
+        openTurn.usage = usage;
+        if (options.appendAssistantItem && text.length > 0) {
+          openTurn.items.push({ kind: "assistant", text });
         }
         return {
-          status,
+          status: options.status,
           text,
           usage,
-          ...(turn.generationChars > 0
-            ? { generation: { characters: turn.generationChars, durationMs: Math.max(1, turn.generationMs) } }
+          ...(openTurn.generationChars > 0
+            ? { generation: { characters: openTurn.generationChars, durationMs: Math.max(1, openTurn.generationMs) } }
             : {}),
           error,
         };
       },
       publish: (event) => this.publish(event),
       event: (turnId) =>
-        terminalTurnEvent(this.provider, session.threadId, turnId, status, {
-          ...(error ? { error } : {}),
-          raw: turnMeta,
-        }),
+        terminalTurnEvent(
+          this.provider,
+          session.threadId,
+          turnId,
+          options.status,
+          options.eventRaw ?? (error ? { error } : undefined),
+        ),
     });
-    // The session may now be idle with a widening write still unapplied.
-    this.applySelectedModeWhenIdle(session);
+    if (!settled) return false;
+    if (!this.hasOpenTurn(session)) {
+      session.liveTurnCeiling = null;
+      if (options.replayDeferredWhenIdle !== false && !session.closed) {
+        this.applySelectedModeWhenIdle(session);
+      }
+    }
+    return true;
   }
 
-  private failTurn(session: VibeSession, turn: VibeTranscriptTurn, error: string): void {
+  /**
+   * Single session-termination path shared by `stopSession`,
+   * `invalidateSession`, and unexpected peer exit. Marks the session closed,
+   * removes it from the active map, clears policy state and parked callbacks,
+   * settles every running row through `settleTurn`, releases any orphaned
+   * waiters, and closes peer before gateway (LOCAL-038, LOCAL-012).
+   */
+  private terminateSession(
+    session: VibeSession,
+    options: {
+      readonly turnStatus: "interrupted" | "failed";
+      readonly turnError: string | null;
+      readonly closePeer: boolean;
+      readonly closeGateway: boolean;
+    },
+  ): void {
+    const alreadyClosed = session.closed;
+    session.closed = true;
+    if (this.sessions.get(session.threadId) === session) {
+      this.sessions.delete(session.threadId);
+    }
+    session.deferredWidening = null;
+    session.liveTurnCeiling = null;
+    session.writingPolicy = null;
+    session.acknowledgedPolicy = null;
+
+    for (const row of this.runningRows(session)) {
+      this.settleTurn(session, row, {
+        status: options.turnStatus,
+        error: options.turnError,
+        replayDeferredWhenIdle: false,
+      });
+    }
+    // Defensive: release any waiter whose turn id was never settled above.
+    for (const [orphanTurnId, list] of [...session.waiters]) {
+      session.waiters.delete(orphanTurnId);
+      const cause = new CliError("SESSION_NOT_FOUND", options.turnError ?? "Mistral Vibe session closed.");
+      for (const waiter of list) waiter.reject(cause);
+    }
     this.clearParkedCallbacks(session);
-    const usage = session.usage.take(turn.id);
-    settleAndPublishTurn({
-      open: turn,
-      waiters: session.waiters,
-      status: "failed",
-      apply: (openTurn) => {
-        openTurn.status = "failed";
-        openTurn.error = error;
-        openTurn.usage = usage;
-        return { status: "failed" as const, text: openTurn.text, usage, error };
-      },
-      publish: (event) => this.publish(event),
-      event: (turnId) => terminalTurnEvent(this.provider, session.threadId, turnId, "failed", { error }),
-    });
+    if (!alreadyClosed) {
+      if (options.closePeer) session.peer.close();
+      if (options.closeGateway) void session.gateway?.close().catch(() => undefined);
+    }
   }
 
   private clearParkedCallbacks(session: VibeSession): void {
@@ -1878,13 +1968,20 @@ export class VibeDriver implements ProviderAdapter<CliError> {
     return session.transcript.filter((turn) => turn.status === "running");
   }
 
-  /** The transcript row a live provider event belongs to: the active (admitted) running turn, never a queued one. */
+  private hasOpenTurn(session: VibeSession): boolean {
+    return session.transcript.some((turn) => turn.status === "running");
+  }
+
+  /**
+   * The transcript row a live provider event belongs to: an accepted (bound)
+   * admitted turn first, then a binding admitted turn — never an unadmitted
+   * row and never shadowing an accepted turn with a newer one.
+   */
   private runningTurn(session: VibeSession): VibeTranscriptTurn | undefined {
-    for (let i = session.transcript.length - 1; i >= 0; i--) {
-      const turn = session.transcript[i]!;
-      if (turn.status === "running" && turn.admitted) return turn;
-    }
-    return undefined;
+    return (
+      session.transcript.find((turn) => turn.status === "running" && turn.admitted && turn.serverTurnId !== null)
+      ?? session.transcript.find((turn) => turn.status === "running" && turn.admitted)
+    );
   }
 
   private requireSession(threadId: ThreadId): VibeSession {
@@ -1899,6 +1996,16 @@ export class VibeDriver implements ProviderAdapter<CliError> {
     Effect.tryPromise({
       try: async () => {
         const session = this.requireSession(input.threadId);
+        // Overlapping sends are unsupported by Vibe (`_reject_active_turn`)
+        // and by Moxen's driver contract: reject immediately BEFORE touching
+        // any session state (`selectedMode`, `transcript`, steers, buffers).
+        const open = session.transcript.find((t) => t.status === "running");
+        if (open) {
+          throw new CliError("TURN_BUSY", `Thread ${input.threadId} already has a running turn.`, {
+            details: { threadId: input.threadId, turnId: open.id },
+          });
+        }
+
         const turnId: TurnId = `vibe-turn-${randomUUID()}`;
         const turn: VibeTranscriptTurn = {
           id: turnId,
@@ -1906,6 +2013,8 @@ export class VibeDriver implements ProviderAdapter<CliError> {
           admitted: false,
           inputEntryId: null,
           interruptRequested: false,
+          pendingCompletions: new Map(),
+          pendingStarted: new Map(),
           prompt: input.prompt,
           items: [{ kind: "user", text: input.prompt }],
           status: "running",
@@ -1921,21 +2030,26 @@ export class VibeDriver implements ProviderAdapter<CliError> {
           generationStartedAt: null,
         };
         session.transcript.push(turn);
-        session.pendingSteers.length = 0;
-        session.pendingCompletions.clear();
-        session.pendingStarted.clear();
         // Retained startup notices go out here, where the turn subscriber is
         // already attached (execute.ts subscribes before sending).
         this.publishStartupNotices(session);
-        // Capture THIS turn's requested mode now: a later overlapping send must
-        // not substitute its own mode when this turn is admitted. An explicit
-        // mode is also the caller's latest selection (a); a mode-less send borrows it.
-        const requestedMode = input.runtimeMode ?? session.desiredMode;
-        if (input.runtimeMode) session.desiredMode = input.runtimeMode;
+        // Capture THIS turn's requested mode now. An explicit mode also
+        // becomes the caller's latest selection (a) and advances the epoch so
+        // any earlier superseded setter is skipped.
+        const requestedMode = input.runtimeMode ?? session.selectedMode;
+        if (input.runtimeMode) {
+          session.selectedMode = input.runtimeMode;
+          session.selectedEpoch += 1;
+          if (session.deferredWidening !== null && session.deferredWidening !== input.runtimeMode) {
+            session.deferredWidening = null;
+          }
+        }
 
         try {
           // Native `/compact` inside a turn.
           if (isCompactCommand(input.prompt)) {
+            session.pendingSteers.length = 0;
+            turn.admitted = true;
             try {
               const compacted = asRecord(
                 await session.peer.request(
@@ -1945,10 +2059,13 @@ export class VibeDriver implements ProviderAdapter<CliError> {
                 ),
               );
               // A stop may have landed while the RPC was in flight (logical
-              // close, peer still open): do not adopt state or publish a
-              // notice for a session that is gone or a turn already settled.
-              if (session.closed || turn.status !== "running") {
-                return { threadId: session.threadId, turnId };
+              // close, peer still open): fail the stopped send instead of
+              // returning a started turn id or publishing a notice.
+              if (session.closed || this.sessions.get(session.threadId) !== session) {
+                throw new CliError("SESSION_NOT_FOUND", "The Mistral Vibe session stopped during compaction.");
+              }
+              if (turn.status !== "running") {
+                throw new CliError("TURN_INTERRUPTED", "The Mistral Vibe compaction was interrupted.");
               }
               this.adoptSessionState(session, asRecord(compacted?.["state"]));
               session.usage.resetBaseline();
@@ -1962,33 +2079,31 @@ export class VibeDriver implements ProviderAdapter<CliError> {
                 title: "Compacted conversation history",
                 detail: summary,
               });
-              const usage = session.usage.take(turnId);
-              settleAndPublishTurn({
-                open: turn,
-                waiters: session.waiters,
+              this.settleTurn(session, turn, {
                 status: "completed",
-                apply: (openTurn) => {
-                  openTurn.status = "completed";
-                  openTurn.text = summary;
-                  openTurn.usage = usage;
-                  return { status: "completed" as const, text: summary, usage, error: null };
-                },
-                publish: (event) => this.publish(event),
-                event: (id) => terminalTurnEvent(this.provider, session.threadId, id, "completed", { summary }),
+                text: summary,
+                error: null,
+                eventRaw: { summary },
               });
               return { threadId: session.threadId, turnId };
             } catch (cause) {
+              if (session.closed || this.sessions.get(session.threadId) !== session) {
+                throw cause instanceof CliError
+                  ? cause
+                  : new CliError("SESSION_NOT_FOUND", "The Mistral Vibe session stopped during compaction.", { cause });
+              }
               const msg = cause instanceof Error ? cause.message : String(cause);
-              this.failTurn(session, turn, msg);
+              this.settleTurn(session, turn, { status: "failed", error: msg });
               return { threadId: session.threadId, turnId };
             }
           }
 
-          // Serialize policy validation and turn/start admission together so a
-          // turn is only sent once THIS turn's requested policy is acknowledged
-          // and the session is still open. Each queued admission carries its
-          // own requested mode; none reads a shared mutable mode at start time.
-          await this.enqueueAdmission(session, async () => {
+          // Serialize model/effort writes and monotone policy convergence on
+          // `policyChain`, then put `turn/start` on the wire synchronously
+          // with the final check (zero awaits between the final check and the
+          // wire write) and release `policyChain` so a mid-`turn/start`
+          // narrowing `setRuntimeMode` is never blocked waiting for the reply.
+          const { startPromise } = await this.enqueuePolicy(session, async () => {
             this.assertAdmissible(session, turn);
 
             // Apply mid-session model/effort switch with `sessionOnly: true`.
@@ -2009,19 +2124,42 @@ export class VibeDriver implements ProviderAdapter<CliError> {
               if (nextEffort) session.effort = nextEffort;
             }
 
-            await this.writePolicyAndRecheck(session, requestedMode);
-            // A stop may have landed during the policy write: recheck before
-            // sending turn/start on a peer whose session is gone.
-            this.assertAdmissible(session, turn);
-            // The row becomes the session's active server turn only now: events
-            // and completions that arrive before turn/start replies reach it,
-            // while rows queued behind later sends stay out of its way.
-            turn.admitted = true;
-
-            let startResult: Record<string, unknown> | null;
-            try {
-              startResult = asRecord(
-                await session.peer.request(
+            // Converge policy against the latest selection without ever
+            // widening past `session.selectedMode`, even momentarily.
+            let effective: RuntimeMode = narrowerPolicyMode(requestedMode, session.selectedMode);
+            for (let round = 0; round < 4; round += 1) {
+              this.assertAdmissible(session, turn);
+              effective = narrowerPolicyMode(effective, session.selectedMode);
+              const targetPolicy = session.isolation ? "ask" : vibeApprovalPolicyForRuntimeMode(effective);
+              if (!session.isolation && session.acknowledgedPolicy !== targetPolicy) {
+                await this.writePolicy(session, effective);
+                continue;
+              }
+              // Synchronous critical section: zero awaits until `turn/start` is on the wire.
+              this.assertAdmissible(session, turn);
+              if (
+                !session.isolation
+                && policyRank(vibeApprovalPolicyForRuntimeMode(session.selectedMode)) < policyRank(targetPolicy)
+              ) {
+                continue;
+              }
+              session.runtimeMode = narrowerMode(effective, session.selectedMode);
+              session.liveTurnCeiling = targetPolicy;
+              // If the caller selected a wider mode while this turn converged,
+              // defer that widening until this turn settles.
+              if (modeRank(session.selectedMode) > modeRank(session.runtimeMode)) {
+                session.deferredWidening = session.selectedMode;
+              } else {
+                session.deferredWidening = null;
+              }
+              session.pendingSteers.length = 0;
+              turn.admitted = true;
+              // Wrap in a plain object so `async` does NOT assimilate/await
+              // `startPromise` inside `policyChain`: `policyChain` releases as
+              // soon as `turn/start` is on the wire, allowing a mid-`turn/start`
+              // narrowing write to run immediately without waiting for the reply.
+              return {
+                startPromise: session.peer.request(
                   VIBE_METHODS.turnStart,
                   {
                     sessionId: session.vibeSessionId,
@@ -2029,68 +2167,84 @@ export class VibeDriver implements ProviderAdapter<CliError> {
                   },
                   this.requestTimeoutMs,
                 ),
-              );
-            } catch (cause) {
-              if (cause instanceof CliError && cause.code === "PEER_REQUEST_TIMEOUT") {
-                // The server may have begun a turn we can neither name nor
-                // interrupt: close the peer rather than leave it running.
-                this.invalidateSession(session);
-                throw new CliError(
-                  "VIBE_TURN_START_FAILED",
-                  "Mistral Vibe turn start timed out; the session was closed because the server may still be running a turn Moxen cannot identify.",
-                  { cause },
-                );
-              }
-              throw cause;
+              };
             }
-            const serverTurn = asRecord(startResult?.["turn"]);
-            const serverTurnId = asNonEmptyString(serverTurn?.["id"]);
-            if (!serverTurnId) {
-              this.invalidateSession(session);
-              throw new CliError(
-                "VIBE_TURN_START_FAILED",
-                "vibe-app-server returned no turn id; the session was closed because the turn cannot be identified or interrupted.",
-              );
-            }
-            turn.serverTurnId = serverTurnId;
-            const inputEntryId = asNonEmptyString(serverTurn?.["inputEntryId"]);
-            if (inputEntryId) turn.inputEntryId = inputEntryId;
-            // Consume the matching early turn/started metadata, if any.
-            const startedMeta = session.pendingStarted.get(serverTurnId);
-            if (startedMeta) {
-              const startedEntryId = asNonEmptyString(startedMeta["inputEntryId"]);
-              if (startedEntryId && !turn.inputEntryId) turn.inputEntryId = startedEntryId;
-            }
-            session.pendingStarted.clear();
-            this.drainBufferedCompletion(session, turn);
-            // An interrupt asked for while binding was pending goes out now.
-            // A failure here must not fail the turn: the server ACCEPTED this
-            // turn (a valid turn id above), so its identity and completion
-            // tracking stay; only the interruption is reported as lost, and a
-            // later turn/completed still settles the turn normally.
-            if (turn.interruptRequested && turn.status === "running") {
-              turn.interruptRequested = false;
-              try {
-                await this.sendInterrupt(session, serverTurnId);
-              } catch (cause) {
-                this.publish({
-                  type: "session.notice",
-                  provider: this.provider,
-                  threadId: session.threadId,
-                  turnId: turn.id,
-                  notice: "interrupt-failed",
-                  title: "Could not interrupt the Vibe turn",
-                  detail: cause instanceof Error ? cause.message : String(cause),
-                });
-              }
-            }
+            throw new CliError(
+              "VIBE_TURN_START_FAILED",
+              `The Mistral Vibe mode changed to ${session.selectedMode} while this turn waited; send it again.`,
+            );
           });
+
+          let startResult: Record<string, unknown> | null;
+          try {
+            startResult = asRecord(await startPromise);
+          } catch (cause) {
+            if (cause instanceof CliError && cause.code === "PEER_REQUEST_TIMEOUT") {
+              // The server may have begun a turn we can neither name nor
+              // interrupt: terminate the session rather than leave it running.
+              const msg = "Mistral Vibe turn start timed out; the session was closed because the server may still be running a turn Moxen cannot identify.";
+              this.invalidateSession(session, msg);
+              throw new CliError("VIBE_TURN_START_FAILED", msg, { cause });
+            }
+            throw cause;
+          }
+          // A stop or invalidation may have landed while `turn/start` was in
+          // flight: never return a started turn id for a stopped session.
+          if (session.closed || this.sessions.get(session.threadId) !== session) {
+            throw new CliError("SESSION_NOT_FOUND", "The Mistral Vibe session stopped before the turn could start.");
+          }
+          const serverTurn = asRecord(startResult?.["turn"]);
+          const serverTurnId = asNonEmptyString(serverTurn?.["id"]);
+          if (!serverTurnId) {
+            const msg = "vibe-app-server returned no turn id; the session was closed because the turn cannot be identified or interrupted.";
+            this.invalidateSession(session, msg);
+            throw new CliError("VIBE_TURN_START_FAILED", msg);
+          }
+          turn.serverTurnId = serverTurnId;
+          const inputEntryId = asNonEmptyString(serverTurn?.["inputEntryId"]);
+          if (inputEntryId) turn.inputEntryId = inputEntryId;
+          // Consume the matching early turn/started metadata from THIS turn's buffer.
+          const startedMeta = turn.pendingStarted.get(serverTurnId);
+          if (startedMeta) {
+            const startedEntryId = asNonEmptyString(startedMeta["inputEntryId"]);
+            if (startedEntryId && !turn.inputEntryId) turn.inputEntryId = startedEntryId;
+          }
+          turn.pendingStarted.clear();
+          this.drainBufferedCompletion(session, turn);
+          // An interrupt asked for while binding was pending goes out now.
+          // A failure here must not fail the turn: the server ACCEPTED this
+          // turn (a valid turn id above), so its identity and completion
+          // tracking stay; only the interruption is reported as lost, and a
+          // later turn/completed still settles the turn normally.
+          if (turn.interruptRequested && turn.status === "running") {
+            turn.interruptRequested = false;
+            try {
+              await this.sendInterrupt(session, serverTurnId);
+            } catch (cause) {
+              this.publish({
+                type: "session.notice",
+                provider: this.provider,
+                threadId: session.threadId,
+                turnId: turn.id,
+                notice: "interrupt-failed",
+                title: "Could not interrupt the Vibe turn",
+                detail: cause instanceof Error ? cause.message : String(cause),
+              });
+            }
+          }
+          if (session.closed || this.sessions.get(session.threadId) !== session) {
+            throw new CliError("SESSION_NOT_FOUND", "The Mistral Vibe session stopped before the turn could start.");
+          }
 
           return { threadId: session.threadId, turnId };
         } catch (cause) {
           // A startup failure must never leave a running transcript row (and
-          // its parked waiters) behind.
-          this.failTurn(session, turn, cause instanceof Error ? cause.message : String(cause));
+          // its parked waiters) behind. If `terminateSession` or a pre-start
+          // interrupt already settled `turn`, `settleTurn` is a no-op.
+          this.settleTurn(session, turn, {
+            status: "failed",
+            error: cause instanceof Error ? cause.message : String(cause),
+          });
           throw cause;
         }
       },
@@ -2142,152 +2296,145 @@ export class VibeDriver implements ProviderAdapter<CliError> {
   setRuntimeMode = (threadId: ThreadId, mode: RuntimeMode): void => {
     const session = this.sessions.get(threadId);
     if (!session || session.closed) return;
-    session.desiredMode = mode;
+    session.selectedMode = mode;
+    session.selectedEpoch += 1;
+    const epoch = session.selectedEpoch;
+    if (session.deferredWidening !== null && session.deferredWidening !== mode) {
+      session.deferredWidening = null;
+    }
     if (session.isolation) {
-      session.runtimeMode = mode;
+      if (!this.hasOpenTurn(session) || modeRank(mode) < modeRank(session.runtimeMode)) {
+        session.runtimeMode = mode;
+      } else if (modeRank(mode) > modeRank(session.runtimeMode)) {
+        session.deferredWidening = mode;
+      }
       return;
     }
-    // The queued write is skipped when a newer selection supersedes it and
-    // deferred when it would widen a live turn (see applySelectedMode). A
-    // refused write is not swallowed: the next turn start queues another
-    // admission and refuses to run until the desired policy is acknowledged.
-    void this.enqueueAdmission(session, () => this.applySelectedMode(session, mode)).catch(() => undefined);
+    // Synchronously clamp the local gate on any narrowing while a turn runs so
+    // callbacks arriving before the queued wire write runs are already gated.
+    if (this.hasOpenTurn(session) && modeRank(mode) < modeRank(session.runtimeMode)) {
+      session.runtimeMode = mode;
+    }
+    // The queued write is skipped when a newer selection supersedes `epoch`
+    // and deferred when it would widen an open turn (monotone rule).
+    void this.enqueuePolicy(session, () => this.applySelectedMode(session, mode, epoch)).catch(() => undefined);
   };
 
   /**
-   * One queued `setRuntimeMode` write, running on the admission chain. A
-   * selection the caller has since replaced is skipped before any RPC. A
-   * write that would widen the live policy is deferred while a turn is
-   * running (Vibe 3.1.4 applies a policy change to the running turn live) and
-   * recorded as the session's deferred widening; the turn-completion hook
-   * replays exactly that one write once the session is idle. A narrowing
-   * write goes out at once, mid-turn included.
+   * One queued `setRuntimeMode` write, running on `policyChain`. A selection
+   * superseded by a newer epoch is skipped before any RPC. While a turn is
+   * open, writes are strictly monotone: any widening (wire policy above
+   * `liveTurnCeiling` or local mode above `runtimeMode`) is deferred to
+   * `deferredWidening` until idle; any narrowing lowers `liveTurnCeiling` and
+   * `runtimeMode` immediately and writes to Vibe at once.
    */
-  private async applySelectedMode(session: VibeSession, mode: RuntimeMode): Promise<void> {
-    if (session.desiredMode !== mode) return; // superseded by a newer selection
+  private async applySelectedMode(session: VibeSession, mode: RuntimeMode, epoch: number): Promise<void> {
+    if (session.closed || this.sessions.get(session.threadId) !== session) return;
+    if (session.selectedEpoch !== epoch) return; // superseded by a newer selection
     const target = vibeApprovalPolicyForRuntimeMode(mode);
-    const believed = vibeApprovalPolicyForRuntimeMode(session.runtimeMode);
-    if (policyRank(target) > policyRank(believed) && this.runningTurn(session) !== undefined) {
-      session.deferredWidening = mode;
+    if (this.hasOpenTurn(session)) {
+      // Fail closed when uncertain: if neither a live turn ceiling nor a
+      // definite ack exists, assume the narrowest floor (`ask`) so no
+      // potentially widening write can leak onto an open turn.
+      const ceiling = session.liveTurnCeiling ?? session.acknowledgedPolicy ?? "ask";
+      if (policyRank(target) > policyRank(ceiling) || modeRank(mode) > modeRank(session.runtimeMode)) {
+        session.deferredWidening = mode;
+        return;
+      }
+      session.deferredWidening = null;
+      session.runtimeMode = narrowerMode(session.runtimeMode, mode);
+      session.liveTurnCeiling = narrowerPolicy(ceiling, target);
+      if (session.acknowledgedPolicy !== null && session.acknowledgedPolicy === target) {
+        return;
+      }
+      await this.writePolicy(session, mode);
       return;
     }
-    session.deferredWidening = null; // this selection is written now, not deferred
+    session.deferredWidening = null;
     await this.writePolicy(session, mode);
   }
 
   /**
-   * After a turn settles, replay ONLY the widening write the live-turn check
-   * actually deferred, and only while it is still EXACTLY the caller's
-   * latest selection — never a pending tightening (Vibe already applied it
-   * live and answered `pending`, so a replay would issue a redundant write
-   * whose failure would invalidate a healthy session) and never a superseded
-   * selection: the moment any newer selection exists the deferral is dropped
-   * and the newer setter's own queued write takes over — replaying the older
-   * policy would send a wire write the caller no longer wants, and a timeout
-   * on it would close a session the current selection never needed to widen.
+   * After a turn settles, replay ONLY the widening write deferred while the
+   * turn ran, and only while it is still EXACTLY the caller's latest selection
+   * — never a pending tightening and never a superseded selection.
    */
   private applySelectedModeWhenIdle(session: VibeSession): void {
-    if (session.closed || session.isolation) return;
-    if (this.runningTurn(session) !== undefined) return;
+    if (session.closed || this.hasOpenTurn(session)) return;
     const mode = session.deferredWidening;
     if (!mode) return;
-    if (session.desiredMode !== mode) {
-      // Superseded by a newer selection: drop the deferral — the newer
-      // selection's own queued write takes over, so the stale deferral is
-      // never replayed (a replay of it would be a write the caller no longer
-      // wants, and a timeout on it would close a healthy session).
+    if (session.selectedMode !== mode) {
       session.deferredWidening = null;
       return;
     }
-    void this.enqueueAdmission(session, async () => {
-      if (session.closed || session.deferredWidening !== mode) return;
-      // The deferred selection must still be EXACTLY the latest one, not
-      // merely within its rank: any newer selection (wider or narrower)
-      // issues its own write, so replaying the stale deferral would only
-      // write a superseded policy a timeout could then close the session
-      // over.
-      if (session.desiredMode !== mode) {
+    if (session.isolation) {
+      session.deferredWidening = null;
+      session.runtimeMode = mode;
+      return;
+    }
+    const epoch = session.selectedEpoch;
+    void this.enqueuePolicy(session, async () => {
+      if (session.closed || this.sessions.get(session.threadId) !== session) return;
+      if (session.deferredWidening !== mode) return;
+      if (session.selectedEpoch !== epoch || session.selectedMode !== mode) {
         session.deferredWidening = null;
         return;
       }
-      if (this.runningTurn(session) !== undefined) return; // a new turn beat us; the deferral replays after it
+      if (this.hasOpenTurn(session)) return; // a new turn beat us; replay after it settles
       session.deferredWidening = null;
       await this.writePolicy(session, mode);
     }).catch(() => undefined);
   }
 
   /**
-   * Append one task to the session's serialized admission chain (policy writes
-   * and turn admissions share one mutex). The chain itself never rejects; each
-   * caller sees its own task's error.
+   * Append one task to the session's serialized policy chain (policy writes
+   * and pre-`turn/start` convergence share one mutex). The chain itself never
+   * rejects; each caller sees its own task's error.
    */
-  private enqueueAdmission<T>(session: VibeSession, task: () => Promise<T>): Promise<T> {
-    const run = session.admissionChain.then(task);
-    session.admissionChain = run.then(() => undefined, () => undefined);
+  private enqueuePolicy<T>(session: VibeSession, task: () => Promise<T>): Promise<T> {
+    const run = session.policyChain.then(task);
+    session.policyChain = run.then(() => undefined, () => undefined);
     return run;
   }
 
-  /** Throw unless the session is still open, registered, and the turn running. */
+  /** Throw unless the session is still open, registered, and the turn running & un-interrupted. */
   private assertAdmissible(session: VibeSession, turn: VibeTranscriptTurn): void {
     if (session.closed || this.sessions.get(session.threadId) !== session || turn.status !== "running") {
       throw new CliError("SESSION_NOT_FOUND", "The Mistral Vibe session stopped before the turn could start.");
     }
-  }
-
-  /** Write the mode's approval policy (see writePolicy) and recheck the latest selection. */
-  private async writePolicyAndRecheck(session: VibeSession, requestedMode: RuntimeMode): Promise<void> {
-    await this.writePolicy(session, requestedMode);
-    // Recheck AFTER the awaited write: a newer selection (setRuntimeMode, or a
-    // later send with an explicit mode queued behind this admission) outranks
-    // this admission's captured mode. A newer WIDER selection never widens
-    // this turn; a newer NARROWER one is applied here — re-written and
-    // acknowledged before turn/start — so this turn runs no wider than the
-    // latest selection. A newest-narrowest that landed mid-re-write rejects
-    // the admission instead of starting an unacknowledged policy.
-    let effective = requestedMode;
-    for (let round = 0; round < 2; round += 1) {
-      if (
-        policyRank(vibeApprovalPolicyForRuntimeMode(session.desiredMode))
-        >= policyRank(vibeApprovalPolicyForRuntimeMode(effective))
-      ) {
-        // The latest selection is not narrower on the wire: run this turn as
-        // captured, with Moxen's own gating at the stricter of the two modes.
-        if (modeRank(session.desiredMode) < modeRank(effective)) session.runtimeMode = session.desiredMode;
-        return;
-      }
-      effective = session.desiredMode;
-      await this.writePolicy(session, effective);
+    if (turn.interruptRequested) {
+      this.settleTurn(session, turn, { status: "interrupted", error: null });
+      throw new CliError("TURN_INTERRUPTED", "The Mistral Vibe turn was interrupted before it started.");
     }
-    throw new CliError(
-      "VIBE_TURN_START_FAILED",
-      `The Mistral Vibe mode changed to ${session.desiredMode} while this turn waited; send it again.`,
-    );
   }
 
   /**
-   * Write `mode`'s approval policy and adopt it only on a definite applied
-   * acknowledgement. Runs inside the admission chain; never touches
-   * `desiredMode` — that is the caller's latest selection, not this write's.
-   * A timeout is ambiguous (the server may have applied the policy while the
-   * reply was lost), so the cached acknowledgement is unsafe: invalidate the
-   * session rather than admit another turn on that peer. A `pending` response
-   * does NOT mean the previous approval policy is still in effect (Vibe 3.1.4
-   * applies the live approval change before parking the rest of the
-   * configuration), so the cached acknowledgement is discarded: the next turn
-   * needs a fresh definite acknowledgement. A definite rejection keeps the
-   * previous ack (the server refused the change) and the retry behaviour.
+   * Write `mode`'s approval policy and cache `acknowledgedPolicy` ONLY on an
+   * explicit `status === "applied"` whose `runtime.activeApprovalPolicy.name`
+   * matches `target` (`mistral-vibe` 3.1.5 `RuntimeMutationResponse`).
+   *
+   * `acknowledgedPolicy` is cleared to `null` BEFORE the RPC goes on the wire
+   * and kept `null` on any error, `pending`, or mismatched/missing active
+   * policy: in `mistral-vibe` 3.1.5, `switch_approval_policy` applies the
+   * policy live BEFORE `_pin_session_selection()` (outside rollback) and
+   * BEFORE returning `pending`, so neither an error nor `pending` proves the
+   * previous policy still stands. A timeout terminates the whole session.
    */
   private async writePolicy(session: VibeSession, mode: RuntimeMode): Promise<void> {
     if (session.isolation) {
-      // Isolated sessions always run `ask`; the mode only gates Moxen's own
-      // auto-approval, so no server acknowledgement is needed.
-      session.runtimeMode = mode;
+      session.runtimeMode = narrowerMode(mode, session.selectedMode);
       return;
     }
     const target = vibeApprovalPolicyForRuntimeMode(mode);
     if (session.acknowledgedPolicy !== null && session.acknowledgedPolicy === target) {
-      session.runtimeMode = mode;
+      session.runtimeMode = narrowerMode(mode, session.selectedMode);
       return;
+    }
+    session.acknowledgedPolicy = null;
+    session.writingPolicy = target;
+    if (this.hasOpenTurn(session)) {
+      session.liveTurnCeiling = session.liveTurnCeiling === null ? target : narrowerPolicy(session.liveTurnCeiling, target);
+      session.runtimeMode = narrowerMode(session.runtimeMode, mode);
     }
     let result: Record<string, unknown> | null;
     try {
@@ -2299,27 +2446,42 @@ export class VibeDriver implements ProviderAdapter<CliError> {
         ),
       );
     } catch (cause) {
+      session.writingPolicy = null;
+      session.acknowledgedPolicy = null;
       if (cause instanceof CliError && cause.code === "PEER_REQUEST_TIMEOUT") {
-        this.invalidateSession(session);
-        throw new CliError(
-          "VIBE_POLICY_ACK_TIMEOUT",
-          "Mistral Vibe approval policy update timed out; the session was closed because the server policy is uncertain.",
-          { cause },
-        );
+        const msg = "Mistral Vibe approval policy update timed out; the session was closed because the server policy is uncertain.";
+        this.invalidateSession(session, msg);
+        throw new CliError("VIBE_POLICY_ACK_TIMEOUT", msg, { cause });
       }
       throw cause;
     }
-    if (asNonEmptyString(result?.["status"]) !== "applied") {
-      // `pending` (or an unrecognized answer): the server's approval policy is
-      // being changed live, so no cached acknowledgement can be trusted.
+    session.writingPolicy = null;
+    const status = asNonEmptyString(result?.["status"]);
+    const reportedPolicy = asNonEmptyString(
+      asRecord(asRecord(result?.["runtime"])?.["activeApprovalPolicy"])?.["name"],
+    );
+    if (status !== "applied") {
+      // `pending` (or an unrecognized status): the server may have applied
+      // the live policy change, so no cached acknowledgement can be trusted.
       session.acknowledgedPolicy = null;
       throw new CliError(
         "VIBE_POLICY_PENDING",
-        "Mistral Vibe held the approval policy change (pending); the turn was not started under an unconfirmed policy.",
+        status === "pending"
+          ? "Mistral Vibe held the approval policy change (pending); the turn was not started under an unconfirmed policy."
+          : "Mistral Vibe returned an unexpected approval policy status; the turn was not started under an unconfirmed policy.",
       );
     }
-    session.acknowledgedPolicy = target;
-    session.runtimeMode = mode;
+    if (reportedPolicy !== target) {
+      session.acknowledgedPolicy = null;
+      throw new CliError(
+        "VIBE_POLICY_MISMATCH",
+        `Mistral Vibe reported active approval policy "${reportedPolicy ?? "unknown"}" instead of "${target}"; the turn was not started under an unconfirmed policy.`,
+      );
+    }
+    if (!session.closed) {
+      session.acknowledgedPolicy = target;
+      session.runtimeMode = narrowerMode(mode, session.selectedMode);
+    }
   }
 
   /** Send turn/interrupt for an identified server turn. */
@@ -2332,12 +2494,13 @@ export class VibeDriver implements ProviderAdapter<CliError> {
   }
 
   /** Close a session whose server state can no longer be trusted or identified. */
-  private invalidateSession(session: VibeSession): void {
-    if (session.closed) return;
-    session.closed = true;
-    this.sessions.delete(session.threadId);
-    this.clearParkedCallbacks(session);
-    session.peer.close();
+  private invalidateSession(session: VibeSession, reason = "Mistral Vibe session was invalidated."): void {
+    this.terminateSession(session, {
+      turnStatus: "failed",
+      turnError: reason,
+      closePeer: true,
+      closeGateway: true,
+    });
   }
 
   awaitTurn = (threadId: ThreadId, turnId: TurnId, signal?: AbortSignal): Promise<VibeTurnOutcome> => {
@@ -2398,9 +2561,9 @@ export class VibeDriver implements ProviderAdapter<CliError> {
           });
         }
         const running = this.runningTurn(session)
-          // No active server turn: a stop that lands while a send is still
-          // queued defers onto that send's row, to fire once it binds.
-          ?? [...session.transcript].reverse().find((turn) => turn.status === "running");
+          // No active server turn yet: defer onto the pending running turn so
+          // it cancels before `turn/start` or interrupts as soon as it binds.
+          ?? session.transcript.find((turn) => turn.status === "running");
         if (!running) return;
         if (!running.serverTurnId) {
           // The turn/start response has not bound the id yet: record the
@@ -2891,36 +3054,22 @@ export class VibeDriver implements ProviderAdapter<CliError> {
       try: async () => {
         const session = this.sessions.get(threadId);
         if (!session) return;
-        // Settle every outstanding row and its waiters before closing: a
-        // waiter parked on awaitTurn must never hang on a session that is
-        // going away, and a row queued behind a policy write is outstanding
-        // too — its completion would otherwise only ever bind to a closed
-        // session.
-        for (const row of this.runningRows(session)) {
-          const usage = session.usage.take(row.id);
-          settleAndPublishTurn({
-            open: row,
-            waiters: session.waiters,
-            status: "interrupted",
-            apply: (turn) => {
-              turn.status = "interrupted";
-              turn.usage = usage;
-              return { status: "interrupted" as const, text: turn.text, usage, error: null };
-            },
-            publish: (event) => this.publish(event),
-            event: (turnId) => terminalTurnEvent(this.provider, session.threadId, turnId, "interrupted"),
-          });
-        }
-        session.closed = true;
-        this.sessions.delete(threadId);
-        this.clearParkedCallbacks(session);
-        void session.gateway?.close().catch(() => undefined);
+        // Settle every outstanding row and its waiters through the single
+        // termination path before sending `session/stop` and closing the peer
+        // (close peer BEFORE gateway shutdown per LOCAL-038).
+        this.terminateSession(session, {
+          turnStatus: "interrupted",
+          turnError: null,
+          closePeer: false,
+          closeGateway: false,
+        });
         if (session.vibeSessionId) {
           await session.peer
             .request(VIBE_METHODS.sessionStop, { sessionId: session.vibeSessionId }, 3_000)
             .catch(() => {});
         }
         session.peer.close();
+        await session.gateway?.close().catch(() => undefined);
       },
       catch: (cause) => toCliError("VIBE_STOP_FAILED", "Could not stop Mistral Vibe session", cause),
     });
