@@ -65,7 +65,7 @@ import type {
   WorkspaceResolution,
 } from "../types.js";
 import { isCompactCommand, promptWithNotices, type BackgroundTaskSummary, type ContextWindowUsage, type ProviderImage, type ProviderRuntimeEvent, type SteerOrigin } from "../providers/spi.js";
-import { antigravityAccountBlockedReason, driverKindOfInstance } from "../types.js";
+import { driverKindOfInstance } from "../types.js";
 import { prefersColdHandoff } from "../usage/coldresume.js";
 import { usageKeyForInstance } from "../usage/limits.js";
 import { controlPrompt, turnKind, turnProvenance } from "../usage/notice.js";
@@ -2232,26 +2232,6 @@ function latestUsage(activities: readonly StoredActivity[]): { usedTokens: numbe
     };
   }
   return { usedTokens: null, maxTokens: null };
-}
-
-/** The old gate recorded an automatic handoff as a notice before reserving any queued work. */
-export async function recoverHeldAntigravityHandoffs(ctx: OperationContext): Promise<void> {
-  const { store, config } = ctx;
-  for (const id of await store.listThreadIds()) {
-    if (isDraining()) return;
-    const thread = await store.readThreadRecord(id).catch(() => null);
-    if (!thread || threadStatus(thread) !== "active" || thread.usagePause) continue;
-    const { instanceId } = thread.modelSelection;
-    if (driverKindOfInstance(instanceId) !== "antigravity" || antigravityAccountBlockedReason(config.providers?.antigravity, instanceId) !== null) continue;
-    const last = (await store.readActivities(id).catch(() => [])).at(-1);
-    if (last?.kind !== "notice" || last.payload?.held !== "antigravity-delegation") continue;
-    // Re-plan under today’s policy. A thread that has since continued, or
-    // now has work to finish, must not start another handoff from this record.
-    const snapshot = await readLongThreadSnapshot(store, id).catch(() => null);
-    if (snapshot && planLongThreadAction(config, snapshot)?.kind === "handoff" && !isDraining()) {
-      await continueThread(ctx, { threadId: id, automatic: true }).catch(() => undefined);
-    }
-  }
 }
 
 /** Read a thread back from the store as `planLongThreadAction` takes it. Null when the thread is gone. */

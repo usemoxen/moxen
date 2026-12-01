@@ -137,7 +137,6 @@ import { onScheduledTurnDue } from "../core/threads/schedule.js";
 import { onThreadFailure } from "../core/threads/failures.js";
 import {
   armPendingScheduledTurns,
-  recoverHeldAntigravityHandoffs,
   recoverPendingAdoptions,
   recoverTaskNotifications,
   readWorkQueue,
@@ -1607,7 +1606,6 @@ export class DirectConnection implements ClientApi {
       .then(async (ctx) => {
         await recoverPendingAdoptions(ctx);
         await recoverTaskNotifications(ctx);
-        if (!this.closed) await recoverHeldAntigravityHandoffs(ctx);
       })
       .catch(() => undefined);
     // Finished worktree threads give their checkouts and merged branches back: now, then every few hours.

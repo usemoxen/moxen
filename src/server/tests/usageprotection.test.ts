@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { testHarness } from "../../core/testing/harness.js";
-import { createThread, sendTurn, openTurn, completeTurn, interruptTurn } from "../../core/threads/threads.js";
+import { archiveThread, createThread, deleteThread, sendTurn, openTurn, completeTurn, interruptTurn } from "../../core/threads/threads.js";
+import { COMPACTED_CONTINUE_PROMPT } from "../../core/threads/longthreads.js";
 import { recoverTaskNotifications, startTurn, type OperationContext } from "../../core/threads/operations.js";
 import { flushTurnRunners, runPromotedTurn } from "../../core/threads/execute.js";
 import { parseQueuePolicy } from "../../core/threads/queue.js";
@@ -189,35 +190,77 @@ it("dispatches prompts held by the old Antigravity gate from idle threads on sta
   } finally { await restarted.close(); }
 });
 
-it("recovers an automatic handoff marked held before the old gate reserved its destination", async () => {
-  const w = await testHarness();
+it("starts no continuation at server start for an old held-hand-off notice, and hands off a still-due thread after its next turn settles", async () => {
+  const delivered: Array<{ threadId: string; prompt: string }> = [];
+  const w = await testHarness({ onSendTurn: (turn) => delivered.push(turn) });
   w.config.longThreads = { handoff: "auto", handoffAt: "60%" };
-  const source = await createThread(w.store, {
-    projectId: "p", title: "Long thread", modelSelection: { instanceId: "antigravity/default", model: "test-model" },
+  const makeHeldHandoff = async (title: string) => {
+    const thread = await createThread(w.store, {
+      projectId: "p", title, modelSelection: { instanceId: "antigravity/default", model: "test-model" },
+      env: { mode: "local", path: w.work, branch: null },
+    });
+    const work = await sendTurn(w.store, thread.id, { prompt: "Work" });
+    await w.store.appendLedger(thread.id, "activity", {
+      id: w.store.newId(), threadId: thread.id, turnId: work.turn.id, kind: "context-window.updated",
+      summary: "Context", payload: { usedTokens: 170_000, maxTokens: 200_000 }, createdAt: w.store.nowIso(),
+    });
+    await completeTurn(w.store, thread.id, work.turn.id, { text: "Progress" });
+    await w.store.appendLedger(thread.id, "activity", {
+      id: w.store.newId(), threadId: thread.id, turnId: null, kind: "notice",
+      summary: "Hand-off held: Antigravity delegation and automatic prompts are off",
+      payload: { notice: "other", held: "antigravity-delegation" }, createdAt: w.store.nowIso(),
+    });
+    return thread;
+  };
+  const active = await makeHeldHandoff("Active long thread");
+  const archived = await makeHeldHandoff("Archived long thread");
+  const deleted = await makeHeldHandoff("Deleted long thread");
+  await archiveThread(w.store, archived.id);
+  await deleteThread(w.store, deleted.id);
+
+  // A held post-compaction resume was a separate queued entry under the old gate and must still run after upgrade.
+  const resumed = await createThread(w.store, {
+    projectId: "p", title: "Compacted thread", modelSelection: { instanceId: "antigravity/default", model: "test-model" },
     env: { mode: "local", path: w.work, branch: null },
   });
-  const work = await sendTurn(w.store, source.id, { prompt: "Work" });
-  await w.store.appendLedger(source.id, "activity", {
-    id: w.store.newId(), threadId: source.id, turnId: work.turn.id, kind: "context-window.updated",
-    summary: "Context", payload: { usedTokens: 170_000, maxTokens: 200_000 }, createdAt: w.store.nowIso(),
+  const resumeTurn = await sendTurn(w.store, resumed.id, {
+    prompt: COMPACTED_CONTINUE_PROMPT,
+    origin: "compaction",
+    automatic: true,
+    queue: { ...parseQueuePolicy({ conditions: [], sequential: true }), automatic: true, wakeUp: true },
   });
-  await completeTurn(w.store, source.id, work.turn.id, { text: "Progress" });
-  await w.store.appendLedger(source.id, "activity", {
-    id: w.store.newId(), threadId: source.id, turnId: null, kind: "notice",
-    summary: "Hand-off held: Antigravity delegation and automatic prompts are off",
-    payload: { notice: "other", held: "antigravity-delegation" }, createdAt: w.store.nowIso(),
-  });
+  const initialIds = [active.id, archived.id, deleted.id, resumed.id].sort();
 
   const options = { storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null };
   const api = new DirectConnection(options);
   try {
     api.startScheduling();
-    await expect.poll(async () => {
-      const destination = (await w.store.listThreadIds()).find((id) => id !== source.id);
-      return destination ? (await w.store.readTurns(destination))[0]?.status : undefined;
-    }, { timeout: 5_000 }).toBe("completed");
+    await expect.poll(async () => (await w.store.readTurns(resumed.id)).find((turn) => turn.id === resumeTurn.turn.id)?.status, { timeout: 10_000 })
+      .toBe("completed");
+    await (Reflect.get(api, "usageProtection") as UsageProtection).tick();
     await flushTurnRunners();
-    expect((await w.store.readActivities(source.id)).filter((row) => row.kind === "thread.continued")).toHaveLength(1);
+
+    expect((await w.store.listThreadIds()).sort()).toEqual(initialIds);
+    for (const id of [active.id, archived.id, deleted.id]) {
+      expect((await w.store.readActivities(id)).filter((row) => row.kind === "thread.continued")).toHaveLength(0);
+    }
+
+    // Once the active thread's next turn settles, normal long-thread policy handles it.
+    await api.dispatch(decodeCommand({ type: "thread.turn.start", threadId: active.id, message: { text: "Next step" } }));
+    await expect.poll(async () => {
+      const destination = (await w.store.listThreadIds()).find((id) => !initialIds.includes(id));
+      return destination ? (await w.store.readTurns(destination))[0]?.status : undefined;
+    }, { timeout: 10_000 }).toBe("completed");
+    await flushTurnRunners();
+
+    const added = (await w.store.listThreadIds()).filter((id) => !initialIds.includes(id));
+    expect(added).toHaveLength(1);
+    expect((await w.store.readThreadRecord(added[0]!))?.continuedFrom).toBe(active.id);
+    expect((await w.store.readActivities(active.id)).filter((row) => row.kind === "thread.continued")).toHaveLength(1);
+    for (const id of [archived.id, deleted.id]) {
+      expect((await w.store.readActivities(id)).filter((row) => row.kind === "thread.continued")).toHaveLength(0);
+    }
+    expect(delivered.some((turn) => turn.threadId === resumed.id && turn.prompt.includes(COMPACTED_CONTINUE_PROMPT))).toBe(true);
   } finally { await api.close(); }
 });
 
