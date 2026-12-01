@@ -470,9 +470,43 @@ rather than act. A provider control such as `/compact` is left bare and carries
 the wait to the next ordinary automatic input. A provider-native wake has
 already been issued when Moxen learns of it and cannot be changed; its next
 controllable boundary carries the reminder instead. Provider notice operations
-are bounded to two seconds; aborting an HTTP call cannot prove a mutation
-OpenCode already received did not execute, so local bookkeeping is fenced and
-the next controllable request reconciles the entry again. A prepared warning is
+are bounded to two seconds. On OpenCode, aborting an HTTP call does not take
+back a write the server already received, and its API cannot order or
+condition two writes, so Moxen sends one instruction-entry write for the notice
+at a time per session and sends the next only after the server has answered. A
+write that was given up on holds back later writes and prompts (a send or a
+steer) until it is answered; once it is, the entry is set or removed again
+before anything is prompted. If it stays unanswered about a second longer, or
+its request fails without the server's answer (a dropped connection, a timeout
+or a 5xx), Moxen moves the thread to a copy of the session (`session.fork`),
+which the old write cannot reach, and applies the session state there. OpenCode
+refuses to fork a session with no message, so that one is replaced by a new
+session with the same permission rules, metadata, title, model, agent and
+excluded skills; if the old session's rules and settings cannot be read, none
+is made and the change fails with `OPENCODE_NOTICE_UNSETTLED`. At most one
+replacement per session is on the way at a time, and one that nobody is still
+waiting for, or that cannot be set up or used, is removed. One asked of a
+server that has since been dropped is not waited for: the next server is asked
+again, and the late copy is still removed. While a turn, background task or
+interrupt is running the session is not replaced: the notice change or
+steer fails with `OPENCODE_NOTICE_UNSETTLED` or the two-second timeout, and
+nothing is prompted. Stopping a turn also stops its input that is still waiting
+here: no send, steer or overflow continuation goes out afterwards. Nothing
+new goes into a session while an abort sent to it is unfinished, even if its
+turn has already ended: a steer is refused, and a send waits about as long as
+an interrupt normally takes and then fails with `TURN_BUSY`. Stops pressed
+together send one abort. A refusal
+OpenCode answers (a 4xx) changes nothing, so the notice it held before keeps
+its owner; a refused removal is tried again before the next prompt. A rewind
+whose copy may hold an older notice sets or removes the entry again before
+anything is prompted. A stop that OpenCode never confirms leaves the session
+ambiguous, because its interrupt event names no execution. If the confirmation
+has not arrived by the next send or notice change, Moxen replaces the session
+the same way before anything is prompted, which changes the thread's native
+session id and so its resume cursor. A confirmation that arrives while the
+thread is idle, or while the replacement is still being made, keeps the
+original session. A steer is refused until the new prompt has gone out, and a
+send whose replacement cannot be made fails without prompting. A prepared warning is
 checked again just before the send: a mode change, another window, a reset that
 has passed or a wait that has ended drops it from the prompt or clears the
 provider's slot. On Codex it is part of the user input whether or not Moxen's

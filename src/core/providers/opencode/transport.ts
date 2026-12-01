@@ -84,6 +84,22 @@ export interface OpencodeSessionState {
 }
 
 /** One model's token limits, as the server reports them (`Model.limit`). */
+export interface OpencodePermissionRule {
+  readonly action: string;
+  readonly resource: string;
+  readonly effect: "allow" | "deny" | "ask";
+}
+
+/** What a session was given that a new one standing in for it must be given too. */
+export interface OpencodeSessionSetup {
+  readonly title?: string | null;
+  readonly agent?: string;
+  readonly model?: OpencodeModelRef;
+  /** The session's own permission rules; absent when it has none. */
+  readonly permissions?: ReadonlyArray<OpencodePermissionRule>;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
 export interface OpencodeModelLimit {
   readonly context: number;
   readonly input?: number;
@@ -119,7 +135,16 @@ export interface OpencodeServerConnection {
    */
   readonly closed: Promise<void>;
   /** Untitled when `title` is absent, so OpenCode's own `title` agent names it after the first step. */
-  createSession(input: { title?: string }): Promise<OpencodeSessionState>;
+  createSession(input: {
+    title?: string;
+    permissions?: ReadonlyArray<OpencodePermissionRule>;
+    metadata?: Readonly<Record<string, unknown>>;
+  }): Promise<OpencodeSessionState>;
+  /**
+   * A session's settings, for making another like it. Fails rather than leave anything out: rules or metadata
+   * in a shape not understood are an unreadable session, never one without them.
+   */
+  sessionSetup(sessionID: string): Promise<OpencodeSessionSetup>;
   /** The session's title as the server has it, null while it has none (or the session is gone). */
   sessionTitle(sessionID: string): Promise<string | null>;
   /** `session.update` with a title. */
@@ -192,8 +217,12 @@ export interface OpencodeServerConnection {
   /** `session.switchModel`. The server does not validate it; the caller checks `listModels`. */
   switchModel(sessionID: string, model: OpencodeModelRef): Promise<void>;
   switchAgent(sessionID: string, agent: string): Promise<void>;
-  /** Set (string) or clear (null) one runtime instruction entry for the session. */
-  setInstructions(sessionID: string, key: string, value: string | null, signal?: AbortSignal): Promise<void>;
+  /**
+   * Set (string) or clear (null) one runtime instruction entry for the session. Takes no abort signal on
+   * purpose: aborting cannot take a request back, and this call settling is the only proof that a later
+   * write lands after it (`noticewrites.ts`). A caller that cannot wait stops waiting instead.
+   */
+  setInstructions(sessionID: string, key: string, value: string | null): Promise<void>;
   abortSession(sessionID: string): Promise<void>;
   /**
    * Stop a running command the model sent to the background. On this machine's own server the process is
@@ -204,6 +233,8 @@ export interface OpencodeServerConnection {
   stopShell(shellID: string): Promise<void>;
   /** `session.fork`: a copy of the session, up to (excluding) `beforeMessageID` when given. */
   forkSession(sessionID: string, beforeMessageID?: string): Promise<OpencodeSessionState>;
+  /** `session.remove`: drops a session Moxen made and then had no use for. */
+  removeSession(sessionID: string): Promise<void>;
   /**
    * `session.generate` (OpenCode's own `/btw`): text from the session's
    * context and model that never enters its history. Without a session,
@@ -308,6 +339,29 @@ export function isServerUnreachable(cause: unknown): boolean {
   return false;
 }
 
+/**
+ * The request ended without the server saying it is done with it: nothing answered (`Transport`), or a
+ * timeout or 5xx that something in front of the server may have sent while the server still holds the
+ * request. A mutation that fails this way may still apply later.
+ */
+export function isUnansweredRequest(cause: unknown): boolean {
+  if (isServerUnreachable(cause)) return true;
+  for (let error: unknown = cause, depth = 0; asRecord(error) && depth < 4; error = asRecord(error)?.cause, depth += 1) {
+    const status = asNumber(asRecord(error)?.status);
+    if (status !== undefined && (status === 408 || status >= 500)) return true;
+  }
+  return false;
+}
+
+/** `session.fork` refusing a session with no message (the server's `Session.ForkEmptyError`). */
+export function isEmptyForkRefusal(cause: unknown): boolean {
+  for (let error = asRecord(cause), depth = 0; error && depth < 4; error = asRecord(error.cause), depth += 1) {
+    const message = asString(error.message);
+    if (message !== null && /cannot fork empty session/iu.test(message)) return true;
+  }
+  return false;
+}
+
 function isUnavailable(cause: unknown): boolean {
   return cause instanceof Error && asRecord((cause as { cause?: unknown }).cause)?.status === 503;
 }
@@ -333,6 +387,13 @@ export async function request<T>(label: string, run: () => Promise<T>, retryDela
 }
 
 type SdkClient = ReturnType<typeof OpenCode.make>;
+type SessionCreateBody = NonNullable<Parameters<SdkClient["session"]["create"]>[0]>;
+
+function isPermissionRule(value: unknown): value is OpencodePermissionRule {
+  const rule = asRecord(value);
+  return !!rule && typeof rule.action === "string" && typeof rule.resource === "string"
+    && (rule.effect === "allow" || rule.effect === "deny" || rule.effect === "ask");
+}
 
 const sessionStateOf = (label: string, data: unknown): OpencodeSessionState => {
   const record = asRecord(data);
@@ -384,12 +445,44 @@ export class LiveOpencodeServerConnection implements OpencodeServerConnection {
     return { directory: this.directory };
   }
 
-  async createSession(input: { title?: string }): Promise<OpencodeSessionState> {
+  async createSession(input: {
+    title?: string;
+    permissions?: ReadonlyArray<OpencodePermissionRule>;
+    metadata?: Readonly<Record<string, unknown>>;
+  }): Promise<OpencodeSessionState> {
     // The location goes in the body: v2 ignores the directory header on create.
     const data = await request("session.create", () =>
-      this.client.session.create({ ...(input.title ? { title: input.title } : {}), location: this.location }),
+      this.client.session.create({
+        ...(input.title ? { title: input.title } : {}),
+        ...(input.permissions ? { permissions: input.permissions } : {}),
+        ...(input.metadata ? { metadata: input.metadata as NonNullable<SessionCreateBody["metadata"]> } : {}),
+        location: this.location,
+      }),
     );
     return sessionStateOf("session.create", data);
+  }
+
+  async sessionSetup(sessionID: string): Promise<OpencodeSessionSetup> {
+    return await request("session.get", async () => {
+      const data: unknown = await this.client.session.get({ sessionID });
+      const record = asRecord(data);
+      if (!record || asString(record.id) === null) throw new Error("the reply holds no session");
+      const { permissions, metadata } = record;
+      if (permissions !== undefined && permissions !== null && !(Array.isArray(permissions) && permissions.every(isPermissionRule))) {
+        throw new Error("its permission rules are in a shape Moxen does not know");
+      }
+      if (metadata !== undefined && metadata !== null && !asRecord(metadata)) {
+        throw new Error("its metadata is in a shape Moxen does not know");
+      }
+      const state = sessionStateOf("session.get", record);
+      return {
+        title: asString(record.title)?.trim() || null,
+        ...(state.agent ? { agent: state.agent } : {}),
+        ...(state.model ? { model: state.model } : {}),
+        ...(Array.isArray(permissions) ? { permissions: permissions as OpencodePermissionRule[] } : {}),
+        ...(asRecord(metadata) ? { metadata: asRecord(metadata)! } : {}),
+      };
+    });
   }
 
   async sessionTitle(sessionID: string): Promise<string | null> {
@@ -618,9 +711,7 @@ export class LiveOpencodeServerConnection implements OpencodeServerConnection {
     await request("session.switchAgent", () => this.client.session.switchAgent({ sessionID, agent }));
   }
 
-  async setInstructions(sessionID: string, key: string, value: string | null, signal?: AbortSignal): Promise<void> {
-    const aborted = (): boolean => signal?.aborted === true;
-    if (aborted()) throw new CliError("NOTICE_ABORTED", "The usage notice was cancelled.");
+  async setInstructions(sessionID: string, key: string, value: string | null): Promise<void> {
     if (value === null) {
       await request("session.instructions.entry.remove", () =>
         this.client.session.instructions.entry.remove({ sessionID, key }),
@@ -630,9 +721,6 @@ export class LiveOpencodeServerConnection implements OpencodeServerConnection {
         this.client.session.instructions.entry.put({ sessionID, key, value }),
       );
     }
-    // HTTP aborts cannot prove a mutation the server already received did not
-    // execute; the driver's epoch fence decides what may publish ownership.
-    if (aborted()) throw new CliError("NOTICE_ABORTED", "The usage notice was cancelled.");
   }
 
   async abortSession(sessionID: string): Promise<void> {
@@ -651,6 +739,10 @@ export class LiveOpencodeServerConnection implements OpencodeServerConnection {
       }
     }
     await request("shell.remove", () => this.client.shell.remove({ id: shellID, location: this.location }));
+  }
+
+  async removeSession(sessionID: string): Promise<void> {
+    await request("session.remove", () => this.client.session.remove({ sessionID }));
   }
 
   async forkSession(sessionID: string, beforeMessageID?: string): Promise<OpencodeSessionState> {

@@ -68,14 +68,16 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
   messages: FakeOpencodeScript["messages"] | null = null;
   /** While set, `prompt` is recorded but does not return until it resolves: a send still in flight. */
   promptGate: Promise<void> | null = null;
-  /** Fork counter, so each fork gets its own id. */
-  private forks = 0;
   /** The real v2 → internal translation, for `pushRaw`. */
   readonly translator = new OpencodeEventTranslator();
   /** Set by `endStream`: every open subscription finishes, as a dropped SSE connection does. */
   private streamEnded = false;
 
-  constructor(private readonly script: FakeOpencodeScript = {}) {
+  constructor(
+    private readonly script: FakeOpencodeScript = {},
+    /** Shared by a transport's servers, which keep sessions in one store: every fork gets its own id. */
+    private readonly store: { forks: number } = { forks: 0 },
+  ) {
     this.version = script.version ?? "2.0.19";
     this.closed = new Promise<void>((resolve) => {
       this.markClosed = resolve;
@@ -138,7 +140,11 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
     this.title = title;
   }
 
+  /** While set, `restrictSkills` fails: a copy's skill setup that does not go through. */
+  restrictFailure: Error | null = null;
+
   async restrictSkills(sessionID: string, names: readonly string[]): Promise<void> {
+    if (this.restrictFailure) throw this.restrictFailure;
     this.calls.push({ method: "session.update", args: { sessionID, permissions: names.map((resource) => ({ action: "skill", resource, effect: "deny" })) } });
   }
 
@@ -159,7 +165,31 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
     this.checkReachable();
     this.failChecked("session.create");
     this.calls.push({ method: "session.create", args: input });
-    return { sessionID: this.script.sessionID ?? "opencode-session-1" };
+    return { sessionID: this.nextSessionIDs.shift() ?? this.script.sessionID ?? "opencode-session-1" };
+  }
+
+  /** Ids the next `session.create` calls answer with, ahead of the scripted one. */
+  nextSessionIDs: string[] = [];
+  /** What `getSession` reports per session id, over the scripted state. */
+  readonly sessionStates = new Map<string, {
+    agent?: string;
+    model?: OpencodeModelRef;
+    permissions?: ReadonlyArray<{ action: string; resource: string; effect: "allow" | "deny" | "ask" }>;
+    metadata?: Record<string, unknown>;
+  }>();
+
+  /** While set, the session's settings cannot be read. */
+  setupFailure: Error | null = null;
+
+  async sessionSetup(sessionID: string) {
+    this.calls.push({ method: "session.setup", args: { sessionID } });
+    if (this.setupFailure) throw this.setupFailure;
+    return { title: this.title, ...this.script.sessionState, ...this.sessionStates.get(sessionID) };
+  }
+
+  async removeSession(sessionID: string): Promise<void> {
+    if (this.disposed) throw new Error("Transport: this server is gone");
+    this.calls.push({ method: "session.remove", args: { sessionID } });
   }
 
   async getSession(sessionID: string): Promise<OpencodeSessionState | null> {
@@ -167,7 +197,7 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
     this.calls.push({ method: "session.get", args: { sessionID } });
     if (this.script.lostSessions?.includes(sessionID)) return null;
     const parentID = this.script.parents?.[sessionID];
-    return { sessionID, ...(parentID ? { parentID } : {}), ...this.script.sessionState };
+    return { sessionID, ...(parentID ? { parentID } : {}), ...this.script.sessionState, ...this.sessionStates.get(sessionID) };
   }
 
   async addMcpServer(name: string, config: unknown): Promise<void> {
@@ -251,6 +281,7 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
   }): Promise<{ messageID: string }> {
     this.failChecked("session.prompt");
     this.calls.push({ method: "session.prompt", args: input });
+    this.promptNotices.push({ sessionID: input.sessionID, notice: this.noticeOn(input.sessionID) });
     if (this.promptGate) await this.promptGate;
     // Like the real endpoint, the id is caller-assigned.
     return { messageID: input.messageID ?? "opencode-message-1" };
@@ -265,10 +296,33 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
     this.calls.push({ method: "session.switchAgent", args: { sessionID, agent } });
   }
 
-  async setInstructions(sessionID: string, key: string, value: string | null, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted === true) throw new Error("aborted");
+  /** Each session's instruction entries as the server holds them: a write counts once it applied. */
+  readonly instructionEntries = new Map<string, Map<string, string>>();
+  /**
+   * Parks a write after the server has it: it applies and answers when the returned promise resolves, and
+   * a rejection is the request dying with it unapplied. Null lets the write through.
+   */
+  instructionGate: ((sessionID: string, key: string, value: string | null) => Promise<void> | null) | null = null;
+  /** What `moxen-usage-notice` held on the prompted session as each prompt arrived. */
+  readonly promptNotices: Array<{ sessionID: string; notice: string | null }> = [];
+
+  noticeOn(sessionID: string): string | null {
+    return this.instructionEntries.get(sessionID)?.get("moxen-usage-notice") ?? null;
+  }
+
+  applyInstruction(sessionID: string, key: string, value: string | null): void {
+    const entries = this.instructionEntries.get(sessionID) ?? new Map<string, string>();
+    if (value === null) entries.delete(key);
+    else entries.set(key, value);
+    this.instructionEntries.set(sessionID, entries);
+  }
+
+  async setInstructions(sessionID: string, key: string, value: string | null): Promise<void> {
     this.calls.push({ method: "session.instructions", args: { sessionID, key, value } });
     this.failChecked("session.instructions");
+    const held = this.instructionGate?.(sessionID, key, value);
+    if (held) await held;
+    this.applyInstruction(sessionID, key, value);
   }
 
   async stopShell(shellID: string): Promise<void> {
@@ -289,11 +343,21 @@ export class FakeOpencodeServerConnection implements OpencodeServerConnection {
     else if (this.script.confirmInterrupts !== false) setTimeout(() => void this.push(confirmed), 5);
   }
 
+  /** Sessions with no message: `session.fork` refuses them, in the words of the server's `ForkEmptyError`. */
+  readonly emptySessions = new Set<string>();
+  /** While set, a fork is made at once but its reply waits for this. */
+  forkGate: Promise<void> | null = null;
+
   async forkSession(sessionID: string, messageID?: string): Promise<OpencodeSessionState> {
     this.failChecked("session.fork");
     this.calls.push({ method: "session.fork", args: { sessionID, messageID } });
-    this.forks += 1;
-    return { sessionID: this.forks === 1 ? "opencode-session-fork" : `opencode-session-fork-${this.forks}` };
+    if (this.emptySessions.has(sessionID)) throw Object.assign(new Error(`Cannot fork empty session: ${sessionID}`), { name: "InvalidRequestError" });
+    this.store.forks += 1;
+    const forked = this.store.forks === 1 ? "opencode-session-fork" : `opencode-session-fork-${this.store.forks}`;
+    // A fork copies the session's instruction entries as they are at that moment.
+    this.instructionEntries.set(forked, new Map(this.instructionEntries.get(sessionID)));
+    if (this.forkGate) await this.forkGate;
+    return { sessionID: forked };
   }
 
   async summarizeSession(sessionID: string): Promise<void> {
@@ -364,13 +428,15 @@ export class FakeOpencodeTransport implements OpencodeTransport {
   readonly servers: FakeOpencodeServerConnection[] = [];
   readonly ensureCalls: EnsureOpencodeServerInput[] = [];
 
+  private readonly store = { forks: 0 };
+
   constructor(private readonly script: FakeOpencodeScript = {}) {}
 
   async ensureServer(input: EnsureOpencodeServerInput): Promise<OpencodeServerConnection> {
     this.ensureCalls.push(input);
     const failure = this.script.failMethods?.["ensureServer"];
     if (failure) throw new Error(failure);
-    const server = new FakeOpencodeServerConnection(this.script);
+    const server = new FakeOpencodeServerConnection(this.script, this.store);
     server.unreachable = this.servers.length < (this.script.unreachableServers ?? 0);
     this.servers.push(server);
     return server;
