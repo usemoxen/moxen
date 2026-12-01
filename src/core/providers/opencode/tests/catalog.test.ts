@@ -631,9 +631,11 @@ describe("reaping survives a one-shot caller exiting (MXN-402)", () => {
         caller,
         [
           `import { defaultAuthListRunner } from ${JSON.stringify(runner)};`,
+          // The timeout leaves the script time to start: stopped before its
+          // `trap`, it dies on SIGTERM without writing its pid (LOCAL-041).
           // A grace far longer than the caller's own work, so only a timer
           // that holds the loop open can carry the SIGKILL out.
-          `const answer = await defaultAuthListRunner(${JSON.stringify(bin)}, {}, { timeoutMs: 200, killGraceMs: 1_200 });`,
+          `const answer = await defaultAuthListRunner(${JSON.stringify(bin)}, {}, { timeoutMs: 3_000, killGraceMs: 1_200 });`,
           `console.log("answer", answer);`,
         ].join("\n"),
       );
