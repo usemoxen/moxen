@@ -1889,8 +1889,7 @@ pub struct ProviderAccountSummary {
     pub codex_launch_args: Option<String>,
     pub codex_verified: bool,
     /// Why a configured account cannot run regardless of its `enabled` flag:
-    /// an Antigravity account gated by the off-by-default `providers.
-    /// antigravity.allowUnsupportedUse` (multiple or isolated accounts).
+    /// an extra or isolated Antigravity account.
     pub disabled_reason: Option<String>,
 }
 

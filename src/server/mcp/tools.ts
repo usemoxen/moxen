@@ -19,7 +19,7 @@ import { knowledgeInput, KNOWLEDGE_LIMITS } from "../../core/knowledge/input.js"
 import { untrustedContext } from "../../core/untrusted.js";
 import { fetchPage } from "../../core/providers/harness/web/fetch.js";
 import { webPolicy, type WebPolicy } from "../../core/providers/harness/web/settings.js";
-import { antigravityUnsupportedUseAllowed, driverKindOfInstance, type HarnessProviderConfig, type WebConfig } from "../../core/types.js";
+import { type HarnessProviderConfig, type WebConfig } from "../../core/types.js";
 import { isSnoozedThread, type DelegatedTaskStatus } from "../../core/threads/views.js";
 import { formatTaskDuration } from "../../core/threads/notify.js";
 import { isResearchRunActive } from "../../core/threads/operations.js";
@@ -2013,23 +2013,15 @@ function authNoteFor(authStatus: string | null): string | null {
  */
 async function modelsTool(api: ClientApi, args: Record<string, unknown>) {
   const only = argString(args, "provider");
-  const [{ providers }, { config }] = await Promise.all([
-    api.query({ type: "providers.list" }),
-    api.query({ type: "config.read" }),
-  ]);
-  const antigravityAllowed = antigravityUnsupportedUseAllowed(config);
+  const { providers } = await api.query({ type: "providers.list" });
   const rows = delegableProviders(providers)
     .filter((provider) => only === undefined || provider.instanceId === only)
     .map((provider) => {
       const visible = provider.models.filter((model) => !model.isHidden);
-      // Antigravity with delegation off is not a delegation target: the row
-      // stays (its models still inform the user's own threads) but says so.
-      const delegationOff = !antigravityAllowed && driverKindOfInstance(provider.instanceId) === "antigravity";
       const authNote = authNoteFor(provider.authStatus);
       return {
         provider: provider.instanceId,
         name: provider.displayName ?? provider.instanceId,
-        ...(delegationOff ? { note: "Not available for delegation: providers.antigravity.allowUnsupportedUse is off. Google does not support delegation or automatic prompts on consumer plans and may suspend the account; delegating here is refused until the user turns the setting on." } : {}),
         ...(provider.authStatus ? { authStatus: provider.authStatus } : {}),
         ...(authNote ? { authNote } : {}),
         ...(provider.usageLimits ? { usageLimits: provider.usageLimits } : {}),

@@ -65,7 +65,7 @@ import type {
   WorkspaceResolution,
 } from "../types.js";
 import { isCompactCommand, promptWithNotices, type BackgroundTaskSummary, type ContextWindowUsage, type ProviderImage, type ProviderRuntimeEvent, type SteerOrigin } from "../providers/spi.js";
-import { antigravityUnsupportedUseAllowed, driverKindOfInstance } from "../types.js";
+import { antigravityAccountBlockedReason, driverKindOfInstance } from "../types.js";
 import { prefersColdHandoff } from "../usage/coldresume.js";
 import { usageKeyForInstance } from "../usage/limits.js";
 import { controlPrompt, turnKind, turnProvenance } from "../usage/notice.js";
@@ -90,7 +90,6 @@ import {
   failUnstartedTurn,
   hiddenTurnsProblem,
   hiddenLedgerProblem,
-  holdStrandedPromotions,
   isContinuationBusy,
   isStaleContinueTurn,
   reconcileOrphanedTurn,
@@ -124,7 +123,7 @@ import {
 import { armScheduledTurn, disarmScheduledTurn } from "./schedule.js";
 import { isDraining, RESTART_HELD_SUMMARY, serverDrainingError } from "./drain.js";
 import { parseScheduledTime } from "./scheduledtime.js";
-import { ANTIGRAVITY_HELD_MESSAGE, GATED_REQUEST_PREFIX, QUEUE_ADMISSION_LOCK, antigravityDispatchGate, antigravitySteerGate, conditionBlockers, hasSnoozeConditions, isTransferDestinationRequestId, userAuthoredTurn, isTransferLanded, isTransferredTurn, loadTurnOrigins, queueAdmission, parseQueuePolicy, providerExhausted, resolveQueueResetConditions, snoozeActive, transferDestinationRequestId, transferRequestId, turnOriginKey, type QueueCondition, type QueuePolicy, type QueueRow, type WorkQueueEntry } from "./queue.js";
+import { GATED_REQUEST_PREFIX, QUEUE_ADMISSION_LOCK, conditionBlockers, hasSnoozeConditions, isTransferDestinationRequestId, isTransferLanded, isTransferredTurn, queueAdmission, parseQueuePolicy, providerExhausted, resolveQueueResetConditions, snoozeActive, transferDestinationRequestId, transferRequestId, type QueueCondition, type QueuePolicy, type QueueRow, type WorkQueueEntry } from "./queue.js";
 import { prepareHandoff, continuedTitle } from "./handoff.js";
 import { isMaintenanceTurn } from "./maintenance.js";
 import { COMPACTED_CONTINUE_PROMPT, COMPACT_PROMPT, planLongThreadAction, type LongThreadAction, type LongThreadSnapshot } from "./longthreads.js";
@@ -175,14 +174,6 @@ export interface OperationContext {
   readonly store: ThreadStore;
   readonly storeRoot: string;
   readonly config: CliConfig;
-  /**
-   * The providers config in force now, for the Antigravity dispatch gate:
-   * a long-lived server keeps refreshing this from the last operation it
-   * ran, so a settle that happens long after its turn started reads the
-   * setting the user switched mid-flight, not the turn's own snapshot.
-   * Absent (tests, CLI): `config` is the setting in force.
-   */
-  readonly providersInForce?: () => CliConfig["providers"];
   /**
    * The current usage-protection mode, reloaded at dispatch. The server
    * supplies a live reader so a queued turn promoted after a config switch
@@ -646,7 +637,7 @@ function sameEndpoint(left: OutOfProcessMcpServerSpec, right: McpServerSpec): bo
  * point that touches a thread can call it. Never throws.
  */
 export async function recoverOrphanedTurn(ctx: OperationContext, threadId: string): Promise<boolean> {
-  const result = await reconcileOrphanedTurn(ctx.store, threadId, ctx.config.providers).catch(() => null);
+  const result = await reconcileOrphanedTurn(ctx.store, threadId).catch(() => null);
   if (!result) return false;
   // Its process died with steers mid-flight whose arrival died with it: the
   // ledger still holds them, so they go out again as queued turns of their
@@ -654,7 +645,7 @@ export async function recoverOrphanedTurn(ctx: OperationContext, threadId: strin
   // twice. They queue behind the promoted turn's run when there is one, and
   // run after it; with nothing promoted the first copy is run here, or the
   // copies would sit running with no runner and never heal in-process.
-  const copies = await redeliverOrphanedSteers(ctx.store, threadId, result.interrupted.id, ctx.config).catch(() => [] as string[]);
+  const copies = await redeliverOrphanedSteers(ctx.store, threadId, result.interrupted.id).catch(() => [] as string[]);
   // A drain that started under the recovery dispatches nothing: the orphan is
   // settled and the steers are durable queued rows, but whatever the recovery
   // promoted goes back to the queue for the next server's admission, exactly
@@ -665,8 +656,6 @@ export async function recoverOrphanedTurn(ctx: OperationContext, threadId: strin
     return true;
   }
   if (result.promoted) {
-    // The orphan is interrupted either way; running what it promoted is not.
-    if (await holdGatedPromotion(ctx, threadId, result.promoted)) return true;
     if (ctx.store.claimRun(result.promoted.id)) {
       await runRecoveredTurn(ctx, threadId, result.promoted).catch(() => undefined);
     }
@@ -674,69 +663,11 @@ export async function recoverOrphanedTurn(ctx: OperationContext, threadId: strin
   }
   if (copies.length > 0) {
     for (const id of copies) await requeueUnownedTurn(ctx.store, threadId, id).catch(() => false);
-    const next = await promoteQueuedTurn(ctx.store, threadId, liveProvidersOf(ctx)).catch(() => null);
-    if (next && !(await holdGatedPromotion(ctx, threadId, next)) && ctx.store.claimRun(next.id)) {
+    const next = await promoteQueuedTurn(ctx.store, threadId).catch(() => null);
+    if (next && ctx.store.claimRun(next.id)) {
       await runRecoveredTurn(ctx, threadId, next).catch(() => undefined);
     }
   }
-  return true;
-}
-
-/**
- * The one dispatch gate decision for a turn a runner holds: the facts are
- * resolved first, then the setting in force at the decision — the live
- * `providersInForce` supplier when the operation has one, else its config —
- * never a predecessor turn's snapshot (LOCAL-034). Provenance reads with the
- * message ledger made whole, and the fresh consent that releases a held
- * entry (a user turn authored after it was queued), so this is the same
- * verdict admission reaches and the dispatch boundary never drifts apart.
- */
-async function antigravityGateHoldsTurn(ctx: OperationContext, threadId: string, turn: StoredTurn): Promise<boolean> {
-  const gate = await antigravityDispatchGate(ctx.store, threadId, turn.id);
-  return gate !== null && gate.holds(() => (ctx.providersInForce ? ctx.providersInForce() : ctx.config.providers));
-}
-
-/**
- * The providers setting in force at this instant — the live supplier when the
- * operation has one, else its own config — never a captured snapshot
- * (LOCAL-034).
- */
-function liveProvidersOf(ctx: OperationContext): CliConfig["providers"] {
-  return ctx.providersInForce ? ctx.providersInForce() : ctx.config.providers;
-}
-
-/**
- * A dispatch the gate denied hands the turns waiting behind it back to
- * promotion: the next turn the gate does not hold is promoted and run on its
- * own provider, so a message the user wrote never strands waiting on the
- * automatic entry its owner can no longer release. Skipped turns stay
- * untouched where they are.
- */
-async function handBackDeniedDispatch(ctx: OperationContext, threadId: string): Promise<void> {
-  const next = await promoteQueuedTurn(ctx.store, threadId, liveProvidersOf(ctx)).catch(() => null);
-  if (next !== null && ctx.store.claimRun(next.id)) {
-    await runRecoveredTurn(ctx, threadId, next).catch(() => undefined);
-  }
-}
-
-/**
- * Recovery must not become the one path that sends an automatic prompt to
- * Antigravity while automatic prompts are off. A promoted turn the gate would
- * hold goes back to queued for admission, which holds it — with its reason —
- * until the setting turns on or a later user turn releases it. Nothing is
- * sent, and the setting is never turned on here. The turns queued behind it
- * are handed back to promotion, so the user's own follow-up runs on its own.
- * Returns whether it was held.
- *
- * Admission's own gate is the authority for turns it starts: it reads fresh
- * user consent from the ledger, so this only covers turns recovery promotes
- * and runs itself.
- */
-async function holdGatedPromotion(ctx: OperationContext, threadId: string, turn: StoredTurn): Promise<boolean> {
-  if (!(await antigravityGateHoldsTurn(ctx, threadId, turn))) return false;
-  // Marked as a promotion no runner took, so admission takes it back.
-  await requeueHeldDispatch(ctx.store, threadId, turn.id, ANTIGRAVITY_HELD_MESSAGE);
-  await handBackDeniedDispatch(ctx, threadId);
   return true;
 }
 
@@ -767,22 +698,6 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
       await requeueHeldDispatch(store, threadId, turn.id, RESTART_HELD_SUMMARY).catch(() => undefined);
       return;
     }
-    // Turns queued behind this one before the gate below: one left running
-    // with no runner when the gate holds this turn goes back for admission.
-    const queuedBefore = new Set((await store.readTurns(threadId)).filter((candidate) => candidate.status === "queued").map((candidate) => candidate.id));
-    // The dispatch boundary itself, not a caller's say-so: admission and
-    // promotion both decide with this same check, and the defense holds a
-    // turn that reached a runner anyway — unless fresh consent or the
-    // setting releases it, exactly as admission would. The config is the
-    // operation's, the setting in force at dispatch.
-    if (await antigravityGateHoldsTurn(ctx, threadId, turn)) {
-      await requeueHeldDispatch(store, threadId, turn.id, ANTIGRAVITY_HELD_MESSAGE);
-      await holdStrandedPromotions(store, threadId, queuedBefore).catch(() => undefined);
-      // The turns queued behind the denied dispatch are handed back to
-      // promotion, so a message the user wrote runs on its own (LOCAL-034).
-      await handBackDeniedDispatch(ctx, threadId);
-      return;
-    }
     // One message, or several queued ones batched into this turn at promotion.
     const messages = await store.readMessages(threadId);
     const message = turnPrompt(messages, turn);
@@ -806,7 +721,7 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
         }
         return;
       }
-      await failUnstartedTurn(store, threadId, turn.id, { error: "Its queued message is missing." }, ctx.config.providers).catch(() => undefined);
+      await failUnstartedTurn(store, threadId, turn.id, { error: "Its queued message is missing." }).catch(() => undefined);
       store.untrackRunning(turn.id);
       return;
     }
@@ -830,7 +745,7 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
       const error = cause instanceof Error ? cause.message : String(cause);
       // The failed start settled nothing that runs: a promotion it made has no
       // runner to take it, so it goes back to the admission path.
-      await failUnstartedTurn(store, threadId, turn.id, { error: error.slice(0, 500) }, ctx.config.providers).catch(() => undefined);
+      await failUnstartedTurn(store, threadId, turn.id, { error: error.slice(0, 500) }).catch(() => undefined);
       store.untrackRunning(turn.id);
       return;
     }
@@ -862,7 +777,7 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
       const error = cause instanceof Error ? cause.message : String(cause);
       // The exact turn this failure promoted is handed back: one queued while
       // the reconciliation was in flight is in no snapshot taken before it.
-      await failUnstartedTurn(store, threadId, turn.id, { error: error.slice(0, 500) }, ctx.config.providers).catch(() => undefined);
+      await failUnstartedTurn(store, threadId, turn.id, { error: error.slice(0, 500) }).catch(() => undefined);
       store.untrackRunning(turn.id);
       return;
     }
@@ -892,7 +807,6 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
       ...(images.length > 0 ? { images } : {}),
       modelSelection: selection,
       config: ctx.config,
-      gateProviders: () => (ctx.providersInForce ? ctx.providersInForce() : ctx.config.providers),
       workingDirectory: thread.env.path,
       ...(turn.queue?.summaryFor ? {} : usageLimitHook(ctx, threadId, selection.instanceId)),
       // The hook is per turn, with that turn's id, so a promoted turn's
@@ -965,10 +879,6 @@ async function admitQueuedTurn(ctx: OperationContext, threadId: string, rows: Qu
   const wake = await wakeSnoozeNow(ctx, threadId, rows, now);
   if (wake.thread) rows[at] = { ...rows[at]!, thread: wake.thread };
   const row = rows[at]!;
-  // Provenance the admission pass reads: a turn whose origin lives only on
-  // its message (pre-origin rows) is an automatic prompt when the ledger
-  // says so, not a fresh user send.
-  const origins = await loadTurnOrigins(ctx.store, rows, ctx.config);
   // An entry or thread condition can name a thread whose owner died
   // mid-turn: nothing there will ever settle it, so recover those threads
   // too instead of holding the waiter forever. Cheap when there is nothing
@@ -1027,11 +937,11 @@ async function admitQueuedTurn(ctx: OperationContext, threadId: string, rows: Qu
       const own = messages.filter((message) => message.turnId === candidate.id && message.role === "user");
       if (!messages.some((message) => message.id === candidate.messageId) || own.length < (candidate.queue!.transferMessages ?? 1)) continue;
     }
-    const admission = queueAdmission(row, candidate, rows, ctx.config, now, origins);
+    const admission = queueAdmission(row, candidate, rows, ctx.config, now);
     if (candidate.queue && (JSON.stringify(admission.latched) !== JSON.stringify(candidate.queue.latched ?? []) || JSON.stringify(admission.conditions) !== JSON.stringify(candidate.queue.conditions))) await ctx.store.withThreadLock(threadId, () => ctx.store.updateTurn(threadId, candidate.id, { queue: { ...candidate.queue!, latched: admission.latched, conditions: admission.conditions } }));
     if (admission.blocked.length) continue;
     if (await switchColdRecovery(ctx, row, candidate, now)) continue;
-    const turn = await promoteDueScheduledTurn(ctx.store, threadId, candidate.id, !!summary, ctx.config.providers);
+    const turn = await promoteDueScheduledTurn(ctx.store, threadId, candidate.id, !!summary);
     if (!turn || !ctx.store.claimRun(turn.id)) return false;
     await runRecoveredTurn(ctx, threadId, turn);
     rows[index] = { thread: (await ctx.store.readThreadRecord(threadId))!, turns: await ctx.store.readTurns(threadId) };
@@ -1127,7 +1037,6 @@ export async function readWorkQueue(ctx: OperationContext, snapshot?: readonly Q
   for (const row of rows) {
     if (!row.turns.some((turn) => turn.status === "queued" || turn.queue && turn.status !== "completed")) continue;
     const messages = await ctx.store.readMessages(row.thread.id);
-    const origins = await loadTurnOrigins(ctx.store, [row], ctx.config);
     for (const turn of row.turns) {
       if (turn.queue?.summaryFor || turn.status !== "queued" && !(turn.queue && turn.status !== "completed")) continue;
       const stopped = turn.status === "failed" || turn.status === "interrupted";
@@ -1145,7 +1054,7 @@ export async function readWorkQueue(ctx: OperationContext, snapshot?: readonly Q
           policy = { ...policy, conditions: policy.conditions.slice(0, -1) };
         }
       }
-      const blocked = queueAdmission(row, turn, rows, ctx.config, undefined, origins).blocked;
+      const blocked = queueAdmission(row, turn, rows, ctx.config).blocked;
       if (stopped && !turn.queue?.removed) blocked.unshift(turn.error ?? "Stopped before completion; add back held to retry");
       if (policy.continuation !== "same-thread") blocked.unshift(turn.handoff?.fallback ? "Using stored handoff: model summary unavailable" : turn.handoff?.summary ? "Model handoff received" : policy.continuation === "model" ? "Preparing model handoff" : "Preparing stored handoff");
       if (row.thread.usagePause && row.thread.usagePause.phase !== "resuming") blocked.unshift("Waiting for usage protection");
@@ -1388,7 +1297,7 @@ export async function editWorkQueue(ctx: OperationContext, threadId: string, tur
     if (summaryToStop) {
       const thread = await ctx.store.readThreadRecord(threadId);
       if (thread && summaryToStop.status === "running") await Effect.runPromise(ctx.driverFor((summaryToStop.modelSelection ?? thread.modelSelection).instanceId).interruptTurn(threadId));
-      await interruptTurn(ctx.store, threadId, summaryToStop.id, undefined, undefined, ctx.config.providers);
+      await interruptTurn(ctx.store, threadId, summaryToStop.id);
     }
     if (cancelProtection) await ctx.store.withThreadLock(threadId, async () => {
       const thread = await ctx.store.readThreadRecord(threadId);
@@ -1487,10 +1396,9 @@ export async function runWorkQueue(ctx: OperationContext, now = Date.now(), snap
         await migrateStagedMessages(ctx, row.thread.id, destinationId).catch(() => undefined);
       }
     }
-    const origins = await loadTurnOrigins(ctx.store, rows, ctx.config);
     for (const row of rows) for (const turn of row.turns) {
       if (turn.status !== "queued" || !turn.queue) continue;
-      const admission = queueAdmission(row, turn, rows, ctx.config, now, origins);
+      const admission = queueAdmission(row, turn, rows, ctx.config, now);
       if (JSON.stringify(admission.latched) === JSON.stringify(turn.queue.latched ?? []) && JSON.stringify(admission.conditions) === JSON.stringify(turn.queue.conditions)) continue;
       await ctx.store.withThreadLock(row.thread.id, async () => {
         // The snapshot the scheduler passed may predate an edit or a latch:
@@ -1508,7 +1416,7 @@ export async function runWorkQueue(ctx: OperationContext, now = Date.now(), snap
         // Recompute from the locked policy — which seeds latched from disk, so
         // a latched event stays latched even after its signal ages out — and
         // from the row as it is now.
-        const fresh = queueAdmission({ thread: (await ctx.store.readThreadRecord(row.thread.id)) ?? row.thread, turns }, current, rows, ctx.config, now, origins);
+        const fresh = queueAdmission({ thread: (await ctx.store.readThreadRecord(row.thread.id)) ?? row.thread, turns }, current, rows, ctx.config, now);
         if (JSON.stringify(fresh.latched) === JSON.stringify(current.queue.latched ?? []) && JSON.stringify(fresh.conditions) === JSON.stringify(current.queue.conditions)) return;
         await ctx.store.updateTurn(row.thread.id, turn.id, { queue: { ...current.queue, latched: fresh.latched, conditions: fresh.conditions } });
       });
@@ -1774,26 +1682,6 @@ export async function prepareQueuedHandoff(ctx: OperationContext, threadId: stri
       && own.length >= (entry.queue!.transferMessages ?? 1);
     if (!landed) return;
   }
-  // The entry's provenance, made whole with the message ledger for turns
-  // written before the turn row carried an origin: an automatic handoff is
-  // one even when its turn predates the origin column.
-  const origins = await loadTurnOrigins(store, [{ thread: source, turns }], ctx.config);
-  const origin = turn.origin ?? origins.get(turnOriginKey(threadId, turn.id));
-  const userAuthorized = origin === undefined && turn.automatic !== true && turn.queue.automatic !== true && turn.queue.wakeUp !== true
-    && turn.scheduleReason !== "usage-reset" && turn.scheduleReason !== "usage-hold";
-  // A handoff into a held Antigravity is one of the automatic prompts off
-  // forbids: an automatic entry of any continuation (model or stored) is
-  // held here — before preparation creates the handoff request, starts a
-  // summary, or touches a destination thread.
-  const destinationHeld = antigravityAutoPromptsHeld(ctx.config.providers, (turn.modelSelection ?? source.modelSelection).instanceId);
-  if (destinationHeld && !userAuthorized) return;
-  // A model summary is a prompt on the source thread, so the source's gate
-  // holds it as surely as the destination's: while the source runs on a
-  // held Antigravity the summary could only ever sit queued. A handoff the
-  // user queued themselves completes on its stored summary instead; an
-  // automatic one is held before any mutation.
-  const handoffHeldOff = turn.queue.continuation === "model" && antigravityAutoPromptsHeld(ctx.config.providers, source.modelSelection.instanceId);
-  if (handoffHeldOff && !userAuthorized) return;
   if (!turn.handoff) {
     const handoff = { requestId: store.newId(), destinationThreadId: store.newId() };
     await store.withThreadLock(threadId, () => store.updateTurn(threadId, turnId, { handoff }));
@@ -1819,51 +1707,30 @@ export async function prepareQueuedHandoff(ctx: OperationContext, threadId: stri
   if (turn.queue!.continuation === "model" && !handoff.summary && !handoff.fallback) {
     const summaryProvider = usageKeyForInstance(source.modelSelection.instanceId);
     const exhausted = providerExhausted(summaryProvider, now, source.modelSelection.model);
-    if (handoffHeldOff) {
-      // The model summary never starts while the Antigravity gate is off, so
-      // waiting on it would stall the user's handoff forever: a summary
-      // turn begun before the setting turned off is stopped, and the entry
-      // takes the stored summary now.
-      const staleSummary = handoff.summaryTurnId
-        ? (await store.readTurns(threadId)).find((candidate) => candidate.id === handoff.summaryTurnId)
-        : undefined;
-      if (staleSummary?.status === "running") {
-        await Effect.runPromise(ctx.driverFor((staleSummary.modelSelection ?? source.modelSelection).instanceId).interruptTurn(threadId));
-        await interruptTurn(store, threadId, staleSummary.id, undefined, undefined, ctx.config.providers);
-      } else if (staleSummary?.status === "queued") {
-        await interruptTurn(store, threadId, staleSummary.id);
-      }
-      await store.withThreadLock(threadId, async () => {
-        const current = (await store.readTurns(threadId)).find((candidate) => candidate.id === turnId);
-        handoff = { ...current!.handoff!, fallback: !current!.handoff!.summary };
-        await store.updateTurn(threadId, turnId, { handoff });
+    if (!handoff.summaryTurnId && !exhausted) {
+      if (openTurn(await store.readTurns(threadId))) return;
+      const sent = await sendTurn(store, threadId, {
+        prompt: `Prepare a concise handoff for the unfinished task: goal, completed work, changed files, checks/failures, next steps, outstanding requests and important images. Do not perform more task work. Deliver the summary ONLY through the Moxen submit_handoff tool with requestId ${handoff.requestId}. After the tool acknowledges it, finish with no extra prose (or just Done). If you cannot call that tool, stop; Moxen will use its stored handoff.`,
+        origin: "handoff-summary", usageControl: true,
+        queue: { ...parseQueuePolicy({ conditions: [], order: turn.queue!.order - 0.5, sequential: false }), requestId: `summary:${handoff.requestId}`, summaryFor: turnId },
       });
-    } else {
-      if (!handoff.summaryTurnId && !exhausted) {
-        if (openTurn(await store.readTurns(threadId))) return;
-        const sent = await sendTurn(store, threadId, {
-          prompt: `Prepare a concise handoff for the unfinished task: goal, completed work, changed files, checks/failures, next steps, outstanding requests and important images. Do not perform more task work. Deliver the summary ONLY through the Moxen submit_handoff tool with requestId ${handoff.requestId}. After the tool acknowledges it, finish with no extra prose (or just Done). If you cannot call that tool, stop; Moxen will use its stored handoff.`,
-          origin: "handoff-summary", usageControl: true,
-          queue: { ...parseQueuePolicy({ conditions: [], order: turn.queue!.order - 0.5, sequential: false }), requestId: `summary:${handoff.requestId}`, summaryFor: turnId },
-        }, ctx.config);
-        handoff = { ...handoff, summaryTurnId: sent.turn.id };
-        await store.withThreadLock(threadId, () => store.updateTurn(threadId, turnId, { handoff }));
-        return;
-      }
-      const summaryTurn = (await store.readTurns(threadId)).find((t) => t.id === handoff.summaryTurnId);
-      if (summaryTurn?.status === "queued" && !exhausted) return;
-      if (summaryTurn?.status === "running") {
-        if (now - Date.parse(summaryTurn.startedAt ?? summaryTurn.createdAt) < HANDOFF_SUMMARY_BUDGET_MS && !exhausted) return;
-        await Effect.runPromise(ctx.driverFor((summaryTurn.modelSelection ?? source.modelSelection).instanceId).interruptTurn(threadId));
-        await interruptTurn(store, threadId, summaryTurn.id);
-      }
-      if (summaryTurn?.status === "queued") await interruptTurn(store, threadId, summaryTurn.id, undefined, undefined, ctx.config.providers);
-      await store.withThreadLock(threadId, async () => {
-        const current = (await store.readTurns(threadId)).find((candidate) => candidate.id === turnId);
-        handoff = { ...current!.handoff!, fallback: !current!.handoff!.summary };
-        await store.updateTurn(threadId, turnId, { handoff });
-      });
+      handoff = { ...handoff, summaryTurnId: sent.turn.id };
+      await store.withThreadLock(threadId, () => store.updateTurn(threadId, turnId, { handoff }));
+      return;
     }
+    const summaryTurn = (await store.readTurns(threadId)).find((t) => t.id === handoff.summaryTurnId);
+    if (summaryTurn?.status === "queued" && !exhausted) return;
+    if (summaryTurn?.status === "running") {
+      if (now - Date.parse(summaryTurn.startedAt ?? summaryTurn.createdAt) < HANDOFF_SUMMARY_BUDGET_MS && !exhausted) return;
+      await Effect.runPromise(ctx.driverFor((summaryTurn.modelSelection ?? source.modelSelection).instanceId).interruptTurn(threadId));
+      await interruptTurn(store, threadId, summaryTurn.id);
+    }
+    if (summaryTurn?.status === "queued") await interruptTurn(store, threadId, summaryTurn.id);
+    await store.withThreadLock(threadId, async () => {
+      const current = (await store.readTurns(threadId)).find((candidate) => candidate.id === turnId);
+      handoff = { ...current!.handoff!, fallback: !current!.handoff!.summary };
+      await store.updateTurn(threadId, turnId, { handoff });
+    });
   }
   if (openTurn(await store.readTurns(threadId))) return;
   const policy: QueuePolicy = { ...turn.queue!, continuation: "same-thread", requestId: `handoff:${handoff.requestId}`, eventAfter: turn.queue!.eventAfter ?? turn.createdAt };
@@ -1970,7 +1837,7 @@ export async function scheduleUsageContinue(
     scheduledFor: at,
     scheduleReason: "usage-reset",
     continueAttempt: attempt,
-  }, ctx.config);
+  });
   armScheduledTurn(threadId, sent.turn.id, at);
   // A delegated task runs out of usage: its parent hears now, with the
   // expected resume time, and still gets the normal report when the task
@@ -2267,10 +2134,6 @@ export async function compactMidTurn(ctx: OperationContext, threadId: string, us
   if ((await ctx.store.readThreadRecord(threadId))?.usagePause) return false;
   const snapshot = await readLongThreadSnapshot(ctx.store, threadId);
   if (snapshot === null || !snapshot.turnRunning) return false;
-  // Compacting mid-turn stops the running turn so the `/compact` and its
-  // follow-up can take its place: while Antigravity's automatic prompts are
-  // held there is no place for them, so the running turn is left alone.
-  if (antigravityAutoPromptsHeld(ctx.config.providers, snapshot.instanceId)) return false;
   // As it will stand when the turn has settled.
   const action = planLongThreadAction(ctx.config, { ...snapshot, turnRunning: false, usedTokens: usage.usedTokens, maxTokens: usage.maxTokens });
   if (action?.kind !== "compact") return false;
@@ -2296,7 +2159,7 @@ export async function compactMidTurn(ctx: OperationContext, threadId: string, us
   return true;
 }
 
-/** After a mid-turn compaction: the task goes on from where it stopped. Marked at its source, so the Antigravity off gate holds it like any automatic prompt. */
+/** After a mid-turn compaction: the task goes on from where it stopped. */
 async function resumeAfterCompaction(ctx: OperationContext, threadId: string, action: LongThreadAction | null): Promise<void> {
   // A hand-off in its place moved the work to a new thread: nothing to resume here.
   if (action?.kind === "handoff") return;
@@ -2314,24 +2177,6 @@ export async function actOnLongThread(ctx: OperationContext, threadId: string, o
   const action = planLongThreadAction(ctx.config, snapshot);
   if (action === null) return null;
   if (action.kind === "handoff") {
-    // An automatic hand-off is a prompt the user did not write: held while
-    // Antigravity delegation is off. The work stays in this thread; a notice
-    // says why, once until something else lands in the ledger.
-    if (antigravityAutoPromptsHeld(ctx.config.providers, snapshot.instanceId)) {
-      const activities = await ctx.store.readActivities(threadId);
-      const last = activities.at(-1);
-      if (!(last?.kind === "notice" && last.payload?.held === "antigravity-delegation")) {
-        await ctx.store.appendLedger(threadId, "activity", {
-          id: ctx.store.newId(), threadId, turnId: null,
-          kind: "notice",
-          summary: "Hand-off held: Antigravity delegation and automatic prompts are off",
-          payload: { notice: "other", held: "antigravity-delegation", detail: "Turn on providers.antigravity.allowUnsupportedUse to let Moxen hand off automatically, or continue the thread yourself." },
-          createdAt: ctx.store.nowIso(),
-        });
-        ctx.store.emit(threadId, "activity");
-      }
-      return null;
-    }
     await continueThread(ctx, { threadId, automatic: true });
     return action;
   }
@@ -2387,6 +2232,26 @@ function latestUsage(activities: readonly StoredActivity[]): { usedTokens: numbe
     };
   }
   return { usedTokens: null, maxTokens: null };
+}
+
+/** The old gate recorded an automatic handoff as a notice before reserving any queued work. */
+export async function recoverHeldAntigravityHandoffs(ctx: OperationContext): Promise<void> {
+  const { store, config } = ctx;
+  for (const id of await store.listThreadIds()) {
+    if (isDraining()) return;
+    const thread = await store.readThreadRecord(id).catch(() => null);
+    if (!thread || threadStatus(thread) !== "active" || thread.usagePause) continue;
+    const { instanceId } = thread.modelSelection;
+    if (driverKindOfInstance(instanceId) !== "antigravity" || antigravityAccountBlockedReason(config.providers?.antigravity, instanceId) !== null) continue;
+    const last = (await store.readActivities(id).catch(() => [])).at(-1);
+    if (last?.kind !== "notice" || last.payload?.held !== "antigravity-delegation") continue;
+    // Re-plan under today’s policy. A thread that has since continued, or
+    // now has work to finish, must not start another handoff from this record.
+    const snapshot = await readLongThreadSnapshot(store, id).catch(() => null);
+    if (snapshot && planLongThreadAction(config, snapshot)?.kind === "handoff" && !isDraining()) {
+      await continueThread(ctx, { threadId: id, automatic: true }).catch(() => undefined);
+    }
+  }
 }
 
 /** Read a thread back from the store as `planLongThreadAction` takes it. Null when the thread is gone. */
@@ -3068,10 +2933,6 @@ function buildTransferEntry(
     ...(sourceTurn.interactionModeExplicit === true ? { interactionModeExplicit: true as const } : {}),
     ...(sourceTurn.automatic !== undefined ? { automatic: sourceTurn.automatic } : {}),
     ...(sourceTurn.control !== undefined ? { control: sourceTurn.control } : {}),
-    // A copy a continue carried is the user's text, never a new submission
-    // here: it cannot vouch as fresh consent for a held automatic entry on
-    // the destination (LOCAL-023).
-    consent: "replayed" as const,
     modelSelection: sourceTurn.modelSelection ?? destination.modelSelection,
     parentTurnId: sourceTurn.parentTurnId,
     ...(sourceTurn.origin !== undefined ? { origin: sourceTurn.origin } : {}),
@@ -3623,9 +3484,6 @@ async function landGatedPending(ctx: OperationContext, destinationId: string, ga
         error: null,
         usage: null,
         queue,
-        // A request the hand-off carried over, not a submission here: it never
-        // vouches as fresh consent on the destination (LOCAL-023).
-        consent: "replayed" as const,
         ...(scheduled ? { scheduledFor: primary.scheduledFor!, scheduleReason: "user" as const } : {}),
         createdAt: now,
         updatedAt: now,
@@ -3662,11 +3520,6 @@ async function continueThreadInner(ctx: OperationContext, request: ContinueThrea
   const { store } = ctx;
   const source = await store.readThreadRecord(request.threadId);
   if (!source) throw new CliError("THREAD_NOT_FOUND", `No thread ${request.threadId}.`, { exitCode: 2 });
-  // An agent continuing its own thread onto Antigravity starts delegated
-  // work there: refused while the setting is off, before a destination is
-  // reserved. The user's own Continue action and queued handoffs are not
-  // this path (their first turn is held by admission when automatic).
-  if (request.byAgent === true) requireAntigravityDelegation({ ...ctx.config, providers: liveProvidersOf(ctx) }, (request.modelSelection ?? source.modelSelection).instanceId);
   const title = continuedTitle(source.title);
   // Review never stays on a thread: a continued review child, or a carried
   // one-off review turn, starts the new thread in Build instead.
@@ -3729,7 +3582,6 @@ async function continueThreadReserved(
   const saved = existing?.pendingContinuation;
   const modelSelection = existing?.modelSelection ?? incoming.modelSelection ?? source.modelSelection;
   const request = saved?.request ?? { ...incoming, modelSelection };
-  if (request.byAgent === true) requireAntigravityDelegation({ ...ctx.config, providers: liveProvidersOf(ctx) }, request.modelSelection!.instanceId);
   const transfer = transfersQueuedMessages(request);
   let handoff;
   if (saved) {
@@ -3839,7 +3691,6 @@ async function continueThreadReserved(
   // the tasks just moved to, not to the dormant one.
   await moveTaskNotifications(ctx, source.id);
   const origin = request.byAgent === true ? "agent-message" as const : undefined;
-  if (origin) requireAntigravityDelegation({ ...ctx.config, providers: liveProvidersOf(ctx) }, modelSelection.instanceId);
   const priorTasks = saved ? await adoptedTasksOf(ctx, created.id) : adopted;
   const prompt = handoff.document + runningTasksNote(priorTasks) + firstMessageNote(request.firstMessage)
     + (reviewHandoff ? `\n\n${REVIEW_HANDOFF_INSTRUCTION}` : "");
@@ -4488,10 +4339,6 @@ export interface StartedTurn extends SendTurnResult {
   readonly steerDelivered?: boolean;
 }
 
-function noticeSteerGated(): CliError {
-  return new CliError("TASK_NOTICE_STEER_GATED", "The live turn cannot receive a task notice by steer.");
-}
-
 /**
  * The turn a notice was on its way into is gone: it ended — or another turn
  * took its place — between the flush deciding to steer and the steer leaving.
@@ -4538,34 +4385,20 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
   const target = noticeSteer ? openTurn(await store.readTurns(thread.id)) : null;
   if (noticeSteer) {
     const live = await Effect.runPromise(driver.hasSession(thread.id)).catch(() => false);
-    const gate = await antigravitySteerGate(store, thread.id, noticeAttempt?.turnId ?? target?.id);
-    // LOCAL-034 first: policy holds this notice whatever the target does, so
-    // the batch keeps it and no turn is filed for it.
-    if (gate.policyRefuses(() => liveProvidersOf(ctx))) throw noticeSteerGated();
-    // The turn this notice was going to ride is gone — it ended, or gave way
-    // to another while the checks above ran — and no policy denies the
-    // notice. Filed as its own turn instead of kept for the parent's next
-    // message, which on an idle parent may be hours away.
-    if (!live || target === null || gate.targetGone()) throw noticeSteerTargetGone();
+    const current = openTurn(await store.readTurns(thread.id));
+    if (!live || target === null || current?.id !== (noticeAttempt?.turnId ?? target.id)) throw noticeSteerTargetGone();
   }
   let sent: SendTurnResult;
   try {
     sent = await sendTurn(
-      store, thread.id, { ...send, automatic, control, ...(automaticQueue ? { queue: automaticQueue } : {}) }, ctx.config,
+      store, thread.id, { ...send, automatic, control, ...(automaticQueue ? { queue: automaticQueue } : {}) },
       target === null ? undefined : (running) => {
-        // The same split under the send's own lock, where the target is read
-        // last: a target that left is the race above; a target still running
-        // but not the user's own is policy.
         if (running.id !== target.id) throw noticeSteerTargetGone();
-        if (!userAuthoredTurn(running) && antigravityAutoPromptsHeld(liveProvidersOf(ctx), (running.modelSelection ?? sendSelection).instanceId)) {
-          throw noticeSteerGated();
-        }
         return noticeAttempt?.messageId;
       },
     );
   } catch (error) {
-    // The turn ended inside the send's own lock, after the gate above read it
-    // as running: nothing was written and no policy refused the notice.
+    // The target ended before the send took the lock; nothing was written.
     if (noticeSteer && error instanceof CliError && error.code === "THREAD_NOT_STEERABLE") throw noticeSteerTargetGone();
     throw error;
   }
@@ -4588,24 +4421,19 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
       notice: true,
       onArrival: () => { confirmation = recordSteer("steer.confirmed").catch(() => undefined); },
     } : undefined;
-    // A side question is the user's own; other origins are automatic prompts.
     // The reservation is finished on every way out: one left behind would hold
     // every later send on this thread.
     let delivery: Awaited<ReturnType<typeof deliverSteer>> | undefined;
     try {
       const warning = await notice.revalidate();
-      delivery = await deliverSteer(ctx, driver, thread.id, warning === null ? text : promptWithNotices(text, [warning]), providerImages(uploads), sent.messageId, input.origin !== undefined && input.origin !== "question-answer", origin, target?.id);
+      delivery = await deliverSteer(ctx, driver, thread.id, warning === null ? text : promptWithNotices(text, [warning]), providerImages(uploads), sent.messageId, origin, sent.turn.id);
     } finally {
       await notice.finish(delivery === "accepted");
     }
-    if (noticeSteer && (delivery === "gated" || delivery === "gone")) {
+    if (noticeSteer && delivery === "gone") {
       // The steer never left: nothing was sent and nothing arrived. The
       // recorded steer row goes with it — only the durable batch stays.
       await store.discardStagedNoticeSteer(thread.id, sent.messageId);
-      if (delivery === "gated") {
-        // Policy changed during the write: no idle retry armed, no turn filed.
-        throw noticeSteerGated();
-      }
       // The turn ended during the write: the batch is filed again for the
       // now-idle parent instead of waiting for its next message.
       throw noticeSteerTargetGone();
@@ -4662,7 +4490,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
     if (claimed) store.untrackRunning(sent.turn.id);
     // The failed start settled nothing that runs: a promotion it made has no
     // runner to take it, so it goes back to the admission path.
-    await failUnstartedTurn(store, thread.id, sent.turn.id, { error: message.slice(0, 500) }, ctx.config.providers).catch(() => undefined);
+    await failUnstartedTurn(store, thread.id, sent.turn.id, { error: message.slice(0, 500) }).catch(() => undefined);
     return { ...sent, run: Promise.resolve() };
   }
   // A stop that landed while the session was starting already settled the
@@ -4741,7 +4569,6 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
       // thread's model changed since it started.
       modelSelection: turnModel,
       config: ctx.config,
-      gateProviders: () => (ctx.providersInForce ? ctx.providersInForce() : ctx.config.providers),
       runtimeMode: sent.thread.runtimeMode,
       interactionMode: sent.turn.interactionMode,
       workingDirectory: sent.thread.env.path,
@@ -4760,7 +4587,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
     if (claimed) store.untrackRunning(sent.turn.id);
     await notice?.finish(false).catch(() => undefined);
     const error = cause instanceof Error ? cause.message : String(cause);
-    await failUnstartedTurn(store, thread.id, sent.turn.id, { error: error.slice(0, 500) }, ctx.config.providers).catch(() => undefined);
+    await failUnstartedTurn(store, thread.id, sent.turn.id, { error: error.slice(0, 500) }).catch(() => undefined);
     throw cause;
   }
   // The user's own message spends fresh allowance and ends a usage hold, so
@@ -4786,15 +4613,6 @@ function providerImages(uploads: readonly ImageAttachmentUpload[]): ProviderImag
  * session. Never starts a session: a session opened just for this would be
  * a second, empty conversation, not the one doing the work.
  *
- * The steer boundary's own gate (LOCAL-034): every asynchronous fact
- * resolves first — the session's liveness, the very window where the target
- * turn can die, then the target's row read after it — and the decision
- * reads the setting in force at the moment of the steer, synchronously,
- * with the steer going out right after it and nothing awaited in between.
- * A refused steer delivers nothing: the caller keeps what it held durable,
- * and the specific ride exception survives only into a live turn the user
- * wrote.
- *
  * Acceptance is not arrival: the steer carries the
  * ledger message id, and a driver with an arrival signal confirms it later
  * (`takeUnconfirmedSteers`); whatever settles unconfirmed goes out again
@@ -4807,18 +4625,13 @@ async function deliverSteer(
   text: string,
   images: readonly ProviderImage[],
   steerId: string,
-  payloadAutomatic: boolean,
-  origin?: SteerOrigin,
-  precheckedTurnId?: string,
-): Promise<"accepted" | "refused" | "gated" | "gone"> {
-  if (!driver.steerTurn) return "gated";
-  if (precheckedTurnId === undefined && !(await Effect.runPromise(driver.hasSession(threadId)).catch(() => false))) return "gated";
-  const gate = await antigravitySteerGate(ctx.store, threadId, precheckedTurnId);
-  // Policy first, then the race, both decided on the target read after the
-  // awaits above — this is the moment the steer leaves.
-  if (payloadAutomatic && gate.policyRefuses(() => liveProvidersOf(ctx))) return "gated";
-  if (payloadAutomatic && gate.targetGone()) return "gone";
-  if (gate.refuses(() => liveProvidersOf(ctx), payloadAutomatic)) return "gated";
+  origin: SteerOrigin | undefined,
+  turnId: string,
+): Promise<"accepted" | "refused" | "gone"> {
+  if (!driver.steerTurn) return "refused";
+  if (!origin && !(await Effect.runPromise(driver.hasSession(threadId)).catch(() => false))) return "refused";
+  // The target may have settled while the notice was being prepared.
+  if (origin && openTurn(await ctx.store.readTurns(threadId))?.id !== turnId) return "gone";
   return await Effect.runPromise(driver.steerTurn(threadId, text, images, steerId, origin)).then(
     () => "accepted" as const,
     () => "refused" as const,
@@ -5576,26 +5389,6 @@ export async function handover(ctx: OperationContext, request: HandoverRequest):
 
 const DELEGATE_DEFAULT_TIMEOUT_MS = 600_000;
 
-/**
- * Whether Moxen must hold automatic prompts on this instance: Antigravity
- * with `providers.antigravity.allowUnsupportedUse` off (the default). Google's
- * consumer sign-in covers only prompts the user types themselves, so a
- * delegated task or an automatic turn is refused or held, never started.
- */
-function antigravityAutoPromptsHeld(providers: CliConfig["providers"], instanceId: string): boolean {
-  return driverKindOfInstance(instanceId) === "antigravity" && providers?.antigravity?.allowUnsupportedUse !== true;
-}
-
-/** Refuse starting delegated work on Antigravity while the setting is off, before anything is created. */
-function requireAntigravityDelegation(config: { readonly providers?: CliConfig["providers"] | undefined }, instanceId: string): void {
-  if (!antigravityAutoPromptsHeld(config.providers, instanceId)) return;
-  throw new CliError(
-    "ANTIGRAVITY_DELEGATION_OFF",
-    "Delegation and automatic prompts are off for Antigravity: Google does not support them on consumer plans and may suspend the account. Turn on providers.antigravity.allowUnsupportedUse to allow them.",
-    { exitCode: 4, details: { instanceId, setting: "providers.antigravity.allowUnsupportedUse" } },
-  );
-}
-
 export interface DelegateRequest extends ModelRequest {
   /** A size explicitly supplied by the user, never copied from a model proposal. */
   readonly research?: ResearchPlan;
@@ -6075,11 +5868,6 @@ async function parentMustWaitForUsage(ctx: OperationContext, parent: StoredThrea
   if (parentNotificationsHeld(parent)) return true;
   const turns = await ctx.store.readTurns(parent.id).catch(() => [] as StoredTurn[]);
   const selection = openTurn(turns)?.modelSelection ?? parent.modelSelection;
-  // An Antigravity parent with delegation off takes no automatic prompt:
-  // the notice waits in the batch for the user's next message (or the
-  // setting turning on), exactly as a usage-held parent's does — read with
-  // the setting in force now, never this operation's snapshot (LOCAL-034).
-  if (antigravityAutoPromptsHeld(liveProvidersOf(ctx), selection.instanceId)) return true;
   return providerExhausted(usageKeyForInstance(selection.instanceId), Date.now(), selection.model);
 }
 
@@ -6159,35 +5947,12 @@ export async function flushTaskNotifications(ctx: OperationContext, parentThread
     if (held !== null) {
       const turns = await ctx.store.readTurns(parentThreadId).catch(() => [] as StoredTurn[]);
       const running = openTurn(turns) !== null;
-      // The ride exception holds only while the live turn the notice would
-      // ride is the user's own: one Moxen started (a task message, a
-      // continue) is an automatic conversation, and steering into it would
-      // feed exactly what the setting forbids — so it keeps the notice
-      // durable like an idle thread, ready for the user's message.
-      const rides = running && userAuthoredTurn(openTurn(turns)!);
       const activeSelection = openTurn(turns)?.modelSelection ?? held.modelSelection;
       const spent = providerExhausted(usageKeyForInstance(activeSelection.instanceId), Date.now(), activeSelection.model);
       // An archived or deleted parent can never receive again: drop the
       // batch at once instead of keeping what no flush could deliver.
       const receivable = held.archivedAt == null && held.deletedAt == null;
-      // A running user turn is what the flush rides: the notice goes out
-      // with it. Otherwise, an Antigravity parent with delegation off keeps
-      // the batch for the next message or the setting turning on. The
-      // setting is read in force at the flush (LOCAL-034) — a timer's
-      // captured context is as stale as a predecessor turn's snapshot.
-      const antigravityHeld = !rides && antigravityAutoPromptsHeld(liveProvidersOf(ctx), activeSelection.instanceId);
-      // The steer's own gate, asked before anything is written: a policy
-      // refusal here means no ledger row and no driver call, and this hold
-      // arms no child watcher and no retry timer — the batch waits for the
-      // next live user turn, an admission, or the setting turning on. The
-      // facts (the target the notice would ride) are re-read just now, so a
-      // turn that changed since the `rides` check above cannot be steered
-      // into. Only policy holds here: a target that merely ended is not a
-      // refusal of the notice, and the delivery below files it as a turn of
-      // its own for the now-idle parent.
-      const steerGate = running ? await antigravitySteerGate(ctx.store, parentThreadId) : null;
-      const steerRefused = steerGate !== null && steerGate.policyRefuses(() => liveProvidersOf(ctx));
-      if (receivable && (parentNotificationsHeld(held) || antigravityHeld || steerRefused || (!running && spent))) {
+      if (receivable && (parentNotificationsHeld(held) || (!running && spent))) {
         // Still held, or spent with no live turn to steer into: stay durable
         // in the batch file instead of starting a turn into the same wall —
         // startTurn resolves even when the session fails, and the batch would
@@ -6208,12 +5973,9 @@ export async function flushTaskNotifications(ctx: OperationContext, parentThread
       armTaskNotificationFlush(ctx, parentThreadId, mine);
       return;
     }
-    // The turn this flush was steering into can end while the gate and the
-    // send acquire their locks. That is not a refusal of the notice: the
-    // parent is idle now, so the batch is filed again — which delivers it as
-    // a turn of its own — instead of leaving it for the user's next message.
-    // Policy and drain refusals are untouched by this: those throw their own
-    // errors (or nothing at all) and keep the batch exactly as it was.
+    // If the target settled before the steer left, retry the batch as its
+    // own turn rather than waiting for the user's next message. A server
+    // drain leaves the batch for the next server.
     let delivery: Awaited<ReturnType<typeof deliverTaskNotifications>>;
     try {
       delivery = await deliverTaskNotifications(ctx, parentThreadId, mine, reported);
@@ -7257,7 +7019,6 @@ export async function delegate(ctx: OperationContext, request: DelegateRequest, 
   // Refused before anything is created — no thread, no worktree, no fork —
   // on every path that starts a task here: single, batch entry, research
   // role, review and fork alike.
-  requireAntigravityDelegation(ctx.config, modelSelection.instanceId);
   const research = options.fullResearchRun ? resolveResearchPlan(modelSelection, ctx.config, {
     size, ...(options.researchModels ? { models: options.researchModels } : {}),
   }) : null;
@@ -8581,7 +8342,6 @@ export async function sendTaskMessage(
   const { row, target } = await requireTaskControl(ctx, parentThreadId, rawTaskId, "task_send");
   // An agent's message (or wake) starts a turn on the task: delegated work
   // on Antigravity, refused while the setting is off.
-  requireAntigravityDelegation(ctx.config, target.modelSelection.instanceId);
   if (taskWorktreeGone(target)) {
     throw new CliError(
       "TASK_WORKTREE_REMOVED",
@@ -8733,7 +8493,7 @@ export async function queueAgentMessage(ctx: OperationContext, rawCallerThreadId
     const rows = snapshot ? [...snapshot] : await queueRows(ctx);
     if (snapshot) await queueDependencies(ctx, rows);
     const row = rows.find((candidate) => candidate.thread.id === targetId) ?? { thread, turns: await ctx.store.readTurns(targetId) };
-    waitingFor = turn.queue ? queueAdmission(row, turn, rows, ctx.config, undefined, await loadTurnOrigins(ctx.store, [row], ctx.config)).blocked : [];
+    waitingFor = turn.queue ? queueAdmission(row, turn, rows, ctx.config).blocked : [];
     if (!turn.queue && thread.usagePause) waitingFor = ["Waiting for thread protection"];
     else if (!turn.queue && snoozed) waitingFor = ["Waiting for the task's snooze to end"];
   }

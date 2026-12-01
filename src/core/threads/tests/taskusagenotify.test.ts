@@ -2550,10 +2550,9 @@ describe("a handoff that has not adopted its source's tasks yet", () => {
     }
   });
 
-  it("rechecks the live Antigravity opt-in for an interrupted agent opener", async () => {
-    let optIn = true;
-    const w = await world({ providers: { antigravity: { allowUnsupportedUse: true } } });
-    const ctx = { ...w.ctx, providersInForce: () => ({ antigravity: { allowUnsupportedUse: optIn } }) };
+  it("recovers an interrupted agent opener and adopts the source’s tasks", async () => {
+    const w = await world();
+    const ctx = w.ctx;
     const source = await w.make("orchestrator");
     const child = await w.make("task");
     await delegateNotifying(w, source.id, child.id);
@@ -2570,13 +2569,6 @@ describe("a handoff that has not adopted its source's tasks yet", () => {
     }
     const destinationId = (await destinationOf(w, source.id))!;
     expect(destinationId).toBeTruthy();
-    optIn = false;
-    await recoverPendingAdoptions(ctx);
-    expect(await w.store.readTurns(destinationId)).toEqual([]);
-    expect((await w.store.readThreadRecord(destinationId))?.adoptingFrom).toBe(source.id);
-    expect((await w.store.readDelegations()).find((row) => row.childThreadId === child.id)?.parentThreadId).toBe(source.id);
-
-    optIn = true;
     await recoverPendingAdoptions(ctx);
     await finishTurns(w, destinationId);
     expect(await w.store.readTurns(destinationId)).toMatchObject([{ handoffOpen: true, modelSelection: { instanceId: "antigravity" } }]);

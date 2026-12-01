@@ -861,8 +861,7 @@ function normalizeProviders(raw: unknown, skipped?: SkippedConfigEntry[]): Provi
       delete copy.allowUnsupportedUse;
       return copy as unknown as AntigravityAccountConfig;
     });
-    // allowUnsupportedUse is the one provider-level key for every account: it is
-    // not a per-profile field, so the account list above does not take it.
+    // Drop the retired key in memory without reporting an invalid setting or triggering the profile migration.
     const antigravity = normalizeSection<AntigravityProviderConfig>(input.antigravity, "providers.antigravity", [...antigravityFields, "allowUnsupportedUse"], skipped);
     if (antigravity) {
       const antigravityRecord = antigravity as unknown as Record<string, unknown>;

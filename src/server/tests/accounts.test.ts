@@ -242,9 +242,7 @@ describe("per-account work queue admission isolation (MXN-458)", () => {
   });
 });
 
-describe("Antigravity single-account enforcement and allowUnsupportedUse setting (LOCAL-037)", () => {
-  const SETTING = "providers.antigravity.allowUnsupportedUse";
-
+describe("Antigravity single-account enforcement (LOCAL-037)", () => {
   function signedInAntigravityHome(): string {
     const home = makeTempDir("moxen-agy-away-");
     fs.mkdirSync(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
@@ -257,7 +255,6 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse setting
 
   function antigravityConfig(
     accountPath: string,
-    allow: boolean,
     options?: { defaultEnabled?: boolean; altHome?: string },
   ): void {
     fs.writeFileSync(
@@ -265,7 +262,6 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse setting
       JSON.stringify({
         providers: {
           antigravity: {
-            ...(allow ? { allowUnsupportedUse: true } : {}),
             accounts: [
               { id: "default", label: "Default", ...(options?.defaultEnabled === false ? { enabled: false } : {}) },
               { id: "alt", label: "Alt", homePath: options?.altHome ?? signedInAntigravityHome() },
@@ -276,10 +272,10 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse setting
     );
   }
 
-  it("marks extra and isolated Antigravity accounts disabled without reading their home folders, even when allowUnsupportedUse is on", async () => {
+  it("marks extra and isolated Antigravity accounts disabled without reading their home folders,", async () => {
     const dir = makeTempDir("moxen-agy-gate-");
     const configPath = path.join(dir, "config.json");
-    antigravityConfig(configPath, true);
+    antigravityConfig(configPath);
     const conn = new DirectConnection({ storeRoot: path.join(dir, "store"), configPath, builtinMcpServers: null });
     try {
       const listed = await conn.query({ type: "providers.accounts" });
@@ -293,47 +289,37 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse setting
     }
   });
 
-  it("exposes allowUnsupportedUse under antigravity/default profile settings at its provider-level key and saves it there", async () => {
-    const dir = makeTempDir("moxen-agy-setting-key-");
+  it.each([true, false])("silently ignores the retired setting (%s), and rejects new writes to it", async (value) => {
+    const dir = makeTempDir("moxen-agy-retired-setting-");
     const configPath = path.join(dir, "config.json");
-    fs.writeFileSync(
-      configPath,
-      JSON.stringify({
-        providers: {
-          antigravity: {
-            accounts: [{ id: "default", label: "Default" }],
-          },
-        },
-      }),
-    );
+    const raw = JSON.stringify({ providers: { antigravity: {
+      allowUnsupportedUse: value,
+      accounts: [{ id: "default", allowUnsupportedUse: value }],
+    } } });
+    fs.writeFileSync(configPath, raw);
+    // The settings snapshot is what both clients render, including older clients.
     const conn = new DirectConnection({ storeRoot: path.join(dir, "store"), configPath, builtinMcpServers: null });
     try {
-      const before = await conn.query({ type: "settings.read" });
-      const profileView = before.accountSettings?.["antigravity/default"]?.find((v) => v.descriptor.key === SETTING);
-      expect(profileView).toBeDefined();
-      expect(profileView?.value).toBe(false);
-
-      const saved = await conn.dispatch({ type: "settings.set", key: SETTING, value: "true" });
-      const afterProfileView = saved.accountSettings?.["antigravity/default"]?.find((v) => v.descriptor.key === SETTING);
-      expect(afterProfileView?.value).toBe(true);
-      const onDisk = JSON.parse(fs.readFileSync(configPath, "utf8"));
-      expect(onDisk.providers.antigravity.allowUnsupportedUse).toBe(true);
-      expect("allowUnsupportedUse" in onDisk.providers.antigravity.accounts[0]).toBe(false);
-      await expect(
-        conn.dispatch({ type: "settings.set", key: "providers.antigravity.accounts[default].allowUnsupportedUse", value: "true" }),
-      ).rejects.toMatchObject({ code: "INVALID_CONFIG_KEY" });
-      await expect(
-        conn.dispatch({ type: "settings.set", key: "providers.antigravity.accounts[default].homePath", value: "~/agy-alt" }),
-      ).rejects.toMatchObject({ code: "ANTIGRAVITY_ACCOUNT_OFF" });
+      const config = await conn.query({ type: "config.read" });
+      expect(config.config.providers?.antigravity).toMatchObject({ accounts: [{ id: "default" }] });
+      expect(JSON.stringify(config)).not.toContain("allowUnsupportedUse");
+      expect(JSON.stringify(await conn.query({ type: "settings.read" }))).not.toContain("allowUnsupportedUse");
+      for (const key of ["providers.antigravity.allowUnsupportedUse", "providers.antigravity.accounts[default].allowUnsupportedUse"]) {
+        await expect(conn.dispatch({ type: "settings.set", key, value: "true" })).rejects.toMatchObject({ code: "INVALID_CONFIG_KEY" });
+      }
+      await expect(conn.dispatch({ type: "settings.set", key: "providers.antigravity.accounts[default].homePath", value: "~/agy-alt" }))
+        .rejects.toMatchObject({ code: "ANTIGRAVITY_ACCOUNT_OFF" });
+      expect(fs.readFileSync(configPath, "utf8")).toBe(raw);
     } finally {
       await conn.close();
     }
   });
 
-  it("refuses to start a login session for an extra or isolated Antigravity account even when allowUnsupportedUse is on, and keeps host sign-in", async () => {
+
+  it("refuses to start a login session for an extra or isolated Antigravity account, and keeps host sign-in", async () => {
     const dir = makeTempDir("moxen-agy-login-gate-");
     const configPath = path.join(dir, "config.json");
-    antigravityConfig(configPath, true);
+    antigravityConfig(configPath);
     const spawnChildCalls: string[] = [];
     const conn = new DirectConnection({
       storeRoot: path.join(dir, "store"),
@@ -367,11 +353,11 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse setting
     }
   });
 
-  it("never probes an isolated or extra Antigravity account for usage or credits even when allowUnsupportedUse is on", async () => {
+  it("never probes an isolated or extra Antigravity account for usage or credits", async () => {
     const dir = makeTempDir("moxen-agy-usage-gate-");
     const configPath = path.join(dir, "config.json");
     const altHome = signedInAntigravityHome();
-    antigravityConfig(configPath, true, { defaultEnabled: false, altHome });
+    antigravityConfig(configPath, { defaultEnabled: false, altHome });
     let madeDrivers = 0;
     const conn = new DirectConnection({
       storeRoot: path.join(dir, "store"),
@@ -392,13 +378,12 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse setting
     }
   });
 
-  it("refuses an Antigravity login with non-host env or --gemini-dir launch args even when allowUnsupportedUse is on", async () => {
+  it("refuses an Antigravity login with non-host env or --gemini-dir launch args", async () => {
     const dir = makeTempDir("moxen-agy-login-env-gate-");
     const configPath = path.join(dir, "config.json");
     const launched: Array<{ command: string; args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
-    const writeConfig = (account: Record<string, unknown>, allow: boolean): void => {
+    const writeConfig = (account: Record<string, unknown>): void => {
       fs.writeFileSync(configPath, JSON.stringify({ providers: { antigravity: {
-        ...(allow ? { allowUnsupportedUse: true } : {}),
         accounts: [{ id: "default", label: "Default", ...account }],
       } } }));
     };
@@ -422,14 +407,12 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse setting
       },
     });
     try {
-      for (const allow of [false, true]) {
-        writeConfig({ env: { HOME: "/ag/elsewhere" } }, allow);
-        await expect(conn.dispatch({ type: "provider.account.login.start", kind: "antigravity", id: "default" }))
-          .rejects.toMatchObject({ code: "ANTIGRAVITY_ACCOUNT_OFF", message: expect.stringContaining("HOME") });
-        writeConfig({ launchArgs: "--gemini-dir=/ag/elsewhere/.gemini" }, allow);
-        await expect(conn.dispatch({ type: "provider.account.login.start", kind: "antigravity", id: "default" }))
-          .rejects.toMatchObject({ code: "ANTIGRAVITY_ACCOUNT_OFF", message: expect.stringContaining("--gemini-dir") });
-      }
+      writeConfig({ env: { HOME: "/ag/elsewhere" } });
+      await expect(conn.dispatch({ type: "provider.account.login.start", kind: "antigravity", id: "default" }))
+        .rejects.toMatchObject({ code: "ANTIGRAVITY_ACCOUNT_OFF", message: expect.stringContaining("HOME") });
+      writeConfig({ launchArgs: "--gemini-dir=/ag/elsewhere/.gemini" });
+      await expect(conn.dispatch({ type: "provider.account.login.start", kind: "antigravity", id: "default" }))
+        .rejects.toMatchObject({ code: "ANTIGRAVITY_ACCOUNT_OFF", message: expect.stringContaining("--gemini-dir") });
       expect(launched).toEqual([]);
     } finally {
       await conn.close();
@@ -442,7 +425,6 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse setting
     const writeConfig = (launchArgs?: string): void => {
       fs.writeFileSync(configPath, JSON.stringify({
         providers: { antigravity: {
-          allowUnsupportedUse: true,
           ...(launchArgs ? { launchArgs } : {}),
           accounts: [{ id: "default", label: "Default" }],
         } },

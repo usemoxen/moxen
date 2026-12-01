@@ -136,7 +136,7 @@ export async function migrateProviderProfiles(
     );
 
   const legacyAntigravity =
-    hasOtherKeys(fileConfig.providers?.antigravity, new Set(["accounts", "allowUnsupportedUse"])) ||
+    hasOtherKeys(fileConfig.providers?.antigravity, new Set(["accounts"])) ||
     isLegacyAntigravityId(fileConfig.provider) ||
     isLegacyAntigravityId(fileConfig.promptImprover?.provider) ||
     projects.some((project) => isLegacyAntigravityId(project.defaultModelSelection?.instanceId)) ||
@@ -201,16 +201,10 @@ export async function migrateProviderProfiles(
 
   let antigravityTarget: string | null = null;
   if (legacyAntigravity) {
-    // The consumer-use switch is provider-level, not an account field: it
-    // travels across untouched (a migration never turns it on) and stays off
-    // the migrated account entries. Moxen supports at most one host-login
-    // Antigravity profile, so reuse existing profiles instead of adding a
-    // second `default` entry that would disable the user's configured one,
-    // carrying valid legacy top-level fields into each reused profile where it
-    // has no explicit override so working launch settings survive and isolation
-    // args stay visibly blocked for repair. Malformed legacy fields are kept
-    // as skipped diagnostics rather than aborting migration.
-    const { accounts: existingAccounts = [], allowUnsupportedUse, ...legacyFields } = fileConfig.providers?.antigravity ?? {};
+    // Reuse the existing profiles instead of adding a second profile. Valid
+    // legacy provider fields supply missing overrides; isolation arguments
+    // stay visibly blocked for repair.
+    const { accounts: existingAccounts = [], ...legacyFields } = fileConfig.providers?.antigravity ?? {};
     const safeLegacyFields: Record<string, unknown> = {};
     for (const [fieldKey, fieldValue] of Object.entries(legacyFields)) {
       if (fieldValue === undefined) continue;
@@ -248,10 +242,7 @@ export async function migrateProviderProfiles(
       accounts = [migratedDefault];
       createdAccounts.push("antigravity/default");
     }
-    const nextAntigravity = {
-      accounts,
-      ...(allowUnsupportedUse !== undefined ? { allowUnsupportedUse } : {}),
-    };
+    const nextAntigravity = { accounts };
     // Select the target against the normalized config that will be saved using
     // the same eligibility rule as runtime so rewritten references stay valid.
     const normalizedAntigravity = normalizeFileConfig({

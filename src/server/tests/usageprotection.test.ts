@@ -1,9 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { testHarness } from "../../core/testing/harness.js";
 import { createThread, sendTurn, openTurn, completeTurn, interruptTurn } from "../../core/threads/threads.js";
-import { startTurn, type OperationContext } from "../../core/threads/operations.js";
+import { recoverTaskNotifications, startTurn, type OperationContext } from "../../core/threads/operations.js";
 import { flushTurnRunners, runPromotedTurn } from "../../core/threads/execute.js";
 import { parseQueuePolicy } from "../../core/threads/queue.js";
 import { callMoxenTool, availableMoxenTools } from "../mcp/tools.js";
@@ -114,6 +114,111 @@ it("logs each distinct scheduler failure once instead of silently retrying every
     await api.close();
     vi.useRealTimers();
   }
+});
+
+it("dispatches prompts held by the old Antigravity gate from idle threads on startup, exactly once", async () => {
+  const delivered: Array<{ threadId: string; prompt: string }> = [];
+  const w = await testHarness({ onSendTurn: (turn) => delivered.push(turn) });
+  const make = (instanceId = "antigravity/default") => createThread(w.store, {
+    projectId: "p", title: "Startup recovery", modelSelection: { instanceId, model: "test-model" },
+    env: { mode: "local", path: w.work, branch: null },
+  });
+  const wake = await make();
+  const plain = await make();
+  const copied = await make();
+  const parent = await make();
+  const child = await make("codex");
+  const now = w.store.nowIso();
+  const queue = parseQueuePolicy({ conditions: [], sequential: false });
+
+  // Old admission wrote an automatic wake-up, while a denied promotion or
+  // redelivered steer could instead be a plain row marked held at settle.
+  const queued = await sendTurn(w.store, wake.id, {
+    prompt: "Old wake-up", origin: "agent-message", queue: { ...queue, automatic: true, wakeUp: true },
+  });
+  const redelivered = await sendTurn(w.store, plain.id, { prompt: "Old redelivered steer", origin: "task-message", queue });
+  const { queue: _queue, ...plainTurn } = redelivered.turn;
+  await w.store.rewriteLedger(plain.id, "turns", [{ ...plainTurn, heldAtSettle: true, consent: "replayed" }]);
+  await w.store.appendLedger(plain.id, "activity", {
+    id: w.store.newId(), threadId: plain.id, turnId: redelivered.turn.id, kind: "turn.held",
+    summary: "Antigravity automatic prompts are held: turn on providers.antigravity.allowUnsupportedUse", createdAt: now,
+  });
+  const carried = await sendTurn(w.store, copied.id, {
+    prompt: "Old carried message", origin: "agent-message", queue: { ...queue, requestId: "handoff:gated:old-message" },
+  });
+  // Older queued copies did not record provenance on the turn itself.
+  const { origin: _origin, consent: _consent, ...carriedTurn } = carried.turn;
+  await w.store.rewriteLedger(copied.id, "turns", [carriedTurn]);
+
+  await w.store.appendDelegation({ id: w.store.newId(), parentThreadId: parent.id, childThreadId: child.id,
+    prompt: "Work", status: "running", notify: true, createdAt: now, updatedAt: now });
+  const childWork = await sendTurn(w.store, child.id, { prompt: "Work" });
+  await completeTurn(w.store, child.id, childWork.turn.id, { text: "Old finished task" });
+  const batches = path.join(w.root, "task-notification-batches.json");
+  await writeFile(batches, JSON.stringify({ [parent.id]: [child.id] }));
+
+  const options = { storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null };
+  const server = new DirectConnection(options);
+  try {
+    server.startScheduling();
+    // No client subscribes, sends, or changes config to wake the old holds.
+    await expect.poll(async () => Promise.all([
+      [wake.id, queued.turn.id], [plain.id, redelivered.turn.id], [copied.id, carried.turn.id],
+    ].map(async ([id, turnId]) => (await w.store.readTurns(id!)).find((turn) => turn.id === turnId)?.status)), { timeout: 10_000 })
+      .toEqual(["completed", "completed", "completed"]);
+    await expect.poll(async () => JSON.parse(await readFile(batches, "utf8")), { timeout: 10_000 }).toEqual({});
+    await flushTurnRunners();
+    expect(delivered).toHaveLength(4);
+    expect(delivered).toEqual(expect.arrayContaining([
+      expect.objectContaining({ threadId: wake.id, prompt: expect.stringContaining("Old wake-up") }),
+      expect.objectContaining({ threadId: plain.id, prompt: expect.stringContaining("Old redelivered steer") }),
+      expect.objectContaining({ threadId: copied.id, prompt: expect.stringContaining("Old carried message") }),
+      expect.objectContaining({ threadId: parent.id, prompt: expect.stringContaining("Old finished task") }),
+    ]));
+  } finally { await server.close(); }
+
+  const restarted = new DirectConnection(options);
+  try {
+    // Run the two startup passes again deterministically; the ledgers and
+    // notice receipts, not an in-memory setting toggle, prevent repeats.
+    await (Reflect.get(restarted, "usageProtection") as UsageProtection).tick();
+    await recoverTaskNotifications(await (Reflect.get(restarted, "context") as () => Promise<OperationContext>).call(restarted));
+    await flushTurnRunners();
+    expect(delivered).toHaveLength(4);
+    expect((await w.store.readMessages(parent.id)).filter((message) => message.origin === "task-notification")).toHaveLength(1);
+  } finally { await restarted.close(); }
+});
+
+it("recovers an automatic handoff marked held before the old gate reserved its destination", async () => {
+  const w = await testHarness();
+  w.config.longThreads = { handoff: "auto", handoffAt: "60%" };
+  const source = await createThread(w.store, {
+    projectId: "p", title: "Long thread", modelSelection: { instanceId: "antigravity/default", model: "test-model" },
+    env: { mode: "local", path: w.work, branch: null },
+  });
+  const work = await sendTurn(w.store, source.id, { prompt: "Work" });
+  await w.store.appendLedger(source.id, "activity", {
+    id: w.store.newId(), threadId: source.id, turnId: work.turn.id, kind: "context-window.updated",
+    summary: "Context", payload: { usedTokens: 170_000, maxTokens: 200_000 }, createdAt: w.store.nowIso(),
+  });
+  await completeTurn(w.store, source.id, work.turn.id, { text: "Progress" });
+  await w.store.appendLedger(source.id, "activity", {
+    id: w.store.newId(), threadId: source.id, turnId: null, kind: "notice",
+    summary: "Hand-off held: Antigravity delegation and automatic prompts are off",
+    payload: { notice: "other", held: "antigravity-delegation" }, createdAt: w.store.nowIso(),
+  });
+
+  const options = { storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null };
+  const api = new DirectConnection(options);
+  try {
+    api.startScheduling();
+    await expect.poll(async () => {
+      const destination = (await w.store.listThreadIds()).find((id) => id !== source.id);
+      return destination ? (await w.store.readTurns(destination))[0]?.status : undefined;
+    }, { timeout: 5_000 }).toBe("completed");
+    await flushTurnRunners();
+    expect((await w.store.readActivities(source.id)).filter((row) => row.kind === "thread.continued")).toHaveLength(1);
+  } finally { await api.close(); }
 });
 
 it("holds explicitly queued client input across reconnection and never accepts the coordinator bypass over the wire", async () => {

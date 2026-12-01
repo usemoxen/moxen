@@ -195,14 +195,14 @@ describe("per-account runtime and cache isolation", () => {
     expect(seenEnv?.HOME).toBe(realHome);
   });
 
-  it("leaves host Antigravity account HOME untouched and refuses isolated extra accounts even with allowUnsupportedUse on", () => {
+  it("leaves host Antigravity account HOME untouched and refuses isolated extra accounts", () => {
     const baseHome = path.resolve(path.join(os.tmpdir(), "moxen-real-home"));
     const altHome = path.resolve(path.join(os.tmpdir(), "moxen-agy-alt"));
     const baseEnv: NodeJS.ProcessEnv = { HOME: baseHome, USERPROFILE: baseHome };
-    const on = { allowUnsupportedUse: true, accounts: [{ id: "default", label: "Default" }, { id: "alt", label: "Alt", homePath: altHome }] };
+    const config = { accounts: [{ id: "default", label: "Default" }, { id: "alt", label: "Alt", homePath: altHome }] };
 
     const defaultAccount = resolveAntigravityAccount(
-      on,
+      config,
       "antigravity/default",
       baseEnv,
     );
@@ -212,7 +212,7 @@ describe("per-account runtime and cache isolation", () => {
 
     expect(() =>
       resolveAntigravityAccount(
-        on,
+        config,
         "antigravity/alt",
         baseEnv,
       ),

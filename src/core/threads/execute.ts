@@ -82,7 +82,7 @@ import {
   pinCheckpointRef,
   pruneCheckpointRefs,
 } from "../checkpoints/git.js";
-import { adoptProviderTitle, completeTurn, failTurn, failUnstartedTurn, holdPromotedTurn, interruptTurn, openTurn, promoteQueuedTurn, redeliverUnconfirmedSteers, requeueHeldDispatch, requeueUnownedTurn, sendTurn, startBackgroundTurn, turnPrompt, usageNoticeParts, updateThreadMeta, type GateProviders } from "./threads.js";
+import { adoptProviderTitle, completeTurn, failTurn, failUnstartedTurn, holdPromotedTurn, interruptTurn, openTurn, promoteQueuedTurn, redeliverUnconfirmedSteers, requeueUnownedTurn, sendTurn, startBackgroundTurn, turnPrompt, usageNoticeParts, updateThreadMeta } from "./threads.js";
 import { captureRuleBaseline, pendingRuleUpdate, refreshRuleBaseline, ruleUpdateBlock } from "./rulefiles.js";
 import { isolationInstructions, resolveIsolation } from "./isolation.js";
 import { recordNativeSubagent } from "./subagents.js";
@@ -91,7 +91,6 @@ import { failureMessage, reportThreadFailure } from "./failures.js";
 import { ThreadStore } from "./store.js";
 import { toolActivityRow, type ToolRuntimeEvent } from "./toolactivity.js";
 import { permissionActivityRow, userInputActivityRow, type UserInputRuntimeEvent } from "./requestactivity.js";
-import { ANTIGRAVITY_HELD_MESSAGE, antigravityDispatchGate } from "./queue.js";
 import type { StoredAttachment, StoredThread, StoredTurn, TurnUsage } from "./types.js";
 
 /** Structural driver surface the runner needs. All four drivers satisfy it. */
@@ -596,13 +595,6 @@ export interface ExecuteTurnArgs {
   readonly modelSelection?: ModelSelection;
   /** Provider pricing config used to estimate `costUsd` on recorded context readings when the driver reports none. */
   readonly config?: Pick<CliConfig, "providers">;
-  /**
-   * The Antigravity automatic-prompt setting, read live at the dispatch
-   * boundary: every settle and promotion this turn's runner performs decides
-   * with what the supplier says now — never the `config` snapshot this turn
-   * started with, which may predate the user switching the setting.
-   */
-  readonly gateProviders?: () => GateProviders;
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: InteractionMode;
   /** Worktree root for checkpoint capture; checkpoints skipped when empty. */
@@ -662,18 +654,6 @@ export function executeTurn(args: ExecuteTurnArgs): Promise<void> {
       // Never the turn's failure: the turn is settled whatever this does.
       .then(() => args.afterSettle?.().catch(() => undefined)),
   );
-}
-
-/**
- * The providers config the Antigravity dispatch gate reads: the live
- * `gateProviders` supplier when the runner has one, else the turn's own
- * config (a caller that never wired a supplier), else nothing — a gate
- * that cannot read the setting holds nothing, and the setting is never
- * turned on to make one pass.
- */
-function gateProvidersOf(args: ExecuteTurnArgs): Pick<CliConfig, "providers"> {
-  const providers = args.gateProviders !== undefined ? args.gateProviders() : args.config?.providers;
-  return providers === undefined ? {} : { providers };
 }
 
 /**
@@ -1048,25 +1028,6 @@ export async function runPromotedTurn(args: ExecuteTurnArgs): Promise<void> {
     const compact = isCompactCommand(prompt.text);
     const blocks = rules === null || compact ? [] : [ruleUpdateBlock(rules.text)];
     const notices = [...blocks, ...(usage?.notices ?? [])];
-    // The dispatch gate, split facts from decision like the send boundary
-    // (LOCAL-034): the reads resolve, then the setting in force at this
-    // promotion is read synchronously. A promoted turn carrying one of
-    // Moxen's automatic prompts (a task message, an automatic continue, a
-    // notice that no longer rides a live user turn) must not reach an
-    // Antigravity driver while the setting is off. The turn goes back to
-    // the queue, marked for admission, which holds it with its reason until
-    // the setting turns on or a genuine fresh user turn releases it.
-    // Nothing is merged or dropped: the message and its metadata stay where
-    // they are. The turns queued behind it are handed back the same way, so
-    // the user's own follow-up runs on its own instead of stranding.
-    const gate = await antigravityDispatchGate(store, threadId, next.id);
-    if (gate !== null && gate.holds(() => gateProvidersOf(args).providers)) {
-      claimed = null;
-      await requeueHeldDispatch(store, threadId, next.id, ANTIGRAVITY_HELD_MESSAGE);
-      await promoteQueuedTurn(store, threadId, gateProvidersOf(args).providers).catch(() => null);
-      await runPromotedTurn(args);
-      return;
-    }
     // The mode is read now, at promotion, so a setting changed after this turn
     // was queued decides whether it warns.
     const mode = args.usageNoticeMode ?? (async () => undefined);
@@ -1079,7 +1040,7 @@ export async function runPromotedTurn(args: ExecuteTurnArgs): Promise<void> {
       });
     } catch (cause) {
       const error = cause instanceof Error ? cause.message : String(cause);
-      await failUnstartedTurn(store, threadId, next.id, { error: error.slice(0, 500) }, gateProvidersOf(args).providers).catch(() => undefined);
+      await failUnstartedTurn(store, threadId, next.id, { error: error.slice(0, 500) }).catch(() => undefined);
       claimed = null;
       return;
     }
@@ -1098,7 +1059,6 @@ export async function runPromotedTurn(args: ExecuteTurnArgs): Promise<void> {
       ...(images.length > 0 ? { images } : {}),
       modelSelection: selection,
       ...(args.config ? { config: args.config } : {}),
-      ...(args.gateProviders ? { gateProviders: args.gateProviders } : {}),
       runtimeMode: thread.runtimeMode,
       interactionMode: next.interactionMode,
       workingDirectory: thread.env.path,
@@ -1355,7 +1315,7 @@ export function watchDriverSession(
       chain = chain.then(async () => {
         const captured = capturedWakeUp;
         capturedWakeUp = false;
-        const turn = await claimBackgroundTurn(store, driver, threadId, event.turnId, captured, event.wakeUpPrompt, config).catch(() => null);
+        const turn = await claimBackgroundTurn(store, driver, threadId, event.turnId, captured, event.wakeUpPrompt).catch(() => null);
         if (turn !== null) {
           // The provider already issued this request: reconcile the warning
           // slot for the next controllable boundary, never a second turn. Its
@@ -1392,7 +1352,7 @@ export function watchDriverSession(
         const thread = await store.readThreadRecord(threadId);
         if (!thread?.usagePause || thread.usagePause.phase === "resuming" || thread.archivedAt || thread.deletedAt) return;
         await sendTurn(store, threadId, { prompt: event.prompt, origin: "background-notification", delivery: "queue", wakeSettled: false,
-          queue: { conditions: [], held: false, order: Date.now(), sequential: true, continuation: "same-thread", automatic: true, wakeUp: true, requestId: event.requestId } }, config);
+          queue: { conditions: [], held: false, order: Date.now(), sequential: true, continuation: "same-thread", automatic: true, wakeUp: true, requestId: event.requestId } });
         capturedWakeUp = true;
       }).catch(() => undefined); // Uncaptured: a refused turn still queues its own fallback.
       return;
@@ -1520,7 +1480,6 @@ async function claimBackgroundTurn(
   driverTurnId: string,
   capturedWakeUp = false,
   wakeUpPrompt?: string,
-  config?: Pick<CliConfig, "providers">,
 ): Promise<StoredTurn | null> {
   try {
     const thread = await store.readThreadRecord(threadId);
@@ -1540,7 +1499,7 @@ async function claimBackgroundTurn(
           prompt: `A provider-native background turn was paused by thread protection. Resume its pending notification in this conversation.\n${wakeUpPrompt ?? JSON.stringify({ turnId: driverTurnId })}`,
           origin: "background-notification", delivery: "queue",
           queue: { conditions: [], held: false, order: Date.now(), sequential: true, continuation: "same-thread", automatic: true, wakeUp: true, requestId: `native-turn:${driverTurnId}` },
-        }, config).catch(() => undefined);
+        }).catch(() => undefined);
       }
       await Effect.runPromise(driver.interruptTurn(threadId)).catch(() => undefined);
       if (driver.stopSession) await Effect.runPromise(driver.stopSession(threadId)).catch(() => undefined);
@@ -1559,7 +1518,7 @@ async function claimBackgroundTurn(
           prompt: `A provider-native background turn arrived while another turn was running. Resume its pending notification in this conversation.\n${wakeUpPrompt ?? JSON.stringify({ turnId: driverTurnId })}`,
           origin: "background-notification", delivery: "queue",
           queue: { conditions: [], held: false, order: Date.now(), sequential: true, continuation: "same-thread", automatic: true, wakeUp: true, requestId: `native-turn:${driverTurnId}` },
-        }, config).catch(() => undefined);
+        }).catch(() => undefined);
       }
       return null;
     }
@@ -2055,8 +2014,6 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
   let answered = false;
   // Stopped by an interrupt: the provider may well have read the prompt, so its handle stays.
   let interrupted = false;
-  // Requeued by the final dispatch gate before a prompt left: never ran and never settled.
-  let requeued = false;
   let attemptSeq: number | undefined;
   // Final observed usage of an interrupted run (LOCAL-009): captured at the
   // abort signal, before the driver's interrupt settles its turn and the open
@@ -2119,35 +2076,6 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
     if (!args.driverTurnId && controller.signal.aborted) {
       interrupted = true;
       return;
-    }
-    // Rechecked as late as one read allows, immediately before the prompt
-    // leaves: a session start can take the time the user needs to turn the
-    // setting off, and no earlier check may stand in for this one. Every
-    // dispatch path converges here — a fresh send, a promotion, a recovery.
-    // A denied turn goes back to the queue for admission, held with the
-    // gate's reason; nothing is sent and nothing is lost.
-    const dispatchKind = args.modelSelection !== undefined ? driverKindOfInstance(args.modelSelection.instanceId) : null;
-    if (!args.driverTurnId && (dispatchKind === null || dispatchKind === "antigravity")) {
-      // The dispatch boundary, split facts from decision (LOCAL-034): every
-      // read resolves first — the turn, its provenance, the fresh consent —
-      // then the setting in force at the dispatch is read synchronously, and
-      // the send goes out right after it with nothing awaited in between. A
-      // session start can take the time the user needs to turn the setting
-      // off, and no earlier check may stand in for this one.
-      const gate = await antigravityDispatchGate(store, threadId, storeTurnId);
-      if (gate !== null && gate.holds(() => gateProvidersOf(args).providers)) {
-        // A denied turn goes back to the queue for admission, held with the
-        // gate's reason; nothing is sent and nothing is lost. The turns
-        // queued behind it are handed back to promotion, so a message the
-        // user wrote runs on its own instead of waiting on an automatic
-        // entry it can never release. The notice reservation is released too:
-        // this pre-acceptance exit must not strand the next dispatch.
-        requeued = true;
-        await args.onNoticeDispatch?.(false).catch(() => undefined);
-        await requeueHeldDispatch(store, threadId, storeTurnId, ANTIGRAVITY_HELD_MESSAGE);
-        await promoteQueuedTurn(store, threadId, gateProvidersOf(args).providers).catch(() => null);
-        return;
-      }
     }
     let sent: { turnId: string };
     try {
@@ -2212,7 +2140,7 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
     // Steers the provider never confirmed reach the conversation go out
     // again first, as queued turns of their own: still running, they are
     // promoted by the settle below and the next runner takes them at once.
-    await redeliverSteers(store, driver, threadId, storeTurnId, args.config);
+    await redeliverSteers(store, driver, threadId, storeTurnId);
     await settleTurn(store, args, outcome, cwd, pre);
     completedWithText = outcome.status === "completed" && !!outcome.text;
   } catch (cause) {
@@ -2228,7 +2156,7 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
       // before the outcome, so whoever sees the turn stop sees both — but
       // bounded, so a hung checkpoint cannot hold the outcome (MXN-290 review).
       await recordPreOutcome(store, driver, args, cwd, pre);
-      const copies = await redeliverSteers(store, driver, threadId, storeTurnId, args.config);
+      const copies = await redeliverSteers(store, driver, threadId, storeTurnId);
       const interruption = await interruptTurn(store, threadId, storeTurnId, undefined, observed === null ? {} : { usage: observed }).catch(() => null);
       if (observed !== null && (interruption === null || interruption.interrupted === false)) {
         // An explicit stop already committed this interruption without the
@@ -2250,7 +2178,7 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
     const message = cause instanceof Error ? cause.message : String(cause);
     recordTools.noteFailure();
     await recordPreOutcome(store, driver, args, cwd, pre);
-    const copies = await redeliverSteers(store, driver, threadId, storeTurnId, args.config);
+    const copies = await redeliverSteers(store, driver, threadId, storeTurnId);
     let settled = false;
     try {
       await failTurn(store, threadId, storeTurnId, { error: message.slice(0, 500) });
@@ -2278,15 +2206,10 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
     if (args.freshConversation && !answered && !interrupted) await forgetUnansweredSession(store, args, threadId, storeTurnId);
     else await persistResumeCursor(store, driver, threadId);
     await syncProviderTitle(store, driver, threadId, cwd);
-    // This turn's own settle, whichever path started it (a send, a promoted
-    // queued turn, the recovery path, a turn the provider started itself) —
-    // only when this attempt actually reached a terminal state, never when the
-    // final dispatch gate requeued it before sending a prompt.
-    if (!requeued) {
-      const settled = (await store.readTurns(threadId).catch(() => [] as StoredTurn[])).find((turn) => turn.id === storeTurnId);
-      if (settled !== undefined && settled.status !== "queued" && settled.status !== "running") {
-        await args.onTurnSettled?.(storeTurnId, attemptSeq ?? settled.executionSeq).catch(() => undefined);
-      }
+    // Report this attempt’s own settle, regardless of which path started it.
+    const settled = (await store.readTurns(threadId).catch(() => [] as StoredTurn[])).find((turn) => turn.id === storeTurnId);
+    if (settled !== undefined && settled.status !== "queued" && settled.status !== "running") {
+      await args.onTurnSettled?.(storeTurnId, attemptSeq ?? settled.executionSeq).catch(() => undefined);
     }
   }
 }
@@ -2413,7 +2336,7 @@ async function recordPreOutcome(
  * marker each one writes keeps the settle that comes later from sending the
  * same steer twice.
  */
-export async function redeliverSteers(store: ThreadStore, driver: TurnDriver, threadId: string, storeTurnId: string, config?: Pick<CliConfig, "providers">): Promise<string[]> {
+export async function redeliverSteers(store: ThreadStore, driver: TurnDriver, threadId: string, storeTurnId: string): Promise<string[]> {
   let pending: ReadonlyArray<UnconfirmedSteer> = [];
   try {
     pending = driver.takeUnconfirmedSteers?.(threadId) ?? [];
@@ -2426,7 +2349,6 @@ export async function redeliverSteers(store: ThreadStore, driver: TurnDriver, th
     threadId,
     storeTurnId,
     pending.map((steer) => ({ messageId: steer.id, text: steer.text, images: steer.images })),
-    config,
   ).catch(() => []);
 }
 
@@ -2440,7 +2362,7 @@ async function runStrandedRedelivery(args: ExecuteTurnArgs, copies: readonly str
   const { store, threadId } = args;
   if (copies.length === 0) return;
   for (const id of copies) await requeueUnownedTurn(store, threadId, id).catch(() => false);
-  const next = await promoteQueuedTurn(store, threadId, gateProvidersOf(args).providers).catch(() => null);
+  const next = await promoteQueuedTurn(store, threadId).catch(() => null);
   if (next) await runPromotedTurn(args).catch(() => undefined);
 }
 
@@ -2457,14 +2379,13 @@ async function settleTurn(
   // its checkpoint. Recording the outcome first left a window in which a
   // completed turn had none.
   await settleCheckpoints(store, args, cwd, pre);
-  const gateProviders = gateProvidersOf(args).providers;
   if (outcome.status === "completed") {
     await completeTurn(store, threadId, storeTurnId, {
       ...(outcome.text ? { text: outcome.text } : {}),
       ...(outcome.usage ? { usage: outcome.usage } : {}),
       ...(outcome.turnOutputTokens !== undefined ? { turnOutputTokens: outcome.turnOutputTokens } : {}),
       ...(outcome.generation !== undefined ? { generation: outcome.generation } : {}),
-    }, gateProviders);
+    });
   } else if (outcome.status === "interrupted") {
     // A run stopped without Moxen's interrupt recording the stop first: the
     // process closed its provider sessions (a server shutdown or restart) or
@@ -2479,7 +2400,7 @@ async function settleTurn(
     const interruption = await interruptTurn(store, threadId, storeTurnId, undefined, {
       ...(reason ? { reason } : {}),
       ...(outcome.usage ? { usage: outcome.usage } : {}),
-    }, gateProviders).catch(() => null);
+    }).catch(() => null);
     if (outcome.usage && (interruption === null || interruption.interrupted === false)) {
       // An explicit stop already committed the interruption without the usage:
       // retain it on that row only, under the same lock, never rewriting the
@@ -2496,7 +2417,7 @@ async function settleTurn(
     await failTurn(store, threadId, storeTurnId, {
       error: outcome.error ?? "Turn failed.",
       ...(outcome.usage ? { usage: outcome.usage } : {}),
-    }, gateProviders);
+    });
   }
 }
 

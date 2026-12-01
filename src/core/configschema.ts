@@ -1658,16 +1658,6 @@ const SETTINGS_IN_WRITTEN_ORDER: readonly SettingDescriptor[] = [
     defaultValue: undefined,
     fallback: { key: "thinkingEffort" },
   },
-  {
-    key: "providers.antigravity.allowUnsupportedUse",
-    label: "Allow unsupported Antigravity use",
-    description:
-      "Let other threads delegate tasks to Antigravity and let Moxen start prompts you did not write on its threads (task notices, agent messages, continues after a usage limit, handing off). Google does not support delegation or automatic prompts on consumer plans and may suspend the Antigravity account.",
-    section: "provider:antigravity",
-    group: "Defaults",
-    kind: { type: "boolean" },
-    defaultValue: false,
-  },
   ...toolSettings("antigravity"),
   ...sessionSettings("antigravity"),
   ...longThreadSettings("antigravity"),
@@ -2205,8 +2195,6 @@ function extraAccountFieldDescriptor(parsed: ParsedAccountSettingKey): SettingDe
 function accountSettingDescriptor(key: string): SettingDescriptor | undefined {
   const parsed = parseAccountSettingKey(key);
   if (!parsed) return undefined;
-  // `providers.antigravity.allowUnsupportedUse` is provider-wide only, never per-account.
-  if (parsed.kind === "antigravity" && parsed.field === "allowUnsupportedUse") return undefined;
   const template = BY_KEY.get(`providers.${parsed.kind}.${parsed.field}`);
   if (template) {
     return { ...template, key };
@@ -2690,18 +2678,6 @@ export function describeAccountSettings(
   };
   const baseDescriptors = SETTINGS.filter((descriptor) => descriptor.section === section);
   return baseDescriptors.map((base) => {
-    // Provider-level settings (such as `providers.antigravity.allowUnsupportedUse`)
-    // stay at their canonical provider key rather than rewriting under `accounts[<id>]`,
-    // so toggling them in the profile page writes where the server actually reads them.
-    if (base.key === "providers.antigravity.allowUnsupportedUse") {
-      const rawVal = config.providers?.antigravity?.allowUnsupportedUse;
-      const value = rawVal === undefined ? base.defaultValue : rawVal;
-      return {
-        descriptor: base,
-        value,
-        explicit: rawVal !== undefined,
-      };
-    }
     const field = base.key.startsWith(prefix) ? base.key.slice(prefix.length) : base.key;
     const key = `providers.${kind}.accounts[${normalizedId}].${field}`;
     const visibleWhen =
