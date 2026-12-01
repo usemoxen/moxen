@@ -431,7 +431,10 @@ describe("a manual continue moves pending messages to the new thread's work queu
 
     // A retry — even across a reopened store — rejoins the same destination
     // without stripping the marker: the watcher stays blocked while the
-    // moved entry is still queued ahead of it.
+    // moved entry is still queued ahead of it. Settle the first store's
+    // background opener runner first so the simulated restart does not leave
+    // two ThreadStore instances concurrently rewriting the destination ledger.
+    await settleRuns();
     const reopened = await openThreadStore(w.root);
     const restarted: OperationContext = { ...w.ctx, store: reopened };
     const rejoined = await continueThread(restarted, { threadId: source.id });
@@ -481,6 +484,7 @@ describe("a manual continue moves pending messages to the new thread's work queu
     expect(await w.store.readTurns(first.threadId)).toHaveLength(2);
 
     // A new store over the same ledger (a restart) rejoins too: no new handoff turn, no duplicate entries.
+    await settleRuns();
     const reopened = await openThreadStore(w.root);
     const restarted: OperationContext = { ...w.ctx, store: reopened };
     const third = await continueThread(restarted, { threadId: source.id });

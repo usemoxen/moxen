@@ -18,8 +18,8 @@ afterEach(() => {
   resetUsageLimitsForTests();
 });
 
-async function world() {
-  const harness = await testHarness();
+async function world(options: { leaveTurnsRunning?: boolean } = {}) {
+  const harness = await testHarness(options);
   const drivers = new Map<string, TurnDriver>();
   const ctx: OperationContext = { store: harness.store, storeRoot: harness.root, config: harness.config, driverFor: (id) => {
     const kind = driverKindOfInstance(id)!;
@@ -1587,7 +1587,11 @@ describe("the queue pass's handoff preparation (MXN-382)", () => {
 
 describe("a task's notices after hand-offs (MXN-389)", () => {
   it("drops a superseded child's queued settle and reports the successor to the new parent", async () => {
-    const w = await world();
+    // The successor's opening turn is settled by this test, at the moment it
+    // chooses: a driver that answers on its own would finish it while the
+    // parent's own hand-off is still landing, and the settle this test means
+    // to batch afterwards would be a second, redundant one.
+    const w = await world({ leaveTurnsRunning: true });
     const parent = await w.make("orchestrator");
     const child = await w.make("task");
     const now = new Date().toISOString();
@@ -1753,7 +1757,9 @@ describe("durable settle notices across a restart or hand-off (MXN-389)", () => 
   }
 
   it("recovers a settle whose notice was never queued, without the predecessor batch", async () => {
-    const w = await world();
+    // The successor's opening turn stays running until this test settles it
+    // with the verdict: a driver that answers by itself races that write.
+    const w = await world({ leaveTurnsRunning: true });
     const parent = await w.make("orchestrator");
     const child = await settledReview(w, parent.id);
     const successor = await continueThread(w.ctx, { threadId: child.id });
@@ -1819,7 +1825,10 @@ describe("durable settle notices across a restart or hand-off (MXN-389)", () => 
   }, 30_000);
 
   it("delivers a successor's verdict once when a stale batch is replayed", async () => {
-    const w = await world();
+    // The successor's opening turn is this test's to settle, after both
+    // hand-offs have landed: an answer of its own would be queued for a parent
+    // that has not been continued yet.
+    const w = await world({ leaveTurnsRunning: true });
     const parent = await w.make("orchestrator");
     const child = await settledReview(w, parent.id);
     const successor = await continueThread(w.ctx, { threadId: child.id });

@@ -246,15 +246,20 @@ describe("a task's settle is reported once", () => {
     const live = await startTurn(w.ctx, { threadId: parent.id, prompt: "Orchestrate." });
     // The send's own gate passed and its steer row is written; the turn ends
     // while the steer's final gate reads the target, so the steer never leaves.
-    const readTurns = w.store.readTurns.bind(w.store);
+    // The end is injected on the thread-record read the gate makes just before
+    // it reads the turns: hooking the turns read itself would race the
+    // snapshot the gate is taking (the turn could end before or after it, from
+    // run to run), while this ordering is the one the test means — ended
+    // before the gate looks.
+    const readThreadRecord = w.store.readThreadRecord.bind(w.store);
     let armed = false;
     let ended = false;
-    vi.spyOn(w.store, "readTurns").mockImplementation(async (threadId, options) => {
+    vi.spyOn(w.store, "readThreadRecord").mockImplementation(async (threadId: string) => {
       if (armed && !ended && threadId === parent.id && (await w.store.readMessages(parent.id)).some((row) => row.origin === "task-notification")) {
         ended = true;
         await interruptTurn(w.store, parent.id, live.turn.id);
       }
-      return await readTurns(threadId, options);
+      return await readThreadRecord(threadId);
     });
 
     await queueTaskNotification(w.ctx, parent.id, child.id);
@@ -310,8 +315,18 @@ describe("a task's settle is reported once", () => {
       expect(steered).toEqual([]);
       expect(sent.filter((prompt) => prompt.includes("<task-notification>"))).toEqual([]);
       // It waits as durable queued work, not as a running turn the drain
-      // would have to stop.
-      expect((await w.store.readTurns(parent.id)).filter((turn) => turn.origin === "task-notification")).toMatchObject([{ status: "queued" }]);
+      // would have to stop. The flush that finds the steer's target gone keeps
+      // the batch and re-arms it (`retryTaskNotificationsWhenIdle`), so the
+      // entry is filed by that second pass rather than by the flush itself:
+      // wait for it instead of reading the turns once and racing that pass.
+      await expect.poll(
+        async () => (await w.store.readTurns(parent.id)).filter((turn) => turn.origin === "task-notification").map((turn) => turn.status),
+        { timeout: 10_000, interval: 50 },
+      ).toEqual(["queued"]);
+      // That second pass filed it as queued work: it steered into nothing and
+      // dispatched nothing to a provider, which the drain would have to stop.
+      expect(steered).toEqual([]);
+      expect(sent.filter((prompt) => prompt.includes("<task-notification>"))).toEqual([]);
     } finally {
       setDraining(false);
     }
