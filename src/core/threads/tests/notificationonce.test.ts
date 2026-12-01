@@ -245,26 +245,29 @@ describe("a task's settle is reported once", () => {
 
     const live = await startTurn(w.ctx, { threadId: parent.id, prompt: "Orchestrate." });
     // The send's own gate passed and its steer row is written; the turn ends
-    // while the steer's final gate reads the target, so the steer never leaves.
-    // The end is injected on the thread-record read the gate makes just before
-    // it reads the turns: hooking the turns read itself would race the
-    // snapshot the gate is taking (the turn could end before or after it, from
-    // run to run), while this ordering is the one the test means — ended
-    // before the gate looks.
-    const readThreadRecord = w.store.readThreadRecord.bind(w.store);
-    let armed = false;
+    // after `sendTurn` released the thread lock and before `deliverSteer`'s
+    // final gate reads the target, so the steer never leaves. Injecting via a
+    // flush-scoped `usageProtectionMode` runs strictly inside this steer's
+    // `dispatchUsageNotice` (no thread lock held) so `live`'s background runner
+    // cannot consume the hook or self-deadlock `withThreadLock`.
     let ended = false;
-    vi.spyOn(w.store, "readThreadRecord").mockImplementation(async (threadId: string) => {
-      if (armed && !ended && threadId === parent.id && (await w.store.readMessages(parent.id)).some((row) => row.origin === "task-notification")) {
-        ended = true;
-        await interruptTurn(w.store, parent.id, live.turn.id);
-      }
-      return await readThreadRecord(threadId);
-    });
+    let stagedBeforeEnd = false;
+    const flushCtx: OperationContext = {
+      ...w.ctx,
+      usageProtectionMode: async () => {
+        if (!ended) {
+          ended = true;
+          stagedBeforeEnd = (await noticesIn(w, parent.id)).some((row) => row.turnId === live.turn.id);
+          await interruptTurn(w.store, parent.id, live.turn.id);
+        }
+        return w.config.usageProtection;
+      },
+    };
 
-    await queueTaskNotification(w.ctx, parent.id, child.id);
-    armed = true;
-    await flushTaskNotifications(w.ctx, parent.id);
+    await queueTaskNotification(flushCtx, parent.id, child.id);
+    await flushTaskNotifications(flushCtx, parent.id);
+    expect(ended).toBe(true);
+    expect(stagedBeforeEnd).toBe(true);
     expect(steered).toEqual([]);
     await expect.poll(
       async () => (await noticesIn(w, parent.id)).filter((message) => message.turnId !== live.turn.id).length,

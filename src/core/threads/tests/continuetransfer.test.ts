@@ -32,9 +32,15 @@ afterEach(() => {
   onScheduledTurnDue(null);
 });
 
-async function world() {
+async function world(options: Parameters<typeof testHarness>[0] = {}) {
   const sent: { threadId: string; prompt: string }[] = [];
-  const harness = await testHarness({ onSendTurn: (turn) => sent.push(turn) });
+  const harness = await testHarness({
+    ...options,
+    onSendTurn: (turn) => {
+      sent.push(turn);
+      options.onSendTurn?.(turn);
+    },
+  });
   const drivers = new Map<string, TurnDriver>();
   const ctx: OperationContext = {
     store: harness.store,
@@ -117,7 +123,14 @@ describe("a manual continue moves pending messages to the new thread's work queu
   });
 
   it("moves ordinary queued messages as entries, in order, leaving no runnable copy on the source", async () => {
-    const w = await world();
+    // Hold the handoff turn's answer until after the test inspects it as running.
+    let releaseHandoff!: () => void;
+    const handoffGate = new Promise<void>((resolve) => { releaseHandoff = resolve; });
+    const w = await world({
+      answerGate: async ({ prompt }) => {
+        if (prompt.includes("# Continuing:")) await handoffGate;
+      },
+    });
     const source = await w.make("solo");
     const done = (await sendTurn(w.store, source.id, { prompt: "First" })).turn;
     await completeTurn(w.store, source.id, done.id, { text: "Done." });
@@ -131,46 +144,51 @@ describe("a manual continue moves pending messages to the new thread's work queu
     });
     const sentBefore = w.sent.length;
 
-    const continued = await continueThread(w.ctx, { threadId: source.id });
+    let destination!: NonNullable<Awaited<ReturnType<typeof w.store.readThreadRecord>>>;
+    try {
+      const continued = await continueThread(w.ctx, { threadId: source.id });
 
-    const destination = (await w.store.readThreadRecord(continued.threadId))!;
-    const destTurns = await w.store.readTurns(destination.id);
-    expect(destTurns).toHaveLength(3);
-    const [handoff, second, third] = destTurns;
-    // The handoff turn runs first; the moved messages wait behind it.
-    expect(handoff!.status).toBe("running");
-    expect(second).toMatchObject({ status: "queued", delivery: "queued" });
-    expect(third).toMatchObject({ status: "queued", delivery: "queued" });
-    const destMessages = await w.store.readMessages(destination.id);
-    expect(destMessages.find((message) => message.id === second!.messageId)?.text).toBe("Second");
-    expect(destMessages.find((message) => message.id === third!.messageId)?.text).toBe("Third on another model");
-    // Order, per-turn overrides and the handoff-first wait travel along.
-    expect(second!.queue!.order).toBeLessThan(third!.queue!.order);
-    expect(third!.modelSelection).toEqual({ instanceId: "codex", model: "other-model" });
-    expect(second!.queue!.conditions.at(-1)).toEqual({ type: "entry", threadId: destination.id, turnId: handoff!.id, serverWait: true });
-    expect(second!.queue!.requestId).toBe(`handoff:transfer:${secondSent.turn.id}`);
-    expect(third!.queue!.requestId).toBe(`handoff:transfer:${thirdSent.turn.id}`);
-    // The handoff names the move but does not assign the moved messages as this turn's work.
-    const handoffText = destMessages.find((message) => message.id === handoff!.messageId)!.text;
-    expect(handoffText).toContain("moved to the new thread's Work queue");
-    expect(handoffText).toContain("First");
-    expect(handoffText).not.toContain("Second");
-    expect(handoffText).not.toContain("Third on another model");
+      destination = (await w.store.readThreadRecord(continued.threadId))!;
+      const destTurns = await w.store.readTurns(destination.id);
+      expect(destTurns).toHaveLength(3);
+      const [handoff, second, third] = destTurns;
+      // The handoff turn runs first; the moved messages wait behind it.
+      expect(handoff!.status).toBe("running");
+      expect(second).toMatchObject({ status: "queued", delivery: "queued" });
+      expect(third).toMatchObject({ status: "queued", delivery: "queued" });
+      const destMessages = await w.store.readMessages(destination.id);
+      expect(destMessages.find((message) => message.id === second!.messageId)?.text).toBe("Second");
+      expect(destMessages.find((message) => message.id === third!.messageId)?.text).toBe("Third on another model");
+      // Order, per-turn overrides and the handoff-first wait travel along.
+      expect(second!.queue!.order).toBeLessThan(third!.queue!.order);
+      expect(third!.modelSelection).toEqual({ instanceId: "codex", model: "other-model" });
+      expect(second!.queue!.conditions.at(-1)).toEqual({ type: "entry", threadId: destination.id, turnId: handoff!.id, serverWait: true });
+      expect(second!.queue!.requestId).toBe(`handoff:transfer:${secondSent.turn.id}`);
+      expect(third!.queue!.requestId).toBe(`handoff:transfer:${thirdSent.turn.id}`);
+      // The handoff names the move but does not assign the moved messages as this turn's work.
+      const handoffText = destMessages.find((message) => message.id === handoff!.messageId)!.text;
+      expect(handoffText).toContain("moved to the new thread's Work queue");
+      expect(handoffText).toContain("First");
+      expect(handoffText).not.toContain("Second");
+      expect(handoffText).not.toContain("Third on another model");
 
-    // The source keeps its rows as history, but nothing there can run any more.
-    const sourceTurns = await w.store.readTurns(source.id);
-    expect(sourceTurns.filter((turn) => turn.status === "queued")).toEqual([]);
-    const moved = sourceTurns.filter((turn) => turn.handoff?.requestId?.startsWith("transfer:"));
-    expect(moved).toHaveLength(2);
-    for (const turn of moved) {
-      expect(turn).toMatchObject({ status: "interrupted", queue: { removed: true } });
-      expect(turn.handoff?.destinationThreadId).toBe(destination.id);
+      // The source keeps its rows as history, but nothing there can run any more.
+      const sourceTurns = await w.store.readTurns(source.id);
+      expect(sourceTurns.filter((turn) => turn.status === "queued")).toEqual([]);
+      const moved = sourceTurns.filter((turn) => turn.handoff?.requestId?.startsWith("transfer:"));
+      expect(moved).toHaveLength(2);
+      for (const turn of moved) {
+        expect(turn).toMatchObject({ status: "interrupted", queue: { removed: true } });
+        expect(turn.handoff?.destinationThreadId).toBe(destination.id);
+      }
+      expect(
+        (await w.store.readActivities(source.id)).filter(
+          (activity) => activity.kind === "turn.interrupted" && (activity.payload as { beforeStart?: boolean } | undefined)?.beforeStart === true,
+        ),
+      ).toHaveLength(2);
+    } finally {
+      releaseHandoff();
     }
-    expect(
-      (await w.store.readActivities(source.id)).filter(
-        (activity) => activity.kind === "turn.interrupted" && (activity.payload as { beforeStart?: boolean } | undefined)?.beforeStart === true,
-      ),
-    ).toHaveLength(2);
 
     // The handoff runs, then each moved entry runs once, in order, on the new thread.
     await settleRuns();
@@ -734,7 +752,21 @@ describe("a manual continue moves pending messages to the new thread's work queu
   });
 
   it("keeps a post-claim send off the destination through the real continue path", async () => {
-    const w = await world();
+    // Keep the handoff turn running once it reaches the driver so `runWorkQueue`
+    // below dispatches `Late` on the source rather than racing `Second` on the
+    // destination or reordering `w.sent`.
+    let handoffSent!: () => void;
+    const handoffReachedDriver = new Promise<void>((resolve) => { handoffSent = resolve; });
+    let releaseHandoff!: () => void;
+    const handoffGate = new Promise<void>((resolve) => { releaseHandoff = resolve; });
+    const w = await world({
+      answerGate: async ({ prompt }) => {
+        if (prompt.includes("# Continuing:")) {
+          handoffSent();
+          await handoffGate;
+        }
+      },
+    });
     const source = await w.make("solo");
     const done = (await sendTurn(w.store, source.id, { prompt: "First" })).turn;
     await storePlan(w, source.id, done.id, "Early step");
@@ -769,33 +801,38 @@ describe("a manual continue moves pending messages to the new thread's work queu
     });
     let continued;
     try {
-      continued = await continueThread(w.ctx, { threadId: source.id });
+      try {
+        continued = await continueThread(w.ctx, { threadId: source.id });
+      } finally {
+        spy.mockRestore();
+        emitSpy.mockRestore();
+      }
+      expect(injected).toBe(true);
+
+      // The pre-claim message moved; the late prompt, plan and checkpoint are
+      // nowhere on the destination — neither the handoff nor any other turn —
+      // while the moved message stays out of the handoff's immediate work.
+      const destTurns = await w.store.readTurns(continued.threadId);
+      expect(destTurns).toHaveLength(2);
+      const destMessages = await w.store.readMessages(continued.threadId);
+      expect(destMessages.map((message) => message.text).join("\n")).not.toContain("Late");
+      const handoffText = destMessages.find((message) => message.role === "user")!.text;
+      expect(handoffText).toContain("moved to the new thread's Work queue");
+      expect(handoffText).not.toContain("Second");
+      expect(handoffText).toContain("Early step");
+      expect(handoffText).toContain("early.ts");
+      expect(handoffText).not.toContain("Late plan");
+      expect(handoffText).not.toContain("late.ts");
+
+      // The late send stays queued and runnable only on the source.
+      const late = (await w.store.readTurns(source.id)).find((turn) => turn.status === "queued")!;
+      expect((await w.store.readMessages(source.id)).find((message) => message.id === late.messageId)?.text).toBe("Late");
+      expect(destTurns.some((turn) => turn.messageId === late.messageId)).toBe(false);
+      await handoffReachedDriver;
+      await runWorkQueue(w.ctx);
     } finally {
-      spy.mockRestore();
-      emitSpy.mockRestore();
+      releaseHandoff();
     }
-    expect(injected).toBe(true);
-
-    // The pre-claim message moved; the late prompt, plan and checkpoint are
-    // nowhere on the destination — neither the handoff nor any other turn —
-    // while the moved message stays out of the handoff's immediate work.
-    const destTurns = await w.store.readTurns(continued.threadId);
-    expect(destTurns).toHaveLength(2);
-    const destMessages = await w.store.readMessages(continued.threadId);
-    expect(destMessages.map((message) => message.text).join("\n")).not.toContain("Late");
-    const handoffText = destMessages.find((message) => message.role === "user")!.text;
-    expect(handoffText).toContain("moved to the new thread's Work queue");
-    expect(handoffText).not.toContain("Second");
-    expect(handoffText).toContain("Early step");
-    expect(handoffText).toContain("early.ts");
-    expect(handoffText).not.toContain("Late plan");
-    expect(handoffText).not.toContain("late.ts");
-
-    // The late send stays queued and runnable only on the source.
-    const late = (await w.store.readTurns(source.id)).find((turn) => turn.status === "queued")!;
-    expect((await w.store.readMessages(source.id)).find((message) => message.id === late.messageId)?.text).toBe("Late");
-    expect(destTurns.some((turn) => turn.messageId === late.messageId)).toBe(false);
-    await runWorkQueue(w.ctx);
     await settleRuns();
     expect(w.sent.map((turn) => turn.threadId)).toEqual([continued.threadId, source.id]);
     expect(w.sent.at(-1)!.prompt).toBe("Late");
