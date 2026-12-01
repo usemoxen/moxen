@@ -98,7 +98,12 @@ export async function readStoreVersion(root: string): Promise<number> {
   return version;
 }
 
-type LedgerName = "turns" | "messages" | "activity" | "checkpoints";
+/**
+ * The four per-thread ledgers, each an append-order list of records with its
+ * own file in the JSONL store and its own table in the SQLite store
+ * (`sqlite/store.ts` dispatches on the same names).
+ */
+export type LedgerName = "turns" | "messages" | "activity" | "checkpoints";
 
 /**
  * Thread ids are directory names under the store: letters, digits and a
@@ -230,7 +235,12 @@ export class ThreadStore {
    */
   private readonly pendingTorn = new Map<string, { line: number; raw: string }>();
 
-  private constructor(
+  /**
+   * Subclasses (`sqlite/store.ts`) construct through the same shape: the
+   * process-local machinery — the lock map, the event bus, the problem
+   * registry — is engine-neutral and inherited.
+   */
+  protected constructor(
     private readonly root: string,
     options: ThreadStoreOptions = {},
   ) {
@@ -305,6 +315,15 @@ export class ThreadStore {
 
   emit(threadId: string, reason: string): void {
     this.bus.publish({ type: "backend.thread.changed", threadId, reason });
+  }
+
+  /**
+   * Publish a store event from the engine itself (the SQLite store's
+   * context-window update, once the append that carries it has committed).
+   * Callers publish theirs through `emit` after the write has returned.
+   */
+  protected publish(event: BackendEvent): void {
+    this.bus.publish(event);
   }
 
   subscribe(listener: (event: BackendEvent) => void): () => void {

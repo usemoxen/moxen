@@ -15,6 +15,7 @@ import {
   MINIMUM_SQLITE_VERSION,
   STORE_APPLICATION_ID,
   openStoreDatabase,
+  openStoreDatabaseReadOnly,
   probeSqliteRuntime,
   storeDatabasePath,
   storeOpenLockPath,
@@ -277,6 +278,27 @@ describe.skipIf(!underBun)("the SQLite store connection", () => {
     const after = snapshot(root);
     expect(after["store.db"]).toBe(before["store.db"]);
     expect(after["store.db-journal"]).toBe(before["store.db-journal"]);
+  });
+
+  it("names a missing WAL sidecar on the read-only open instead of a raw SQLITE_CANTOPEN (LOCAL-042)", () => {
+    const root = temporaryRoot("sidecar");
+    const file = storeDatabasePath(root);
+    // A WAL store whose committed rows still live in the `-wal` file, with
+    // autocheckpoint off so a close cannot fold them into the database.
+    const db = rawForTest(file);
+    db.exec("PRAGMA journal_mode = WAL");
+    db.exec(`PRAGMA application_id = ${STORE_APPLICATION_ID}`);
+    db.exec(SCHEMA_V1);
+    db.exec("INSERT INTO meta (key, value) VALUES ('engine', 'sqlite')");
+    db.exec("PRAGMA wal_autocheckpoint = 0");
+    // A copy or backup that carried only `store.db`: the sidecars are gone
+    // while the WAL still held the newest commits.
+    rmSync(`${file}-wal`, { force: true });
+    rmSync(`${file}-shm`, { force: true });
+
+    expect(() => openStoreDatabaseReadOnly(root)).toThrow(
+      expect.objectContaining({ code: "STORE_NOT_IMPORTED", message: expect.stringContaining("sidecar files are missing") }),
+    );
   });
 
   it("lets two processes open a fresh store at once", async () => {

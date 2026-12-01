@@ -285,8 +285,25 @@ export function openStoreDatabaseReadOnly(
         // The original error is the one worth reporting.
       }
     }
-    throw recoveryAware(error);
+    throw recoveryAware(missingSidecarAware(error, file));
   }
+}
+
+/**
+ * A WAL database whose committed rows still live in the `-wal` file answers a
+ * read-only open with raw `SQLITE_CANTOPEN` when the `-wal`/`-shm` sidecars
+ * are missing (a copy or backup that carried only `store.db`, which the
+ * design forbids: the three files are one unit). Name the real problem and
+ * the fix — the import rebuilds the database from the ledgers — instead of
+ * the raw SQLite code (LOCAL-042).
+ */
+function missingSidecarAware(error: unknown, file: string): unknown {
+  if ((error as { code?: unknown } | null)?.code !== "SQLITE_CANTOPEN") return error;
+  return new CliError(
+    "STORE_NOT_IMPORTED",
+    `${file} cannot be opened read-only: it is a WAL database and its -wal and -shm sidecar files are missing, so the newest commits may be lost. Run \`moxen store import\` to rebuild the database from the JSONL ledgers, or restore the sidecars beside it.`,
+    { cause: error, details: { file } },
+  );
 }
 
 function migrationOptions(options: OpenStoreDatabaseOptions): { migrations?: readonly SchemaMigration[] } {
