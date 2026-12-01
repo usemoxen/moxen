@@ -39,9 +39,10 @@
  * `usagePause` is the exception: it is a JSON column, so absent (SQL NULL) and
  * an explicit `null` (the JSON text `null`) stay distinct.
  *
- * Only the JSONL importer (`import.ts`) writes through these so far: the
- * readers land next (see docs/sqlite-store.md). A field the codecs do not
- * name is lost on the way through, so `tests/records.test.ts` round-trips a
+ * The JSONL importer (`import.ts`) writes through these and the reader
+ * (`read.ts`) reads through them; nothing else writes yet (see
+ * docs/sqlite-store.md). A field the codecs do not name is lost on the way
+ * through, so `tests/records.test.ts` round-trips a
  * `Required<…>` record of every type: a new field fails typecheck there until
  * it is added here too.
  */

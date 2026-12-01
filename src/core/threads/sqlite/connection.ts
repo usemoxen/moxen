@@ -15,8 +15,9 @@
  * and migrations run, and a rejected writable handle is closed before that
  * reader is released.
  *
- * Nothing in production opens it yet: the JSONL ledgers are still the source
- * of truth until the cut-over issue. See docs/sqlite-store.md.
+ * The JSONL ledgers are still the source of truth until the cut-over issue:
+ * only the importer, and the reader behind its development flag, open the
+ * database. See docs/sqlite-store.md.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -225,6 +226,66 @@ export function openStoreDatabase(root: string, options: OpenStoreDatabaseOption
     } catch {
       // Nothing to recover from a close failure.
     }
+  }
+}
+
+export interface OpenStoreDatabaseReadOnlyOptions {
+  /** Milliseconds a reader waits for another process. Tests shorten it. */
+  readonly busyTimeoutMs?: number;
+  /** Test seam: the SQLite version string the probe judges instead of the runtime's own. */
+  readonly sqliteVersion?: string;
+}
+
+/**
+ * Open an existing store database read-only, without creating the file,
+ * touching a zero-byte file, taking the setup gate, running migrations, or
+ * acquiring a writer lock. Returns `null` when `store.db` is absent, empty, or
+ * has schema version 0 (never initialized) so callers can refuse with
+ * `STORE_NOT_IMPORTED` without mutating disk or waiting on a writer.
+ */
+export function openStoreDatabaseReadOnly(
+  root: string,
+  options: OpenStoreDatabaseReadOnlyOptions = {},
+): Database | null {
+  const file = storeDatabasePath(root);
+  const busyTimeoutMs = options.busyTimeoutMs ?? STORE_BUSY_TIMEOUT_MS;
+  if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0) {
+    throw new CliError("INVALID_STORE_OPTION", `busy_timeout must be a whole number of milliseconds, not ${String(busyTimeoutMs)}.`);
+  }
+
+  probeRuntimeInMemory(options.sqliteVersion);
+  if (!isNonEmptyFile(file)) return null;
+
+  let db: Database | undefined;
+  try {
+    db = createDatabase(file, { readonly: true });
+    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+    db.exec("PRAGMA cache_size = -16000");
+    db.exec("PRAGMA query_only = ON");
+    assertMoxenFile(db, file);
+    const version = readSchemaVersion(db);
+    refuseNewerSchema(version);
+    if (version === 0) {
+      db.close();
+      return null;
+    }
+    if (version < SCHEMA_VERSION) {
+      throw new CliError(
+        "STORE_SCHEMA_OUTDATED",
+        `${file} is on schema v${version} and needs migration to v${SCHEMA_VERSION} before it can be read. Run \`moxen store import\` to migrate it.`,
+        { details: { file, found: version, expected: SCHEMA_VERSION } },
+      );
+    }
+    return db;
+  } catch (error) {
+    if (db !== undefined) {
+      try {
+        db.close();
+      } catch {
+        // The original error is the one worth reporting.
+      }
+    }
+    throw recoveryAware(error);
   }
 }
 

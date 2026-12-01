@@ -19,7 +19,7 @@ import { startedTurn } from "./views.js";
 import { isMaintenanceTurn } from "./maintenance.js";
 import { isDraining, serverDrainingError } from "./drain.js";
 import { antigravityUnsupportedUseAllowed, driverKindOfInstance, type CliConfig, type InteractionMode, type ModelSelection, type RuntimeMode } from "../types.js";
-import { ThreadStore } from "./store.js";
+import { ThreadStore, type ThreadReads } from "./store.js";
 import { isKnownTurnStatus, type StoreProblem } from "./problems.js";
 import { ranTurns } from "./project.js";
 import { commitReviewDecision, settleReviewDecision } from "./reviewtask.js";
@@ -370,7 +370,7 @@ export async function createThread(
 }
 
 export async function listThreads(
-  store: ThreadStore,
+  store: Pick<ThreadReads, "nowIso" | "listThreadIds" | "readThreadRecord">,
   options: { status?: ThreadStatus | "all"; projectId?: string; includeArchived?: boolean } = {},
 ): Promise<StoredThread[]> {
   const status = options.status ?? "active";
@@ -393,7 +393,7 @@ export async function inspectThread(store: ThreadStore, rawThreadId: string): Pr
 }
 
 export async function readThread(
-  store: ThreadStore,
+  store: Pick<ThreadReads, "readTranscript">,
   rawThreadId: string,
   options: { view?: ReadView } = {},
 ): Promise<ThreadReadResult & { view: ReadView }> {
@@ -405,13 +405,10 @@ export async function readThread(
       { exitCode: 2, details: { view: options.view } },
     );
   }
-  const thread = await inspectThread(store, rawThreadId);
-  const [turns, messages, activities, checkpoints] = await Promise.all([
-    store.readTurns(thread.id),
-    store.readMessages(thread.id),
-    store.readActivities(thread.id),
-    store.readCheckpoints(thread.id),
-  ]);
+  const threadId = requireThreadId(rawThreadId);
+  const transcript = await store.readTranscript(threadId);
+  const thread = requireStoredThread(transcript?.thread ?? null, threadId);
+  const { turns, messages, activities, checkpoints } = transcript!;
   // plans/transfers have no store yet; they materialize at CLI cutover.
   return { thread, turns, messages, activities, checkpoints, view };
 }
