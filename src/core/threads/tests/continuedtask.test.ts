@@ -18,7 +18,7 @@ afterEach(() => {
   resetUsageLimitsForTests();
 });
 
-async function world(options: { leaveTurnsRunning?: boolean } = {}) {
+async function world(options: Parameters<typeof testHarness>[0] = {}) {
   const harness = await testHarness(options);
   const drivers = new Map<string, TurnDriver>();
   const ctx: OperationContext = { store: harness.store, storeRoot: harness.root, config: harness.config, driverFor: (id) => {
@@ -497,7 +497,8 @@ describe("a manual continue with an active turn (MXN-372)", () => {
   });
 
   it("still continues an idle thread with scheduled work", async () => {
-    const w = await world();
+    // Keep the destination's opening turn running while the test asserts it is open.
+    const w = await world({ leaveTurnsRunning: true });
     const source = await w.make("solo");
     const first = (await sendTurn(w.store, source.id, { prompt: "Work" })).turn;
     await completeTurn(w.store, source.id, first.id, { text: "Done for now." });
@@ -506,9 +507,11 @@ describe("a manual continue with an active turn (MXN-372)", () => {
 
     const continued = await continueThread(w.ctx, { threadId: source.id });
     expect((await w.store.readThreadRecord(continued.threadId))?.continuedFrom).toBe(source.id);
-    expect(openTurn(await w.store.readTurns(continued.threadId))).not.toBeNull();
+    const opening = openTurn(await w.store.readTurns(continued.threadId));
+    expect(opening).not.toBeNull();
     // The handoff landed: its claim is gone, so the old thread takes work again.
     expect((await w.store.readThreadRecord(source.id))?.continueClaim).toBeFalsy();
+    await interruptTurn(w.store, continued.threadId, opening!.id);
     await flushTurnRunners();
   });
 
@@ -1318,21 +1321,28 @@ describe("the queue pass's handoff preparation (MXN-382)", () => {
   }
 
   it("does not hand off an entry a newer edit moved back to this thread", async () => {
-    const w = await world();
+    // Hold the provider's answer until after the test inspects the running turn.
+    let releaseAnswer!: () => void;
+    const answerGate = new Promise<void>((resolve) => { releaseAnswer = resolve; });
+    const w = await world({ answerGate: () => answerGate });
     const source = await w.make("solo");
     const entry = await queuedHandoff(w, source.id);
     // The scheduler's snapshot, taken before the edit below.
     const snapshot = [{ thread: (await w.store.readThreadRecord(source.id))!, turns: await w.store.readTurns(source.id) }];
 
-    await editWorkQueue(w.ctx, source.id, entry.id, "edit", parseQueuePolicy({ conditions: [], continuation: "same-thread", order: entry.queue!.order }));
-    await runWorkQueue(w.ctx, Date.now(), snapshot);
+    try {
+      await editWorkQueue(w.ctx, source.id, entry.id, "edit", parseQueuePolicy({ conditions: [], continuation: "same-thread", order: entry.queue!.order }));
+      await runWorkQueue(w.ctx, Date.now(), snapshot);
 
-    const after = (await w.store.readTurns(source.id)).find((turn) => turn.id === entry.id)!;
-    expect(after.status).toBe("running");
-    expect(after.handoff).toBeUndefined();
-    expect(after.queue?.continuation).toBe("same-thread");
-    // No destination was created from the stale policy; it runs here.
-    expect(await w.store.listThreadIds()).toEqual([source.id]);
+      const after = (await w.store.readTurns(source.id)).find((turn) => turn.id === entry.id)!;
+      expect(after.status).toBe("running");
+      expect(after.handoff).toBeUndefined();
+      expect(after.queue?.continuation).toBe("same-thread");
+      // No destination was created from the stale policy; it runs here.
+      expect(await w.store.listThreadIds()).toEqual([source.id]);
+    } finally {
+      releaseAnswer();
+    }
     await flushTurnRunners();
     const ran = (await w.store.readTurns(source.id)).find((turn) => turn.id === entry.id)!;
     expect(ran.status).toBe("completed");
@@ -1687,7 +1697,9 @@ describe("a superseded settle and its successor (MXN-389)", () => {
   }
 
   it.each(["a restart", "a plain flush"] as const)("regenerates the dropped settle for a successor that already finished, on %s", async (path_) => {
-    const w = await world();
+    // The successor's opening turn is settled by this test with the verdict:
+    // an auto-completing driver races that write and throws TURN_NOT_RUNNING.
+    const w = await world({ leaveTurnsRunning: true });
     const parent = await w.make("orchestrator");
     const child = await reviewTaskWithSettle(w, parent.id);
     const successor = await continueThread(w.ctx, { threadId: child.id });
@@ -1706,7 +1718,8 @@ describe("a superseded settle and its successor (MXN-389)", () => {
   }, 30_000);
 
   it("leaves a successor that is still running to report its own settle", async () => {
-    const w = await world();
+    // Keep the successor running through recovery/flush until this test settles it.
+    const w = await world({ leaveTurnsRunning: true });
     const parent = await w.make("orchestrator");
     const child = await reviewTaskWithSettle(w, parent.id);
     const successor = await continueThread(w.ctx, { threadId: child.id });
@@ -2064,7 +2077,9 @@ describe("review facts and owed notices against compaction and withdrawn message
   }
 
   it("keeps a carried verdict through a compaction of the continuation", async () => {
-    const w = await world();
+    // The successor's opening turn is settled by this test with the ack:
+    // an auto-completing driver races that write and throws TURN_NOT_RUNNING.
+    const w = await world({ leaveTurnsRunning: true });
     const parent = await w.make("orchestrator");
     const child = await reviewTask(w, parent.id);
     const successor = await continueThread(w.ctx, { threadId: child.id });
