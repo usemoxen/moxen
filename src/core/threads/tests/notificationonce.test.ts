@@ -137,7 +137,7 @@ describe("a task's settle is reported once", () => {
       origin: "task-notification",
       delivery: "steer",
       notification: { tasks: [(await taskNotificationOf(w.ctx, child.id))!], notices: [`settle:${child.id}:${turnId}`] },
-    }, undefined, () => undefined);
+    }, () => undefined);
     expect(staged.turn.id).toBe(running.turn.id);
     await w.store.updateTurn(parent.id, running.turn.id, { owner: { pid: 2_147_483_647, host: running.turn.owner!.host } });
 
@@ -275,42 +275,6 @@ describe("a task's settle is reported once", () => {
     await expect.poll(() => readBatches(w.root), { timeout: 10_000, interval: 50 }).toEqual({});
     // The staged steer never arrived, so it left no second copy behind.
     expect((await noticesIn(w, parent.id)).filter((message) => message.turnId === live.turn.id)).toEqual([]);
-  }, 30_000);
-
-  it("keeps a notice Antigravity's policy holds, with no turn filed and no retry armed", async () => {
-    const steered: string[] = [];
-    const w = await world({
-      leaveTurnsRunning: true,
-      steering: { antigravity: "delivers" },
-      onSteer: (_threadId, text) => void steered.push(text),
-    });
-    const parent = await createThread(w.store, {
-      projectId: "p",
-      title: "orchestrator",
-      env: { mode: "local", path: w.work, branch: null },
-      modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
-    });
-    const child = await w.make("task");
-    await delegate(w, parent.id, child.id);
-    await settleChild(w, child.id);
-
-    // Opted in for the user's own turn, then opted out: the live turn is
-    // Moxen's own (an automatic prompt), so the policy refuses the steer
-    // whatever the turn does. Nothing may be filed for it, and nothing retried.
-    w.config.providers = { ...w.config.providers, antigravity: { allowUnsupportedUse: true } };
-    const live = await startTurn(w.ctx, { threadId: parent.id, prompt: "Orchestrate.", origin: "task-message" });
-    w.config.providers = { ...w.config.providers, antigravity: { allowUnsupportedUse: false } };
-
-    await queueTaskNotification(w.ctx, parent.id, child.id);
-    await flushTaskNotifications(w.ctx, parent.id).catch(() => undefined);
-    // The turn ends while the parent is idle; the policy still holds.
-    await interruptTurn(w.store, parent.id, live.turn.id);
-    await new Promise((resolve) => setTimeout(resolve, 2_600));
-    await flushTurnRunners();
-    expect(await noticesIn(w, parent.id)).toEqual([]);
-    expect((await w.store.readTurns(parent.id)).some((turn) => turn.origin === "task-notification")).toBe(false);
-    expect(steered).toEqual([]);
-    expect(await readBatches(w.root)).toHaveProperty(parent.id);
   }, 30_000);
 
   it("dispatches nothing during a restart's drain, keeping the notice for the next server", async () => {

@@ -160,6 +160,23 @@ describe("config", () => {
     expect(skipped.map((entry) => entry.path)).toEqual(["providers.harness.profiles[broken]"]);
   });
 
+  it.each([true, false, "yes", 123])("drops a stray account-level allowUnsupportedUse (%j) with no skipped-entry diagnostic", (value) => {
+    const raw = {
+      providers: {
+        antigravity: {
+          accounts: [{ id: "default", label: "Default", allowUnsupportedUse: value }],
+        },
+      },
+    };
+    const { config, skipped } = normalizeConfigLenient(raw);
+    expect(skipped).toEqual([]);
+    const account = config.providers?.antigravity?.accounts?.[0];
+    expect(account).toEqual({ id: "default", label: "Default" });
+    expect("allowUnsupportedUse" in (account ?? {})).toBe(false);
+    const strict = normalizeConfig(raw);
+    expect("allowUnsupportedUse" in (strict.providers?.antigravity?.accounts?.[0] ?? {})).toBe(false);
+  });
+
   it("a skipped entry survives a save instead of being silently dropped", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "moxen-config-"));
     const file = path.join(dir, "config.json");

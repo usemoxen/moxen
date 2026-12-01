@@ -193,10 +193,8 @@ export interface ProviderAccountSummary {
   readonly codexVerified: boolean;
   /**
    * Why a configured account cannot run regardless of its own `enabled`
-   * flag: an Antigravity account gated by the off-by-default
-   * `providers.antigravity.allowUnsupportedUse` (multiple or isolated
-   * accounts). The user's own toggle stays `enabled`; the reason says how
-   * to fix it. Absent for every other account kind.
+   * flag: an extra or isolated Antigravity account. The user's toggle stays
+   * `enabled`; the reason says how to fix it. Absent for other account kinds.
    */
   readonly disabledReason?: string | null;
 }
@@ -316,14 +314,6 @@ export interface CodexProviderConfig extends Omit<OpencodeProviderConfig, "bundl
 /** First-class Antigravity CLI (`agy`) provider configuration (`providers.antigravity.*`). */
 export interface AntigravityProviderConfig extends Omit<OpencodeProviderConfig, "bundledSkills" | "moxenPrompt" | "compactBuffer"> {
   launchArgs?: string;
-  /**
-   * Whether Moxen may do what Google does not support on Antigravity consumer
-   * plans: delegate to it, start automatic prompts on its threads, and run
-   * multiple accounts with isolated home folders. Off by default. One key
-   * for every account (`antigravity`, `antigravity/<id>`, legacy `agy`);
-   * Moxen never turns it on for the user.
-   */
-  allowUnsupportedUse?: boolean;
   accounts?: AntigravityAccountConfig[];
 }
 
@@ -963,19 +953,6 @@ export function driverKindOfInstance(instanceId: string): "claude" | "codex" | "
 }
 
 /**
- * Whether Moxen may do what Google does not support on Antigravity consumer
- * plans (`providers.antigravity.allowUnsupportedUse`, off by default):
- * delegation, automatic prompts, and multiple accounts. The default makes
- * Moxen refuse or disable all three. The one provider-level key governs
- * every Antigravity account; resolve the instance's kind with
- * `driverKindOfInstance` before asking this. Moxen never turns it on for
- * the user.
- */
-export function antigravityUnsupportedUseAllowed(config: Pick<CliConfig, "providers">): boolean {
-  return config.providers?.antigravity?.allowUnsupportedUse === true;
-}
-
-/**
  * Environment keys that would move an Antigravity launch or login off the
  * host user's own login environment: the POSIX and Windows homes, the
  * Windows profile and app-data directories, the XDG config/state/data/cache
@@ -1068,18 +1045,13 @@ function antigravityLaunchArgsSelectDirectory(launchArgs: string | undefined): b
 }
 
 /**
- * The one off-mode policy for every Antigravity launch and login input (see
- * `providers.antigravity.allowUnsupportedUse`): null when the input may run,
- * and otherwise the reason the off-by-default gate refuses it — an isolated
+ * Why a launch or login would leave the host Antigravity account: an isolated
  * `homePath`, an env override of a home/profile/SSH/config-dir variable, or a
- * `--gemini-dir` launch argument all land the login on an environment or
- * directory other than the host user's own. While off such input is refused
- * with `ANTIGRAVITY_ACCOUNT_OFF`, never silently stripped down to the host
+ * `--gemini-dir` launch argument. Refuse it instead of silently substituting the host
  * login: a config that picks out a folder the user did not opt into is an
  * accident to report, not a detail to quietly drop.
  */
-export function antigravityOffUseLaunchBlockedReason(
-  _config: Pick<AntigravityProviderConfig, "allowUnsupportedUse"> | undefined,
+export function antigravityLaunchBlockedReason(
   input: { readonly homePath?: string | undefined; readonly env?: Readonly<Record<string, string>> | undefined; readonly launchArgs?: string | undefined },
 ): string | null {
   if (input.homePath?.trim()) {
@@ -1103,13 +1075,13 @@ export function antigravityOffUseLaunchBlockedReason(
  * any isolated or extra Antigravity account.
  */
 export function antigravityAccountBlockedReason(
-  config: Pick<AntigravityProviderConfig, "allowUnsupportedUse" | "accounts" | "launchArgs"> | undefined,
+  config: Pick<AntigravityProviderConfig, "accounts" | "launchArgs"> | undefined,
   instanceId: string,
 ): string | null {
   if (driverKindOfInstance(instanceId) !== "antigravity") return null;
   const parsed = parseAccountInstanceId(instanceId);
   if (parsed === null) {
-    return antigravityOffUseLaunchBlockedReason(config, { launchArgs: config?.launchArgs });
+    return antigravityLaunchBlockedReason({ launchArgs: config?.launchArgs });
   }
   const accounts = config?.accounts ?? [];
   const account = accounts.find((entry) => entry.id.trim().toLowerCase() === parsed.accountId);
@@ -1117,9 +1089,9 @@ export function antigravityAccountBlockedReason(
   if (account.homePath?.trim()) {
     return `Moxen supports at most one Antigravity account, sharing the host agy login with no homePath. Google does not support multiple consumer accounts and may suspend them. Remove account "${parsed.accountId}" homePath with: moxen config set 'providers.antigravity.accounts[${parsed.accountId}].homePath' ''`;
   }
-  const launch = antigravityOffUseLaunchBlockedReason(config, { env: account.env, launchArgs: account.launchArgs ?? config?.launchArgs });
+  const launch = antigravityLaunchBlockedReason({ env: account.env, launchArgs: account.launchArgs ?? config?.launchArgs });
   if (launch !== null) return launch;
-  const survivor = accounts.find((entry) => antigravityOffUseLaunchBlockedReason(config, { homePath: entry.homePath, env: entry.env, launchArgs: entry.launchArgs ?? config?.launchArgs }) === null);
+  const survivor = accounts.find((entry) => antigravityLaunchBlockedReason({ homePath: entry.homePath, env: entry.env, launchArgs: entry.launchArgs ?? config?.launchArgs }) === null);
   if (survivor && survivor.id.trim().toLowerCase() === parsed.accountId) return null;
   return `Moxen supports at most one Antigravity account, the first without a homePath. Google does not support multiple consumer accounts and may suspend them. Remove extra Antigravity accounts and keep only one host-login account.`;
 }

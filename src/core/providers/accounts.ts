@@ -405,33 +405,26 @@ export interface ResolvedAntigravityAccount {
 }
 
 /**
- * Refuse to launch or route to an Antigravity account the off-by-default
- * gate disables: any account with an isolated `homePath`, and every account
- * beyond the one that shares the host `agy` login. Names the setting and
- * both fixes; config is never touched.
+ * Refuse to launch or route to an extra or isolated Antigravity account.
+ * Only the account sharing the host `agy` login can run. Config is never touched.
  */
 export function requireAntigravityAccountAllowed(config: AntigravityProviderConfig | undefined, instanceId: string): void {
   const reason = antigravityAccountBlockedReason(config, instanceId);
   if (reason === null) return;
   throw new CliError("ANTIGRAVITY_ACCOUNT_OFF", reason, {
     exitCode: 4,
-    details: { instanceId, setting: "providers.antigravity.allowUnsupportedUse" },
+    details: { instanceId },
   });
 }
 
 /**
- * Resolve effective Antigravity (`agy`) launch spec and isolated env for `instanceId`.
- * When `account.homePath` is set, isolates `agy` via `HOME`/`USERPROFILE` plus
- * `--gemini-dir <homePath>/.gemini`. Default accounts without `homePath` inherit
- * the user's real `HOME` untouched.
+ * Resolve the Antigravity (agy) launch spec for the host login.
  */
 export function resolveAntigravityAccount(
   config: AntigravityProviderConfig | undefined,
   instanceId: string,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): ResolvedAntigravityAccount {
-  // While `providers.antigravity.allowUnsupportedUse` is off (the default)
-  // a gated account is never launched or routed to.
   requireAntigravityAccountAllowed(config, instanceId);
   const parsed = parseAccountInstanceId(instanceId);
   const accountId = parsed?.kind === "antigravity" ? parsed.accountId : null;

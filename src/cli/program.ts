@@ -715,13 +715,8 @@ configCommand
       const context = await commandContext();
       await (await cliClient(context.config)).dispatch({ type: "settings.set", key, value });
       const { path: file, config } = await serverConfig(context);
-      // Turning Antigravity delegation on is the user's choice against
-      // Google's consumer terms: say plainly what it risks.
-      const antigravityWarning = key === "providers.antigravity.allowUnsupportedUse" && config.providers?.antigravity?.allowUnsupportedUse === true
-        ? "\nWarning: Google does not support delegation or automatic prompts on Antigravity consumer plans and may suspend the account."
-        : "";
       // A secret is never echoed back.
-      writeSuccess({ path: file, config }, context, secretKeyName(key) !== null ? `Saved ${key} to the OS keychain.` : `Saved ${key}=${value}.${antigravityWarning}`);
+      writeSuccess({ path: file, config }, context, secretKeyName(key) !== null ? `Saved ${key} to the OS keychain.` : `Saved ${key}=${value}.`);
     }),
   );
 
@@ -1838,8 +1833,7 @@ providerAccounts
       const lines = result.accounts.map((account) => {
         const detail = account.email ?? account.homePath ?? account.codexHomePath ?? "-";
         const plan = account.planType ? ` (${account.planType})` : "";
-        // A gated Antigravity account is disabled by the off-by-default
-        // setting, not by the user's own toggle: the reason says how to fix it.
+        // A blocked Antigravity account shows why regardless of its own toggle.
         const state = account.disabledReason !== undefined && account.disabledReason !== null
           ? `disabled - ${account.disabledReason}`
           : account.enabled

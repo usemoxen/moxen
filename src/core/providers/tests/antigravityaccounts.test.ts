@@ -1,9 +1,9 @@
 /**
- * Single-account Antigravity enforcement and `allowUnsupportedUse` scoping (LOCAL-037):
+ * Single-account Antigravity enforcement (LOCAL-037):
  * Moxen supports at most one Antigravity account — sharing the host `agy` login
  * with its environment untouched — and never launches, probes, or routes to
  * any isolated `homePath`, non-host env/`--gemini-dir` override, or second
- * Antigravity account, regardless of `providers.antigravity.allowUnsupportedUse`.
+ * Antigravity account.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -11,8 +11,7 @@ import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_CONFIG, normalizeConfig, normalizeFileConfig } from "../../config.js";
-import { describeAccountSettings, describeSettings } from "../../configschema.js";
+import { DEFAULT_CONFIG, normalizeConfig } from "../../config.js";
 import { FakeAcpTransport } from "../acp/tests/fakes.js";
 import { antigravityProvider } from "../antigravity/catalog.js";
 import { ANTIGRAVITY_FILE_STORAGE_SSH_MARKER } from "../antigravity/config.js";
@@ -23,7 +22,6 @@ import {
 } from "../accounts.js";
 import type { AntigravityProviderConfig, ProvidersConfig } from "../../types.js";
 
-const SETTING = "providers.antigravity.allowUnsupportedUse";
 const realHome = path.resolve(path.join(os.tmpdir(), "moxen-agy-host-home"));
 
 function gated(call: () => unknown): { readonly code: string; readonly message: string } {
@@ -37,7 +35,7 @@ function gated(call: () => unknown): { readonly code: string; readonly message: 
   throw new Error("expected the call to be refused");
 }
 
-describe("Antigravity single-account enforcement and allowUnsupportedUse scoping", () => {
+describe("Antigravity single-account enforcement", () => {
   const baseEnv: NodeJS.ProcessEnv = { HOME: realHome, USERPROFILE: realHome, PATH: process.env.PATH };
 
   it("runs the one host-login account and the base instance with the environment untouched", () => {
@@ -58,17 +56,14 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse scoping
     }
   });
 
-  it("refuses an account with a homePath before launch, even when allowUnsupportedUse is on", () => {
-    for (const allowUnsupportedUse of [false, true]) {
-      const config: AntigravityProviderConfig = {
-        ...(allowUnsupportedUse ? { allowUnsupportedUse: true } : {}),
-        accounts: [{ id: "default", label: "Default" }, { id: "alt", label: "Alt", homePath: "~/agy-alt" }],
-      };
-      const refusal = gated(() => resolveAntigravityAccount(config, "antigravity/alt", baseEnv));
-      expect(refusal.code).toBe("ANTIGRAVITY_ACCOUNT_OFF");
-      expect(refusal.message).toContain("homePath");
-      expect(refusal.message).toContain("Remove");
-    }
+  it("refuses an account with a homePath before launch", () => {
+    const config: AntigravityProviderConfig = {
+      accounts: [{ id: "default", label: "Default" }, { id: "alt", label: "Alt", homePath: "~/agy-alt" }],
+    };
+    const refusal = gated(() => resolveAntigravityAccount(config, "antigravity/alt", baseEnv));
+    expect(refusal.code).toBe("ANTIGRAVITY_ACCOUNT_OFF");
+    expect(refusal.message).toContain("homePath");
+    expect(refusal.message).toContain("Remove");
   });
 
   it("disables the only account when even it has a homePath, rather than silently switching to the host login", () => {
@@ -80,16 +75,13 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse scoping
     expect(host.env).toBe(baseEnv);
   });
 
-  it("leaves only the first host-login account when several are configured, even when allowUnsupportedUse is on", () => {
-    for (const allowUnsupportedUse of [false, true]) {
-      const twoHostLogins: AntigravityProviderConfig = {
-        ...(allowUnsupportedUse ? { allowUnsupportedUse: true } : {}),
-        accounts: [{ id: "first", label: "First" }, { id: "second", label: "Second" }],
-      };
-      expect(resolveAntigravityAccount(twoHostLogins, "antigravity/first", baseEnv).env).toBe(baseEnv);
-      const refusal = gated(() => resolveAntigravityAccount(twoHostLogins, "antigravity/second", baseEnv));
-      expect(refusal.code).toBe("ANTIGRAVITY_ACCOUNT_OFF");
-    }
+  it("leaves only the first host-login account when several are configured", () => {
+    const twoHostLogins: AntigravityProviderConfig = {
+      accounts: [{ id: "first", label: "First" }, { id: "second", label: "Second" }],
+    };
+    expect(resolveAntigravityAccount(twoHostLogins, "antigravity/first", baseEnv).env).toBe(baseEnv);
+    const refusal = gated(() => resolveAntigravityAccount(twoHostLogins, "antigravity/second", baseEnv));
+    expect(refusal.code).toBe("ANTIGRAVITY_ACCOUNT_OFF");
 
     const mixed: AntigravityProviderConfig = {
       accounts: [{ id: "isolated", homePath: "~/agy-a" }, { id: "plain" }, { id: "extra", homePath: "~/agy-b" }],
@@ -129,43 +121,10 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse scoping
     expect(summarizeProviderAccounts(repaired.config.providers).find((row) => row.instanceId === "antigravity/default")?.disabledReason).toBeNull();
   });
 
-  it("keeps allowUnsupportedUse at the provider-level key in account profile settings and strips stray account copies", () => {
-    const brokenRaw = {
-      providers: {
-        antigravity: {
-          accounts: [{ id: "default", label: "Default", allowUnsupportedUse: true }],
-        },
-      },
-    };
-    const normalized = normalizeConfig(brokenRaw);
-    expect(normalized.providers?.antigravity?.allowUnsupportedUse).toBeUndefined();
-    expect("allowUnsupportedUse" in (normalized.providers?.antigravity?.accounts?.[0] ?? {})).toBe(false);
-
-    const offViews = describeAccountSettings(normalized, "antigravity", "default");
-    const offToggle = offViews.find((v) => v.descriptor.key === SETTING);
-    expect(offToggle).toBeDefined();
-    expect(offToggle?.value).toBe(false);
-    expect(offToggle?.explicit).toBe(false);
-    expect(offViews.some((v) => v.descriptor.key.includes("accounts[default].allowUnsupportedUse"))).toBe(false);
-
-    const enabled = normalizeConfig({
-      providers: {
-        antigravity: {
-          allowUnsupportedUse: true,
-          accounts: [{ id: "default", label: "Default" }],
-        },
-      },
-    });
-    const onToggle = describeAccountSettings(enabled, "antigravity", "default").find((v) => v.descriptor.key === SETTING);
-    expect(onToggle?.value).toBe(true);
-    expect(onToggle?.explicit).toBe(true);
-  });
-
-  it("marks blocked accounts in config output with the reason even when allowUnsupportedUse is on, and other kinds never carry it", () => {
+  it("marks blocked accounts in config output with the reason, and other kinds never carry it", () => {
     const providers = {
       claude: { accounts: [{ id: "personal" }] },
       antigravity: {
-        allowUnsupportedUse: true,
         accounts: [{ id: "default" }, { id: "alt", homePath: "~/agy-alt" }, { id: "extra" }],
       },
     } as unknown as ProvidersConfig;
@@ -180,7 +139,6 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse scoping
   it("lists an isolated Antigravity account in the provider catalog as disabled and never starts its agent", async () => {
     const transport = new FakeAcpTransport({ authMethods: [{ id: "oauth", name: "Google login" }] });
     const config: AntigravityProviderConfig = {
-      allowUnsupportedUse: true,
       accounts: [{ id: "alt", homePath: "~/agy-alt" }],
     };
     const summary = await antigravityProvider(config, baseEnv, process.cwd(), transport, {
@@ -193,63 +151,37 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse scoping
     expect(transport.sessions).toHaveLength(0);
   });
 
-  it("defaults the setting to false and never writes it into the config file on its own", () => {
-    const config = normalizeConfig({
-      ...DEFAULT_CONFIG,
-      providers: { antigravity: { accounts: [{ id: "default", homePath: "~/agy-default" }] } },
-    });
-    expect(config.providers?.antigravity?.allowUnsupportedUse).toBeUndefined();
-    const view = describeSettings(config).find((setting) => setting.descriptor.key === SETTING);
-    expect(view?.descriptor.defaultValue).toBe(false);
-    expect(view?.value).toBe(false);
-    const written = normalizeFileConfig(config);
-    expect(JSON.stringify(written)).not.toContain("allowUnsupportedUse");
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "moxen-agy-config-"));
-    const file = path.join(home, "config.json");
-    fs.writeFileSync(file, JSON.stringify({ providers: { antigravity: { accounts: [{ id: "default", homePath: "~/agy-default" }] } } }));
-    const loaded = normalizeConfig(JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>);
-    expect(loaded.providers?.antigravity?.allowUnsupportedUse).toBeUndefined();
-    expect(JSON.stringify(normalizeFileConfig(loaded))).not.toContain("allowUnsupportedUse");
-    fs.rmSync(home, { recursive: true, force: true });
-  });
-
-  it("refuses profile env overrides that select a non-host login environment regardless of allowUnsupportedUse", () => {
-    for (const allowUnsupportedUse of [false, true]) {
-      for (const env of [{ HOME: "/ag/alt-home" }, { home: "/ag/alt-home" }, { USERPROFILE: "C:\\ag\\alt" }, { SSH_CONNECTION: ANTIGRAVITY_FILE_STORAGE_SSH_MARKER }] as Array<Record<string, string>>) {
-        const config: AntigravityProviderConfig = {
-          ...(allowUnsupportedUse ? { allowUnsupportedUse: true } : {}),
-          accounts: [{ id: "default", label: "Default" }, { id: "alt", label: "Alt", env }],
-        };
-        const refused = gated(() => resolveAntigravityAccount(config, "antigravity/alt", baseEnv));
-        expect(refusalCode(refused)).toBe("ANTIGRAVITY_ACCOUNT_OFF");
-        expect(Object.keys(env).every((key) => refused.message.includes(key))).toBe(true);
-      }
+  it("refuses profile env overrides that select a non-host login environment", () => {
+    for (const env of [{ HOME: "/ag/alt-home" }, { home: "/ag/alt-home" }, { USERPROFILE: "C:\\ag\\alt" }, { SSH_CONNECTION: ANTIGRAVITY_FILE_STORAGE_SSH_MARKER }] as Array<Record<string, string>>) {
+      const config: AntigravityProviderConfig = {
+        accounts: [{ id: "default", label: "Default" }, { id: "alt", label: "Alt", env }],
+      };
+      const refused = gated(() => resolveAntigravityAccount(config, "antigravity/alt", baseEnv));
+      expect(refusalCode(refused)).toBe("ANTIGRAVITY_ACCOUNT_OFF");
+      expect(Object.keys(env).every((key) => refused.message.includes(key))).toBe(true);
     }
     const summary = summarizeProviderAccounts({
-      antigravity: { allowUnsupportedUse: true, accounts: [{ id: "default" }, { id: "alt", env: { HOME: "/ag/alt-home" } }] },
+      antigravity: { accounts: [{ id: "default" }, { id: "alt", env: { HOME: "/ag/alt-home" } }] },
     } as unknown as ProvidersConfig);
     expect(summary.find((row) => row.instanceId === "antigravity/alt")?.disabledReason ?? "").toContain("HOME");
   });
 
-  it("refuses --gemini-dir launch args on the account and on the base config regardless of allowUnsupportedUse", () => {
-    for (const allowUnsupportedUse of [false, true]) {
-      for (const launchArgs of ["--gemini-dir /ag/alt/.gemini", "--gemini-dir=/ag/alt/.gemini", "--verbose --gemini-dir /ag/alt/.gemini"]) {
-        const config: AntigravityProviderConfig = {
-          ...(allowUnsupportedUse ? { allowUnsupportedUse: true } : {}),
-          accounts: [{ id: "default", label: "Default" }, { id: "alt", label: "Alt", launchArgs }],
-        };
-        const refused = gated(() => resolveAntigravityAccount(config, "antigravity/alt", baseEnv));
-        expect(refused.code).toBe("ANTIGRAVITY_ACCOUNT_OFF");
-        expect(refused.message).toContain("--gemini-dir");
-      }
-      const host = gated(() => resolveAntigravityAccount({ ...(allowUnsupportedUse ? { allowUnsupportedUse: true } : {}), launchArgs: "--gemini-dir /elsewhere/.gemini" }, "antigravity", baseEnv));
-      expect(host.code).toBe("ANTIGRAVITY_ACCOUNT_OFF");
+  it("refuses --gemini-dir launch args on the account and on the base config", () => {
+    for (const launchArgs of ["--gemini-dir /ag/alt/.gemini", "--gemini-dir=/ag/alt/.gemini", "--verbose --gemini-dir /ag/alt/.gemini"]) {
+      const config: AntigravityProviderConfig = {
+        accounts: [{ id: "default", label: "Default" }, { id: "alt", label: "Alt", launchArgs }],
+      };
+      const refused = gated(() => resolveAntigravityAccount(config, "antigravity/alt", baseEnv));
+      expect(refused.code).toBe("ANTIGRAVITY_ACCOUNT_OFF");
+      expect(refused.message).toContain("--gemini-dir");
     }
+    const host = gated(() => resolveAntigravityAccount({ launchArgs: "--gemini-dir /elsewhere/.gemini" }, "antigravity", baseEnv));
+    expect(host.code).toBe("ANTIGRAVITY_ACCOUNT_OFF");
   });
 
   it("refuses provider-level --gemini-dir launch args a configured account inherits, quoted or not", () => {
     for (const launchArgs of ["--gemini-dir /other/.gemini", '--verbose "--gemini-dir" /other/.gemini', "other --gemini-dir=/other/.gemini"]) {
-      const config: AntigravityProviderConfig = { allowUnsupportedUse: true, launchArgs, accounts: [{ id: "default", label: "Default" }] };
+      const config: AntigravityProviderConfig = { launchArgs, accounts: [{ id: "default", label: "Default" }] };
       const refused = gated(() => resolveAntigravityAccount(config, "antigravity/default", baseEnv));
       expect(refused.code).toBe("ANTIGRAVITY_ACCOUNT_OFF");
       expect(refused.message).toContain("--gemini-dir");
@@ -274,7 +206,7 @@ describe("Antigravity single-account enforcement and allowUnsupportedUse scoping
     const statSpy = vi.spyOn(fs, "statSync");
     try {
       const account = { id: "alt", label: "Alt", homePath: gatedHome, binaryPath: binaryInGatedHome };
-      const config: AntigravityProviderConfig = { allowUnsupportedUse: true, accounts: [{ id: "default" }, account] };
+      const config: AntigravityProviderConfig = { accounts: [{ id: "default" }, account] };
       const summary = await antigravityProvider(config, baseEnv, process.cwd(), undefined, { account });
       for (const call of statSpy.mock.calls) {
         expect(String(call[0])).not.toContain(gatedHome);

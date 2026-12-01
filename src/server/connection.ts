@@ -204,7 +204,7 @@ import { isCompactCommand } from "../core/providers/spi.js";
 import { pruneFinishedWorktrees } from "../core/threads/prune.js";
 import type { CheckpointFileStat, ResearchPlan, ResearchSize, StoredActivity, StoredCheckpoint, StoredThread, StoredTurn, TurnStatus } from "../core/threads/types.js";
 import type { AntigravityAccountConfig, CliConfig, ForgeConfig, ModelSelection, ProviderAccountSummary, ProvidersConfig, ThreadEnvelope, WebConfig } from "../core/types.js";
-import { antigravityAccountBlockedReason, antigravityOffUseLaunchBlockedReason, antigravityUnsupportedUseAllowed, driverKindOfInstance, parseAccountInstanceId } from "../core/types.js";
+import { antigravityAccountBlockedReason, antigravityLaunchBlockedReason, driverKindOfInstance, parseAccountInstanceId } from "../core/types.js";
 import { persistUsageLimits, recordUsageWindows, usageKeyForInstance, usageLimitsSnapshot } from "../core/usage/limits.js";
 import { UsageProtection } from "../core/usage/protection.js";
 import { SnoozeWatch } from "../core/threads/snoozewatch.js";
@@ -526,7 +526,7 @@ export class DirectConnection implements ClientApi {
   private readonly driversOwner = {};
   private readonly ownedDrivers = new Set<TurnDriver>();
   private readonly driverInstanceIds = new WeakMap<TurnDriver, string>();
-  /** Antigravity drivers this connection owns, by instance id: the accounts the off-by-default gate can revoke while the server runs. */
+  /** Track owned Antigravity drivers so account changes can revoke live sessions. */
   private readonly antigravityDrivers = new Map<TurnDriver, string>();
   private readonly chatGptUsageInFlight = new Map<string, Promise<void>>();
   private readonly chatGptUsageLastProbedAt = new Map<string, number>();
@@ -862,10 +862,6 @@ export class DirectConnection implements ClientApi {
       store,
       storeRoot: this.storeRoot,
       config,
-      // The dispatch gate reads the setting in force at settle time, not the
-      // snapshot of the operation that started the turn: `lastProviders` is
-      // refreshed as each new operation reads the config.
-      providersInForce: () => this.lastProviders ?? config.providers,
       // A dispatch serializes behind a queued turn: reload the setting so the
       // mode at promotion is today's, not the one captured when the turn queued.
       usageProtectionMode: async () => (await this.loadConfig()).usageProtection,
@@ -1009,9 +1005,7 @@ export class DirectConnection implements ClientApi {
       auth.set(`claude/${account.id.trim().toLowerCase()}`, probeClaudeAccountAuth(account));
     }
     for (const account of providers?.antigravity?.accounts ?? []) {
-      // A gated account's folder is never read: while multiple Antigravity
-      // accounts are off (`providers.antigravity.allowUnsupportedUse`), the
-      // only account Moxen may observe is the host-login one.
+      // Never read a blocked account’s home folder.
       const gated = antigravityAccountBlockedReason(providers?.antigravity, `antigravity/${account.id.trim().toLowerCase()}`) !== null;
       if (!gated) auth.set(`antigravity/${account.id.trim().toLowerCase()}`, probeAntigravityAccountAuth(account));
     }
@@ -1019,9 +1013,7 @@ export class DirectConnection implements ClientApi {
   }
 
   /**
-   * One configured Antigravity account's public summary: a gated account
-   * (multiple accounts off, the default) is reported disabled with the
-   * reason and without probing its home folder.
+   * Report a blocked account as disabled without probing its home folder.
    */
   private antigravityAccountSummary(account: AntigravityAccountConfig, providers: CliConfig["providers"]): ProviderAccountSummary {
     const instanceId = `antigravity/${account.id.trim().toLowerCase()}`;
@@ -1428,7 +1420,7 @@ export class DirectConnection implements ClientApi {
     // turn afterwards cannot take the steer down with it. Each copy writes
     // the marker a late redelivery reads, so a settle that does come back
     // sends the same steer once, never twice.
-    await redeliverSteers(ctx.store, driver, turn.threadId, turn.turnId, ctx.config).catch(() => []);
+    await redeliverSteers(ctx.store, driver, turn.threadId, turn.turnId).catch(() => []);
     const cancelled = Effect.runPromise(driver.interruptTurn(turn.threadId)).then(() => true, () => false);
     const deadline = new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => resolve(false), this.closeDriverTimeoutMs);
@@ -1786,9 +1778,7 @@ export class DirectConnection implements ClientApi {
     this.lastProviders = driverProviders(config);
     const targets = new Set<TurnDriver>(this.ownedDrivers);
     for (const driver of [...targets]) {
-      // Owned Antigravity drivers acquired while the setting was on lose
-      // their probe the moment the account is gated: eligibility is checked
-      // before probing, not only at acquisition.
+      // Recheck account eligibility before probing, not only at acquisition.
       const instanceId = this.antigravityDrivers.get(driver);
       if (instanceId !== undefined && antigravityAccountBlockedReason(config.providers?.antigravity, instanceId) !== null) targets.delete(driver);
     }
@@ -1803,8 +1793,7 @@ export class DirectConnection implements ClientApi {
     }
     for (const account of config.providers?.antigravity?.accounts ?? []) {
       if (account.enabled === false) continue;
-      // A gated account (multiple accounts off, the default) is never
-      // launched or probed: not even its home folder is read.
+      // Never launch or probe a blocked account.
       if (antigravityAccountBlockedReason(config.providers?.antigravity, `antigravity/${account.id.trim().toLowerCase()}`) !== null) continue;
       if (!probeAntigravityAccountAuth(account).signedIn) continue;
       try {
@@ -1858,12 +1847,7 @@ export class DirectConnection implements ClientApi {
   }
 
   /**
-   * A config edit must not need a restart to apply to Antigravity: an
-   * account this connection acquired while the setting was on (so: an
-   * isolated driver, live sessions, maybe a usage probe away) is revoked
-   * the moment the config just read gates it — the driver stops, its
-   * sessions stop with it, and it is no longer owned, so no probe or
-   * prompt keeps running after the user opts out.
+   * Stop sessions for an account as soon as a config change makes it ineligible.
    */
   private async revokeGatedAntigravityDrivers(config: CliConfig): Promise<void> {
     if (this.closed || this.antigravityDrivers.size === 0) return;
@@ -1875,7 +1859,7 @@ export class DirectConnection implements ClientApi {
     }
   }
 
-  /** The stored usage snapshot minus gated Antigravity accounts: their windows and credits are not served while the gate is off. */
+  /** Blocked accounts’ stored usage windows and credits are not served. */
   private gatedUsageLimitsSnapshot(config: CliConfig): Record<string, ProviderUsageLimits> {
     const snapshot = usageLimitsSnapshot();
     for (const key of Object.keys(snapshot)) {
@@ -2713,18 +2697,6 @@ export class DirectConnection implements ClientApi {
               throw cause;
             }
           }
-          if (command.key === "providers.antigravity.allowUnsupportedUse" && next.providers?.antigravity?.allowUnsupportedUse === true) {
-            // Turning it on releases what the off default held: task notices
-            // go out now, and an admission pass starts the held wake-ups.
-            void this.context().then((ctx) => recoverTaskNotifications(ctx)).catch(() => undefined);
-            void this.usageProtection.tick().catch(() => undefined);
-          }
-          if (command.key === "providers.antigravity.allowUnsupportedUse" && next.providers?.antigravity?.allowUnsupportedUse !== true) {
-            // Turning it off revokes what the setting allowed immediately:
-            // owned drivers (and their live sessions) of now-gated accounts
-            // stop, without waiting for the next operation to load config.
-            await this.revokeGatedAntigravityDrivers(next);
-          }
           return { ...(await this.settingsSnapshot()), accepted: true };
         });
       }
@@ -2903,7 +2875,7 @@ export class DirectConnection implements ClientApi {
         if (command.kind === "antigravity") {
           const reason =
             antigravityAccountBlockedReason(config.providers?.antigravity, `antigravity/${normalizedId}`)
-            ?? antigravityOffUseLaunchBlockedReason(config.providers?.antigravity, {
+            ?? antigravityLaunchBlockedReason({
               homePath: effectiveHome,
               env: existingAgy?.env,
               // Account-level launch args, with the provider-level ones the

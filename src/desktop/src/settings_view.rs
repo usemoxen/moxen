@@ -4755,8 +4755,7 @@ fn account_add_payload(kind: &str, slug: &str) -> serde_json::Value {
 }
 
 fn account_status_subtitle(account: &settings::ProviderAccountSummary) -> String {
-    // A gated Antigravity account (multiple accounts off, the default) shows
-    // the reason ahead of the user's own toggle and sign-in state.
+    // Show an account's blocked reason ahead of its toggle and sign-in state.
     if let Some(reason) = &account.disabled_reason {
         return format!("Disabled · {reason}");
     }

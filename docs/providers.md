@@ -89,42 +89,14 @@ negotiates any other protocol version is refused loudly
   configured under `providers.antigravity.binaryPath` and
   `providers.antigravity.launchArgs`), updates itself via
   `moxen update antigravity` (`agy update`), and is probed by `moxen doctor`.
-- **Unsupported use (`providers.antigravity.allowUnsupportedUse`, off by
-  default)**: Google's consumer sign-in for Antigravity covers one person, one
-  account, and prompts you type yourself in an ACP client — not another agent
-  delegating to `agy`, app-driven or unattended prompts, or several accounts
-  on one machine. While this is off Moxen refuses to delegate a task to any
-  Antigravity account (`antigravity`, `antigravity/<id>`, legacy `agy`) before
-  a thread or worktree is created, holds automatic prompts on Antigravity
-  threads (task notices, agent-queued messages, continues after a usage
-  limit, usage-protection wrap-ups and recoveries, Moxen's own compaction
-  prompts and their post-compaction resume, automatic hand-offs) in the work
-  queue and notice batch instead of starting them, and never signs in an
-  account with its own isolated home folder. The gate is one decision at the
-  dispatch boundary, so every path - the turn a settling run promotes,
-  recovery and steer redelivery, admission, a send whose session started
-  while the setting was still on - holds alike, reading the setting in force
-  at that moment, at the boundary itself: the decision's facts resolve first
-  and the setting is read at the send or the steer, so a change landing
-  during the gate's own reads is seen, not raced. A task
-  notice rides only a live turn you wrote, decided before anything is
-  written: a gate-refused notice records no ledger row and arms no retry
-  timer. Redelivered standalone, or with
-  only a Moxen-started turn live, it is held in its durable batch like any
-  other automatic prompt. On Antigravity threads a promotion never folds a
-  message of Moxen's into one of yours either way, even opted in; other
-  providers batch as before. Nothing of a held entry is lost: it keeps its
-  text and runs with your next message or when you turn the setting on.
-  What you type, queue, schedule or click always runs. Turning it
-  on is your choice: Google does not support delegation or automatic prompts on
-  consumer plans and may suspend the Antigravity account, and the TUI, desktop
-  and CLI say so when you enable it. A turn the provider starts itself (a
-  reactive wake-up inside `agy`) is not a Moxen prompt and is left alone.
+  Google’s [Antigravity terms](https://antigravity.google/terms/) permit wrapping
+  the unmodified harness through supported interfaces such as ACP and
+  calling it as a subagent. Moxen supports delegation and automatic prompts
+  through that same official runtime.
 - **Single host account** (`antigravity/default`): Moxen supports at most one
   Antigravity account — the first configured without a `homePath` or non-host
   env/`--gemini-dir` override, sharing the host `agy` login with its
-  environment untouched — regardless of
-  `providers.antigravity.allowUnsupportedUse`. Adding Antigravity in the TUI or
+  environment untouched. Adding Antigravity in the TUI or
   desktop settings creates `antigravity/default` directly with one click (no
   multi-account wizard or isolated home folder) and hides Antigravity from the
   add picker once configured. Any launch or login input that moves the login

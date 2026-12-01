@@ -1,9 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { testHarness } from "../../core/testing/harness.js";
-import { createThread, sendTurn, openTurn, completeTurn, interruptTurn } from "../../core/threads/threads.js";
-import { startTurn, type OperationContext } from "../../core/threads/operations.js";
+import { archiveThread, createThread, deleteThread, sendTurn, openTurn, completeTurn, interruptTurn } from "../../core/threads/threads.js";
+import { COMPACTED_CONTINUE_PROMPT } from "../../core/threads/longthreads.js";
+import { recoverTaskNotifications, startTurn, type OperationContext } from "../../core/threads/operations.js";
 import { flushTurnRunners, runPromotedTurn } from "../../core/threads/execute.js";
 import { parseQueuePolicy } from "../../core/threads/queue.js";
 import { callMoxenTool, availableMoxenTools } from "../mcp/tools.js";
@@ -114,6 +115,153 @@ it("logs each distinct scheduler failure once instead of silently retrying every
     await api.close();
     vi.useRealTimers();
   }
+});
+
+it("dispatches prompts held by the old Antigravity gate from idle threads on startup, exactly once", async () => {
+  const delivered: Array<{ threadId: string; prompt: string }> = [];
+  const w = await testHarness({ onSendTurn: (turn) => delivered.push(turn) });
+  const make = (instanceId = "antigravity/default") => createThread(w.store, {
+    projectId: "p", title: "Startup recovery", modelSelection: { instanceId, model: "test-model" },
+    env: { mode: "local", path: w.work, branch: null },
+  });
+  const wake = await make();
+  const plain = await make();
+  const copied = await make();
+  const parent = await make();
+  const child = await make("codex");
+  const now = w.store.nowIso();
+  const queue = parseQueuePolicy({ conditions: [], sequential: false });
+
+  // Old admission wrote an automatic wake-up, while a denied promotion or
+  // redelivered steer could instead be a plain row marked held at settle.
+  const queued = await sendTurn(w.store, wake.id, {
+    prompt: "Old wake-up", origin: "agent-message", queue: { ...queue, automatic: true, wakeUp: true },
+  });
+  const redelivered = await sendTurn(w.store, plain.id, { prompt: "Old redelivered steer", origin: "task-message", queue });
+  const { queue: _queue, ...plainTurn } = redelivered.turn;
+  await w.store.rewriteLedger(plain.id, "turns", [{ ...plainTurn, heldAtSettle: true, consent: "replayed" }]);
+  await w.store.appendLedger(plain.id, "activity", {
+    id: w.store.newId(), threadId: plain.id, turnId: redelivered.turn.id, kind: "turn.held",
+    summary: "Antigravity automatic prompts are held: turn on providers.antigravity.allowUnsupportedUse", createdAt: now,
+  });
+  const carried = await sendTurn(w.store, copied.id, {
+    prompt: "Old carried message", origin: "agent-message", queue: { ...queue, requestId: "handoff:gated:old-message" },
+  });
+  // Older queued copies did not record provenance on the turn itself.
+  const { origin: _origin, consent: _consent, ...carriedTurn } = carried.turn;
+  await w.store.rewriteLedger(copied.id, "turns", [carriedTurn]);
+
+  await w.store.appendDelegation({ id: w.store.newId(), parentThreadId: parent.id, childThreadId: child.id,
+    prompt: "Work", status: "running", notify: true, createdAt: now, updatedAt: now });
+  const childWork = await sendTurn(w.store, child.id, { prompt: "Work" });
+  await completeTurn(w.store, child.id, childWork.turn.id, { text: "Old finished task" });
+  const batches = path.join(w.root, "task-notification-batches.json");
+  await writeFile(batches, JSON.stringify({ [parent.id]: [child.id] }));
+
+  const options = { storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null };
+  const server = new DirectConnection(options);
+  try {
+    server.startScheduling();
+    // No client subscribes, sends, or changes config to wake the old holds.
+    await expect.poll(async () => Promise.all([
+      [wake.id, queued.turn.id], [plain.id, redelivered.turn.id], [copied.id, carried.turn.id],
+    ].map(async ([id, turnId]) => (await w.store.readTurns(id!)).find((turn) => turn.id === turnId)?.status)), { timeout: 10_000 })
+      .toEqual(["completed", "completed", "completed"]);
+    await expect.poll(async () => JSON.parse(await readFile(batches, "utf8")), { timeout: 10_000 }).toEqual({});
+    await flushTurnRunners();
+    expect(delivered).toHaveLength(4);
+    expect(delivered).toEqual(expect.arrayContaining([
+      expect.objectContaining({ threadId: wake.id, prompt: expect.stringContaining("Old wake-up") }),
+      expect.objectContaining({ threadId: plain.id, prompt: expect.stringContaining("Old redelivered steer") }),
+      expect.objectContaining({ threadId: copied.id, prompt: expect.stringContaining("Old carried message") }),
+      expect.objectContaining({ threadId: parent.id, prompt: expect.stringContaining("Old finished task") }),
+    ]));
+  } finally { await server.close(); }
+
+  const restarted = new DirectConnection(options);
+  try {
+    // Run the two startup passes again deterministically; the ledgers and
+    // notice receipts, not an in-memory setting toggle, prevent repeats.
+    await (Reflect.get(restarted, "usageProtection") as UsageProtection).tick();
+    await recoverTaskNotifications(await (Reflect.get(restarted, "context") as () => Promise<OperationContext>).call(restarted));
+    await flushTurnRunners();
+    expect(delivered).toHaveLength(4);
+    expect((await w.store.readMessages(parent.id)).filter((message) => message.origin === "task-notification")).toHaveLength(1);
+  } finally { await restarted.close(); }
+});
+
+it("starts no continuation at server start for an old held-hand-off notice, and hands off a still-due thread after its next turn settles", async () => {
+  const delivered: Array<{ threadId: string; prompt: string }> = [];
+  const w = await testHarness({ onSendTurn: (turn) => delivered.push(turn) });
+  w.config.longThreads = { handoff: "auto", handoffAt: "60%" };
+  const makeHeldHandoff = async (title: string) => {
+    const thread = await createThread(w.store, {
+      projectId: "p", title, modelSelection: { instanceId: "antigravity/default", model: "test-model" },
+      env: { mode: "local", path: w.work, branch: null },
+    });
+    const work = await sendTurn(w.store, thread.id, { prompt: "Work" });
+    await w.store.appendLedger(thread.id, "activity", {
+      id: w.store.newId(), threadId: thread.id, turnId: work.turn.id, kind: "context-window.updated",
+      summary: "Context", payload: { usedTokens: 170_000, maxTokens: 200_000 }, createdAt: w.store.nowIso(),
+    });
+    await completeTurn(w.store, thread.id, work.turn.id, { text: "Progress" });
+    await w.store.appendLedger(thread.id, "activity", {
+      id: w.store.newId(), threadId: thread.id, turnId: null, kind: "notice",
+      summary: "Hand-off held: Antigravity delegation and automatic prompts are off",
+      payload: { notice: "other", held: "antigravity-delegation" }, createdAt: w.store.nowIso(),
+    });
+    return thread;
+  };
+  const active = await makeHeldHandoff("Active long thread");
+  const archived = await makeHeldHandoff("Archived long thread");
+  const deleted = await makeHeldHandoff("Deleted long thread");
+  await archiveThread(w.store, archived.id);
+  await deleteThread(w.store, deleted.id);
+
+  // A held post-compaction resume was a separate queued entry under the old gate and must still run after upgrade.
+  const resumed = await createThread(w.store, {
+    projectId: "p", title: "Compacted thread", modelSelection: { instanceId: "antigravity/default", model: "test-model" },
+    env: { mode: "local", path: w.work, branch: null },
+  });
+  const resumeTurn = await sendTurn(w.store, resumed.id, {
+    prompt: COMPACTED_CONTINUE_PROMPT,
+    origin: "compaction",
+    automatic: true,
+    queue: { ...parseQueuePolicy({ conditions: [], sequential: true }), automatic: true, wakeUp: true },
+  });
+  const initialIds = [active.id, archived.id, deleted.id, resumed.id].sort();
+
+  const options = { storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null };
+  const api = new DirectConnection(options);
+  try {
+    api.startScheduling();
+    await expect.poll(async () => (await w.store.readTurns(resumed.id)).find((turn) => turn.id === resumeTurn.turn.id)?.status, { timeout: 10_000 })
+      .toBe("completed");
+    await (Reflect.get(api, "usageProtection") as UsageProtection).tick();
+    await flushTurnRunners();
+
+    expect((await w.store.listThreadIds()).sort()).toEqual(initialIds);
+    for (const id of [active.id, archived.id, deleted.id]) {
+      expect((await w.store.readActivities(id)).filter((row) => row.kind === "thread.continued")).toHaveLength(0);
+    }
+
+    // Once the active thread's next turn settles, normal long-thread policy handles it.
+    await api.dispatch(decodeCommand({ type: "thread.turn.start", threadId: active.id, message: { text: "Next step" } }));
+    await expect.poll(async () => {
+      const destination = (await w.store.listThreadIds()).find((id) => !initialIds.includes(id));
+      return destination ? (await w.store.readTurns(destination))[0]?.status : undefined;
+    }, { timeout: 10_000 }).toBe("completed");
+    await flushTurnRunners();
+
+    const added = (await w.store.listThreadIds()).filter((id) => !initialIds.includes(id));
+    expect(added).toHaveLength(1);
+    expect((await w.store.readThreadRecord(added[0]!))?.continuedFrom).toBe(active.id);
+    expect((await w.store.readActivities(active.id)).filter((row) => row.kind === "thread.continued")).toHaveLength(1);
+    for (const id of [archived.id, deleted.id]) {
+      expect((await w.store.readActivities(id)).filter((row) => row.kind === "thread.continued")).toHaveLength(0);
+    }
+    expect(delivered.some((turn) => turn.threadId === resumed.id && turn.prompt.includes(COMPACTED_CONTINUE_PROMPT))).toBe(true);
+  } finally { await api.close(); }
 });
 
 it("holds explicitly queued client input across reconnection and never accepts the coordinator bypass over the wire", async () => {

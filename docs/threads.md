@@ -101,73 +101,6 @@ the thread already resumed — a turn ran to completion after it came due —
 is taken back before it runs instead of firing as a pointless turn; a turn
 that failed or was interrupted does not count as resumed.
 
-Antigravity threads hold automatic prompts the same way while
-`providers.antigravity.allowUnsupportedUse` is off (the default): Google's consumer
-sign-in covers only prompts you type yourself, so a task notice, an
-agent-queued message, a continue after a usage limit, a usage-protection
-wrap-up or recovery, one of Moxen's compaction prompts or its
-post-compaction resume, or an automatic hand-off waits in the work queue or
-the notice batch rather than starting a turn. The decision is made in one
-place from the same provenance — at the dispatch boundary itself, reading
-the setting in force at that moment, never the config the preceding turn
-started with — so no path can hand an automatic prompt to the driver: not
-the turn a settling run promotes, not recovery and steer redelivery, not
-admission, not a compaction or a hand-off, and not even a send whose
-session started while the setting was still on (the gate is rechecked at the boundary, immediately before the
-prompt leaves, and a denied turn goes back to the queue, held for
-admission — the facts the decision needs resolve first, then the setting is
-read at the moment of the send itself, so a change that lands during the
-gate's own reads is seen, not raced). What was queued behind a denied
-dispatch is handed back to promotion, so a message you wrote runs on its own
-instead of waiting on a held automatic entry. Eligibility is settled before a promotion
-rewrites the queue, and on Antigravity threads promotion never folds a
-message of Moxen's into one of yours or the other way round — even opted
-in, since the setting can change between the two — so a held entry is
-never merged into your message and your message is never stranded in a
-held one: what runs past the gate carries only what could run. The opening turn
-of a continuation is Moxen's too. Nor is a message of yours folded where it
-would stop releasing the held entries it was sent after: into a task notice or
-a message you had scheduled, or past an automatic entry queued between the two.
-It keeps its own turn and its place. Other
-providers batch queued messages exactly as before. A running turn is never
-stopped for a compaction whose follow-up could not start, and a hand-off you
-queued yourself that wants a model summary completes on its stored summary
-rather than waiting on a summary the gate would hold. The
-entry shows why it waits, and runs with your next message or when you turn the
-setting on. A turn marked as Moxen's own dispatch never counts as your message,
-even with no origin: it releases no held entry, a task notice cannot ride it,
-and a queued hand-off carrying the mark is not one you queued. Fresh consent is
-something the writer records on a message you send here, never inferred from a
-missing origin: a copy a continue or a hand-off moved into this thread, a
-generated hand-off opener, a turn the provider started on its own, and a steer
-Moxen sends again for you after a crash all record themselves as replayed, so
-they release no held entry — a moved message of yours cannot vouch for the entry
-it was moved beside, and the entry still waits for a message you actually send on
-that thread (or the setting turning on). A copy an older build moved here carries
-no record at all; the queue request id the move wrote on it (a manual transfer's
-or a carried request's) is what still marks it as a replay.
-Recovering a turn whose process died interrupts it either way, but
-the follow-up it had queued is never dispatched past the gate: it goes back to
-queued for the admission path, which holds it like any other automatic prompt.
-A task notice holds its exception only while a live turn of yours can carry
-it: steered into your running turn it rides, but a live turn Moxen started
-does not carry it — a refusal decided before anything is written, so a
-gate-refused notice records no ledger row and arms no retry timer — and
-redelivered standalone — a crash took the turn it steered into before the
-driver confirmed it — it is an automatic prompt like
-any other, held in its durable batch until you send again or turn the
-setting on. Nothing is lost either way: a held entry keeps its text and its
-metadata, and every path that holds it runs it the moment it may.
-Delegating a new task to Antigravity is refused outright while off
-(`ANTIGRAVITY_DELEGATION_OFF`), before a thread or worktree is created; an
-agent's `task_send`/wake and `thread_continue` onto Antigravity are refused the
-same way. What you type, queue, schedule or click always runs, and a turn the
-provider starts itself is left alone. While the setting is off Moxen also runs
-at most one Antigravity account, the one that shares the host `agy` login: a
-request that targets an isolated or extra account fails with
-`ANTIGRAVITY_ACCOUNT_OFF`, naming the setting and how to fix it. See
-[Providers](providers.md) for the setting, the account-suspension warning and
-the multiple-account rules.
 
 When a turn settles, its checkpoint and its context-window reading are
 written before its outcome, so anyone who sees the turn complete also sees
@@ -1827,15 +1760,8 @@ transfer or queue edit — so the queued messages stay and run there. Usage, pro
 queue-selected model/stored handoffs, keep their own semantics and never
 move this way — except a usage-driven stored handoff, which moves the
 source's ordinary follow-ups under the lock that clears its hold, as above;
-removed entries stay removed. A moved agent-queued message
-keeps its origin, so on an Antigravity thread with automatic prompts held it
-waits in the Work queue like any agent-queued message there until the user's
-next message on the new thread or the setting turns on; the generated handoff
-of the move itself is never read as the user's message, not even when both
-are written in the same millisecond, and neither is the moved copy of a message
-of yours — a continue records what it carried as replayed, so only a message
-you send on the new thread releases a held entry there. The agent's
-`thread_continue` above is unchanged: queued work left on the old thread stays there and runs
+removed entries stay removed. Moved messages keep their origin and attachments.
+With the agent’s `thread_continue` above, queued work left on the old thread runs
 there.
 
 Some providers wake a session on their own — a finished background task,

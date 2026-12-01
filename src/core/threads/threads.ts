@@ -14,11 +14,11 @@ import { imageSetError, type ImageAttachmentUpload } from "../attachments.js";
 import { CliError } from "../errors.js";
 import { isCompactCommand, isControlCommand } from "../providers/spi.js";
 import { captureUsageProtectionOverride, usageKeyForInstance, usageProtectionOverrideActive } from "../usage/limits.js";
-import { antigravityHoldsAutomaticDispatch, automaticDispatchPrompt, hasSnoozeConditions, loadTurnOrigins, providerExhausted, snoozeActive, turnOriginKey, userConsentTurn, type QueueCondition, type TurnOrigins } from "./queue.js";
+import { hasSnoozeConditions, providerExhausted, snoozeActive, type QueueCondition } from "./queue.js";
 import { startedTurn } from "./views.js";
 import { isMaintenanceTurn } from "./maintenance.js";
 import { isDraining, serverDrainingError } from "./drain.js";
-import { antigravityUnsupportedUseAllowed, driverKindOfInstance, type CliConfig, type InteractionMode, type ModelSelection, type RuntimeMode } from "../types.js";
+import { driverKindOfInstance, type InteractionMode, type ModelSelection, type RuntimeMode } from "../types.js";
 import { ThreadStore, type ThreadReads } from "./store.js";
 import { isKnownTurnStatus, type StoreProblem } from "./problems.js";
 import { ranTurns } from "./project.js";
@@ -26,7 +26,6 @@ import { commitReviewDecision, settleReviewDecision } from "./reviewtask.js";
 import { markDelegationSettle } from "./delegationnotice.js";
 import type {
   CreateThreadInput,
-  MessageOrigin,
   ReadView,
   SendDelivery,
   SendIfBusy,
@@ -40,7 +39,6 @@ import type {
   TurnOwner,
   ThreadStatus,
   TurnDelivery,
-  TurnConsent,
   TurnUsage,
 } from "./types.js";
 
@@ -424,8 +422,6 @@ export async function sendTurn(
   store: ThreadStore,
   rawThreadId: string,
   input: SendTurnInput,
-  /** The config in force, when the caller has it: lets admission hold Antigravity automatic prompts while delegation is off. */
-  config?: Pick<CliConfig, "providers">,
   guardNoticeSteer?: (target: StoredTurn) => string | undefined,
 ): Promise<SendTurnResult> {
   const threadId = requireThreadId(rawThreadId);
@@ -466,21 +462,11 @@ export async function sendTurn(
     }
     const manualContinuation = thread.usagePause != null && thread.usagePause.phase !== "resuming" && !automaticPrompt && input.usageControl !== true && scheduledFor === null && !input.queue && delivery !== "queue";
     const usageHeld = thread.usagePause != null && thread.usagePause.phase !== "resuming" && input.usageControl !== true && !manualContinuation;
-    // Antigravity with delegation off holds an automatic prompt the same way
-    // a usage hold does: queued as a wake-up for the user's next message (or
-    // the setting turning on), never started on its own. Task notices are
-    // held upstream in their batch file and ride the user's send, so they
-    // pass here. Usage-control maintenance (wrap-up, recovery) is Moxen's own
-    // prompt too, so it holds for Antigravity like any other: the usage
-    // exemption it keeps elsewhere skips usage pauses, not this gate.
-    const autoHeld = config !== undefined && automaticPrompt && origin !== "task-notification"
-      && driverKindOfInstance((input.modelSelection ?? thread.modelSelection).instanceId) === "antigravity"
-      && !antigravityUnsupportedUseAllowed(config);
-    if (usageHeld || autoHeld) delivery = "queue";
+    if (usageHeld) delivery = "queue";
 
     let turns = await store.readTurns(threadId);
 
-    if (threadStatus(thread, Date.parse(now)) === "settled" && !input.wakeSettled && !usageHeld && !autoHeld) {
+    if (threadStatus(thread, Date.parse(now)) === "settled" && !input.wakeSettled && !usageHeld) {
       throw new CliError(
         "SETTLED_THREAD_CONFIRMATION_REQUIRED",
         `Thread ${threadId} is settled. Re-run with wakeSettled to send and wake it.`,
@@ -503,13 +489,13 @@ export async function sendTurn(
     const joinsExisting = duplicate !== undefined && duplicate.status !== "running";
     const gateWaitingOut = scheduledFor === null && !openTurn(turns) && delivery !== "restart" ? usageHoldUntil(turns, Date.parse(now)) : null;
     const gateHoldUntil = gateWaitingOut ?? (scheduledFor !== null && Date.parse(scheduledFor) > Date.parse(now) ? scheduledFor : null);
-    const gateHeldQueue = ((usageHeld || autoHeld) && !input.queue && automaticPrompt) || input.queue !== undefined;
+    const gateHeldQueue = (usageHeld && !input.queue && automaticPrompt) || input.queue !== undefined;
     const gateHeldBehind =
-      scheduledFor === null && !openTurn(turns) && !input.queue && !usageHeld && !autoHeld && !manualContinuation && (delivery === "auto" || delivery === "queue") &&
+      scheduledFor === null && !openTurn(turns) && !input.queue && !usageHeld && !manualContinuation && (delivery === "auto" || delivery === "queue") &&
       turns.some((turn) => turn.status === "queued" && ((turn.heldAtSettle === true && !turn.queue) || (input.usageControl !== true && isDueHeldTurn(turn, Date.parse(now)))));
     const joinsWaitingReset = input.scheduleReason === "usage-reset" && turns.some((turn) => turn.status === "queued" && turn.scheduleReason === "usage-reset");
     const gateQueued =
-      gateHeldQueue || usageHeld || autoHeld || gateHoldUntil !== null || gateHeldBehind || joinsWaitingReset || (delivery === "queue" && (openTurn(turns) !== null || isDraining()));
+      gateHeldQueue || usageHeld || gateHoldUntil !== null || gateHeldBehind || joinsWaitingReset || (delivery === "queue" && (openTurn(turns) !== null || isDraining()));
     // A restart's drain ends every turn eventually, so nothing new may start
     // while it waits: a send that would run now is refused before the ledger
     // is touched, from the same prediction the manual-continuation gate
@@ -531,7 +517,7 @@ export async function sendTurn(
         throw continuationBusyError(threadId);
       }
     }
-    if (thread.settledAt != null && input.wakeSettled === true && !usageHeld && !autoHeld) {
+    if (thread.settledAt != null && input.wakeSettled === true && !usageHeld) {
       thread = {
         ...thread,
         settledAt: null,
@@ -686,7 +672,7 @@ export async function sendTurn(
     // come): the new message queues behind it rather than overtaking it, and
     // rides along in its turn when model and mode match. Usage-control turns
     // (wrap-up and other maintenance) are exempt: they run past holds by design.
-    const heldBehind = scheduledFor === null && !running && !input.queue && !usageHeld && !autoHeld && !manualContinuation && (delivery === "auto" || delivery === "queue")
+    const heldBehind = scheduledFor === null && !running && !input.queue && !usageHeld && !manualContinuation && (delivery === "auto" || delivery === "queue")
       && turns.some((turn) => turn.status === "queued" && ((turn.heldAtSettle === true && !turn.queue) || (input.usageControl !== true && isDueHeldTurn(turn, Date.parse(now)))));
     // A snooze takes the task out of the active set, so the automatic work an
     // agent queues for it waits: the message queues held for the snooze, under
@@ -697,16 +683,16 @@ export async function sendTurn(
     // without releasing or batching it in).
     const snoozeHeld = scheduledFor === null && !running && origin === "agent-message" && snoozeActive(thread, Date.parse(now));
     const scheduleReason = waitingOut !== null ? ("usage-hold" as const) : (input.scheduleReason ?? "user");
-    let heldQueue = (usageHeld || autoHeld) && !input.queue && automaticPrompt ? {
+    let heldQueue = usageHeld && !input.queue && automaticPrompt ? {
       conditions: [], held: false, order: Math.max(Date.parse(now), ...turns.filter((turn) => turn.queue?.wakeUp).map((turn) => turn.queue!.order + 1)),
       sequential: true, continuation: "same-thread" as const, automatic: true, wakeUp: true,
     } : input.queue;
-    if ((usageHeld || autoHeld) && heldQueue && automaticPrompt && !heldQueue.requestId?.startsWith("usage:")) heldQueue = { ...heldQueue, automatic: true, wakeUp: true };
+    if (usageHeld && heldQueue && automaticPrompt && !heldQueue.requestId?.startsWith("usage:")) heldQueue = { ...heldQueue, automatic: true, wakeUp: true };
     if (heldQueue?.wakeUp) heldQueue = { ...heldQueue, order: Math.max(heldQueue.order, ...turns.filter((turn) => turn.queue?.wakeUp).map((turn) => turn.queue!.order + 1)) };
     // A queued send during a drain never starts, however idle the thread:
     // it is held for the admission path like any settle-held turn.
     const drainHeld = isDraining() && delivery === "queue";
-    const status = heldQueue || usageHeld || autoHeld || holdUntil !== null || heldBehind || snoozeHeld || drainHeld || (delivery === "queue" && openTurn(await store.readTurns(threadId))) ? "queued" : "running";
+    const status = heldQueue || usageHeld || holdUntil !== null || heldBehind || snoozeHeld || drainHeld || (delivery === "queue" && openTurn(await store.readTurns(threadId))) ? "queued" : "running";
     // The hard net behind the pre-flight gate above: the prediction can
     // drift, and a turn written `running` during the drain would start nowhere.
     if (status === "running" && isDraining()) throw serverDrainingError();
@@ -741,11 +727,6 @@ export async function sendTurn(
       runtimeMode,
       interactionMode,
       ...(input.automatic === true ? { automatic: true as const } : {}),
-      // Only a prompt the user sends here is fresh consent: Moxen's own
-      // dispatch, the generated opener and any text the writer is replaying
-      // are recorded as replayed, so a row with no origin can never release a
-      // held automatic entry it did not actually authorize (LOCAL-023).
-      consent: input.consent ?? ((origin === undefined && input.automatic !== true && input.handoffOpen !== true ? "fresh" : "replayed") satisfies TurnConsent),
       ...(input.control === true ? { control: true as const } : {}),
       ...(input.interactionMode !== undefined ? { interactionModeExplicit: true as const } : {}),
       ...(origin !== undefined ? { origin } : {}),
@@ -978,10 +959,6 @@ export async function startBackgroundTurn(
       executionSeq,
       delivery: "background",
       automatic: true,
-      // A turn the provider started on its own is Moxen's own work, whatever
-      // build wrote the row: recorded here so a legacy row with no
-      // `automatic` flag still never reads as the user's consent (LOCAL-023).
-      consent: "replayed" as const,
       messageId: store.newId(),
       runtimeMode: admitted.runtimeMode,
       interactionMode: admitted.interactionMode,
@@ -1123,7 +1100,6 @@ function isOrphaned(store: ThreadStore, turn: StoredTurn): boolean {
 export async function reconcileOrphanedTurn(
   store: ThreadStore,
   rawThreadId: string,
-  gateProviders?: GateProviders,
 ): Promise<{ interrupted: StoredTurn; promoted: StoredTurn | null } | null> {
   const threadId = requireThreadId(rawThreadId);
   const peek = openTurn(await store.readTurns(threadId));
@@ -1165,7 +1141,7 @@ export async function reconcileOrphanedTurn(
     // work is held for the admission path instead, and the next server runs
     // it, the same way a settle or an interrupt holds it.
     if (isDraining()) await holdQueuedForAdmission(store, threadId, Date.parse(now));
-    else await promoteQueuedLocked(store, threadId, now, undefined, false, gateProviders);
+    else await promoteQueuedLocked(store, threadId, now);
     const promoted = (await store.readTurns(threadId)).find(
       (turn) => turn.status === "running" && turn.id !== running.id && !store.isTracked(turn.id),
     ) ?? null;
@@ -1205,7 +1181,6 @@ export async function redeliverUnconfirmedSteers(
   rawThreadId: string,
   turnId: string,
   steers: readonly RedeliverSteer[],
-  config?: Pick<CliConfig, "providers">,
 ): Promise<string[]> {
   if (steers.length === 0) return [];
   const threadId = requireThreadId(rawThreadId);
@@ -1245,11 +1220,7 @@ export async function redeliverUnconfirmedSteers(
       ...(original?.notification ? { notification: original.notification } : {}),
       ...(uploads.length > 0 ? { attachments: uploads } : {}),
       ...(wakeSettled ? { wakeSettled: true } : {}),
-      // The user's words, carried again by Moxen: the copy still runs, but it
-      // is no new submission and never vouches for a held automatic entry
-      // (LOCAL-023).
-      consent: "replayed" as const,
-    }, config).catch(() => null);
+    }).catch(() => null);
     if (!sent) continue;
     copies.push(sent.turn.id);
     redelivered.add(original ? original.id : `text:${steer.text}`);
@@ -1310,14 +1281,14 @@ export function orphanedSteers(
  * it always did — in its runner's prompt build, not here. Returns the new
  * turn ids.
  */
-export async function redeliverOrphanedSteers(store: ThreadStore, rawThreadId: string, turnId: string, config?: Pick<CliConfig, "providers">): Promise<string[]> {
+export async function redeliverOrphanedSteers(store: ThreadStore, rawThreadId: string, turnId: string): Promise<string[]> {
   const threadId = requireThreadId(rawThreadId);
   const activities = await store.readActivities(threadId).catch(() => null);
   if (!activities) return [];
   if (!activities.some((activity) => activity.turnId === turnId && (activity.kind === "turn.steered" || activity.kind === "message.injected"))) return [];
   const messages = await store.readMessages(threadId).catch(() => null);
   if (!messages) return [];
-  return await redeliverUnconfirmedSteers(store, threadId, turnId, orphanedSteers(messages, activities, turnId), config).catch(() => []);
+  return await redeliverUnconfirmedSteers(store, threadId, turnId, orphanedSteers(messages, activities, turnId)).catch(() => []);
 }
 
 /**
@@ -1327,7 +1298,7 @@ export async function redeliverOrphanedSteers(store: ThreadStore, rawThreadId: s
  * turn is already running or nothing is promotable: admission owns those.
  * The caller claims and runs what comes back.
  */
-export async function promoteQueuedTurn(store: ThreadStore, rawThreadId: string, gateProviders?: GateProviders): Promise<StoredTurn | null> {
+export async function promoteQueuedTurn(store: ThreadStore, rawThreadId: string): Promise<StoredTurn | null> {
   const threadId = requireThreadId(rawThreadId);
   return await store.withThreadLock(threadId, async () => {
     const now = store.nowIso();
@@ -1336,7 +1307,7 @@ export async function promoteQueuedTurn(store: ThreadStore, rawThreadId: string,
     // queued. Admission retries once the handoff clears its claim.
     const record = await store.readThreadRecord(threadId);
     if (!record || (await continuationInFlight(store, record)).blocked) return null;
-    await promoteQueuedLocked(store, threadId, now, undefined, false, gateProviders);
+    await promoteQueuedLocked(store, threadId, now);
     return (await store.readTurns(threadId)).find((turn) => turn.status === "running" && !store.isTracked(turn.id)) ?? null;
   });
 }
@@ -1473,27 +1444,12 @@ function waitingInteractionMode(turn: StoredTurn, threadMode: InteractionMode): 
 }
 
 /**
- * The Antigravity automatic-prompt setting in force when a decision is made:
- * `providers.antigravity.allowUnsupportedUse` as the deciding process read
- * it, never an earlier turn's config snapshot. Undefined means the caller
- * cannot know it, and the gate holds nothing (as before this field existed).
- */
-export type GateProviders = Pick<CliConfig, "providers">["providers"];
-
-/**
  * Fold every other queued message that could go now into `next`: queued
  * behind the same turn, or held for the same reset, they are sent together
  * as one turn — not one turn each, with the agent working through the first
  * before it even sees the second. Their turns never ran, so they are dropped
  * and their messages move onto `next`. A message for another model or mode, or one
  * still waiting for a later time, keeps its own turn.
- *
- * A turn the Antigravity gate (`gateProviders`) holds never folds either
- * way: folded into a user's turn the held text would ride a turn it is
- * forbidden to reach, and the user's own message folded into a held one
- * would be stranded with it. The eligibility decisions are made here,
- * before the ledger rewrite, so nothing is merged into a shape the gate
- * would hold.
  *
  * A continue set for a usage-limit reset batches the same way even though it
  * carries its automatic wait: that queue holds no conditions of its own, so
@@ -1508,7 +1464,7 @@ export type GateProviders = Pick<CliConfig, "providers">["providers"];
  * only messages queued on the same side of it travel with `next`, so nothing
  * queued after it overtakes it. Each keeps its own turn.
  */
-async function batchQueuedLocked(store: ThreadStore, threadId: string, next: StoredTurn, turns: readonly StoredTurn[], now: string, threadMode: InteractionMode, gated: ReadonlySet<string>, antigravity = false, baseModel: ModelSelection): Promise<void> {
+async function batchQueuedLocked(store: ThreadStore, threadId: string, next: StoredTurn, turns: readonly StoredTurn[], now: string, threadMode: InteractionMode, baseModel: ModelSelection): Promise<void> {
   if (next.queue && next.scheduleReason !== "usage-reset") return;
   const nextAt = turns.findIndex((turn) => turn.id === next.id);
   const onwards = nextAt < 0 ? [] : turns.slice(nextAt + 1);
@@ -1516,7 +1472,6 @@ async function batchQueuedLocked(store: ThreadStore, threadId: string, next: Sto
     (turn) =>
       turn.status === "queued" &&
       !turn.queue &&
-      !gated.has(turn.id) &&
       (turn.scheduleReason !== "usage-hold" || next.scheduleReason === "usage-reset" || next.scheduleReason === "usage-hold") &&
       !isHeldTurn(turn, Date.parse(now)) &&
       turn.scheduleReason !== "usage-reset" &&
@@ -1535,33 +1490,11 @@ async function batchQueuedLocked(store: ThreadStore, threadId: string, next: Sto
   };
   // A provider control stays standalone, including from other controls.
   if (isControl(next)) return;
-  // On Antigravity, promotion folds only what shares the dispatch's
-  // provenance: the setting can turn off between this batch and the send that
-  // runs it, and a phase where the user's words live inside a turn the gate
-  // would hold must never be reachable — in either queue order. A task
-  // notice that rides stays a rider wherever it queued (shared decision,
-  // `automaticDispatchPrompt`); a task or agent message keeps its own row
-  // and runs after the user's message, alone.
-  const originOf = (turn: StoredTurn): MessageOrigin | undefined =>
-    turn.origin ?? messages.find((message) => message.turnId === turn.id && message.origin !== undefined)?.origin;
-  const automaticOf = (turn: StoredTurn): boolean => automaticDispatchPrompt(turn, originOf(turn), turns);
-  // Moxen's own turns with no origin, which the dispatch decision does not
-  // see: a continuation's opener, which must stay dispatchable.
-  const generatedOf = (turn: StoredTurn): boolean => originOf(turn) === undefined && (turn.automatic === true || turn.handoffOpen === true);
-  // Folding drops a turn's row, and with it what that row released: the held
-  // entries queued before it. A message of the user's moves only onto a row
-  // that releases the same: consent itself, with no automatic entry waiting
-  // between the two.
-  const keepsConsent = (turn: StoredTurn): boolean =>
-    !userConsentTurn(turn, originOf(turn))
-    || (userConsentTurn(next, originOf(next))
-      && !onwards.slice(0, onwards.indexOf(turn)).some((other) => other.status === "queued" && automaticOf(other)));
-  const sharesProvenance = (turn: StoredTurn): boolean => automaticOf(turn) === automaticOf(next) && generatedOf(turn) === generatedOf(next) && keepsConsent(turn);
   // Everything after the first queued maintenance turn or provider control
   // (a focused `/compact` included) is on its far side.
   const boundary = onwards.findIndex((turn) => turn.status === "queued" && (isMaintenanceTurn(turn, messages) || isControl(turn)));
   const side = new Set((boundary < 0 ? onwards : onwards.slice(0, boundary)).map((turn) => turn.id));
-  const batch = candidates.filter((turn) => side.has(turn.id) && !isMaintenanceTurn(turn, messages) && !isControl(turn) && (!antigravity || sharesProvenance(turn)));
+  const batch = candidates.filter((turn) => side.has(turn.id) && !isMaintenanceTurn(turn, messages) && !isControl(turn));
   if (batch.length === 0) return;
   const folded = new Set(batch.map((turn) => turn.id));
   await store.rewriteLedger(threadId, "messages", messages.map((message) => (folded.has(message.turnId) ? { ...message, turnId: next.id } : message)));
@@ -1711,7 +1644,7 @@ async function cancelStaleContinueLocked(store: ThreadStore, threadId: string, t
   store.emit(threadId, "turn-interrupted");
 }
 
-async function promoteQueuedLocked(store: ThreadStore, threadId: string, now: string, admittedId?: string, summary = false, gateProviders?: GateProviders): Promise<string | null> {
+async function promoteQueuedLocked(store: ThreadStore, threadId: string, now: string, admittedId?: string, summary = false): Promise<string | null> {
   const thread = requireStoredThread(await store.readThreadRecord(threadId), threadId);
   const pause = thread.usagePause;
   if (pause && (pause.forced || !summary && pause.phase !== "resuming" && (admittedId === undefined || pause.recoveryTurnId !== admittedId))) return null;
@@ -1719,20 +1652,6 @@ async function promoteQueuedLocked(store: ThreadStore, threadId: string, now: st
   // A live turn blocks promotion: a running one, an ownerless one, or one
   // with a status no build writes. So does a turns ledger hiding rows.
   if (liveTurn(turns) || hiddenTurnsProblem(store, threadId)) return null;
-  // Eligibility is decided here, before anything rewrites the queue: a
-  // queued turn the Antigravity gate holds is never promoted as a runner's
-  // follow-up and never batched into the turn that is, so its text and
-  // metadata survive untouched for admission, which holds them with the
-  // gate's reason until the setting turns on or a user turn releases them.
-  const origins = gateProviders === undefined ? new Map<string, MessageOrigin | undefined>() : await loadTurnOrigins(store, [{ thread, turns }], { providers: gateProviders });
-  const gateHolds = (turn: StoredTurn): boolean => {
-    const selection = turn.modelSelection ?? thread.modelSelection;
-    return antigravityHoldsAutomaticDispatch(gateProviders, selection.instanceId, turn, turn.origin ?? origins.get(turnOriginKey(threadId, turn.id)), turns);
-  };
-  const gated = new Set<string>();
-  for (const turn of turns) {
-    if (turn.status === "queued" && gateHolds(turn)) gated.add(turn.id);
-  }
   // A scheduled turn waits for its time; ordinary queued turns go ahead of it.
   const instant = Date.parse(now);
   if (admittedId === undefined) {
@@ -1756,9 +1675,6 @@ async function promoteQueuedLocked(store: ThreadStore, threadId: string, now: st
   const next = turns.find((turn) => {
     if (turn.status !== "queued" || isHeldTurn(turn, instant)) return false;
     if (admittedId) return turn.id === admittedId;
-    // Held for admission instead of this runner: the gate keeps its turn row
-    // intact, so nothing the user queued there is stranded by a merge.
-    if (gated.has(turn.id)) return false;
     if (threadHeld) return false;
     // A held turn whose time has come starts after the running turn settles,
     // oldest first like any queued turn — but never while the limit stands.
@@ -1786,17 +1702,6 @@ async function promoteQueuedLocked(store: ThreadStore, threadId: string, now: st
     // or settle.
     await holdQueuedForAdmission(store, threadId, instant);
   }
-  if (admittedId === undefined && next !== undefined) {
-    // A plain turn the gate held stays marked for the admission path even
-    // while another turn runs: admission reports it with the gate's reason
-    // in the Work queue instead of leaving it waiting for a settle that may
-    // never come.
-    for (const turn of turns) {
-      if (turn.status === "queued" && !turn.queue && gated.has(turn.id) && turn.scheduleReason !== "usage-reset" && turn.scheduleReason !== "usage-hold" && !isHeldTurn(turn, instant) && !turn.heldAtSettle && !turn.heldBySnooze) {
-        await store.updateTurn(threadId, turn.id, { heldAtSettle: true });
-      }
-    }
-  }
   if (!next) return null;
   const executionSeq = await allocateTurnSeqLocked(store, thread, turns);
   await store.writeThreadRecord({
@@ -1804,7 +1709,7 @@ async function promoteQueuedLocked(store: ThreadStore, threadId: string, now: st
     turnSeq: executionSeq,
     ...(pause && pause.recoveryTurnId === next.id ? { usagePause: { ...pause, phase: "resuming" } } : {}),
   });
-  await batchQueuedLocked(store, threadId, next, turns, now, thread.interactionMode, gated, driverKindOfInstance((next.modelSelection ?? thread.modelSelection).instanceId) === "antigravity", thread.modelSelection);
+  await batchQueuedLocked(store, threadId, next, turns, now, thread.interactionMode, thread.modelSelection);
   await store.updateTurn(threadId, next.id, { status: "running", executionSeq, interactionMode: waitingInteractionMode(next, thread.interactionMode), owner: currentTurnOwner(), startedAt: now, updatedAt: now, ...(next.heldAtSettle || next.heldBySnooze ? { heldAtSettle: undefined, heldBySnooze: undefined } : {}) });
   await store.appendLedger(threadId, "activity", {
     id: store.newId(),
@@ -1819,14 +1724,8 @@ async function promoteQueuedLocked(store: ThreadStore, threadId: string, now: st
 }
 
 /**
- * Requeue a dispatch this process will not run, durably: back to queued,
- * marked for admission — which holds it with `reason` until the setting
- * turns on, a genuine fresh user turn releases it, or the next server admits
- * it — with the held activity recorded beside it. Used for a turn the
- * Antigravity gate denied and for a promotion or recovery a restart's drain
- * came under. The caller releases its claim first, so the lock below never
- * fights another runner; a turn that meanwhile settled or was claimed
- * elsewhere keeps whatever happened to it.
+ * Return an unrun dispatch to the queue for the next server after a drain.
+ * A turn that meanwhile settled or was claimed elsewhere is left alone.
  */
 export async function requeueHeldDispatch(store: ThreadStore, threadId: string, turnId: string, reason: string): Promise<void> {
   store.untrackRunning(turnId);
@@ -1902,7 +1801,7 @@ export async function holdStrandedPromotions(store: ThreadStore, rawThreadId: st
  * to run. Null when nothing is due, or a turn is already running — that
  * turn's settle promotes the due held turn instead (see `promoteQueuedLocked`).
  */
-export async function promoteDueScheduledTurn(store: ThreadStore, rawThreadId: string, admittedId?: string, summary = false, gateProviders?: GateProviders): Promise<StoredTurn | null> {
+export async function promoteDueScheduledTurn(store: ThreadStore, rawThreadId: string, admittedId?: string, summary = false): Promise<StoredTurn | null> {
   const threadId = requireThreadId(rawThreadId);
   return await store.withThreadLock(threadId, async () => {
     const now = store.nowIso();
@@ -1916,7 +1815,7 @@ export async function promoteDueScheduledTurn(store: ThreadStore, rawThreadId: s
       (turn) => turn.status === "queued" && (admittedId ? turn.id === admittedId : typeof turn.scheduledFor === "string") && !isHeldTurn(turn, Date.parse(now)),
     );
     if (!due) return null;
-    await promoteQueuedLocked(store, threadId, now, admittedId ?? due.id, summary, gateProviders);
+    await promoteQueuedLocked(store, threadId, now, admittedId ?? due.id, summary);
     return (await store.readTurns(threadId)).find((turn) => turn.status === "running" && !store.isTracked(turn.id)) ?? null;
   });
 }
@@ -1936,7 +1835,6 @@ async function finishTurn(
   rawTurnId: string,
   status: "completed" | "failed",
   input: FinishTurnInput = {},
-  gateProviders?: GateProviders,
 ): Promise<{ thread: StoredThread; turn: StoredTurn; promotedTurnId: string | null }> {
   const threadId = requireThreadId(rawThreadId);
   const turnId = rawTurnId.trim();
@@ -2011,7 +1909,7 @@ async function finishTurn(
     // the next server is up.
     let promotedTurnId: string | null = null;
     if (isDraining()) await holdQueuedForAdmission(store, threadId, Date.parse(now));
-    else promotedTurnId = await promoteQueuedLocked(store, threadId, now, undefined, false, gateProviders);
+    else promotedTurnId = await promoteQueuedLocked(store, threadId, now);
     const latestThread = (await store.readThreadRecord(threadId)) ?? thread;
     const next = { ...latestThread, updatedAt: now };
     await store.writeThreadRecord(next);
@@ -2026,9 +1924,8 @@ export async function completeTurn(
   threadId: string,
   turnId: string,
   input: FinishTurnInput = {},
-  gateProviders?: GateProviders,
 ): Promise<{ thread: StoredThread; turn: StoredTurn }> {
-  return await finishTurn(store, threadId, turnId, "completed", input, gateProviders);
+  return await finishTurn(store, threadId, turnId, "completed", input);
 }
 
 /** Stage 2 drivers call this when the provider run errors. */
@@ -2037,9 +1934,8 @@ export async function failTurn(
   threadId: string,
   turnId: string,
   input: FinishTurnInput = {},
-  gateProviders?: GateProviders,
 ): Promise<{ thread: StoredThread; turn: StoredTurn; promotedTurnId: string | null }> {
-  return await finishTurn(store, threadId, turnId, "failed", input, gateProviders);
+  return await finishTurn(store, threadId, turnId, "failed", input);
 }
 
 /**
@@ -2053,9 +1949,8 @@ export async function failUnstartedTurn(
   threadId: string,
   turnId: string,
   input: FinishTurnInput = {},
-  gateProviders?: GateProviders,
 ): Promise<{ thread: StoredThread; turn: StoredTurn; promotedTurnId: string | null }> {
-  const failed = await failTurn(store, threadId, turnId, input, gateProviders);
+  const failed = await failTurn(store, threadId, turnId, input);
   if (failed.promotedTurnId !== null) await holdStrandedPromotions(store, threadId, new Set([failed.promotedTurnId]));
   return failed;
 }
@@ -2083,7 +1978,6 @@ export async function interruptTurn(
      */
     readonly holdIf?: () => boolean;
   } = {},
-  gateProviders?: GateProviders,
 ): Promise<InterruptTurnResult> {
   const threadId = requireThreadId(rawThreadId);
   const turnId = rawTurnId?.trim() || undefined;
@@ -2138,7 +2032,7 @@ export async function interruptTurn(
     const hasRunner = store.isTracked(targetForStop.id);
     const updated = await interruptTurnLocked(store, writes, threadForStop, targetForStop, now, usagePause, options.reason, options.usage);
     if (hasRunner && !isDraining()) {
-      await promoteQueuedLocked(store, threadId, now, undefined, false, gateProviders);
+      await promoteQueuedLocked(store, threadId, now);
     } else {
       // No runner is alive to take a promotion (a dead runner, or a stop
       // from another process) — or a drain is stopping the server: a
