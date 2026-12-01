@@ -423,7 +423,18 @@ export function vibeMcpExclusionPlan(
     // An exclusion naming a server that is not offered needs no enforcement.
   }
 
-  if (servers.some((server) => server.type !== "in-process")) {
+  // Ambiguous `__`-prefix exclusions already placed implicated servers in
+  // `dropServers`. Exclude them BEFORE checking unknown tool lists or
+  // computing Vibe display names: a withheld server is never sent to Vibe, so
+  // keeping it in the catalog would both fabricate digest suffixes on retained
+  // servers (leaving their unsuffixed tools callable) and mask an all-withheld
+  // empty override (LOCAL-012).
+  const remainingServers = servers.filter((server) => !dropServers.has(server.name));
+  if (remainingServers.length === 0) {
+    return { dropServers, patterns: [], notes, ...UNSATISFIABLE_PLAN(matchedExclusionNames) };
+  }
+
+  if (remainingServers.some((server) => server.type !== "in-process")) {
     // At least one offered server's tool list is unknown: the excluded tool's
     // published name cannot be proven, so no pattern is trusted. Only the
     // server that holds an excluded tool is withheld ("only": no other server
@@ -441,114 +452,287 @@ export function vibeMcpExclusionPlan(
     return { dropServers, patterns: [], notes, ...UNSATISFIABLE_PLAN([]) };
   }
 
-  // Every offered server is in-process: the tool identities are known, so
+  // Every remaining server is in-process: the tool identities are known, so
   // Vibe's published display names (including digest suffixes) are computable
   // exactly and the anchored pattern provably matches the excluded tool.
   // `_display_names` sees each server's config-normalized name, so identities
-  // are keyed by the alias Vibe will have after its name validator runs.
-  // Drops are resolved iteratively: withholding one server can change the
-  // other servers' published names (a digest disambiguation can disappear),
-  // so the plan recomputes against the retained catalog after every removal
-  // and stops as soon as every surviving exclusion is enforceable — a server
-  // that only needs a pattern is never dropped, and each pass either
-  // withholds one server or ends, so the loop terminates. A server's own
-  // conflict (a case-fold bystander on the same server) is resolved before
-  // cross-server ones.
-  const aliasByServer = new Map(servers.map((server) => [server.name, vibeMcpServerAlias(server.name)]));
-  let retained = [...servers];
-  const ignoredNoted = new Set<string>();
-  for (;;) {
-    const identities = retained.flatMap((server) =>
+  // are keyed by the alias Vibe will have after its name validator runs while
+  // tracking `serverName` so internal vs external conflicts never confuse two
+  // servers whose aliases match or whose names sort differently.
+  const aliasByServer = new Map(remainingServers.map((server) => [server.name, vibeMcpServerAlias(server.name)]));
+  const serverToolsByName = new Map(
+    remainingServers.map((server) => [
+      server.name,
+      new Set(server.type === "in-process" ? server.tools.map((tool) => tool.name) : []),
+    ]),
+  );
+
+  // Record ignored exclusions once in deterministic order so search passes
+  // never duplicate notes.
+  const activeExclusions = new Map<string, string[]>();
+  for (const [serverName, tools] of [...prefixExclusions].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const listed = serverToolsByName.get(serverName);
+    if (!listed) continue;
+    const valid: string[] = [];
+    for (const tool of tools) {
+      if (!listed.has(tool)) {
+        notes.push(`MCP exclusion "${tool}" names no tool server "${serverName}" lists; it is ignored.`);
+        continue;
+      }
+      if (!valid.includes(tool)) valid.push(tool);
+    }
+    if (valid.length > 0) activeExclusions.set(serverName, valid);
+  }
+
+  interface CatalogIdentity {
+    readonly serverName: string;
+    readonly alias: string;
+    readonly tool: string;
+  }
+
+  interface CatalogViolation {
+    readonly serverName: string;
+    readonly tool: string;
+    readonly internal: boolean;
+    /** True when both tool and same-server bystander are unsuffixed (monotonically unfixable without dropping serverName). */
+    readonly mandatoryInternal: boolean;
+    readonly bystanderServers: ReadonlySet<string>;
+    readonly note: string;
+  }
+
+  interface CatalogEvaluation {
+    readonly displays: Map<string, string>;
+    readonly violations: CatalogViolation[];
+  }
+
+  const compareIdentity = (a: CatalogIdentity, b: CatalogIdentity): number =>
+    a.serverName !== b.serverName
+      ? (a.serverName < b.serverName ? -1 : 1)
+      : (a.tool < b.tool ? -1 : a.tool > b.tool ? 1 : 0);
+
+  const evaluateCatalog = (catalog: readonly McpServerSpec[]): CatalogEvaluation => {
+    const identities: CatalogIdentity[] = catalog.flatMap((server) =>
       server.type === "in-process"
-        ? server.tools.map((tool) => ({ server: aliasByServer.get(server.name) ?? server.name, tool: tool.name }))
+        ? server.tools.map((tool) => ({
+            serverName: server.name,
+            alias: aliasByServer.get(server.name) ?? server.name,
+            tool: tool.name,
+          }))
         : [],
     );
-    const displays = vibeMcpDisplayNames(identities);
-    const retainedNames = new Set(retained.map((server) => server.name));
+    const displays = vibeMcpDisplayNames(identities.map((id) => ({ server: id.alias, tool: id.tool })));
+    const candidateOwners = new Map<string, number>();
+    for (const id of identities) {
+      const candidate = vibeMcpIdentifier(`${id.alias}_${id.tool}`);
+      candidateOwners.set(candidate, (candidateOwners.get(candidate) ?? 0) + 1);
+    }
+    const retainedNames = new Set(catalog.map((server) => server.name));
     const excludedIdentities = new Set<string>();
-    for (const [serverName, tools] of prefixExclusions) {
+    for (const [serverName, tools] of activeExclusions) {
       if (!retainedNames.has(serverName)) continue;
-      const alias = aliasByServer.get(serverName) ?? serverName;
-      for (const tool of tools) excludedIdentities.add(`${alias}\u0000${tool}`);
+      for (const tool of tools) excludedIdentities.add(`${serverName}\u0000${tool}`);
     }
 
-    // Scan EVERY exclusion of EVERY retained server before dropping anything:
-    // a `.find()` that stops at the first bystander could otherwise pick a
-    // cross-server conflict and miss a mandatory internal one elsewhere, which
-    // made the plan order-dependent. Servers are visited in sorted order and
-    // the quoted bystander is the first of the sorted witness list, so the
-    // notes do not depend on the caller's input order either.
-    const violations: Array<{ readonly serverName: string; readonly note: string; readonly internal: boolean }> = [];
-    for (const [serverName, tools] of [...prefixExclusions].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const violations: CatalogViolation[] = [];
+    for (const [serverName, tools] of activeExclusions) {
       if (!retainedNames.has(serverName)) continue;
       const alias = aliasByServer.get(serverName) ?? serverName;
       for (const tool of tools) {
         const display = displays.get(`${alias}\u0000${tool}`);
-        if (display === undefined) {
-          const key = `${serverName}\u0000${tool}`;
-          if (!ignoredNoted.has(key)) {
-            ignoredNoted.add(key);
-            notes.push(`MCP exclusion "${tool}" names no tool server "${serverName}" lists; it is ignored.`);
-          }
-          continue;
-        }
+        if (display === undefined) continue;
         // Vibe compiles `re:` patterns with IGNORECASE and full-matches them
         // against every published display name: the pattern is only safe when
         // everything it matches is itself excluded.
         const matcher = new RegExp(`^(?:${display.replace(/[^A-Za-z0-9_]/g, "\\$&")})$`, "i");
-        const bystanders = identities
-          .map((identity) => ({ identity, name: displays.get(`${identity.server}\u0000${identity.tool}`) }))
-          .filter((entry): entry is { identity: typeof identities[number]; name: string } =>
-            entry.name !== undefined && matcher.test(entry.name) && !excludedIdentities.has(`${entry.identity.server}\u0000${entry.identity.tool}`))
-          .sort((p, q) => (p.identity.server !== q.identity.server
-            ? (p.identity.server < q.identity.server ? -1 : 1)
-            : (p.identity.tool < q.identity.tool ? -1 : p.identity.tool > q.identity.tool ? 1 : 0)));
-        if (bystanders.length === 0) continue;
-        // Any bystander suffices to disprove the pattern; quoting the
-        // deterministic first witness keeps the note input-order independent.
-        const bystander = bystanders[0]!.identity;
-        const holderName = retained.find((server) => (aliasByServer.get(server.name) ?? server.name) === bystander.server)?.name ?? bystander.server;
-        violations.push({
-          serverName,
-          internal: bystander.server === alias,
-          note: bystander.server === alias
-            ? `MCP server "${serverName}" is not offered to this session: its excluded tool "${tool}" cannot be separated from "${bystander.tool}" on the same server, and the filter matches case-insensitively.`
-            : `MCP server "${serverName}" is not offered to this session: its excluded tool "${tool}" cannot be separated from "${bystander.tool}" of server "${holderName}", and the filter matches case-insensitively.`,
-        });
-      }
-    }
-    // A server's own conflict (a case-fold bystander on the same server) is a
-    // mandatory drop and is resolved before any cross-server choice: withholding
-    // those servers first can unsuffix other tools and re-enable patterns.
-    const internalServers = [...new Set(violations.filter((entry) => entry.internal).map((entry) => entry.serverName))].sort();
-    if (internalServers.length > 0) {
-      for (const serverName of internalServers) {
-        dropServers.add(serverName);
-        notes.push(violations.find((entry) => entry.internal && entry.serverName === serverName)!.note);
-      }
-      retained = retained.filter((server) => !internalServers.includes(server.name));
-    } else if (violations.length > 0) {
-      // Cross-server drop, one per pass, deterministic: the smallest server
-      // name wins instead of whichever conflict the input order produced.
-      const chosen = [...violations].sort((p, q) => (p.serverName !== q.serverName ? (p.serverName < q.serverName ? -1 : 1) : (p.note < q.note ? -1 : 1)))[0]!;
-      dropServers.add(chosen.serverName);
-      notes.push(chosen.note);
-      retained = retained.filter((server) => server.name !== chosen.serverName);
-    } else {
-      // Nothing must be withheld any further: enforce every surviving
-      // exclusion against the retained catalog's published names.
-      for (const [serverName, tools] of prefixExclusions) {
-        if (!retainedNames.has(serverName)) continue;
-        const alias = aliasByServer.get(serverName) ?? serverName;
-        for (const tool of tools) {
-          const display = displays.get(`${alias}\u0000${tool}`);
-          if (display !== undefined) patterns.add(`re:${display.replace(/[^A-Za-z0-9_]/g, "\\$&")}`);
+        const internalBystanders: CatalogIdentity[] = [];
+        const externalBystanders: CatalogIdentity[] = [];
+        for (const id of identities) {
+          if (excludedIdentities.has(`${id.serverName}\u0000${id.tool}`)) continue;
+          const name = displays.get(`${id.alias}\u0000${id.tool}`);
+          if (name === undefined || !matcher.test(name)) continue;
+          if (id.serverName === serverName) internalBystanders.push(id);
+          else externalBystanders.push(id);
+        }
+        if (internalBystanders.length === 0 && externalBystanders.length === 0) continue;
+        internalBystanders.sort(compareIdentity);
+        externalBystanders.sort(compareIdentity);
+        // Check internal bystanders FIRST so an external server sorting earlier
+        // (e.g. "A" before "a") can never hide a server's own internal conflict
+        // (LOCAL-012).
+        if (internalBystanders.length > 0) {
+          const witness = internalBystanders[0]!;
+          const targetCandidate = vibeMcpIdentifier(`${alias}_${tool}`);
+          const witnessCandidate = vibeMcpIdentifier(`${witness.alias}_${witness.tool}`);
+          const unsuffixed = candidateOwners.get(targetCandidate) === 1 && candidateOwners.get(witnessCandidate) === 1;
+          violations.push({
+            serverName,
+            tool,
+            internal: true,
+            mandatoryInternal: unsuffixed,
+            bystanderServers: new Set([serverName, ...externalBystanders.map((b) => b.serverName)]),
+            note: `MCP server "${serverName}" is not offered to this session: its excluded tool "${tool}" cannot be separated from "${witness.tool}" on the same server, and the filter matches case-insensitively.`,
+          });
+        } else {
+          const witness = externalBystanders[0]!;
+          violations.push({
+            serverName,
+            tool,
+            internal: false,
+            mandatoryInternal: false,
+            bystanderServers: new Set(externalBystanders.map((b) => b.serverName)),
+            note: `MCP server "${serverName}" is not offered to this session: its excluded tool "${tool}" cannot be separated from "${witness.tool}" of server "${witness.serverName}", and the filter matches case-insensitively.`,
+          });
         }
       }
-      break;
     }
+    return { displays, violations };
+  };
+
+  let retained = [...remainingServers];
+  let evaluation = evaluateCatalog(retained);
+
+  // 1. Drop servers with monotonically unfixable (unsuffixed) internal
+  //    conflicts first — no subset containing them can ever succeed, and
+  //    removing them can unsuffix other servers or resolve cross-server
+  //    conflicts immediately.
+  while (evaluation.violations.some((v) => v.mandatoryInternal)) {
+    const mandatory = [...new Set(evaluation.violations.filter((v) => v.mandatoryInternal).map((v) => v.serverName))].sort();
+    for (const serverName of mandatory) {
+      dropServers.add(serverName);
+      notes.push(evaluation.violations.find((v) => v.mandatoryInternal && v.serverName === serverName)!.note);
+    }
+    retained = retained.filter((server) => !dropServers.has(server.name));
     if (retained.length === 0) {
-      return { dropServers, patterns: [...patterns], notes, ...UNSATISFIABLE_PLAN(matchedExclusionNames) };
+      return { dropServers, patterns: [], notes, ...UNSATISFIABLE_PLAN(matchedExclusionNames) };
+    }
+    evaluation = evaluateCatalog(retained);
+  }
+
+  // 2. If conflicts remain, find the minimum-size drop set among servers that
+  //    hold an active exclusion (retaining the maximum number of servers, with
+  //    deterministic lexical tie-breaking among equally-sized minimal sets) so
+  //    a greedy lexical choice never over-withholds or falsely refuses a
+  //    satisfiable session (LOCAL-012).
+  if (evaluation.violations.length > 0) {
+    const droppable = retained
+      .map((server) => server.name)
+      .filter((name) => activeExclusions.has(name))
+      .sort();
+    const maxNonEmptyDrops = Math.min(droppable.length, retained.length - 1);
+    const SEARCH_BUDGET = 2_000;
+    let nodesVisited = 0;
+    let budgetExceeded = false;
+    let bestDrops: string[] | null = null;
+    let bestEval: CatalogEvaluation | null = null;
+
+    const searchSubset = (targetSize: number, startIdx: number, chosen: string[]): boolean => {
+      if (nodesVisited >= SEARCH_BUDGET) {
+        budgetExceeded = true;
+        return false;
+      }
+      if (chosen.length === targetSize) {
+        nodesVisited += 1;
+        const dropSet = new Set(chosen);
+        const candidateRetained = retained.filter((server) => !dropSet.has(server.name));
+        const candidateEval = evaluateCatalog(candidateRetained);
+        if (candidateEval.violations.length === 0) {
+          bestDrops = [...chosen];
+          bestEval = candidateEval;
+          return true;
+        }
+        return false;
+      }
+      const need = targetSize - chosen.length;
+      for (let i = startIdx; i <= droppable.length - need; i += 1) {
+        chosen.push(droppable[i]!);
+        if (searchSubset(targetSize, i + 1, chosen)) return true;
+        chosen.pop();
+        if (budgetExceeded) return false;
+      }
+      return false;
+    };
+
+    if (droppable.length <= 12) {
+      for (let depth = 1; depth <= maxNonEmptyDrops; depth += 1) {
+        if (searchSubset(depth, 0, []) || budgetExceeded) break;
+      }
+    } else {
+      budgetExceeded = true;
+    }
+
+    if (bestDrops !== null && bestEval !== null) {
+      const chosenList: string[] = bestDrops;
+      const chosenSet = new Set(chosenList);
+      for (const serverName of chosenList) {
+        dropServers.add(serverName);
+        const own = evaluation.violations.find((v) => v.serverName === serverName && v.internal)
+          ?? evaluation.violations.find((v) => v.serverName === serverName);
+        if (own) {
+          notes.push(own.note);
+        } else {
+          const affected = evaluation.violations.find((v) => v.bystanderServers.has(serverName));
+          notes.push(
+            affected
+              ? `MCP server "${serverName}" is not offered to this session: its tools collide case-insensitively with excluded tool "${affected.tool}" of server "${affected.serverName}".`
+              : `MCP server "${serverName}" is not offered to this session: its exclusions conflict case-insensitively with another offered server.`,
+          );
+        }
+      }
+      retained = retained.filter((server) => !chosenSet.has(server.name));
+      evaluation = bestEval;
+    } else if (budgetExceeded) {
+      // Deterministic fallback for unusually large conflict graphs: internal
+      // conflicts first, otherwise drop the server that eliminates the most
+      // violations (tie-break lexically).
+      while (evaluation.violations.length > 0) {
+        const internal = [...new Set(evaluation.violations.filter((v) => v.internal).map((v) => v.serverName))].sort();
+        let pick: string;
+        let pickNote: string;
+        if (internal.length > 0) {
+          pick = internal[0]!;
+          pickNote = evaluation.violations.find((v) => v.internal && v.serverName === pick)!.note;
+        } else {
+          const candidates = [...new Set(evaluation.violations.map((v) => v.serverName))].sort();
+          pick = candidates[0]!;
+          let bestRemaining = Number.POSITIVE_INFINITY;
+          for (const candidate of candidates) {
+            const rem = evaluateCatalog(retained.filter((s) => s.name !== candidate)).violations.length;
+            if (rem < bestRemaining) {
+              bestRemaining = rem;
+              pick = candidate;
+            }
+          }
+          pickNote = evaluation.violations.find((v) => v.serverName === pick)!.note;
+        }
+        dropServers.add(pick);
+        notes.push(pickNote);
+        retained = retained.filter((server) => server.name !== pick);
+        if (retained.length === 0) {
+          return { dropServers, patterns: [], notes, ...UNSATISFIABLE_PLAN(matchedExclusionNames) };
+        }
+        evaluation = evaluateCatalog(retained);
+      }
+    } else {
+      // Exhaustive search proved no non-empty subset is conflict-free:
+      // withhold all remaining servers and refuse startup.
+      for (const server of retained) {
+        dropServers.add(server.name);
+        const own = evaluation.violations.find((v) => v.serverName === server.name);
+        if (own) notes.push(own.note);
+      }
+      return { dropServers, patterns: [], notes, ...UNSATISFIABLE_PLAN(matchedExclusionNames) };
+    }
+  }
+
+  // Nothing must be withheld any further: enforce every surviving exclusion
+  // against the retained catalog's published names.
+  const finalNames = new Set(retained.map((server) => server.name));
+  for (const [serverName, tools] of activeExclusions) {
+    if (!finalNames.has(serverName)) continue;
+    const alias = aliasByServer.get(serverName) ?? serverName;
+    for (const tool of tools) {
+      const display = evaluation.displays.get(`${alias}\u0000${tool}`);
+      if (display !== undefined) patterns.add(`re:${display.replace(/[^A-Za-z0-9_]/g, "\\$&")}`);
     }
   }
   return { dropServers, patterns: [...patterns], notes, ...UNSATISFIABLE_PLAN([]) };

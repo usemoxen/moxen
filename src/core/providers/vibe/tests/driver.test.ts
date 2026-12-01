@@ -238,6 +238,21 @@ function setupDefaultServer(server: FakeVibeServer, sessionId = "vibe-sess-1"): 
 /** A native Vibe config with no MCP servers and no global restrictions. */
 const EMPTY_NATIVE: Record<string, unknown> = { config: { mcp_servers: [], disabled_tools: [], enabled_tools: [] } };
 
+/** Real `mistral-vibe` 3.1.5 `RuntimeMutationResponse` wire shape for `session/approvalPolicy/update`. */
+function vibePolicyReply(policy: string, status: "applied" | "pending" = "applied"): Record<string, unknown> {
+  return {
+    status,
+    runtime: {
+      activeApprovalPolicy: {
+        name: policy,
+        displayName: policy,
+        description: policy,
+        safety: policy === "auto-approve" ? "yolo" : "safe",
+      },
+    },
+  };
+}
+
 /**
  * The merged effective config: the native catalog UNION the session's offered
  * servers (offered wins by name), each offered entry projected with the config
@@ -735,10 +750,10 @@ describe("VibeDriver round-2 regressions", () => {
     let releaseUpgrade!: () => void;
     const upgradeGate = new Promise<void>((resolve) => { releaseUpgrade = resolve; });
     server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, async (params) => {
-      const policy = (params as Record<string, unknown>)["approvalPolicy"];
+      const policy = (params as Record<string, unknown>)["approvalPolicy"] as string;
       if (policy === "auto-approve") {
         await upgradeGate; // hold the upgrade ack until the downgrade is queued
-        return { status: "applied", runtime: { approvalPolicy: policy } };
+        return vibePolicyReply(policy, "applied");
       }
       throw new Error("downgrade refused");
     });
@@ -916,12 +931,12 @@ describe("VibeDriver round-2 regressions", () => {
     const fiber = Effect.runFork(Stream.runForEach(driver.streamEvents, (ev) => Effect.sync(() => { events.push(ev); })));
     await Effect.runPromise(driver.startSession({ threadId: "th-compact", workingDirectory: "/tmp/repo" }));
 
-    const compacting = Effect.runPromise(driver.sendTurn({ threadId: "th-compact", prompt: "/compact" }));
+    const compacting = Effect.runPromiseExit(driver.sendTurn({ threadId: "th-compact", prompt: "/compact" }));
     await new Promise((resolve) => setTimeout(resolve, 30));
     const stopping = Effect.runPromise(driver.stopSession("th-compact"));
     await new Promise((resolve) => setTimeout(resolve, 20));
     releaseCompact({ summary: "Compacted", state: { session: { id: "vibe-s2", title: null }, history: [] } });
-    await compacting;
+    expect(Exit.isFailure(await compacting)).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(events.some((e) => e.type === "session.notice" && e.notice === "compacted")).toBe(false);
     releaseStop({ closed: true });
@@ -931,7 +946,7 @@ describe("VibeDriver round-2 regressions", () => {
 });
 
 describe("VibeDriver round-3 regressions", () => {
-  it("preserves each overlapping send's requested mode through serialized admission", async () => {
+  it("preserves a queued send's mode behind a held policy write and rejects overlapping sends with TURN_BUSY", async () => {
     const server = new FakeVibeServer();
     setupDefaultServer(server);
     let currentPolicy = "ask";
@@ -941,7 +956,7 @@ describe("VibeDriver round-3 regressions", () => {
       const policy = (params as Record<string, unknown>)["approvalPolicy"] as string;
       if (policy === "auto-approve") await gate;
       currentPolicy = policy;
-      return { status: "applied" };
+      return vibePolicyReply(policy, "applied");
     });
     const startPolicies: string[] = [];
     let starts = 0;
@@ -959,8 +974,18 @@ describe("VibeDriver round-3 regressions", () => {
     const s2 = Effect.runPromiseExit(driver.sendTurn({ threadId: "th-overlap", prompt: "two", runtimeMode: "full-access" }));
     await new Promise((resolve) => setTimeout(resolve, 20));
     releaseUpgrade();
-    expect(Exit.isFailure(await s1)).toBe(false);
-    expect(Exit.isFailure(await s2)).toBe(false);
+    const r1 = await s1;
+    const r2 = await s2;
+    expect(Exit.isFailure(r1)).toBe(false);
+    expect(Exit.isFailure(r2)).toBe(true);
+    expect(startPolicies).toEqual(["ask"]);
+    // Once turn 1 settles, a subsequent sequential turn can start under full-access.
+    if (Exit.isSuccess(r1)) {
+      server.sendNotification(VIBE_METHODS.turnCompleted, { turn: { id: "t1", status: "completed" } });
+      await driver.awaitTurn("th-overlap", r1.value.turnId);
+    }
+    const r3 = await Effect.runPromiseExit(driver.sendTurn({ threadId: "th-overlap", prompt: "two", runtimeMode: "full-access" }));
+    expect(Exit.isFailure(r3)).toBe(false);
     expect(startPolicies).toEqual(["ask", "auto-approve"]);
     await Effect.runPromise(driver.stopSession("th-overlap"));
   });
@@ -1007,7 +1032,7 @@ describe("VibeDriver round-3 regressions", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     const stopping = Effect.runPromise(driver.stopSession("th-stopadmit"));
     await new Promise((resolve) => setTimeout(resolve, 10));
-    releasePolicy({ status: "applied" });
+    releasePolicy(vibePolicyReply("auto-approve", "applied"));
     expect(Exit.isFailure(await sending)).toBe(true);
     expect(server.received.some((r) => r.method === VIBE_METHODS.turnStart)).toBe(false);
     releaseStop({ closed: true });
@@ -1246,7 +1271,7 @@ describe("VibeDriver round-4 regressions", () => {
       }
       // The live adapter applies the approval change before anything is parked.
       currentPolicy = policy;
-      return { runtime: { approvalPolicy: policy }, status: "applied" };
+      return vibePolicyReply(policy, "applied");
     });
     server.on(VIBE_METHODS.turnStart, () => {
       startPolicies.push(currentPolicy);
@@ -1299,8 +1324,8 @@ describe("VibeDriver round-4 regressions", () => {
     server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, (params) => {
       const policy = (params as Record<string, unknown>)["approvalPolicy"] as string;
       currentPolicy = policy;
-      if (policy === "auto-approve") return { runtime: { approvalPolicy: policy }, status: "pending" };
-      return { runtime: { approvalPolicy: policy }, status: "applied" };
+      if (policy === "auto-approve") return vibePolicyReply(policy, "pending");
+      return vibePolicyReply(policy, "applied");
     });
     const startPolicies: string[] = [];
     server.on(VIBE_METHODS.turnStart, () => {
@@ -1471,16 +1496,13 @@ describe("VibeDriver round-4 regressions", () => {
     await Effect.runPromise(driver.stopSession("th-deferint"));
   });
 
-  it("routes an earlier turn's completion by server turn id even when a later send is queued", async () => {
+  it("keeps an earlier turn's completion settling cleanly when an overlapping send is rejected", async () => {
     const server = new FakeVibeServer();
     setupDefaultServer(server);
-    let releaseUpgrade!: () => void;
-    const upgradeGate = new Promise<void>((resolve) => { releaseUpgrade = resolve; });
     let turns = 0;
-    server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, async (params) => {
+    server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, (params) => {
       const policy = (params as Record<string, unknown>)["approvalPolicy"] as string;
-      if (policy === "auto-approve") await upgradeGate;
-      return { runtime: { approvalPolicy: policy }, status: "applied" };
+      return vibePolicyReply(policy, "applied");
     });
     server.on(VIBE_METHODS.turnStart, () => {
       turns += 1;
@@ -1491,20 +1513,18 @@ describe("VibeDriver round-4 regressions", () => {
 
     const a = await Effect.runPromise(driver.sendTurn({ threadId: "th-strand", prompt: "A" }));
     const awaitingA = driver.awaitTurn("th-strand", a.turnId);
-    // Queue B: its policy write parks on the gate, so B stays queued.
-    const sendingB = Effect.runPromise(driver.sendTurn({ threadId: "th-strand", prompt: "B", runtimeMode: "full-access" }));
-    await sleep(30);
-    // A completes while B is still queued behind its policy write.
+    // Overlapping send B is rejected immediately with TURN_BUSY without disturbing A.
+    const rejectedB = await Effect.runPromiseExit(driver.sendTurn({ threadId: "th-strand", prompt: "B", runtimeMode: "full-access" }));
+    expect(Exit.isFailure(rejectedB)).toBe(true);
+    // A completes cleanly.
     server.sendNotification(VIBE_METHODS.turnCompleted, { turn: { id: "tA", status: "completed" } });
 
-    // The buffered completion must not be discarded when B binds: A settles.
     const outcomeA = await Promise.race([
       awaitingA,
       new Promise((resolve) => setTimeout(() => resolve("hung"), 300)),
     ]);
     expect(outcomeA).toMatchObject({ status: "completed" });
-    releaseUpgrade();
-    const b = await sendingB;
+    const b = await Effect.runPromise(driver.sendTurn({ threadId: "th-strand", prompt: "B", runtimeMode: "full-access" }));
     server.sendNotification(VIBE_METHODS.turnCompleted, { turn: { id: "tB", status: "completed" } });
     expect((await driver.awaitTurn("th-strand", b.turnId)).status).toBe("completed");
     await Effect.runPromise(driver.stopSession("th-strand"));
@@ -1539,6 +1559,7 @@ describe("VibeDriver round-5 regressions", () => {
     const server = new FakeVibeServer();
     setupDefaultServer(server);
     const applied: string[] = [];
+    let currentPolicy = "ask";
     let releaseUpgrade: () => void = () => {};
     let gatedWrites = 0;
     server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, async (params) => {
@@ -1547,11 +1568,11 @@ describe("VibeDriver round-5 regressions", () => {
       if (policy === "auto-approve" && gatedWrites++ === 0) {
         await new Promise<void>((resolve) => { releaseUpgrade = resolve; });
       }
+      currentPolicy = policy;
       applied.push(policy);
-      return { runtime: { approvalPolicy: policy }, status: "applied" };
+      return vibePolicyReply(policy, "applied");
     });
     const startPolicies: string[] = [];
-    let currentPolicy = "ask";
     server.on(VIBE_METHODS.turnStart, () => {
       startPolicies.push(currentPolicy);
       return { turn: { id: `t${startPolicies.length}`, inputEntryId: `u${startPolicies.length}`, status: "in_progress" } };
@@ -1584,7 +1605,7 @@ describe("VibeDriver round-5 regressions", () => {
     server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, (params) => {
       const policy = (params as Record<string, unknown>)["approvalPolicy"] as string;
       applied.push(policy);
-      return { runtime: { approvalPolicy: policy }, status: "applied" };
+      return vibePolicyReply(policy, "applied");
     });
     server.on(VIBE_METHODS.turnStart, () => ({ turn: { id: "t1", inputEntryId: "u1", status: "in_progress" } }));
     const driver = new VibeDriver({ transport: makeTransport([server]) });
@@ -1616,7 +1637,7 @@ describe("VibeDriver round-5 regressions", () => {
     // starts to ask) and only then answered `pending`.
     server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, (params) => {
       const policy = (params as Record<string, unknown>)["approvalPolicy"] as string;
-      return { runtime: { approvalPolicy: policy }, status: "pending" };
+      return vibePolicyReply(policy, "pending");
     });
     server.on(VIBE_METHODS.turnStart, () => ({ turn: { id: "t1", inputEntryId: "u1", status: "in_progress" } }));
     const driver = new VibeDriver({ transport: makeTransport([server]) });
@@ -1687,7 +1708,7 @@ describe("VibeDriver round-6 regressions", () => {
       applied.push(policy);
       // The first write (the tightening) is live-applied and answered pending;
       // anything later is recorded and applied, so a retried write is visible.
-      return { runtime: { approvalPolicy: policy }, status: applied.length === 1 ? "pending" : "applied" };
+      return vibePolicyReply(policy, applied.length === 1 ? "pending" : "applied");
     });
     server.on(VIBE_METHODS.turnStart, () => ({ turn: { id: "t1", inputEntryId: "u1", status: "in_progress" } }));
     const driver = new VibeDriver({ transport: makeTransport([server]) });
@@ -1759,7 +1780,7 @@ describe("VibeDriver round-8 regressions", () => {
       // completion-time replay wrongly sends it, it hangs, times out, and
       // invalidates the session.
       if (policy === "accept-edits") return new Promise(() => {});
-      return { runtime: { approvalPolicy: policy }, status: "applied" };
+      return vibePolicyReply(policy, "applied");
     });
     server.on(VIBE_METHODS.turnStart, () => ({ turn: { id: "t1", inputEntryId: "u1", status: "in_progress" } }));
     const driver = new VibeDriver({ transport: makeTransport([server]), requestTimeoutMs: 80 });
@@ -2954,3 +2975,434 @@ function splitDisplay(name: string): [string, string] {
   const idx = name.indexOf("_");
   return [name.slice(0, idx), name.slice(idx + 1)];
 }
+
+describe("VibeDriver LOCAL-012 regressions", () => {
+  // Finding 1c: a narrowing setRuntimeMode while turn/start is in flight must go out immediately without waiting for turn/start to reply.
+  it("dispatches a narrowing policy write immediately while turn/start is still in flight", async () => {
+    const server = new FakeVibeServer();
+    setupDefaultServer(server);
+    let releaseStart!: (value: unknown) => void;
+    server.on(VIBE_METHODS.turnStart, () => new Promise((resolve) => { releaseStart = resolve; }));
+    const writes: string[] = [];
+    server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, (params) => {
+      const policy = (params as Record<string, unknown>)["approvalPolicy"] as string;
+      writes.push(policy);
+      return vibePolicyReply(policy, "pending");
+    });
+
+    const driver = new VibeDriver({ transport: makeTransport([server]) });
+    await Effect.runPromise(driver.startSession({ threadId: "th-f1c", workingDirectory: "/tmp/repo", runtimeMode: "full-access" }));
+
+    const sending = Effect.runPromise(driver.sendTurn({ threadId: "th-f1c", prompt: "Work" }));
+    await sleep(20); // turn/start is in flight
+    driver.setRuntimeMode("th-f1c", "approval-required");
+    await sleep(20);
+    // The narrowing RPC must ALREADY have reached the server before turn/start replies.
+    expect(writes).toEqual(["ask"]);
+
+    releaseStart({ turn: { id: "t1", inputEntryId: "u1", status: "in_progress" } });
+    await sending;
+    await Effect.runPromise(driver.stopSession("th-f1c"));
+  });
+  // Finding 1a: never momentarily widen the server when a queued sendTurn was already narrowed.
+  it("never sends a widening policy write when a queued sendTurn was narrowed before its write starts", async () => {
+    const server = new FakeVibeServer();
+    setupDefaultServer(server);
+    let releaseFirstWrite!: () => void;
+    const writes: string[] = [];
+    let currentPolicy = "ask";
+    server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, async (params) => {
+      const policy = (params as Record<string, unknown>)["approvalPolicy"] as string;
+      writes.push(policy);
+      if (writes.length === 1) {
+        await new Promise<void>((resolve) => { releaseFirstWrite = resolve; });
+      }
+      currentPolicy = policy;
+      return vibePolicyReply(policy, "applied");
+    });
+    const startPolicies: string[] = [];
+    server.on(VIBE_METHODS.turnStart, () => {
+      startPolicies.push(currentPolicy);
+      return { turn: { id: "t1", inputEntryId: "u1", status: "in_progress" } };
+    });
+
+    const driver = new VibeDriver({ transport: makeTransport([server]) });
+    await Effect.runPromise(driver.startSession({ threadId: "th-f1a", workingDirectory: "/tmp/repo", runtimeMode: "approval-required" }));
+
+    // Hold the policy chain with an initial accept-edits write.
+    driver.setRuntimeMode("th-f1a", "auto-accept-edits");
+    await sleep(20);
+    // Queue a full-access turn behind the held write, then immediately narrow back to approval-required.
+    const sending = Effect.runPromise(driver.sendTurn({ threadId: "th-f1a", prompt: "Work", runtimeMode: "full-access" }));
+    driver.setRuntimeMode("th-f1a", "approval-required");
+    releaseFirstWrite();
+
+    await sending;
+    expect(startPolicies).toEqual(["ask"]);
+    // Must NEVER momentarily send auto-approve once approval-required was selected.
+    expect(writes).not.toContain("auto-approve");
+    await Effect.runPromise(driver.stopSession("th-f1a"));
+  });
+
+  // Finding 1b: after Vibe answers `pending` to a live tightening, switching back to full-access must defer until idle.
+  it("defers switching back to full-access after a live mid-turn tightening answered pending", async () => {
+    const server = new FakeVibeServer();
+    setupDefaultServer(server);
+    let activeTurnId: string | null = null;
+    let currentPolicy = "auto-approve";
+    const midTurnWrites: string[] = [];
+    const allWrites: string[] = [];
+    server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, (params) => {
+      const policy = (params as Record<string, unknown>)["approvalPolicy"] as string;
+      allWrites.push(policy);
+      if (activeTurnId !== null) midTurnWrites.push(policy);
+      currentPolicy = policy;
+      // Real mistral-vibe 3.1.5 applies the approval policy live and replies `pending` mid-turn.
+      return vibePolicyReply(policy, activeTurnId !== null ? "pending" : "applied");
+    });
+    server.on(VIBE_METHODS.turnStart, () => {
+      activeTurnId = "t1";
+      return { turn: { id: "t1", inputEntryId: "u1", status: "in_progress" } };
+    });
+
+    const driver = new VibeDriver({ transport: makeTransport([server]) });
+    await Effect.runPromise(driver.startSession({ threadId: "th-f1b", workingDirectory: "/tmp/repo", runtimeMode: "full-access" }));
+
+    const sent = await Effect.runPromise(driver.sendTurn({ threadId: "th-f1b", prompt: "Work" }));
+    // Tighten mid-turn -> applied live, server replies `pending`.
+    driver.setRuntimeMode("th-f1b", "approval-required");
+    await sleep(30);
+    expect(midTurnWrites).toEqual(["ask"]);
+    expect(currentPolicy).toBe("ask");
+
+    // Switch back to full-access while the turn is STILL running -> MUST NOT send auto-approve mid-turn!
+    driver.setRuntimeMode("th-f1b", "full-access");
+    await sleep(30);
+    expect(midTurnWrites).toEqual(["ask"]);
+    expect(currentPolicy).toBe("ask");
+
+    // Once the turn finishes, the deferred widening replays cleanly while idle.
+    activeTurnId = null;
+    server.sendNotification(VIBE_METHODS.turnCompleted, { turn: { id: "t1", status: "completed" } });
+    await driver.awaitTurn("th-f1b", sent.turnId);
+    for (let i = 0; i < 20 && currentPolicy !== "auto-approve"; i += 1) await sleep(20);
+    expect(currentPolicy).toBe("auto-approve");
+    expect(allWrites).toEqual(["ask", "auto-approve"]);
+    await Effect.runPromise(driver.stopSession("th-f1b"));
+  });
+
+  // Finding 2: a policy RPC that errors after Vibe applied it live must clear cached acknowledgement.
+  it("clears cached policy acknowledgement on a non-timeout policy RPC error so a later stricter turn still writes", async () => {
+    const server = new FakeVibeServer();
+    setupDefaultServer(server);
+    let currentPolicy = "ask";
+    const writes: string[] = [];
+    server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, (params) => {
+      const policy = (params as Record<string, unknown>)["approvalPolicy"] as string;
+      writes.push(policy);
+      // Real mistral-vibe 3.1.5 can apply the policy live and then fail in _pin_session_selection.
+      currentPolicy = policy;
+      if (policy === "auto-approve") throw new Error("pin_session_selection failed after live apply");
+      return vibePolicyReply(policy, "applied");
+    });
+    const startPolicies: string[] = [];
+    server.on(VIBE_METHODS.turnStart, () => {
+      startPolicies.push(currentPolicy);
+      return { turn: { id: "t1", inputEntryId: "u1", status: "in_progress" } };
+    });
+
+    const driver = new VibeDriver({ transport: makeTransport([server]) });
+    await Effect.runPromise(driver.startSession({ threadId: "th-f2", workingDirectory: "/tmp/repo", runtimeMode: "approval-required" }));
+
+    const failedWide = await Effect.runPromiseExit(driver.sendTurn({ threadId: "th-f2", prompt: "Wide", runtimeMode: "full-access" }));
+    expect(Exit.isFailure(failedWide)).toBe(true);
+    expect(currentPolicy).toBe("auto-approve");
+
+    // Next stricter turn MUST send a corrective `ask` write rather than trusting the stale `ask` ack.
+    await Effect.runPromise(driver.sendTurn({ threadId: "th-f2", prompt: "Strict", runtimeMode: "approval-required" }));
+    expect(writes).toEqual(["auto-approve", "ask"]);
+    expect(startPolicies).toEqual(["ask"]);
+    await Effect.runPromise(driver.stopSession("th-f2"));
+  });
+
+  // Finding 3: ambiguous `__`-prefix withheld servers must not pollute display-name calculation or bypass all-withheld refusal.
+  it("excludes ambiguous-prefix withheld servers from display-name calculation and refuses when they withhold every server", async () => {
+    // 3a: withheld ambiguous servers must not cause digest-suffixed deny patterns on retained servers.
+    const server1 = new FakeVibeServer();
+    setupDefaultServer(server1);
+    const driver1 = new VibeDriver({ transport: makeTransport([server1]) });
+    await Effect.runPromise(driver1.startSession({
+      threadId: "th-f3a",
+      workingDirectory: "/tmp/repo",
+      mcpServers: [
+        inProcessServer("a-b", ["x__read", "write"]),
+        inProcessServer("a-b__x", ["read"]),
+        inProcessServer("a_b", ["write"]),
+      ],
+      disabledMcpTools: ["mcp__a-b__x__read", "mcp__a_b__write"],
+    }));
+    const startCall = lastSessionOpen(server1);
+    const agentCfg = (startCall?.params as Record<string, unknown>)["agentConfig"] as Record<string, unknown>;
+    expect((agentCfg["mcpServers"] as Array<{ name: string }>).map((s) => s.name)).toEqual(["a_b"]);
+    const disabled = agentCfg["disabledTools"] as string[];
+    // Because a-b is withheld, Vibe publishes a_b's `write` unsuffixed as `a_b_write`.
+    expect(vibeDisabledMatches(disabled, "a_b_write")).toBe(true);
+    expect(disabled.some((p) => p.startsWith("re:a_b_write_"))).toBe(false);
+    await Effect.runPromise(driver1.stopSession("th-f3a"));
+
+    // 3b: when ambiguous `__` prefixes withhold EVERY in-process server, startup must refuse.
+    const server2 = new FakeVibeServer();
+    setupDefaultServer(server2);
+    const driver2 = new VibeDriver({ transport: makeTransport([server2]) });
+    const exit = await Effect.runPromiseExit(driver2.startSession({
+      threadId: "th-f3b",
+      workingDirectory: "/tmp/repo",
+      mcpServers: [
+        inProcessServer("demo", ["x__read"]),
+        inProcessServer("demo__x", ["read"]),
+      ],
+      disabledMcpTools: ["mcp__demo__x__read"],
+    }));
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(server2.received.some((r) => r.method === VIBE_METHODS.sessionStart)).toBe(false);
+  });
+
+  // Finding 4: external match must not hide internal conflict, and drop selection must retain maximum servers.
+  it("detects internal MCP tool conflicts even when an external server sorts earlier, and minimizes drops across case/separator siblings", async () => {
+    // 4a: "A" sorts before "a", so external bystander A/X must not hide a's internal a/x vs a/X conflict.
+    const server1 = new FakeVibeServer();
+    setupDefaultServer(server1);
+    const driver1 = new VibeDriver({ transport: makeTransport([server1]) });
+    await Effect.runPromise(driver1.startSession({
+      threadId: "th-f4a",
+      workingDirectory: "/tmp/repo",
+      mcpServers: [
+        inProcessServer("A", ["X", "y"]),
+        inProcessServer("a", ["x", "X", "Y"]),
+      ],
+      disabledMcpTools: ["mcp__A__y", "mcp__a__x"],
+    }));
+    const cfg1 = (lastSessionOpen(server1)?.params as Record<string, unknown>)["agentConfig"] as Record<string, unknown>;
+    expect((cfg1["mcpServers"] as Array<{ name: string }>).map((s) => s.name)).toEqual(["A"]);
+    expect(vibeDisabledMatches(cfg1["disabledTools"] as string[], "A_y")).toBe(true);
+    await Effect.runPromise(driver1.stopSession("th-f4a"));
+
+    // 4b: dropping "a-b" alone resolves both conflicts and retains 2 servers ("A-b", "a_b"); lexical tie-break dropped 2.
+    const server2 = new FakeVibeServer();
+    setupDefaultServer(server2);
+    const driver2 = new VibeDriver({ transport: makeTransport([server2]) });
+    await Effect.runPromise(driver2.startSession({
+      threadId: "th-f4b",
+      workingDirectory: "/tmp/repo",
+      mcpServers: [
+        inProcessServer("A-b", ["x"]),
+        inProcessServer("a-b", ["X", "y"]),
+        inProcessServer("a_b", ["Y"]),
+      ],
+      disabledMcpTools: ["mcp__A-b__x", "mcp__a-b__y"],
+    }));
+    const cfg2 = (lastSessionOpen(server2)?.params as Record<string, unknown>)["agentConfig"] as Record<string, unknown>;
+    expect((cfg2["mcpServers"] as Array<{ name: string }>).map((s) => s.name)).toEqual(["A-b", "a_b"]);
+    expect(vibeDisabledMatches(cfg2["disabledTools"] as string[], "A_b_x")).toBe(true);
+    await Effect.runPromise(driver2.stopSession("th-f4b"));
+  });
+
+  // Finding 5: an overlapping send must never erase the binding turn's buffered completion.
+  it("does not let an overlapping send erase the binding turn's buffered completion", async () => {
+    const server = new FakeVibeServer();
+    setupDefaultServer(server);
+    let releaseStartA!: (value: unknown) => void;
+    server.on(VIBE_METHODS.turnStart, () => new Promise((resolve) => { releaseStartA = resolve; }));
+
+    const driver = new VibeDriver({ transport: makeTransport([server]) });
+    await Effect.runPromise(driver.startSession({ threadId: "th-f5", workingDirectory: "/tmp/repo" }));
+
+    const sendingA = Effect.runPromise(driver.sendTurn({ threadId: "th-f5", prompt: "A" }));
+    await sleep(20); // turn/start for A is in flight (serverTurnId not bound yet)
+    // Early completion for A arrives and gets buffered before turn/start replies.
+    server.sendNotification(VIBE_METHODS.turnCompleted, { turn: { id: "tA", status: "completed" } });
+    // Overlapping send B arrives while A is still binding.
+    const sendingB = await Effect.runPromiseExit(driver.sendTurn({ threadId: "th-f5", prompt: "B" }));
+    expect(Exit.isFailure(sendingB)).toBe(true);
+
+    // Now A's turn/start replies: its buffered completion must still be intact and settle A.
+    releaseStartA({ turn: { id: "tA", inputEntryId: "uA", status: "in_progress" } });
+    const a = await sendingA;
+    const outcomeA = await Promise.race([
+      driver.awaitTurn("th-f5", a.turnId),
+      new Promise((resolve) => setTimeout(() => resolve("hung"), 300)),
+    ]);
+    expect(outcomeA).toMatchObject({ status: "completed" });
+    await Effect.runPromise(driver.stopSession("th-f5"));
+  });
+
+  // Finding 6: session invalidation must settle accepted running turns and release awaitTurn waiters.
+  it("settles accepted turns and resolves awaitTurn waiters when session invalidation closes the peer", async () => {
+    const server = new FakeVibeServer();
+    setupDefaultServer(server);
+    server.on(VIBE_METHODS.turnStart, () => ({ turn: { id: "t1", inputEntryId: "u1", status: "in_progress" } }));
+    // Policy narrowing write times out mid-turn -> triggers invalidateSession.
+    server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, () => new Promise(() => {}));
+
+    const driver = new VibeDriver({ transport: makeTransport([server]), requestTimeoutMs: 60 });
+    await Effect.runPromise(driver.startSession({ threadId: "th-f6", workingDirectory: "/tmp/repo", runtimeMode: "full-access" }));
+
+    const sent = await Effect.runPromise(driver.sendTurn({ threadId: "th-f6", prompt: "Work" }));
+    const waiting = driver.awaitTurn("th-f6", sent.turnId);
+
+    // Narrow mid-turn -> policy write times out -> invalidates session.
+    driver.setRuntimeMode("th-f6", "approval-required");
+
+    const outcome = await Promise.race([
+      waiting,
+      new Promise((resolve) => setTimeout(() => resolve("hung"), 500)),
+    ]);
+    expect(outcome).toMatchObject({ status: "failed" });
+    expect(server.closed).toBe(true);
+    expect(await Effect.runPromise(driver.hasSession("th-f6"))).toBe(false);
+  });
+
+  // Finding 7: a stopped send must reject instead of returning a started turn id.
+  it("rejects sendTurn instead of returning a started turn id when the session stops during turn/start or /compact", async () => {
+    // 7a: stop during turn/start
+    const server1 = new FakeVibeServer();
+    setupDefaultServer(server1);
+    let releaseStart!: (value: unknown) => void;
+    let releaseStop1!: (value: unknown) => void;
+    server1.on(VIBE_METHODS.turnStart, () => new Promise((resolve) => { releaseStart = resolve; }));
+    server1.on(VIBE_METHODS.sessionStop, () => new Promise((resolve) => { releaseStop1 = resolve; }));
+    const driver1 = new VibeDriver({ transport: makeTransport([server1]) });
+    await Effect.runPromise(driver1.startSession({ threadId: "th-f7a", workingDirectory: "/tmp/repo" }));
+
+    const sending = Effect.runPromiseExit(driver1.sendTurn({ threadId: "th-f7a", prompt: "Work" }));
+    await sleep(20);
+    const stopping1 = Effect.runPromise(driver1.stopSession("th-f7a"));
+    await sleep(20);
+    releaseStart({ turn: { id: "t1", inputEntryId: "u1", status: "in_progress" } });
+    expect(Exit.isFailure(await sending)).toBe(true);
+    releaseStop1({ closed: true });
+    await stopping1;
+
+    // 7b: stop during /compact
+    const server2 = new FakeVibeServer();
+    setupDefaultServer(server2);
+    let releaseCompact!: (value: unknown) => void;
+    let releaseStop2!: (value: unknown) => void;
+    server2.on(VIBE_METHODS.sessionCompact, () => new Promise((resolve) => { releaseCompact = resolve; }));
+    server2.on(VIBE_METHODS.sessionStop, () => new Promise((resolve) => { releaseStop2 = resolve; }));
+    const driver2 = new VibeDriver({ transport: makeTransport([server2]) });
+    await Effect.runPromise(driver2.startSession({ threadId: "th-f7b", workingDirectory: "/tmp/repo" }));
+
+    const compacting = Effect.runPromiseExit(driver2.sendTurn({ threadId: "th-f7b", prompt: "/compact" }));
+    await sleep(20);
+    const stopping2 = Effect.runPromise(driver2.stopSession("th-f7b"));
+    await sleep(20);
+    releaseCompact({ summary: "Compacted", state: { session: { id: "vibe-s2", title: null }, history: [] } });
+    expect(Exit.isFailure(await compacting)).toBe(true);
+    releaseStop2({ closed: true });
+    await stopping2;
+  });
+
+  // Finding 8: deferred interrupt targets the accepted turn, never a rejected/queued send.
+  it("targets the accepted turn on interruptTurn even after an overlapping send attempt", async () => {
+    const server = new FakeVibeServer();
+    setupDefaultServer(server);
+    let releaseStartA!: (value: unknown) => void;
+    server.on(VIBE_METHODS.turnStart, () => new Promise((resolve) => { releaseStartA = resolve; }));
+    const interruptedIds: string[] = [];
+    server.on(VIBE_METHODS.turnInterrupt, (params) => {
+      interruptedIds.push(String((params as Record<string, unknown>)["expectedTurnId"]));
+      return { accepted: true };
+    });
+
+    const driver = new VibeDriver({ transport: makeTransport([server]) });
+    await Effect.runPromise(driver.startSession({ threadId: "th-f8", workingDirectory: "/tmp/repo" }));
+
+    const sendingA = Effect.runPromise(driver.sendTurn({ threadId: "th-f8", prompt: "A" }));
+    await sleep(20); // A is admitted and awaiting turn/start reply
+    // Overlapping send B is attempted while A is binding.
+    const sendingB = Effect.runPromiseExit(driver.sendTurn({ threadId: "th-f8", prompt: "B" }));
+    await Effect.runPromise(driver.interruptTurn("th-f8"));
+    releaseStartA({ turn: { id: "t-accepted-A", inputEntryId: "uA", status: "in_progress" } });
+
+    await sendingA;
+    expect(Exit.isFailure(await sendingB)).toBe(true);
+    expect(interruptedIds).toEqual(["t-accepted-A"]);
+    await Effect.runPromise(driver.stopSession("th-f8"));
+  });
+
+  // Finding 9: policy mismatch check reads `runtime.activeApprovalPolicy.name` (real mistral-vibe 3.1.5 wire shape).
+  it("reads runtime.activeApprovalPolicy.name and rejects a policy update whose active policy mismatches or is absent", async () => {
+    const server = new FakeVibeServer();
+    setupDefaultServer(server);
+    let call = 0;
+    server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, () => {
+      call += 1;
+      if (call === 1) {
+        return {
+          status: "applied",
+          runtime: {
+            // Real mistral-vibe 3.1.5 reports `activeApprovalPolicy.name`, NOT `approvalPolicy`.
+            activeApprovalPolicy: { name: "auto-approve", displayName: "Auto", description: "Auto", safety: "yolo" },
+          },
+        };
+      }
+      // Also fail closed when `activeApprovalPolicy.name` is missing (e.g. only legacy/wrong `approvalPolicy` field).
+      return { status: "applied", runtime: { approvalPolicy: "ask" } };
+    });
+    server.on(VIBE_METHODS.turnStart, () => ({ turn: { id: "t1", inputEntryId: "u1", status: "in_progress" } }));
+
+    const driver = new VibeDriver({ transport: makeTransport([server]) });
+    await Effect.runPromise(driver.startSession({ threadId: "th-f9", workingDirectory: "/tmp/repo", runtimeMode: "full-access" }));
+
+    // 1. Mismatched `activeApprovalPolicy.name` is rejected.
+    const exit1 = await Effect.runPromiseExit(driver.sendTurn({ threadId: "th-f9", prompt: "Strict 1", runtimeMode: "approval-required" }));
+    expect(Exit.isFailure(exit1)).toBe(true);
+    // 2. Missing `activeApprovalPolicy.name` is also rejected (fail closed).
+    const exit2 = await Effect.runPromiseExit(driver.sendTurn({ threadId: "th-f9", prompt: "Strict 2", runtimeMode: "approval-required" }));
+    expect(Exit.isFailure(exit2)).toBe(true);
+    expect(server.received.some((r) => r.method === VIBE_METHODS.turnStart)).toBe(false);
+    await Effect.runPromise(driver.stopSession("th-f9"));
+  });
+
+  // Finding 10: overlapping sends are rejected with TURN_BUSY without mutating session state.
+  it("rejects overlapping sendTurn calls with TURN_BUSY without mutating the running turn or session mode", async () => {
+    const server = new FakeVibeServer();
+    setupDefaultServer(server);
+    let starts = 0;
+    server.on(VIBE_METHODS.turnStart, () => {
+      starts += 1;
+      return { turn: { id: `t${starts}`, inputEntryId: `u${starts}`, status: "in_progress" } };
+    });
+    const writes: string[] = [];
+    server.on(VIBE_METHODS.sessionApprovalPolicyUpdate, (params) => {
+      const policy = (params as Record<string, unknown>)["approvalPolicy"] as string;
+      writes.push(policy);
+      return vibePolicyReply(policy, "applied");
+    });
+
+    const driver = new VibeDriver({ transport: makeTransport([server]) });
+    await Effect.runPromise(driver.startSession({ threadId: "th-f10", workingDirectory: "/tmp/repo", runtimeMode: "approval-required" }));
+
+    const first = await Effect.runPromise(driver.sendTurn({ threadId: "th-f10", prompt: "First" }));
+    const second = await Effect.runPromiseExit(
+      driver.sendTurn({ threadId: "th-f10", prompt: "Second", runtimeMode: "full-access" }),
+    );
+    expect(Exit.isFailure(second)).toBe(true);
+    if (Exit.isFailure(second)) {
+      const cause = second.cause as { failure?: CliError; reasons?: ReadonlyArray<{ error?: CliError }> };
+      const failure = cause.failure ?? cause.reasons?.[0]?.error;
+      expect(failure?.code).toBe("TURN_BUSY");
+    }
+    expect(starts).toBe(1);
+    expect(writes).toEqual([]);
+
+    // Completing the first turn leaves the session clean for a subsequent sequential turn (still in approval-required).
+    server.sendNotification(VIBE_METHODS.turnCompleted, { turn: { id: "t1", status: "completed" } });
+    expect((await driver.awaitTurn("th-f10", first.turnId)).status).toBe("completed");
+    const next = await Effect.runPromise(driver.sendTurn({ threadId: "th-f10", prompt: "After" }));
+    expect(next.turnId).toBeTruthy();
+    expect(writes).toEqual([]); // Rejected overlapping send never mutated desiredMode to full-access!
+    await Effect.runPromise(driver.stopSession("th-f10"));
+  });
+});
