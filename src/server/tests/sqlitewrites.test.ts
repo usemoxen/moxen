@@ -141,4 +141,51 @@ describe.skipIf(!underBun)("the server's SQLite writes", () => {
     expect(errors).toEqual([]);
     stop();
   });
+
+  it("surfaces swallowed delegation write refusals once per task via store.problems", async () => {
+    const harness = await source();
+    await addThread(harness, "child-1", "imported delegated task");
+    await harness.store.appendDelegation({
+      id: "deleg-1",
+      parentThreadId: "thread-1",
+      childThreadId: "child-1",
+      prompt: "finish the job",
+      status: "running",
+      notify: true,
+      createdAt: AT,
+      updatedAt: AT,
+    });
+    await importJsonlStore(harness.root);
+    const connection = connect(harness, { sqliteWrites: true });
+
+    // Run two turns on the imported delegated task so settle bookkeeping
+    // (`markDelegationSettle`, `recordDelegationSettle`, `clearCancelledOnSettle`)
+    // hits `SQLITE_WRITES_PENDING` multiple times while being swallowed.
+    for (const prompt of ["first work", "second work"]) {
+      const started = await connection.dispatch({ type: "thread.turn.start", threadId: "child-1", message: { text: prompt } });
+      const outcome = await connection.query({ type: "thread.turn.await", threadId: "child-1", turnId: started.turnId });
+      expect(outcome.status).toBe("completed");
+    }
+
+    const { problems } = await connection.query({ type: "store.problems" });
+    const delegationProblems = problems.filter((problem) => problem.kind === "delegation-write");
+    expect(delegationProblems).toHaveLength(1);
+    expect(delegationProblems[0]).toMatchObject({
+      kind: "delegation-write",
+      threadId: "child-1",
+    });
+    expect(delegationProblems[0]!.message).toMatch(/MOXEN_SQLITE_WRITES/);
+    expect(delegationProblems[0]!.message).toMatch(/hand-off|running|stuck|notifications/i);
+    await expect(connection.dispatch({ type: "store.quarantine", id: delegationProblems[0]!.id })).rejects.toMatchObject({
+      code: "PROBLEM_NOT_QUARANTINED",
+    });
+
+    // Default JSONL mode is unaffected and records no delegation-write problem.
+    const defaultConnection = connect(harness, { sqliteWrites: false });
+    const defaultStarted = await defaultConnection.dispatch({ type: "thread.turn.start", threadId: "child-1", message: { text: "default mode" } });
+    const defaultOutcome = await defaultConnection.query({ type: "thread.turn.await", threadId: "child-1", turnId: defaultStarted.turnId });
+    expect(defaultOutcome.status).toBe("completed");
+    const defaultProblems = await defaultConnection.query({ type: "store.problems" });
+    expect(defaultProblems.problems.filter((problem) => problem.kind === "delegation-write")).toEqual([]);
+  });
 });

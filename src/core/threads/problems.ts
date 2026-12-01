@@ -1,17 +1,19 @@
 /**
- * Bad records readers skip. One corrupt `thread.json`, one bad ledger
- * line, one bad `delegations.jsonl` line, a turn with a status no build
- * writes, a running turn no process owns: readers skip what they can't
- * read and report it here — with its location — so the server can warn
- * with fix options instead of failing the whole read. Nothing is deleted
- * or rewritten unless the user picks a fix.
+ * Bad records readers skip, and store-level refusals swallowed by best-effort
+ * bookkeeping. One corrupt `thread.json`, one bad ledger line, one bad
+ * `delegations.jsonl` line, a turn with a status no build writes, a running
+ * turn no process owns, or a delegation write refused while SQLite writes are
+ * pending: readers and best-effort writers report it here — with its location
+ * — so the server can warn instead of silently stalling. Nothing is deleted or
+ * rewritten unless the user picks a fix.
  */
 export type StoreProblemKind =
   | "thread-record"
   | "ledger-line"
   | "delegation-line"
   | "turn-status"
-  | "turn-ownerless";
+  | "turn-ownerless"
+  | "delegation-write";
 
 export interface StoreProblem {
   /** Stable across polls, so a client can track and dismiss one: kind, file, line and turn. */

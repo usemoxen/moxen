@@ -35,6 +35,7 @@ import { CliError } from "../../errors.js";
 import { storedInteractionMode } from "../../interactionmode.js";
 import {
   checkThreadId,
+  readStoreVersion,
   ThreadStore,
   type LedgerName,
   type ThreadStoreOptions,
@@ -85,7 +86,8 @@ export const WRITE_QUERIES = {
   usage_pause = $usage_pause, rest = $rest
 WHERE id = $id`,
   turnById: "SELECT * FROM turns WHERE thread_id = ? AND id = ?",
-  turnCount: "SELECT count(*) AS count FROM turns WHERE thread_id = ? AND id = ?",
+  turnExists: "SELECT 1 AS one FROM turns WHERE thread_id = ? AND id = ? LIMIT 1",
+  turnHasDuplicate: "SELECT 1 AS one FROM turns WHERE thread_id = ? GROUP BY id HAVING count(*) > 1 LIMIT 1",
   updateTurn: `UPDATE turns SET
   message_id = $message_id, status = $status, delivery = $delivery,
   scheduled_for = $scheduled_for, schedule_reason = $schedule_reason,
@@ -146,6 +148,9 @@ export class SqliteThreadStore extends ThreadStore {
    * on: it would replace what the daemon wrote.
    */
   static async open(root: string, options: SqliteStoreOptions = {}): Promise<SqliteThreadStore> {
+    // Match the JSONL store's format gate before probing or opening store.db:
+    // a newer or invalid `store.json` fails closed without touching the root.
+    await readStoreVersion(root);
     const database = storeDatabasePath(root);
     const probeOptions = options.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: options.busyTimeoutMs };
     // The read-only probe also refuses an outdated schema or a missing WAL
@@ -295,6 +300,7 @@ export class SqliteThreadStore extends ThreadStore {
    */
   async writeThreadRecord(thread: StoredThread): Promise<void> {
     checkThreadId(thread.id);
+    await this.assertStoreWriteable();
     this.write(() => {
       const params = named(encodeThread(thread));
       if (this.db.query<{ one: number }, [string]>("SELECT 1 AS one FROM threads WHERE id = ?").get(thread.id) === null) {
@@ -309,6 +315,7 @@ export class SqliteThreadStore extends ThreadStore {
   /** Appends one row, duplicates included, like `appendFile` on a ledger. */
   async appendLedger(threadId: string, name: LedgerName, row: unknown): Promise<void> {
     checkThreadId(threadId);
+    await this.assertStoreWriteable();
     const append = (): void => {
       this.write(() => {
         this.assertThreadRow(threadId);
@@ -335,48 +342,44 @@ export class SqliteThreadStore extends ThreadStore {
    */
   async rewriteLedger(threadId: string, name: LedgerName, rows: readonly unknown[]): Promise<void> {
     checkThreadId(threadId);
-    const ledger = LEDGERS[name];
+    await this.assertStoreWriteable();
     this.write(() => {
-      this.assertThreadRow(threadId);
-      const current = this.db
-        .query<{ id: string }, [string]>(`SELECT id FROM ${ledger.table} WHERE thread_id = ? ORDER BY seq`)
-        .all(threadId)
-        .map((row) => row.id);
-      this.db.query(`DELETE FROM ${ledger.table} WHERE thread_id = ?`).run(threadId);
-      for (const row of this.mergeLedgerRows(current, rows)) this.insertRow(threadId, name, row);
-      this.bumpVersion(threadId);
+      this.rewriteLedgerInTransaction(threadId, name, rows);
     });
   }
 
   /**
-   * Patch the first occurrence of a turn, like `ThreadStore.updateTurn`. With
-   * one row for the id — the case every live ledger holds — the patch lands as
-   * a single `UPDATE` keyed by the `turns_id` index. A ledger that repeats the
-   * id takes the JSONL path: the rewrite above writes the last row's body onto
-   * every occurrence, which is what the JSONL rewrite did.
+   * Patch the first occurrence of a turn, like `ThreadStore.updateTurn`. When
+   * the thread's turns ledger holds no duplicate ids — the case every live
+   * ledger holds — the patch lands as a single `UPDATE` keyed by the `turns_id`
+   * index. When the ledger holds any duplicate id (even for another turn),
+   * take the full rewrite path so duplicate bodies collapse onto the last row's
+   * body, matching the JSONL rewrite.
    */
   async updateTurn(threadId: string, turnId: string, patch: Partial<StoredTurn>): Promise<StoredTurn | null> {
     checkThreadId(threadId);
-    const count = this.db.query<{ count: number }, [string, string]>(WRITE_QUERIES.turnCount).get(threadId, turnId)?.count ?? 0;
-    if (count === 0) return null;
-    if (count === 1) {
-      let updated: StoredTurn | null = null;
-      this.write(() => {
-        const row = this.db.query<TurnRow, [string, string]>(WRITE_QUERIES.turnById).get(threadId, turnId)!;
+    if (this.db.query<{ one: number }, [string, string]>(WRITE_QUERIES.turnExists).get(threadId, turnId) === null) return null;
+    await this.assertStoreWriteable();
+    let updated: StoredTurn | null = null;
+    this.write(() => {
+      const hasDuplicate = this.db.query<{ one: number }, [string]>(WRITE_QUERIES.turnHasDuplicate).get(threadId) !== null;
+      if (!hasDuplicate) {
+        const row = this.db.query<TurnRow, [string, string]>(WRITE_QUERIES.turnById).get(threadId, turnId);
+        if (row === null) return;
         updated = { ...decodeTurn(row), ...patch, id: turnId, threadId };
         const params = named(encodeTurn(updated));
         params.$thread_id = threadId;
         this.db.query(WRITE_QUERIES.updateTurn).run(params);
         this.bumpVersion(threadId);
-      });
-      return updated;
-    }
-    const turns = await this.readTurns(threadId);
-    const index = turns.findIndex((turn) => turn.id === turnId);
-    if (index < 0) return null;
-    const updated = { ...turns[index]!, ...patch, id: turnId, threadId };
-    const next = [...turns.slice(0, index), updated, ...turns.slice(index + 1)];
-    await this.rewriteLedger(threadId, "turns", next);
+        return;
+      }
+      const turns = this.turnsOf(threadId);
+      const index = turns.findIndex((turn) => turn.id === turnId);
+      if (index < 0) return;
+      updated = { ...turns[index]!, ...patch, id: turnId, threadId };
+      const next = [...turns.slice(0, index), updated, ...turns.slice(index + 1)];
+      this.rewriteLedgerInTransaction(threadId, "turns", next);
+    });
     return updated;
   }
 
@@ -415,18 +418,20 @@ export class SqliteThreadStore extends ThreadStore {
     throw pending("Delegation writes");
   }
 
-  override async updateDelegations(_patches: ReadonlyArray<{ readonly id: string; readonly patch: Partial<StoredDelegation> }>): Promise<void> {
+  override async updateDelegations(patches: ReadonlyArray<{ readonly id: string; readonly patch: Partial<StoredDelegation> }>): Promise<void> {
+    if (patches.length === 0) return;
     throw pending("Delegation writes");
   }
 
-  override async rewriteDelegationsLocked(_patches: ReadonlyArray<{ readonly id: string; readonly patch: Partial<StoredDelegation> }>): Promise<void> {
+  override async rewriteDelegationsLocked(patches: ReadonlyArray<{ readonly id: string; readonly patch: Partial<StoredDelegation> }>): Promise<void> {
+    if (patches.length === 0) return;
     throw pending("Delegation writes");
   }
 
-  /** Turn warnings keep the JSONL-side refusal; the file-based kinds have no JSONL file to move aside in this mode. */
+  /** Non-file problems keep the JSONL-side refusal; the file-based kinds have no JSONL file to move aside in this mode. */
   override async quarantineProblem(id: string): Promise<{ movedTo: string }> {
     const problem = this.storeProblems().find((entry) => entry.id === id);
-    if (problem !== undefined && (problem.kind === "turn-status" || problem.kind === "turn-ownerless")) {
+    if (problem !== undefined && (problem.kind === "turn-status" || problem.kind === "turn-ownerless" || problem.kind === "delegation-write")) {
       return await super.quarantineProblem(id);
     }
     throw pending("Moving bad records aside");
@@ -444,6 +449,10 @@ export class SqliteThreadStore extends ThreadStore {
 
   override activitiesFile(threadId: string): string {
     return this.ledgerPath(threadId);
+  }
+
+  override delegationsPath(): string {
+    return this.databasePath;
   }
 
   // --- Internals ---
@@ -472,6 +481,18 @@ export class SqliteThreadStore extends ThreadStore {
     const params = named(ledger.encode(row));
     params.$thread_id = threadId;
     this.db.query(ledger.insert).run(params);
+  }
+
+  private rewriteLedgerInTransaction(threadId: string, name: LedgerName, rows: readonly unknown[]): void {
+    const ledger = LEDGERS[name];
+    this.assertThreadRow(threadId);
+    const current = this.db
+      .query<{ id: string }, [string]>(`SELECT id FROM ${ledger.table} WHERE thread_id = ? ORDER BY seq`)
+      .all(threadId)
+      .map((row) => row.id);
+    this.db.query(`DELETE FROM ${ledger.table} WHERE thread_id = ?`).run(threadId);
+    for (const row of this.mergeLedgerRows(current, rows)) this.insertRow(threadId, name, row);
+    this.bumpVersion(threadId);
   }
 
   private turnsOf(threadId: string): StoredTurn[] {

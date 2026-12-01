@@ -58,7 +58,9 @@ export function problemRows(
     copyText: problem.file,
     ...(problem.kind === "turn-status" || problem.kind === "turn-ownerless"
       ? { stop: { threadId: problem.threadId!, turnId: problem.turnId! } }
-      : { quarantineId: problem.id }),
+      : problem.kind === "delegation-write"
+        ? {}
+        : { quarantineId: problem.id }),
   }));
   for (const problem of configProblems) {
     const resetKey = configResetKey(problem.path);

@@ -7,6 +7,9 @@
  * reach instead of writing the other engine. It writes `store.db`, so it
  * needs `bun:sqlite`: under Node it skips, and `bun run test:sqlite` runs it.
  */
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { BackendEvent } from "../../../events/bus.js";
@@ -155,6 +158,21 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
     ]);
   });
 
+  it("collapses another duplicate turn id when patching a unique turn id, matching JSONL", async () => {
+    const both = await run(async (store) => {
+      await store.appendLedger("thread-1", "turns", turn("t-dup", "thread-1", "queued"));
+      await store.appendLedger("thread-1", "turns", turn("t-dup", "thread-1", "completed"));
+      const patched = await store.updateTurn("thread-1", "t-1", { error: "patched-unique" });
+      expect(patched?.error).toBe("patched-unique");
+    });
+    expect(both.sqlite).toEqual(both.jsonl);
+    expect(both.sqlite.turns).toEqual([
+      { id: "t-1", status: "completed", scheduledFor: undefined, heldAtSettle: undefined, queue: undefined },
+      { id: "t-dup", status: "completed", scheduledFor: undefined, heldAtSettle: undefined, queue: undefined },
+      { id: "t-dup", status: "completed", scheduledFor: undefined, heldAtSettle: undefined, queue: undefined },
+    ]);
+  });
+
   it("reads a missing thread the same way and refuses its appends instead of creating the ledger", async () => {
     const { sqlite } = await engines();
     expect(await sqlite.readThreadRecord("thread-3")).toBeNull();
@@ -261,5 +279,26 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
     expect((await sqlite.readThreadRecord("thread-1"))?.title).toBe("Updated through SQLite");
     // An update keeps the thread's rows: the record path is an upsert, never a replace.
     expect((await sqlite.readTurns("thread-1")).map((row) => row.id)).toEqual(["t-1"]);
+  });
+
+  it("refuses to open or write when store.json carries a newer or invalid format version", async () => {
+    const root = temporaryRoot("format-gate-open");
+    await buildStore(root);
+    await importJsonlStore(root);
+    await writeFile(path.join(root, "store.json"), JSON.stringify({ formatVersion: 2 }), "utf8");
+    await expect(SqliteThreadStore.open(root)).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
+    await writeFile(path.join(root, "store.json"), "{not json", "utf8");
+    await expect(SqliteThreadStore.open(root)).rejects.toMatchObject({ code: "INVALID_FORMAT_VERSION" });
+
+    // A store that became newer under a running build refuses every mutation.
+    const { sqlite, sqliteRoot } = await engines();
+    const thread = (await sqlite.readThreadRecord("thread-1"))!;
+    await writeFile(path.join(sqliteRoot, "store.json"), JSON.stringify({ formatVersion: 2 }), "utf8");
+    await expect(sqlite.writeThreadRecord({ ...thread, title: "Too new" })).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
+    await expect(sqlite.appendLedger("thread-1", "messages", message("m-new", "thread-1", "blocked"))).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
+    await expect(sqlite.rewriteLedger("thread-1", "messages", [])).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
+    await expect(sqlite.updateTurn("thread-1", "t-1", { error: "blocked" })).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
+    expect((await sqlite.readThreadRecord("thread-1"))?.title).toBe("Fixture thread-1");
+    expect((await sqlite.readMessages("thread-1")).map((row) => row.id)).toEqual(["m-1"]);
   });
 });

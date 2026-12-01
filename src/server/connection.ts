@@ -2434,7 +2434,9 @@ export class DirectConnection implements ClientApi {
         const target = command.turnId === undefined ? null : (turns.find((turn) => turn.id === command.turnId) ?? null);
         const result = await interruptTurn(store, command.threadId, command.turnId);
         if (result.interrupted && target !== null && target.status === "queued" && target.scheduleReason === "usage-reset") {
-          await noteAutoContinueCancelled(await this.context(), command.threadId, { notifyParent: command.notifyParent }).catch(() => undefined);
+          await noteAutoContinueCancelled(await this.context(), command.threadId, { notifyParent: command.notifyParent }).catch((cause) => {
+            store.noteDelegationWriteRefused(cause, command.threadId);
+          });
         }
         return accepted;
       }

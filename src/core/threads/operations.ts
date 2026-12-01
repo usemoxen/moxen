@@ -1395,9 +1395,13 @@ export async function editWorkQueue(ctx: OperationContext, threadId: string, tur
       if (!thread?.usagePause?.forced && thread?.usagePause?.recoveryTurnId === turnId) await ctx.store.writeThreadRecord({ ...thread, usagePause: null });
     });
     // A cancelled recovery on a delegated task marks it and tells its parent, unless asked not to.
-    if (cancelProtection) await noteAutoContinueCancelled(ctx, threadId, { notifyParent }).catch(() => undefined);
+    if (cancelProtection) await noteAutoContinueCancelled(ctx, threadId, { notifyParent }).catch((cause) => {
+      ctx.store.noteDelegationWriteRefused(cause, threadId);
+    });
     // Putting the entry back re-arms the resume: the task no longer reads cancelled.
-    if (action === "restore") await reviveCancelledDelegation(ctx, threadId).catch(() => undefined);
+    if (action === "restore") await reviveCancelledDelegation(ctx, threadId).catch((cause) => {
+      ctx.store.noteDelegationWriteRefused(cause, threadId);
+    });
   });
 }
 
@@ -2020,7 +2024,10 @@ export async function noteAutoContinueCancelled(ctx: OperationContext, threadId:
     await ctx.store.updateDelegationWith(row.id, (current) => {
       const generation = current.settleGeneration ?? 0;
       return generation > (current.reportedGeneration ?? 0) ? { reportedGeneration: generation } : null;
-    }).catch(() => null);
+    }).catch((cause) => {
+      ctx.store.noteDelegationWriteRefused(cause, threadId);
+      return null;
+    });
   }
   if (row.notify === true && opts.notifyParent !== false) await queueTaskCancelNotification(ctx, threadId);
   return true;
@@ -2035,7 +2042,10 @@ async function reviveCancelledDelegation(ctx: OperationContext, threadId: string
   const rows = await ctx.store.readDelegations().catch(() => [] as StoredDelegation[]);
   const row = rows.find((candidate) => candidate.childThreadId === threadId && candidate.continuedIn === undefined);
   if (!row || row.status !== "cancelled") return false;
-  await ctx.store.updateDelegation(row.id, { status: "running" }).catch(() => null);
+  await ctx.store.updateDelegation(row.id, { status: "running" }).catch((cause) => {
+    ctx.store.noteDelegationWriteRefused(cause, threadId);
+    return null;
+  });
   return true;
 }
 
@@ -2055,7 +2065,9 @@ async function onTaskTurnSettled(ctx: OperationContext, threadId: string, settle
   const row = rows.find((candidate) => candidate.childThreadId === threadId && candidate.continuedIn === undefined);
   if (!row) return;
   const seq = settledSeq ?? (await ctx.store.readTurns(threadId).catch(() => [] as StoredTurn[])).find((candidate) => candidate.id === settledTurnId)?.executionSeq;
-  await ctx.store.recordDelegationSettle(row.id, settledTurnId, seq).catch(() => undefined);
+  await ctx.store.recordDelegationSettle(row.id, settledTurnId, seq).catch((cause) => {
+    ctx.store.noteDelegationWriteRefused(cause, threadId);
+  });
   await clearCancelledOnSettle(ctx, threadId, settledTurnId, seq);
 }
 
@@ -2094,7 +2106,10 @@ async function clearCancelledOnSettle(ctx: OperationContext, threadId: string, s
       }
       return { status: "running" };
     });
-  }).catch(() => null);
+  }).catch((cause) => {
+    ctx.store.noteDelegationWriteRefused(cause, threadId);
+    return null;
+  });
 }
 
 /**
@@ -2182,7 +2197,10 @@ async function markCancelled(
         ...(generation > (current.reportedGeneration ?? 0) ? { reportedGeneration: generation } : {}),
       };
     });
-  }).catch(() => null);
+  }).catch((cause) => {
+    ctx.store.noteDelegationWriteRefused(cause, threadId);
+    return null;
+  });
   return superseded ? null : updated;
 }
 
@@ -3973,7 +3991,9 @@ export async function recoverPendingAdoptions(ctx: OperationContext): Promise<vo
       // The two threads share a checkout: when the source still has a turn
       // open, the destination's first turn waits for it through the queue.
       ...(open ? { queue: parseQueuePolicy({ conditions: [{ type: "thread", threadId: from }], sequential: false }) } : {}),
-    }).catch(() => undefined);
+    }).catch((cause) => {
+      ctx.store.noteDelegationWriteRefused(cause, from);
+    });
   }
 }
 
@@ -5056,7 +5076,10 @@ export async function revertThread(
           cancelledGeneration: (current.cancelledGeneration ?? 0) + 1,
         };
       });
-    }).catch(() => null);
+    }).catch((cause) => {
+      store.noteDelegationWriteRefused(cause, threadId);
+      return null;
+    });
   }
   store.emit(threadId, "reverted");
   return {
@@ -7397,6 +7420,7 @@ export async function delegate(ctx: OperationContext, request: DelegateRequest, 
       createdAt: now, updatedAt: now,
     }).catch((cause: unknown) => {
       if (options.fullResearchRun || options.researchRole !== undefined) throw cause;
+      ctx.store.noteDelegationWriteRefused(cause, childThreadId);
     });
   };
   const createChild = async (): Promise<StoredThread> => {
@@ -8067,7 +8091,9 @@ export async function cancelTask(ctx: OperationContext, rawParentThreadId: strin
     if (!pause?.forced) await editWorkQueue(ctx, child.id, recoveryTurnId, "remove", undefined, opts.notifyParent).catch(() => undefined);
   }
   const stoppedRecovery = continues.length > 0 || recoveryTurnId !== null;
-  if (stoppedRecovery) await noteAutoContinueCancelled(ctx, child.id, opts).catch(() => undefined);
+  if (stoppedRecovery) await noteAutoContinueCancelled(ctx, child.id, opts).catch((cause) => {
+    ctx.store.noteDelegationWriteRefused(cause, child.id);
+  });
   // Nothing live was stopped and nothing pending was taken back: the task
   // ended on its own before this call reached it. Report its own outcome and
   // write no mark — a cancel that stopped nothing must not become it.

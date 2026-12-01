@@ -41,7 +41,9 @@ export async function markDelegationSettle(store: ThreadStore, threadId: string,
   // A compaction written before the turn marker existed is known by its prompt.
   const messages = await store.readMessages(threadId).catch(() => [] as StoredMessage[]);
   if (isMaintenanceTurn(turn, messages)) return;
-  await store.updateDelegationWith(row.id, (current) => ({ settleGeneration: (current.settleGeneration ?? 0) + 1 })).catch(() => undefined);
+  await store.updateDelegationWith(row.id, (current) => ({ settleGeneration: (current.settleGeneration ?? 0) + 1 })).catch((cause) => {
+    store.noteDelegationWriteRefused(cause, threadId);
+  });
 }
 
 /** The newest settle recorded for this task's live row: what a notice observed now will report. */
@@ -57,5 +59,7 @@ export async function markDelegationNoticeReported(store: ThreadStore, childThre
   // one must not lower what the newer one recorded.
   await store.updateDelegationWith(row.id, (current) => (
     (current.reportedGeneration ?? 0) >= generation ? null : { reportedGeneration: generation }
-  )).catch(() => undefined);
+  )).catch((cause) => {
+    store.noteDelegationWriteRefused(cause, childThreadId);
+  });
 }

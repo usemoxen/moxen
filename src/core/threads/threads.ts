@@ -817,7 +817,7 @@ export async function sendTurn(
  * released: `!delegations` is only ever taken outside a thread lock, because
  * a delegation writer may take a thread lock inside it.
  */
-type DelegationWrites = Array<() => Promise<void>>;
+type DelegationWrites = Array<{ readonly store: ThreadStore; readonly threadId: string; readonly run: () => Promise<void> }>;
 
 /** Run `locked` under its thread lock or locks, then the delegation writes its settles queued. */
 async function thenDelegationWrites<T>(locked: (writes: DelegationWrites) => Promise<T>): Promise<T> {
@@ -827,7 +827,11 @@ async function thenDelegationWrites<T>(locked: (writes: DelegationWrites) => Pro
   } finally {
     // The terminal turn already holds what these copy, so a failed write
     // never turns a settle that happened into a failed one.
-    for (const write of writes) await write().catch(() => undefined);
+    for (const write of writes) {
+      await write.run().catch((cause) => {
+        write.store.noteDelegationWriteRefused(cause, write.threadId);
+      });
+    }
   }
 }
 
@@ -845,8 +849,8 @@ function queueDelegationWrites(
   settled: StoredTurn | null,
 ): void {
   const watched = store.hasSettleWatch(threadId);
-  if (review !== null) writes.push(() => commitReviewDecision(store, review.rowId, threadId));
-  if (settled !== null) writes.push(() => markDelegationSettle(store, threadId, settled, watched));
+  if (review !== null) writes.push({ store, threadId, run: () => commitReviewDecision(store, review.rowId, threadId) });
+  if (settled !== null) writes.push({ store, threadId, run: () => markDelegationSettle(store, threadId, settled, watched) });
 }
 
 /** Caller must hold the thread lock. */
