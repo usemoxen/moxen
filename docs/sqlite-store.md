@@ -424,7 +424,7 @@ nothing that says which thread changed. After such a move the sidebar poll
 rereads every thread's turns, about 17 ms on a synthetic 983-thread store with
 ten turns each, on top of 4 ms for the records. Only an import writes today,
 which is why the reads flag can live with it; the write half (step 4) added
-the per-thread counter that keeps the poll inside its budget while the
+the per-thread counter that keeps the warm poll inside its budget while the
 daemon writes (see [Writing through the database](#writing-through-the-database)).
 
 **The development flag.** `MOXEN_SQLITE_READS=1` in the server's environment
@@ -477,10 +477,18 @@ scripts through both stores and compares):
   supplied for an id is written onto every occurrence of that id, ids absent
   from the list drop their rows, and rows whose id the ledger does not hold
   are appended. Rows the codec cannot encode fail the whole transaction.
-- `updateTurn` patches the first occurrence of an id and returns it. With one
-  row for the id — every live ledger — the patch is a single `UPDATE` on the
-  `turns_id` index; a ledger that repeats the id takes the JSONL path, whose
-  rewrite collapses the duplicates as above.
+- `updateTurn` patches the first occurrence of an id and returns it. When the
+  thread's turns ledger holds no duplicate ids — every live ledger — the patch
+  is a single `UPDATE` on the `turns_id` index; when the ledger holds any
+  duplicate id (even for another turn), it takes the full rewrite path so
+  duplicate bodies collapse onto the last row's body, matching the JSONL
+  rewrite.
+- The store format gate matches the JSONL store: `SqliteThreadStore.open` and
+  every mutation (`writeThreadRecord`, `appendLedger`, `rewriteLedger`,
+  `updateTurn`, plus inherited `saveAttachment`) check `store.json` via
+  `readStoreVersion` / `assertStoreWriteable` outside any SQLite transaction,
+  refusing a newer or invalid marker (`FORMAT_TOO_NEW` /
+  `INVALID_FORMAT_VERSION`).
 - The thread record is an upsert: `INSERT` when the row is absent, `UPDATE`
   in place otherwise. `INSERT OR REPLACE` is never used — it would fire the
   child tables' `ON DELETE CASCADE`. Deleting is the tombstone the record
@@ -508,23 +516,61 @@ transaction bumps the thread's counter (`UPDATE threads SET version =
 version + 1`). `threadVersion` answers `sqlite:<epoch>:<data_version>:<version>`
 for the one thread — its own writes move it, another thread's writes do not,
 and `data_version` still moves for any other process's commit, so a token
-never misses a change. `shellVersion` stays one token over everything (its
-own writes move `total_changes()`), because the sidebar rebuilds its whole
-list anyway. This is what keeps the poll inside its budget while turns
-stream: after a write it rereads one thread's turns, not every thread's
-(17 ms on the synthetic store, 3.9 ms for the tokens plus one reread).
+never misses a change. `shellVersion` stays one token over everything (its own writes move
+`total_changes()`), because the sidebar rebuilds its whole list anyway. This is
+what keeps the **warm** and single-thread-changed polls inside budget while
+turns stream: after a write it rereads one thread's turns (~4.0 ms p50), not
+every thread's (cold full reread is ~18 ms, which still exceeds the 15 ms
+budget until bulk reads land).
 
 **Fail closed.** What this step does not cover refuses with
 `SQLITE_WRITES_PENDING` instead of silently writing the JSONL ledgers:
 delegation writes (creating, patching, settling, transferring delegations —
-MXN-398) and moving a bad record aside (`quarantineProblem`; turn warnings
-keep the JSONL-side refusal they already had). The best-effort delegation
-bookkeeping on a settle is swallowed by its own `.catch`, so an imported
-delegated task's turns still settle; creating new delegated tasks, review
-tasks and research runs does not. `store.import` refuses with
-`STORE_IMPORT_REFUSED` while writes are on — an import deletes and
-re-inserts each thread's rows from the JSONL ledgers, so it would replace
-what the daemon has written through the database since.
+MXN-398) and moving a bad file record aside (`quarantineProblem`; non-file
+problems — turn warnings and `delegation-write` — return
+`PROBLEM_NOT_QUARANTINED` instead). `store.import` refuses with
+`STORE_IMPORT_REFUSED` while writes are on — an import deletes and re-inserts
+each thread's rows from the JSONL ledgers, so it would replace what the daemon
+has written through the database since.
+
+**What delegation write refusals actually cost.** Several best-effort paths
+swallow delegation write errors so a turn can still settle: settle bookkeeping
+(`markDelegationSettle`, `markDelegationNoticeReported`, `commitReviewDecision`,
+`recordDelegationSettle`, `clearCancelledOnSettle`, `onTurnSettled`),
+cancellation/revive/revert bookkeeping (`noteAutoContinueCancelled`,
+`markCancelled`, `reviveCancelledDelegation`, `revertThread`), background
+continuation adoption (`afterSettle`, startup adoption recovery), and
+non-research `delegateTask` (`recordDelegation`; only full research runs and
+research roles rethrow `SQLITE_WRITES_PENDING`). In `MOXEN_SQLITE_WRITES=1`
+mode that means:
+
+- An imported task that was running stays `status: "running"` forever (and
+  cancelling it cannot mark it `cancelled`). `readLongThreadSnapshot` keeps
+  counting it as a running subthread, which permanently blocks the parent's
+  automatic hand-off.
+- `settleGeneration` and `reportedGeneration` never advance, so startup
+  recovery never sends owed parent notifications for settled tasks (and cannot
+  mark delivered notices reported).
+- Review outcomes are not copied onto the delegation row, cancellation marks
+  cannot be written, cleared, revived or restored on revert, and creating a new
+  non-research delegated or review task starts an untracked child thread with
+  no delegation row.
+
+Every swallowed `SQLITE_WRITES_PENDING` refusal records a `delegation-write`
+entry once per affected thread via `store.noteProblem`, surfacing through
+`store.problems`, `moxen doctor`, and the TUI problems modal with what is stuck
+and that `MOXEN_SQLITE_WRITES` must be turned off and the server restarted.
+Default JSONL mode never throws `SQLITE_WRITES_PENDING` and is unaffected.
+
+**Streaming appends swallow write failures (pre-existing).** The live turn
+recorder (`execute.ts` lines 1712, 1832, 1923) chains
+`store.appendLedger(...).catch(() => undefined)` for streaming activity rows,
+interim assistant notes, and unfinished streamed text so a storage failure
+never aborts an in-flight turn. In SQLite mode, a failed streaming append
+(`SQLITE_BUSY` past `busy_timeout`, `THREAD_NOT_FOUND`, `FORMAT_TOO_NEW`, or a
+codec/storage error) rolls back its transaction cleanly with no partial row,
+but silently drops that activity row or streamed text chunk without failing the
+turn or recording a store problem.
 
 **What the mode means for the JSONL tree.** The daemon stops writing it: the
 ledgers stay exactly as the last import read them, and everything written
@@ -563,19 +609,37 @@ loop's stall, `bun:sqlite` being synchronous):
 
 | path | `synchronous=NORMAL` | `synchronous=FULL` |
 |---|---|---|
-| append one activity mid-stream | p50 21.6 µs, p99 0.67 ms | p50 45.1 µs, p99 0.52 ms |
-| append one message mid-stream | p50 23.2 µs, p99 72 µs | p50 47.5 µs, p99 0.11 ms |
-| same two statements, raw connection | p50 17.4 µs, p99 0.60 ms | p50 43.7 µs, p99 0.64 ms |
-| patch one turn | p50 16.7 µs, p99 56 µs | p50 36.5 µs, p99 0.79 ms |
-| create a thread | p50 18.6 µs, p99 1.4 ms | p50 40.9 µs, p99 89 µs |
-| sidebar poll, warm (version tokens, 1084 threads) | p50 3.8 ms | unchanged |
-| sidebar poll, one thread changed (tokens + one reread) | p50 3.9 ms, p99 17.5 ms | unchanged |
-| queue pass, due turns over every thread | p50 1.3 µs | unchanged |
-| open a thread, first paint (4,000 rows) | p50 1.7 ms | unchanged |
+| append one activity mid-stream | p50 48.5 µs, p99 0.74 ms | p50 73.0 µs, p99 1.05 ms |
+| append one message mid-stream | p50 50.0 µs, p99 0.25 ms | p50 73.6 µs, p99 0.28 ms |
+| same two statements, raw connection | p50 18.0 µs, p99 0.60 ms | p50 43.3 µs, p99 1.11 ms |
+| patch one turn | p50 43.1 µs, p99 92.3 µs | p50 60.1 µs, p99 1.02 ms |
+| create a thread | p50 43.8 µs, p99 2.28 ms | p50 62.8 µs, p99 0.32 ms |
+| sidebar poll, warm (version tokens, 1084 threads) | p50 3.85 ms, p99 3.99 ms | unchanged |
+| sidebar poll, cold (records + turns, 1084 threads) | **p50 18.06 ms, p99 21.38 ms** (exceeds 15 ms budget) | unchanged |
+| sidebar poll, one thread changed (tokens + reread, 1084 threads) | p50 3.95 ms, **p99 17.82 ms** (first pass is cold) | unchanged |
+| queue pass, per-thread turns reread (1084 threads — current daemon path) | **p50 13.73 ms, p99 13.74 ms** (exceeds 10 ms budget) | unchanged |
+| queue pass, due turns over every thread (indexed bulk query — not yet used by daemon) | p50 1.7 µs, p99 72.0 µs | unchanged |
+| open a thread, first paint (4,000 rows) | p50 1.74 ms, p99 3.28 ms | unchanged |
 
-Every write row is inside its budget; the p99 spikes (~0.6–0.8 ms) track WAL
-checkpoints, not the appends, and appear under both durability settings. The
-statement-vs-call gap is the lock and the row encode, about 4–5 µs.
+**Budget status.** Not every row is inside budget today:
+
+- **Exceeding budget:** the cold sidebar poll (`18.1 ms` p50, `21.4 ms` p99 vs
+  the `15 ms` p95 target, which also produces the `17.8 ms` p99 on the first
+  iteration of the one-thread-changed poll) and the per-thread queue pass
+  (`13.7 ms` p50/p99 vs the `10 ms` p95 target). Both exceed budget for the
+  same reason: the daemon still loops per thread through `readThreadRecord` and
+  `readTurns` over the `ThreadStore` interface instead of running bulk SQL
+  queries. The `0.01 ms`-class figure (`1.7 µs` here) in the budget table above
+  is for the indexed bulk query on `turns_due`, which the daemon does not call
+  yet.
+- **Within budget:** the single-write paths (streaming appends, turn patches,
+  thread creation), warm sidebar polls, and opening a 4,000-row thread. Checking
+  `store.json` before every write (`assertStoreWriteable`) adds ~25 µs to p50
+  compared to the raw statements, keeping streaming appends (`p99 0.74 ms`
+  under `NORMAL`, `1.05 ms` under `FULL`) well inside the `2 ms at p99` target.
+  The p99 spikes (~0.6–1.1 ms) track WAL checkpoints, not the appends, and
+  appear under both durability settings. The statement-vs-call gap (~30 µs) is
+  `assertStoreWriteable`, the lock, and the row encode.
 
 **Durability of an append.** The setting stays `synchronous=NORMAL` (the
 pairing WAL is documented with): a commit lands in the WAL without its own
