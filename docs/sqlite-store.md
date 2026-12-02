@@ -13,9 +13,10 @@ landed the [importer](#importing-the-jsonl-store), run with
 [reader](#reading-from-the-database), which the server uses only behind a
 development flag; step 4 (MXN-395) landed the
 [write half](#writing-through-the-database), `SqliteThreadStore`, behind a
-second development flag. Production still reads and writes the JSONL store,
-and only the importer and the flagged paths touch the database. The rollout
-is in [Rollout](#rollout).
+second development flag; step 5 (MXN-396) groups lifecycle writes into
+transactions. Production still reads and writes the JSONL store, and only the
+importer and the flagged paths touch the database. The rollout is in
+[Rollout](#rollout).
 
 ## Why
 
@@ -463,9 +464,8 @@ under `withThreadLock`.
 
 What `ThreadStore` does that is not storage is inherited as is: the per-thread
 promise-chain mutex, the event bus, the in-memory problem registry,
-running-turn tracking, settle watches, ids and the clock, the staged-notice
-helpers (built from the overridden read and rewrite primitives), and
-attachment files, which live beside the ledgers whichever engine writes them.
+running-turn tracking, settle watches, ids and the clock, and attachment files,
+which live beside the ledgers whichever engine writes them.
 
 **Behaviour parity.** The write half answers what the JSONL store answers,
 pinned by dual-engine tests (`sqlite/tests/write.test.ts` runs the same
@@ -473,27 +473,24 @@ scripts through both stores and compares):
 
 - Appends keep order and duplicate ids: a row is never checked for its id,
   like `appendFile` on a ledger.
-- A rewrite is the JSONL `mergeLedgerLines` over row ids: the last row
-  supplied for an id is written onto every occurrence of that id, ids absent
-  from the list drop their rows, and rows whose id the ledger does not hold
-  are appended. Rows the codec cannot encode fail the whole transaction.
+- `rewriteLedger` is JSONL-only. SQLite edits matching rows and keeps their
+  `seq`: batching changes the folded messages' turn id, revert removes the
+  dropped turns and their rows, and notice cleanup touches only its message
+  and matching activities. Unrelated rows and duplicate message bodies keep
+  their own identity.
 - `updateTurn` patches the first occurrence of an id and returns it. When the
-  thread's turns ledger holds no duplicate ids — every live ledger — the patch
-  is a single `UPDATE` on the `turns_id` index; when the ledger holds any
-  duplicate id (even for another turn), it takes the full rewrite path so
-  duplicate bodies collapse onto the last row's body, matching the JSONL
-  rewrite.
-- The store format gate matches the JSONL store: `SqliteThreadStore.open` and
-  every mutation (`writeThreadRecord`, `appendLedger`, `rewriteLedger`,
-  `updateTurn`, plus inherited `saveAttachment`) check `store.json` via
-  `readStoreVersion` / `assertStoreWriteable` outside any SQLite transaction,
+  thread holds no duplicate turn ids, the patch is a single `UPDATE` on the
+  `turns_id` index; for an imported duplicate id, all its occurrences take the
+  last row's body, matching the JSONL patch without regenerating `seq`.
+- The store format gate matches the JSONL store: opening it and each mutation
+  check `store.json` outside any SQLite transaction,
   refusing a newer or invalid marker (`FORMAT_TOO_NEW` /
   `INVALID_FORMAT_VERSION`).
 - The thread record is an upsert: `INSERT` when the row is absent, `UPDATE`
   in place otherwise. `INSERT OR REPLACE` is never used — it would fire the
   child tables' `ON DELETE CASCADE`. Deleting is the tombstone the record
-  carries (`deletedAt`), as in JSONL; rows go only through a rewrite that
-  drops them.
+  carries (`deletedAt`), as in JSONL. Explicit history cuts and quarantine
+  remove rows separately.
 - One deliberate difference: a write for a thread whose record is missing
   fails closed with `THREAD_NOT_FOUND`, where the JSONL store would create
   the ledger file. Schema v1's foreign keys make every ledger row reference
@@ -501,37 +498,68 @@ scripts through both stores and compares):
 - Fields the row codecs do not name are lost on the way through (the
   codec's own rule; `records.ts` round-trips every field the types name).
 
-**Transactions and events.** Every write is one `BEGIN IMMEDIATE`
-transaction, short and synchronous — no filesystem, git or provider work
-inside it, no `await` — and a failure rolls the whole thing back: no row, no
-version move, no event. Store events publish only after commit (the context
-event of a `context-window.updated` activity is the store's own; callers'
-`emit` calls follow a write that has returned, so they are post-commit too).
-Sequences of writes still commit one write at a time, exactly like the
-JSONL store's separate file writes; collapsing them is step 5 (`transaction`,
-MXN-396) and step 6 (the queue transfer, MXN-397).
+**Transactions and events.** `transaction(fn)` runs synchronous reads and row
+edits through a `StoreTransaction` handle on one writer connection, under
+`BEGIN IMMEDIATE`. Take the in-memory thread locks first (sorted if taking
+more than one). Do not acquire a lock, start another transaction, perform
+filesystem or provider I/O, or `await` in the callback. A throw rolls back all
+edits, versions and deferred effects. A second writer must wait for the first
+or fail with SQLite's busy error; a reader sees the last committed snapshot.
+
+A start, steer (including a redelivery receipt), turn outcome with its normal
+checkpoint and queue promotion, family settle or unsettle, a promotion put
+back on hold, the Work queue's edit and cancellation record, the conversation
+cut on revert, and quarantine commit their related edits together. Streaming appends
+still commit individually. The queue transfer still uses its existing protocol
+until MXN-397; this handle can edit multiple threads together when that lands.
+
+`defer(fn)` starts callbacks in registration order after COMMIT, without
+waiting for promises they return. A throw or rejection reports
+`STORE_EFFECT_FAILED`, leaves the commit intact and does not skip other
+callbacks. The handle expires before effects start. Take no synchronous
+dependence on an effect acquiring a thread lock the caller still owns. Work
+that needs the delegation lock still waits until the thread locks are released.
+Provider sends and steers start after the storage call returns, outside both
+the transaction and the thread lock.
+
+A process crash after commit can lose in-memory effects and provider dispatch,
+not the committed rows. There is no durable outbox. Reconnecting clients reread
+rows and versions; orphan recovery interrupts a committed `running` turn whose
+owner died, including a start or promotion that had not yet dispatched (its
+prompt is preserved, not automatically resent). A steer with no recorded
+confirmation can be recovered from its committed rows, even if the provider
+already received it, so this is not exactly-once delivery. Attachment bytes,
+Git snapshots and provider-side revert are outside SQLite's rollback boundary;
+exception-path checkpoints can arrive later as before. Power loss has the
+separate WAL durability limit below.
 
 **Per-thread versions.** Schema v4 adds `threads.version`, and every write
 transaction bumps the thread's counter (`UPDATE threads SET version =
 version + 1`). `threadVersion` answers `sqlite:<epoch>:<data_version>:<version>`
 for the one thread — its own writes move it, another thread's writes do not,
 and `data_version` still moves for any other process's commit, so a token
-never misses a change. `shellVersion` stays one token over everything (its own writes move
-`total_changes()`), because the sidebar rebuilds its whole list anyway. This is
+never misses a change. `shellVersion` stays one token over everything; a local
+counter advances only on a successful write commit (unlike `total_changes()`,
+which counts rolled-back writes). This is
 what keeps the **warm** and single-thread-changed polls inside budget while
 turns stream: after a write it rereads one thread's turns (~4.0 ms p50), not
 every thread's (cold full reread is ~18 ms, which still exceeds the 15 ms
 budget until bulk reads land).
 
-**Fail closed.** What this step does not cover refuses with
-`SQLITE_WRITES_PENDING` instead of silently writing the JSONL ledgers:
-delegation writes (creating, patching, settling, transferring delegations —
-MXN-398) and moving a bad file record aside (`quarantineProblem`; non-file
-problems — turn warnings and `delegation-write` — return
-`PROBLEM_NOT_QUARANTINED` instead). `store.import` refuses with
-`STORE_IMPORT_REFUSED` while writes are on — an import deletes and re-inserts
-each thread's rows from the JSONL ledgers, so it would replace what the daemon
-has written through the database since.
+**Quarantine.** A row the writer cannot decode fails the read and records a
+problem. Moving it aside uses the reported row identity and rechecks its raw
+contents inside the transaction. An already changed row is stale. A locally
+tracked run must stop first; stop can still abort it if its record cannot be
+decoded. A stale `running` flag alone does not block quarantine. SQLite saves the raw row (BLOBs as base64) in
+`quarantine`, then deletes the live row in the same commit. If the thread
+record is bad, its ledgers are saved with it before the cascade. Warnings
+about a turn's status, ownership or unavailable delegation writes are not bad
+rows and cannot be quarantined.
+
+**Fail closed.** Creating, patching, settling and transferring delegations
+refuse with `SQLITE_WRITES_PENDING` until MXN-398 instead of writing to JSONL.
+`store.import` refuses with `STORE_IMPORT_REFUSED` while writes are on:
+importing would replace what the daemon has written through SQLite since.
 
 **What delegation write refusals actually cost.** Several best-effort paths
 swallow delegation write errors so a turn can still settle: settle bookkeeping
@@ -601,45 +629,41 @@ raw `SQLITE_CANTOPEN` (also LOCAL-042).
 | create a thread | one file write | 0.02 ms | 5 ms |
 | open the store | ~1 ms | 2.5 ms open + pragmas | 20 ms |
 
-**The write half measured** (MXN-395, `bun scripts/benchmark-sqlite-store.ts`,
-synthetic fixture of 983 threads × 10 turns/messages/activities plus one
-4,000-row thread, 34,474 rows built through `SqliteThreadStore` itself; macOS
-arm64, Bun 1.3.13; p50/p99 of the full call, so the append rows are the main
-loop's stall, `bun:sqlite` being synchronous):
+**Measured after MXN-396.** Run `bun scripts/benchmark-sqlite-store.ts` and
+repeat with `--synchronous FULL`. The synthetic fixture starts with 36,661
+rows over 984 threads (983 small threads and one 6,177-row, ~6.9 MB
+transcript); thread creation adds 100 before the poll samples. macOS arm64,
+Bun 1.3.13. Times are wall-clock storage/API samples, not UI paint or provider
+round trips. The transcript sample includes decoding; lifecycle samples
+exclude Git capture, provider work and preparation of the faulty row.
 
-| path | `synchronous=NORMAL` | `synchronous=FULL` |
-|---|---|---|
-| append one activity mid-stream | p50 48.5 µs, p99 0.74 ms | p50 73.0 µs, p99 1.05 ms |
-| append one message mid-stream | p50 50.0 µs, p99 0.25 ms | p50 73.6 µs, p99 0.28 ms |
-| same two statements, raw connection | p50 18.0 µs, p99 0.60 ms | p50 43.3 µs, p99 1.11 ms |
-| patch one turn | p50 43.1 µs, p99 92.3 µs | p50 60.1 µs, p99 1.02 ms |
-| create a thread | p50 43.8 µs, p99 2.28 ms | p50 62.8 µs, p99 0.32 ms |
-| sidebar poll, warm (version tokens, 1084 threads) | p50 3.85 ms, p99 3.99 ms | unchanged |
-| sidebar poll, cold (records + turns, 1084 threads) | **p50 18.06 ms, p99 21.38 ms** (exceeds 15 ms budget) | unchanged |
-| sidebar poll, one thread changed (tokens + reread, 1084 threads) | p50 3.95 ms, **p99 17.82 ms** (first pass is cold) | unchanged |
-| queue pass, per-thread turns reread (1084 threads — current daemon path) | **p50 13.73 ms, p99 13.74 ms** (exceeds 10 ms budget) | unchanged |
-| queue pass, due turns over every thread (indexed bulk query — not yet used by daemon) | p50 1.7 µs, p99 72.0 µs | unchanged |
-| open a thread, first paint (4,000 rows) | p50 1.74 ms, p99 3.28 ms | unchanged |
+| path | budget | `NORMAL` | `FULL` | within? |
+|---|---|---|---|---|
+| sidebar poll, warm | p95 15 ms | 4.17 ms | 3.88 ms | yes |
+| sidebar poll, cold (with queued counts) | p95 15 ms | 18.64 ms | 18.87 ms | **no** |
+| sidebar poll, one thread changed | p95 15 ms | 4.00 ms | 4.59 ms | yes |
+| open the largest thread, first-paint data | p95 30 ms | 5.98 ms | 6.10 ms | yes |
+| append one activity mid-stream | p99 2 ms | 0.714 ms | 0.831 ms | yes |
+| append one message mid-stream | p99 2 ms (streaming comparison) | 0.548 ms | 0.939 ms | yes |
+| activity append, two raw SQL statements | no separate target (p99 shown) | 0.376 ms | 0.723 ms | — |
+| patch one turn | p95 1 ms | 0.052 ms | 0.147 ms | yes |
+| queue pass, per-thread turns reread | p95 10 ms | 14.23 ms | 13.62 ms | **no** |
+| queue pass, indexed bulk query | p95 10 ms | 0.0085 ms | 0.0094 ms | yes; not used by the daemon |
+| create a thread | p95 5 ms | 0.568 ms | 0.087 ms | yes |
+| open the populated store (warm file cache) | p95 20 ms | 0.937 ms | 0.881 ms | yes |
+| `sendTurn`, start rows | no separate target (p95 shown) | 0.179 ms | 0.205 ms | — |
+| `sendTurn`, steer rows | no separate target (p95 shown) | 0.110 ms | 0.167 ms | — |
+| `completeTurn`, checkpoint + promotion + batching | no separate target (p95 shown) | 0.454 ms | 0.445 ms | — |
+| `settleThread`, family of five | no separate target (p95 shown) | 0.186 ms | 0.286 ms | — |
+| `revertThread`, cut two turns | no separate target (p95 shown) | 0.302 ms | 0.955 ms | — |
+| `quarantineProblem`, one live bad row | no separate target (p95 shown) | 0.139 ms | 0.173 ms | — |
+| `readStoreVersionSync`, once per explicit transaction | no separate target (p95 shown) | 0.0095 ms | 0.0111 ms | — |
 
-**Budget status.** Not every row is inside budget today:
-
-- **Exceeding budget:** the cold sidebar poll (`18.1 ms` p50, `21.4 ms` p99 vs
-  the `15 ms` p95 target, which also produces the `17.8 ms` p99 on the first
-  iteration of the one-thread-changed poll) and the per-thread queue pass
-  (`13.7 ms` p50/p99 vs the `10 ms` p95 target). Both exceed budget for the
-  same reason: the daemon still loops per thread through `readThreadRecord` and
-  `readTurns` over the `ThreadStore` interface instead of running bulk SQL
-  queries. The `0.01 ms`-class figure (`1.7 µs` here) in the budget table above
-  is for the indexed bulk query on `turns_due`, which the daemon does not call
-  yet.
-- **Within budget:** the single-write paths (streaming appends, turn patches,
-  thread creation), warm sidebar polls, and opening a 4,000-row thread. Checking
-  `store.json` before every write (`assertStoreWriteable`) adds ~25 µs to p50
-  compared to the raw statements, keeping streaming appends (`p99 0.74 ms`
-  under `NORMAL`, `1.05 ms` under `FULL`) well inside the `2 ms at p99` target.
-  The p99 spikes (~0.6–1.1 ms) track WAL checkpoints, not the appends, and
-  appear under both durability settings. The statement-vs-call gap (~30 µs) is
-  `assertStoreWriteable`, the lock, and the row encode.
+The cold poll and per-thread queue reread also missed on the pre-transaction
+implementation: these paths still read per-thread records and turns rather
+than using bulk SQL. The one-thread-changed sample includes one cold pass
+(p99 17.09 ms under `NORMAL`, 18.23 ms under `FULL`). Production still uses
+`NORMAL`.
 
 **Durability of an append.** The setting stays `synchronous=NORMAL` (the
 pairing WAL is documented with): a commit lands in the WAL without its own

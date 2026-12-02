@@ -95,7 +95,7 @@ import { failureMessage, reportThreadFailure } from "./failures.js";
 import { ThreadStore } from "./store.js";
 import { toolActivityRow, type ToolRuntimeEvent } from "./toolactivity.js";
 import { permissionActivityRow, userInputActivityRow, type UserInputRuntimeEvent } from "./requestactivity.js";
-import type { StoredAttachment, StoredThread, StoredTurn, TurnUsage } from "./types.js";
+import type { StoredAttachment, StoredCheckpoint, StoredThread, StoredTurn, TurnUsage } from "./types.js";
 
 /** Structural driver surface the runner needs. All four drivers satisfy it. */
 export interface TurnDriver extends ProviderSessionTitles {
@@ -2456,11 +2456,12 @@ async function commitInterruptedTurn(
   store: ThreadStore,
   threadId: string,
   storeTurnId: string,
-  options: { readonly reason?: string; readonly usage?: TurnUsage | null },
+  options: { readonly reason?: string; readonly usage?: TurnUsage | null; readonly checkpoint?: StoredCheckpoint },
 ): Promise<InterruptTurnResult | null> {
   const opts = {
     ...(options.reason ? { reason: options.reason } : {}),
     ...(options.usage != null ? { usage: options.usage } : {}),
+    ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
   };
   let lastError: unknown = null;
   for (let attempt = 1; attempt <= INTERRUPTION_LEDGER_ATTEMPTS; attempt += 1) {
@@ -2495,9 +2496,10 @@ async function settleTurn(
   // a CLI `send` returning, then `read --view checkpoints` — must also see
   // its checkpoint. Recording the outcome first left a window in which a
   // completed turn had none.
-  await settleCheckpoints(store, args, cwd, pre);
+  const checkpoint = await settleCheckpoints(store, args, cwd, pre, store.transaction !== undefined);
   if (outcome.status === "completed") {
     await completeTurn(store, threadId, storeTurnId, {
+      ...(checkpoint ? { checkpoint } : {}),
       ...(outcome.text ? { text: outcome.text } : {}),
       ...(outcome.usage ? { usage: outcome.usage } : {}),
       ...(outcome.turnOutputTokens !== undefined ? { turnOutputTokens: outcome.turnOutputTokens } : {}),
@@ -2506,13 +2508,16 @@ async function settleTurn(
   } else if (outcome.status === "interrupted") {
     // Single interruption path (LOCAL-013): persists status (if still running)
     // and observed usage inside `interruptTurn`'s thread lock, with bounded
-    // retry on transient ledger write failures.
+    // retry on transient ledger write failures. Under SQLite the checkpoint
+    // commits in the same transaction as the interruption (MXN-396).
     await commitInterruptedTurn(store, threadId, storeTurnId, {
       reason: "Moxen or the provider stopped this run before it finished.",
       usage: outcome.usage,
+      ...(checkpoint ? { checkpoint } : {}),
     });
   } else {
     await failTurn(store, threadId, storeTurnId, {
+      ...(checkpoint ? { checkpoint } : {}),
       error: outcome.error ?? "Turn failed.",
       ...(outcome.usage ? { usage: outcome.usage } : {}),
     });
@@ -2524,30 +2529,32 @@ async function settleCheckpoints(
   args: ExecuteTurnArgs,
   cwd: string | null,
   pre: string | null,
-): Promise<void> {
+  commitWithOutcome = false,
+): Promise<StoredCheckpoint | undefined> {
   const post = cwd ? await captureWorktree(cwd, `moxen ${args.threadId}/${args.storeTurnId} post`) : null;
   const available = pre !== null && post !== null;
   if (cwd && pre) await pinCheckpointRef(args.threadId, args.storeTurnId, pre, cwd, "pre").catch(() => undefined);
   if (cwd && post) await pinCheckpointRef(args.threadId, args.storeTurnId, post, cwd, "post").catch(() => undefined);
   // The per-file summary clients draw a turn's diff row from.
   const files = cwd && pre && post ? await diffCheckpointStat(cwd, pre, post) : [];
-  try {
-    await store.appendLedger(args.threadId, "checkpoints", {
-      id: store.newId(),
-      threadId: args.threadId,
-      turnId: args.storeTurnId,
-      status: available ? "available" : "unavailable",
-      ref: post,
-      baseRef: pre,
-      ...(available ? { files } : {}),
-      createdAt: store.nowIso(),
-    });
-  } catch {
-    // Ledger append failure must not rewrite the turn outcome.
+  const checkpoint: StoredCheckpoint = {
+    id: store.newId(),
+    threadId: args.threadId,
+    turnId: args.storeTurnId,
+    status: available ? "available" : "unavailable",
+    ref: post,
+    baseRef: pre,
+    ...(available ? { files } : {}),
+    createdAt: store.nowIso(),
+  };
+  if (!commitWithOutcome) {
+    // The JSONL and timeout fallback append cannot change the turn outcome.
+    await store.appendLedger(args.threadId, "checkpoints", checkpoint).catch(() => undefined);
   }
   if (cwd) {
     const turns = await store.readTurns(args.threadId).catch(() => []);
     const keep = turns.slice(-CHECKPOINT_GC_KEEP_TURNS).map((turn) => turn.id);
     await pruneCheckpointRefs(cwd, args.threadId, keep).catch(() => undefined);
   }
+  return commitWithOutcome ? checkpoint : undefined;
 }

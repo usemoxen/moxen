@@ -76,6 +76,23 @@ export async function readStoreVersion(root: string): Promise<number> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return FIRST_FORMAT_VERSION;
     throw error;
   }
+  return parseStoreVersion(file, raw);
+}
+
+/** The same marker gate for a synchronous SQLite transaction, before it takes the write lock. */
+export function readStoreVersionSync(root: string): number {
+  const file = storeVersionFile(root);
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return FIRST_FORMAT_VERSION;
+    throw error;
+  }
+  return parseStoreVersion(file, raw);
+}
+
+function parseStoreVersion(file: string, raw: string): number {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
@@ -221,7 +238,32 @@ export type ThreadReads = Pick<
   | "shellVersion"
 >;
 
+/** Synchronous store work on one writer connection; the handle expires when the callback returns. */
+export interface StoreTransaction {
+  readThreadRecord(threadId: string): StoredThread | null;
+  readTurns(threadId: string): StoredTurn[];
+  readMessages(threadId: string): StoredMessage[];
+  readActivities(threadId: string): StoredActivity[];
+  /** Find a locally tracked run by raw id when its thread or turn cannot be decoded. */
+  findTrackedTurn(threadId: string, turnId?: string): string | undefined;
+  findLiveDelegation(childThreadId: string): StoredDelegation | null;
+  writeThreadRecord(thread: StoredThread): void;
+  appendLedger(threadId: string, name: LedgerName, row: unknown): void;
+  updateTurn(threadId: string, turnId: string, patch: StoreTurnPatch): StoredTurn | null;
+  seedTurnSequences(threadId: string, sequences: ReadonlyMap<string, number>): void;
+  deleteLedgerRows(threadId: string, name: LedgerName, ids: ReadonlySet<string>): void;
+  moveMessages(threadId: string, fromTurnIds: ReadonlySet<string>, toTurnId: string): void;
+  deleteTurnHistory(threadId: string, turnIds: ReadonlySet<string>): void;
+  defer(fn: () => unknown): void;
+}
+
+/** Unlike the JSONL patch API, an explicit undefined handoff removes that field. */
+export type StoreTurnPatch = Omit<Partial<StoredTurn>, "handoff"> & { readonly handoff?: StoredTurn["handoff"] };
+export type RunStoreTransaction = <T>(fn: (tx: StoreTransaction) => T) => T;
+
 export class ThreadStore {
+  /** Absent in JSONL mode, which has no multi-file atomic write. Take thread locks before calling. */
+  declare readonly transaction?: RunStoreTransaction;
   private readonly locks = new Map<string, Promise<void>>();
   private readonly aborts = new Map<string, () => void>();
   private readonly bus: EventBus<BackendEvent>;
@@ -241,7 +283,7 @@ export class ThreadStore {
    * registry — is engine-neutral and inherited.
    */
   protected constructor(
-    private readonly root: string,
+    protected readonly root: string,
     options: ThreadStoreOptions = {},
   ) {
     this.bus = options.bus ?? createEventBus({ bufferSize: 0 });
