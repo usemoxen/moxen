@@ -1395,6 +1395,17 @@ project that is not a git repository at all — there is no worktree to give,
 so the call fails with `WORKTREE_UNAVAILABLE` and tells you to pass
 `isolation: "shared"`. It never quietly shares your checkout.
 
+A thread with no project has no checkout at all: it runs in a scratch
+folder of the store. Its isolated tasks name the repository instead — pass
+`repository` with an absolute folder path inside the git repository (any
+folder inside it names the repository, resolved the way `project_resolve`
+resolves one) — and the worktree is cut from that repository's current
+branch, under the store's `worktrees` dir like every worktree Moxen
+provisions. `repository` goes with `isolation: "worktree"` only, and a
+thread with a project does not take it: its own checkout already names the
+repository. A path that is not a git repository, or one with no branch to
+cut from, is refused with the same `WORKTREE_UNAVAILABLE`.
+
 OpenCode keys MCP servers by name per directory, so every thread in one
 checkout shares a single `moxen` entry. The first thread to start keeps it:
 a later session on the same server never replaces it (replacing it would
@@ -1413,7 +1424,8 @@ nothing else pays that price.
 ### Starting several tasks in one call (`delegate`)
 
 One `delegate` call takes shared settings (`provider`, `model`, `effort`,
-`isolation`, plus `rules`: instructions appended to every task's prompt
+`isolation`, `repository` — the repository a thread with no project cuts its
+worktree from — plus `rules`: instructions appended to every task's prompt
 under "Common rules for this task") beside a `tasks` list of at most 20
 entries. Each entry has its own `title` and `task` text and may override
 `provider`, `model`, `effort` or `isolation`; an entry takes no other field.

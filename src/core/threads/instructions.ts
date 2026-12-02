@@ -467,6 +467,7 @@ export function buildRuntimeInstructions(input: RuntimeInstructionsInput): strin
       );
     } else {
       lines.push("You share the other agent's checkout: coordinate through your report, not by leaving half-finished edits.");
+      lines.push("Do not change or delete anything you did not create for this task — this includes other worktrees: do not clean them up.");
     }
     add("Your task", lines.join("\n"));
   }

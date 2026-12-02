@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 import {
+  isolationInstructions,
   isolationViolation,
   permissionEscapes,
   rawInputViolation,
@@ -52,6 +53,18 @@ describe("isolation guard", () => {
     expect(rawInputViolation(iso, { path: "/work/main/a.ts", content: "cd /work/main" }, "/work/wt")).not.toBeNull();
     expect(rawInputViolation(iso, { path: "a.ts", content: "cd /work/main" }, "/work/wt")).toBeNull();
     expect(rawInputViolation(iso, { command: "git -C /work/main log" }, "/work/wt")).not.toBeNull();
+  });
+
+  it("pins the standing instruction an isolated session gets", () => {
+    expect(isolationInstructions(iso)).toBe(
+      "You are isolated in the git worktree /work/wt: make your changes there. " +
+        "You may read and use things outside it when the task needs them, but do not change or delete anything outside it " +
+        "unless you created it for this task or the task asks you to; this includes other worktrees — do not clean them up. " +
+        "In your report, list anything you changed outside your worktree. " +
+        "The original checkout, /work/main, stays off limits: it is another checkout of the same repository, " +
+        "never write to it or run git or other commands in it, and the session will refuse tool calls that reach it. " +
+        "If a path you were given points there, use the same path under your worktree.",
+    );
   });
 });
 

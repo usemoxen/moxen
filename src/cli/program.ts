@@ -249,6 +249,7 @@ interface ThreadDelegateCommandOptions extends PromptOptions {
   timeoutMs?: string;
   dryRun?: boolean;
   isolation?: "shared" | "worktree";
+  repository?: string;
   idempotencyKey?: string;
   mode?: "build" | "research" | "review";
   researchSize?: string;
@@ -1639,6 +1640,7 @@ threads
     new Option("--isolation <mode>", "shared: the parent's checkout (default). worktree: the child's own git worktree, on a branch cut from the parent's.")
       .choices(["shared", "worktree"]),
   )
+  .option("--repository <path>", "With --isolation worktree, the git repository to cut the worktree from: an absolute folder path inside it, for a thread with no project (a thread with a project works from its own checkout).")
   .action((options: ThreadDelegateCommandOptions) =>
     action(async () => {
       const context = await commandContext();
@@ -1665,6 +1667,7 @@ threads
         ...(options.open ? { openMode: options.open } : {}),
         ...(options.dryRun ? { dryRun: true } : {}),
         ...(options.isolation ? { isolation: options.isolation } : {}),
+        ...(options.repository ? { repository: options.repository } : {}),
         ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
       });
       const task = result.task as { status: string; waitTimedOut: boolean };
