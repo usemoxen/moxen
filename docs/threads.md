@@ -465,6 +465,29 @@ also warns the model; the earlier, user-only behaviour has its own
 `notify-user` value (Notify (you only)). `off` and `auto` are unchanged: a
 config that said either still means the same thing.
 
+The same mode decides the context warning: a thread whose own recorded
+context reading — the same one the `context_usage` tool answers with — crosses
+its effective Hand off at line (the model's own size, then its provider's tab,
+then the global setting) is told the same way. Delegated workers are warned
+like top-level threads, because an agent that keeps picking up work is the one
+that fills its window. On `notify-user` the crossing is recorded without ever
+telling the model; the card the person sees is the Ask hand-off card, unchanged.
+On `notify` the model also receives a `<moxen-context-notice>` block: finish or
+leave safe only the work in progress, acknowledge delegated-task completions,
+background notices and other automatic messages without doing work or issuing
+tools, and wait for the actual user to explicitly say to continue. The block
+rides the same provider channels as the usage warning (the table above), never
+spins up a provider turn of its own, and never appears in the visible
+transcript; the runtime instructions state its contract at startup. `auto`
+keeps the existing hand-off path as its answer to a full context, and `off`
+disables the warning. One warning is raised per crossing: a fresh context or a
+compaction that takes the reading below the line clears the record, and a later
+crossing warns again. A continuation's fresh context carries no warning
+forward. An explicit message from the user ends the wait for the current
+warning only; the next crossing warns again. Where both warnings wait on one
+thread, the usage warning owns the provider's slot and the context warning
+stands down until that wait ends.
+
 The server checks every two seconds, sharing one candidate snapshot with the work
 queue: running or queued turns, usage holds and active overrides. A startup scan
 finds existing work; store change events keep that set current, with a full scan

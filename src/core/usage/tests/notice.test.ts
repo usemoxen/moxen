@@ -8,7 +8,7 @@ import {
   planUsageNoticeDispatch,
   turnKind,
   turnProvenance,
-  USAGE_NOTICE_TAG,
+  CONTEXT_NOTICE_TAG, USAGE_NOTICE_TAG,
   usageNoticeKey,
   usageNoticeStale,
   usageNoticeText,
@@ -155,11 +155,14 @@ describe("the model-facing usage notice", () => {
 
   it("tells every session what the tag is before one arrives", () => {
     expect(MESSAGES_GUIDANCE).toContain(`<${USAGE_NOTICE_TAG}>`);
+    expect(MESSAGES_GUIDANCE).toContain(`<${CONTEXT_NOTICE_TAG}>`);
     const text = buildRuntimeInstructions({ instanceId: "claudeAgent", env: { mode: "local", path: "/w", branch: null } });
     expect(text).toContain(`<${USAGE_NOTICE_TAG}>: a runtime warning from Moxen`);
+    expect(text).toContain(`<${CONTEXT_NOTICE_TAG}>: a runtime warning from Moxen`);
+    // Both warnings ask the same thing of an automatic message.
     expect(text).toContain("Only an actual message from the user explicitly authorizes continuing");
-    // Claude's hook is a real runtime channel; the instructions say where it lands.
-    expect(text).toContain("Claude Code injects it outside your user turns");
+    // Claude's hook is a real runtime channel; the instructions say where both warnings land.
+    expect(text).toContain("Claude Code injects the <moxen-usage-notice> and <moxen-context-notice> warnings outside your user turns");
     const codex = buildRuntimeInstructions({ instanceId: "codex", env: { mode: "local", path: "/w", branch: null } });
     expect(codex).toContain("Codex has no runtime-context channel");
     expect(codex.toLowerCase()).not.toContain("trusted");

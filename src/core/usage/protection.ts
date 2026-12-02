@@ -4,14 +4,15 @@ import { readStatus } from "../git/history.js";
 import type { ProviderRuntimeEvent, TokenUsageDelta } from "../providers/spi.js";
 import { driverKindOfInstance } from "../types.js";
 import { startTurn, editWorkQueue, flushTaskNotifications, noteAutoContinueCancelled, queueTaskPauseNotification, recoverOrphanedTurn, runWorkQueue, type OperationContext } from "../threads/operations.js";
-import { dispatchUsageNotice, usageNoticeReserved } from "../threads/execute.js";
+import { dispatchContextNotice, dispatchUsageNotice, usageNoticeReserved } from "../threads/execute.js";
 import { interruptTurn, openTurn, sendTurn, isContinuationBusy } from "../threads/threads.js";
 import { isDraining } from "../threads/drain.js";
 import { QUEUE_RESET_GRACE_MS, hasSnoozeConditions, nextReset, parseQueuePolicy, snoozeActive } from "../threads/queue.js";
 import type { StoredThread, StoredTurn, UsagePause } from "../threads/types.js";
 import { recordUsageProtection, usageKeyForInstance, usageLimitsSnapshot, usageProtectionOverrideActive, usageWindowMatchesModel, usageWindowsForModel } from "./limits.js";
+import { lineTokens, longThreadPolicy } from "../threads/longthreads.js";
 import { UsageForecaster, type UsageForecast } from "./forecast.js";
-import { clearUsageNotice, markUsageNoticeDelivered, usageNoticeAccount, usageNoticeFor, usageNoticeKey, usageNoticeStale, usageNoticeWindows, type UsageNoticeState } from "./notice.js";
+import { clearContextNotice, clearUsageNotice, contextNoticeAccount, contextNoticeKey, markUsageNoticeDelivered, usageNoticeAccount, usageNoticeFor, usageNoticeKey, usageNoticeStale, usageNoticeWindows, waitingUsageNotice, type ContextNoticeState, type UsageNoticeState } from "./notice.js";
 import { isFastSelection, modelPriceFor, usageCost } from "./prices.js";
 
 const wrapUpPrompt = (reason: string, resume: string) => `${reason} Stop expanding the task. Use only essential tools to leave current work safe; do not commit or publish unless already authorized. ${resume} Do not spend allowance on a handoff summary. Leave only brief stopping notes if needed to resume safely; do not claim the task is finished. Preserve the remaining allowance.`;
@@ -250,7 +251,8 @@ export class UsageProtection {
         if (!thread.archivedAt) this.account(ctx, row);
         if (row.turns.some((turn) => turn.status === "running" || turn.status === "queued")
           || thread.usagePause || thread.usageProtectionOverride || this.nativeWrap.has(id)
-          || Object.keys(thread.usageNotices ?? {}).length > 0) {
+          || Object.keys(thread.usageNotices ?? {}).length > 0
+          || Object.keys(thread.contextNotices ?? {}).length > 0) {
           this.candidates.set(id, row);
         } else {
           this.candidates.delete(id);
@@ -621,6 +623,127 @@ export class UsageProtection {
     });
   }
 
+  /**
+   * The per-thread context warning: when a thread's own recorded context
+   * reading crosses its effective Hand off at line, its conversation is
+   * warned the way the usage warning is — the same channels, the same
+   * once-per-crossing record. Usage forecasts stay account-wide; this decision
+   * is per thread, and reaches delegated workers as well as top-level threads.
+   * Off and Automatic leave the crossing unraised (Automatic's answer to a
+   * full context is the existing hand-off path); Notify (you only) records the
+   * crossing for the card without ever telling the model; Notify also warns
+   * the model through the shared runtime-notice machinery.
+   */
+  private async notifyContext(ctx: OperationContext, rows: UsageRow[], now: number): Promise<void> {
+    const live = ctx.usageProtectionMode ?? (async () => ctx.config.usageProtection);
+    const mode = await live().catch(() => ctx.config.usageProtection);
+    // Threads are independent; a stalled provider call on one must not delay the others.
+    await Promise.allSettled(rows.map((row) => this.notifyContextRow(ctx, row, now, live, mode)));
+  }
+
+  private async notifyContextRow(
+    ctx: OperationContext,
+    row: UsageRow,
+    now: number,
+    live: () => Promise<"off" | "notify-user" | "notify" | "auto" | undefined>,
+    mode: "off" | "notify-user" | "notify" | "auto" | undefined,
+  ): Promise<void> {
+    const thread = row.thread;
+    if (thread.deletedAt) return;
+    const turn = openTurn(row.turns);
+    const selection = turn?.modelSelection ?? thread.modelSelection;
+    const notices: Record<string, ContextNoticeState> = { ...(thread.contextNotices ?? {}) };
+    // A record for an instance the thread no longer runs belongs to a
+    // conversation that is no longer live. It is dropped rather than left to
+    // block a later crossing: returning to that instance re-reads the context.
+    for (const instanceId of Object.keys(notices)) {
+      if (instanceId === selection.instanceId) continue;
+      await clearContextNotice(ctx.store, thread.id, instanceId, notices[instanceId]!.key).catch(() => undefined);
+      delete notices[instanceId];
+      this.dirty.add(thread.id);
+    }
+    // Nothing to manage and nothing to raise: no reading is needed, so an
+    // off tick never rereads a thread's activity history.
+    if (notices[selection.instanceId] === undefined && mode !== "notify-user" && mode !== "notify") return;
+    // The same reading the context tool answers with, against the line the
+    // thread's own Hand off at settings resolve to (model, provider, global).
+    const reading = await this.contextReading(ctx, thread.id);
+    const usedTokens = typeof reading?.usedTokens === "number" ? reading.usedTokens : null;
+    const maxTokens = typeof reading?.maxTokens === "number" ? reading.maxTokens : null;
+    const line = usedTokens === null
+      ? null
+      : lineTokens(longThreadPolicy(ctx.config, selection.instanceId, selection.model).handoff.line, maxTokens);
+    const crossing = usedTokens !== null && line !== null && usedTokens >= line;
+    let current: ContextNoticeState | null = notices[selection.instanceId] ?? null;
+    if (current !== null && !crossing) {
+      // A fresh context or a compaction took the reading below the line: the
+      // warning is gone and its slot with it, and a later crossing warns again.
+      await clearContextNotice(ctx.store, thread.id, selection.instanceId, current.key).catch(() => undefined);
+      await dispatchContextNotice({
+        store: ctx.store, driver: ctx.driverFor(selection.instanceId), threadId: thread.id, instanceId: selection.instanceId,
+        provenance: "automatic", kind: "message", trigger: "reconcile", mode: live,
+      }).catch(() => undefined);
+      this.dirty.add(thread.id);
+      return;
+    }
+    if (current === null && crossing && (mode === "notify-user" || mode === "notify")) {
+      current = {
+        key: contextNoticeKey(selection.instanceId, line), provider: contextNoticeAccount(selection.instanceId),
+        instanceId: selection.instanceId, usedTokens: usedTokens!, maxTokens, lineTokens: line,
+        delivered: null, waiting: true, raisedAt: ctx.store.nowIso(),
+      };
+      await this.writeContextNotice(ctx, thread.id, current);
+      this.dirty.add(thread.id);
+    }
+    if (mode !== "notify") {
+      // Off and Automatic disarm the provider but keep the crossing history,
+      // exactly as they do the usage warning's window.
+      if (current !== null && current.waiting !== false) {
+        await dispatchContextNotice({
+          store: ctx.store, driver: ctx.driverFor(selection.instanceId), threadId: thread.id, instanceId: selection.instanceId,
+          provenance: "automatic", kind: "message", trigger: "reconcile", mode: live,
+        }).catch(() => undefined);
+      }
+      return;
+    }
+    if (current === null || current.waiting === false || current.delivered !== null) return;
+    if (thread.archivedAt || thread.settledAt || thread.usagePause || thread.hasPendingApprovals || thread.hasPendingUserInput) return;
+    // The account's usage warning is the more severe one; while it waits, the
+    // context warning stands down and lets it own the provider's slot.
+    if (waitingUsageNotice(thread, selection.instanceId, now) !== null) return;
+    await dispatchContextNotice({
+      store: ctx.store, driver: ctx.driverFor(selection.instanceId), threadId: thread.id, instanceId: selection.instanceId,
+      provenance: "automatic", kind: "message", trigger: "forecast", mode: live,
+      ...(current.attemptId !== undefined ? { attemptId: current.attemptId } : {}),
+    }).catch(() => undefined);
+    this.dirty.add(thread.id);
+  }
+
+  /** The thread's latest recorded context reading, the one the context tool answers with. */
+  private async contextReading(ctx: OperationContext, threadId: string): Promise<Record<string, unknown> | null> {
+    const known = this.contexts.get(threadId);
+    if (known !== undefined) return known;
+    const activities = await ctx.store.readActivities(threadId).catch(() => []);
+    const payload = activities.findLast((activity) => activity.kind === "context-window.updated")?.payload ?? null;
+    if (payload !== null) this.contexts.set(threadId, payload);
+    return payload;
+  }
+
+  /** Record one crossing, under the thread lock: a slower pass never overwrites a newer one. */
+  private async writeContextNotice(ctx: OperationContext, threadId: string, notice: ContextNoticeState): Promise<void> {
+    await ctx.store.withThreadLock(threadId, async () => {
+      const thread = await ctx.store.readThreadRecord(threadId);
+      if (!thread || thread.deletedAt || thread.archivedAt) return;
+      const current = thread.contextNotices?.[notice.instanceId];
+      if (current && current.raisedAt > notice.raisedAt) return;
+      await ctx.store.writeThreadRecord({
+        ...thread,
+        contextNotices: { ...thread.contextNotices, [notice.instanceId]: notice },
+        updatedAt: ctx.store.nowIso(),
+      });
+    });
+  }
+
   /** Drop one stale account/key (a reset) and conditionally disarm its provider owner. */
   private async dropNotice(
     ctx: OperationContext,
@@ -658,6 +781,7 @@ export class UsageProtection {
     let rows = await this.rows(ctx, now);
     await this.refresh(ctx, now, rows);
     await this.notifyModel(ctx, rows, now);
+    await this.notifyContext(ctx, rows, now);
     let changed = false;
     for (const { thread } of rows) {
       if (!thread.archivedAt && thread.usagePause?.phase === "wrapping" && driverKindOfInstance(thread.usagePause.provider) === "claude" && this.nativeWrap.has(thread.id)) {

@@ -267,6 +267,7 @@ export function encodeThread(thread: StoredThread): ThreadRow {
   if (thread.pendingContinuation !== undefined) rest.pendingContinuation = thread.pendingContinuation;
   if (thread.handoffFacts !== undefined) rest.handoffFacts = thread.handoffFacts;
   if (thread.usageNotices !== undefined) rest.usageNotices = thread.usageNotices;
+  if (thread.contextNotices !== undefined) rest.contextNotices = thread.contextNotices;
   if (thread.usageProtectionOverride !== undefined) rest.usageProtectionOverride = thread.usageProtectionOverride;
   if (thread.providerSessions !== undefined) rest.providerSessions = thread.providerSessions;
   if (thread.instructionState !== undefined) rest.instructionState = thread.instructionState;
@@ -348,6 +349,7 @@ export function decodeThread(row: ThreadRow): StoredThread {
     ...(rest.pendingContinuation === undefined ? {} : { pendingContinuation: rest.pendingContinuation as NonNullable<StoredThread["pendingContinuation"]> }),
     ...(rest.handoffFacts === undefined ? {} : { handoffFacts: rest.handoffFacts as NonNullable<StoredThread["handoffFacts"]> }),
     ...(rest.usageNotices === undefined ? {} : { usageNotices: rest.usageNotices as NonNullable<StoredThread["usageNotices"]> }),
+    ...(rest.contextNotices === undefined ? {} : { contextNotices: rest.contextNotices as NonNullable<StoredThread["contextNotices"]> }),
     ...(rest.usageProtectionOverride === undefined ? {} : { usageProtectionOverride: rest.usageProtectionOverride as NonNullable<StoredThread["usageProtectionOverride"]> }),
     ...(rest.providerSessions === undefined ? {} : { providerSessions: rest.providerSessions as NonNullable<StoredThread["providerSessions"]> }),
     ...(rest.instructionState === undefined ? {} : { instructionState: rest.instructionState as NonNullable<StoredThread["instructionState"]> }),

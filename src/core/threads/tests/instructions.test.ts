@@ -97,7 +97,7 @@ describe("runtime instructions", () => {
         "# Messages from Moxen\n\n" +
         MESSAGES_GUIDANCE +
         "\n" +
-        "Claude Code injects it outside your user turns through its runtime hook context.\n\n" +
+        "Claude Code injects the <moxen-usage-notice> and <moxen-context-notice> warnings outside your user turns through its runtime hook context.\n\n" +
         UNTRUSTED_NOTE,
     );
     expect(LOOKUP_GUIDANCE).toContain("read the official documentation");

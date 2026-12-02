@@ -12,7 +12,7 @@ import type { ModelRequest } from "../catalog/selection.js";
 import type { ReviewVerdict, TaskNotification } from "./notify.js";
 import type { QueueCondition, QueuePolicy } from "./queue.js";
 import type { UsageProtectionOverride } from "../usage/limits.js";
-import type { UsageNoticeState } from "../usage/notice.js";
+import type { ContextNoticeState, UsageNoticeState } from "../usage/notice.js";
 import type {
   InteractionMode,
   ModelSelection,
@@ -220,6 +220,14 @@ export interface StoredThread {
   readonly usageProtectionOverride?: UsageProtectionOverride | null;
   /** Model-facing usage warnings by account (`usage/notice.ts`): what each conversation was told, and whether it still waits. */
   readonly usageNotices?: Readonly<Record<string, UsageNoticeState>>;
+  /**
+   * Model-facing context warnings by provider instance (`usage/notice.ts`):
+   * what this thread's own conversation was told when its context crossed the
+   * Hand off at line, and whether it still waits. Per thread, never carried to
+   * a continuation's fresh context; absent on threads stored before the field
+   * existed.
+   */
+  readonly contextNotices?: Readonly<Record<string, ContextNoticeState>>;
   readonly id: string;
   /** Internal tool tasks stay addressable by id but do not appear in thread lists. */
   readonly hidden?: boolean;

@@ -29,14 +29,18 @@ import { recordUsageWindows, standingLimit, usageKeyForInstance } from "../usage
 import { resolveContextCostUsd } from "../usage/prices.js";
 import {
   authorizeUsageNotice,
+  contextNoticeAccount,
+  CONTEXT_NOTICE_VIEW,
   markUsageNoticeDelivered,
   planUsageNoticeDispatch,
   recordUsageNoticeAttempt,
   turnKind,
   turnProvenance,
+  USAGE_NOTICE_VIEW,
   usageNoticeFor,
   usageNoticeStale,
   usageNoticeText,
+  type RuntimeNoticeView,
   type UsageNoticeChannel,
   type UsageNoticeKind,
   type UsageNoticeProvenance,
@@ -723,14 +727,19 @@ function reconcileNoticeWithin(
 }
 
 /**
- * The one usage-notice executor, for fresh, steered, promoted, recovered,
+ * The one runtime-notice executor, for fresh, steered, promoted, recovered,
  * compaction and background-adopted turns, and for the coordinator's forecast.
- * It re-reads the live mode and the account record under the per-thread
- * dispatch chain, plans, reconciles the provider slot, and never starts a
- * turn. An explicit input gets an authorization to commit only after the
- * provider accepts its dispatch.
+ * It re-reads the live mode and each warning's durable record under the
+ * per-thread dispatch chain, plans, reconciles the provider slot, and never
+ * starts a turn. An explicit input gets an authorization to commit only after
+ * the provider accepts its dispatch.
+ *
+ * `views` names the warnings one dispatch plans over: the account's usage
+ * warning on its own, or that warning beside the thread's own context
+ * warning. Every one of them goes through the same provider channels, never
+ * a channel of its own.
  */
-export async function dispatchUsageNotice(input: {
+export interface ThreadNoticeDispatchInput {
   readonly store: ThreadStore;
   readonly driver: TurnDriver;
   readonly threadId: string;
@@ -740,9 +749,26 @@ export async function dispatchUsageNotice(input: {
   readonly trigger: UsageNoticeTrigger;
   readonly mode: () => Promise<CliConfig["usageProtection"] | undefined>;
   readonly attemptId?: string;
-  /** A stale account/key a maintenance clear should target, even after its ledger row is gone. */
+  /** A stale account/key a maintenance clear should target, even after its ledger row is gone. A single-view dispatch only. */
   readonly clearAccount?: { readonly account: string; readonly key: string };
-}): Promise<UsageNoticeDispatchResult> {
+}
+
+/** The account's usage warning alone, as the usage coordinator dispatches it. */
+export async function dispatchUsageNotice(input: ThreadNoticeDispatchInput): Promise<UsageNoticeDispatchResult> {
+  return await dispatchRuntimeNotices(input, [USAGE_NOTICE_VIEW]);
+}
+
+/** A turn's dispatch boundary plans both warnings: the account's usage warning, then this thread's context warning. */
+export async function dispatchThreadNotices(input: ThreadNoticeDispatchInput): Promise<UsageNoticeDispatchResult> {
+  return await dispatchRuntimeNotices(input, [USAGE_NOTICE_VIEW, CONTEXT_NOTICE_VIEW]);
+}
+
+/** The thread's context warning alone, as the coordinator raises, disarms or clears it. */
+export async function dispatchContextNotice(input: ThreadNoticeDispatchInput): Promise<UsageNoticeDispatchResult> {
+  return await dispatchRuntimeNotices(input, [CONTEXT_NOTICE_VIEW]);
+}
+
+async function dispatchRuntimeNotices(input: ThreadNoticeDispatchInput, views: readonly RuntimeNoticeView[]): Promise<UsageNoticeDispatchResult> {
   for (;;) {
     const prepared = await serializeUsageDispatch(input.threadId, async (): Promise<UsageNoticeDispatchResult | { wait: Promise<void> }> => {
       // Claiming the reservation happens under the chain. A competing dispatch
@@ -759,37 +785,43 @@ export async function dispatchUsageNotice(input: {
       const mode = await input.mode().catch(() => undefined);
       const thread = await input.store.readThreadRecord(input.threadId);
       if (!thread) return unchanged;
-      const record = usageNoticeFor(thread, input.instanceId);
       const channel: UsageNoticeChannel | null = input.driver.reconcileNotice ? "runtime" : "text";
-      // A forecast retry reuses its attempt; each distinct automatic dispatch
-      // gets a new one, so a consumed forecast attempt cannot swallow a reminder.
-      const attemptId = input.attemptId
-        ?? (input.trigger === "forecast" ? record?.attemptId : undefined)
-        ?? input.store.newId();
-      const plan = planUsageNoticeDispatch({
-        mode, provenance: input.provenance, kind: input.kind, trigger: input.trigger,
-        record, channel, ...(attemptId !== undefined ? { attemptId } : {}),
+      const planned = views.map((view) => {
+        const record = view.read(thread, input.instanceId);
+        // A forecast retry reuses its attempt; each distinct automatic dispatch
+        // gets a new one, so a consumed forecast attempt cannot swallow a reminder.
+        const attemptId = input.attemptId
+          ?? (input.trigger === "forecast" ? record?.attemptId : undefined)
+          ?? input.store.newId();
+        const plan = view.plan({
+          thread, record, instanceId: input.instanceId, mode, provenance: input.provenance,
+          kind: input.kind, trigger: input.trigger, channel, attemptId,
+        });
+        return { view, record, plan, attemptId, carries: plan.delivery === "text" || plan.delivery === "runtime" };
       });
 
       let release: () => void = () => undefined;
       const done = new Promise<void>((resolve) => { release = resolve; });
       const token = input.store.newId();
       if (input.trigger === "dispatch") noticeReservations.set(input.threadId, { done, token });
-      // Whether the request that is going out carries the text block.
-      let carried = false;
+      // Whether the request that is going out carries each view's text block.
+      const carried = views.map(() => false);
       let finished = false;
       const finish = async (accepted: boolean): Promise<void> => {
         if (finished) return;
         finished = true;
         await serializeUsageDispatch(input.threadId, async () => {
-          if (accepted && record !== null) {
-            // The captured account/key, not the account alone: a window that
-            // reset or was replaced while the send was in flight keeps its wait.
-            if (plan.authorize !== null) {
-              await authorizeUsageNotice(input.store, input.threadId, record.provider, plan.authorize.key).catch(() => undefined);
-            }
-            if (carried) {
-              await markUsageNoticeDelivered(input.store, input.threadId, record.provider, record.key, "text").catch(() => undefined);
+          if (accepted) {
+            for (const [index, state] of planned.entries()) {
+              if (state.record === null) continue;
+              // The captured key, not the account alone: a window that reset, or
+              // a reading that dropped, while the send was in flight keeps its wait.
+              if (state.plan.authorize !== null) {
+                await state.view.authorize(input.store, input.threadId, state.record).catch(() => undefined);
+              }
+              if (carried[index]) {
+                await state.view.markDelivered(input.store, input.threadId, state.record, "text").catch(() => undefined);
+              }
             }
           }
           if (noticeReservations.get(input.threadId)?.token === token) {
@@ -799,70 +831,94 @@ export async function dispatchUsageNotice(input: {
         });
         if (!accepted) {
           // Replan after release; never reinstall the captured block blindly.
-          await reconcileUsageNotice({
-            store: input.store, driver: input.driver, threadId: input.threadId,
-            instanceId: input.instanceId, mode: input.mode,
-          });
+          await dispatchRuntimeNotices({
+            store: input.store, driver: input.driver, threadId: input.threadId, instanceId: input.instanceId,
+            provenance: "automatic", kind: "message", trigger: "reconcile", mode: input.mode,
+            ...(views.length === 1 && input.clearAccount ? { clearAccount: input.clearAccount } : {}),
+          }, views).catch(() => undefined);
         }
       };
 
-      // Reconcile the provider slot to exactly what the plan wants. For a
+      // Reconcile the provider slot to exactly what each plan wants. For a
       // runtime channel this arms or clears; for a text channel there is no
       // slot to touch. A failure releases the reservation before it propagates.
       try {
         if (input.driver.reconcileNotice) {
-          const armed = plan.delivery === "runtime" && record !== null && plan.text !== null && plan.attemptId !== null
-            ? {
-              record, request: {
-                kind: "arm" as const, account: record.provider, key: record.key,
-                attemptId: plan.attemptId, text: plan.text,
-              },
+          for (const state of planned) {
+            const armed = state.plan.delivery === "runtime" && state.record !== null && state.plan.text !== null && state.plan.attemptId !== null
+              ? {
+                record: state.record, request: {
+                  kind: "arm" as const, account: state.record.provider, key: state.record.key,
+                  attemptId: state.plan.attemptId, text: state.plan.text,
+                },
+              }
+              : null;
+            if (armed !== null) await state.view.recordAttempt(input.store, input.threadId, armed.record, armed.request.attemptId);
+            // A context warning clears only its own kind of arm, by naming its
+            // account even where no record is left, so it never takes back the
+            // usage warning's slot.
+            const ownKindOnly = state.view === CONTEXT_NOTICE_VIEW;
+            const target = armed === null
+              ? (views.length === 1 && input.clearAccount !== undefined
+                ? input.clearAccount
+                : state.record !== null
+                  ? { account: state.record.provider, key: state.record.key }
+                  : ownKindOnly ? { account: contextNoticeAccount(input.instanceId) } : null)
+              : null;
+            const request: NoticeReconcileRequest = armed?.request ?? {
+              kind: "clear",
+              // A controllable request must not inherit any slot; maintenance only
+              // clears the owner it names, or the current owner when none is named.
+              conditional: input.trigger !== "dispatch" || ownKindOnly,
+              ...(target !== null ? target : {}),
+            };
+            const issued = await reconcileNoticeWithin(input.driver, input.threadId, request);
+            if (armed !== null && issued === "issued") {
+              await state.view.markDelivered(input.store, input.threadId, armed.record, "runtime", armed.request.attemptId).catch(() => undefined);
             }
-            : null;
-          if (armed !== null) await recordUsageNoticeAttempt(input.store, input.threadId, armed.record.provider, armed.record.key, armed.request.attemptId);
-          const target = input.clearAccount ?? (record !== null ? { account: record.provider, key: record.key } : null);
-          const request: NoticeReconcileRequest = armed?.request ?? {
-            kind: "clear",
-            // A controllable request must not inherit any slot; maintenance only
-            // clears the owner it names, or the current owner when none is named.
-            conditional: input.trigger !== "dispatch",
-            ...(target !== null ? target : {}),
-          };
-          const issued = await reconcileNoticeWithin(input.driver, input.threadId, request);
-          if (armed !== null && issued === "issued") {
-            await markUsageNoticeDelivered(input.store, input.threadId, armed.record.provider, armed.record.key, "runtime", armed.request.attemptId).catch(() => undefined);
           }
         }
 
-        if (plan.delivery === "text" && plan.text !== null && record !== null) {
-          if (input.trigger === "forecast" && input.driver.steerTurn) {
-            const live = await Effect.runPromise(input.driver.hasSession(input.threadId)).catch(() => false);
-            const accepted = live
-              ? await Effect.runPromise(input.driver.steerTurn(input.threadId, plan.text)).then(() => true, () => false)
-              : false;
-            if (accepted) await markUsageNoticeDelivered(input.store, input.threadId, record.provider, record.key, "text").catch(() => undefined);
+        for (const state of planned) {
+          if (state.plan.delivery === "text" && state.plan.text !== null && state.record !== null) {
+            if (input.trigger === "forecast" && input.driver.steerTurn) {
+              const live = await Effect.runPromise(input.driver.hasSession(input.threadId)).catch(() => false);
+              const accepted = live
+                ? await Effect.runPromise(input.driver.steerTurn(input.threadId, state.plan.text)).then(() => true, () => false)
+                : false;
+              if (accepted) await state.view.markDelivered(input.store, input.threadId, state.record, "text").catch(() => undefined);
+            }
           }
         }
         if (input.trigger !== "dispatch") return unchanged;
-        const warning = plan.delivery === "text" && plan.prefix !== null && record !== null
-          ? usageNoticeText(record, { automatic: true })
-          : null;
-        const carriesWarning = plan.delivery === "text" || plan.delivery === "runtime";
+        const blocks = planned
+          .filter((state) => state.plan.delivery === "text" && state.plan.prefix !== null && state.record !== null)
+          .map((state) => state.view.text(state.record!));
+        const warning = blocks.length > 0 ? blocks.join("\n\n") : null;
         const revalidate = async (): Promise<string | null> => await serializeUsageDispatch(input.threadId, async () => {
           const currentThread = await input.store.readThreadRecord(input.threadId);
-          const currentRecord = currentThread ? usageNoticeFor(currentThread, input.instanceId) : null;
           // Read last, nearest the send: it is the setting a person can change meanwhile.
           const currentMode = await input.mode().catch(() => undefined);
-          // The same key is not enough: its reset may have passed, or its wait
-          // ended, since the plan was made.
-          const same = currentMode === "notify" && record !== null && currentRecord?.key === record.key
-            && (!carriesWarning || (currentRecord.waiting !== false && !usageNoticeStale(currentRecord)));
-          carried = same && warning !== null;
-          if (same) return warning;
-          if (input.driver.reconcileNotice) {
+          const warnings: string[] = [];
+          let staleSlot = false;
+          for (const [index, state] of planned.entries()) {
+            if (state.record === null) continue;
+            const currentRecord = currentThread === null ? null : state.view.read(currentThread, input.instanceId);
+            // The same key is not enough: its reset may have passed, its wait
+            // ended, or its reading dropped below the line, since the plan was made.
+            const same = currentMode === "notify" && currentRecord?.key === state.record.key
+              && (!state.carries || (currentRecord.waiting !== false && !state.view.stale(currentRecord, Date.now())));
+            if (same && state.plan.prefix !== null) {
+              carried[index] = true;
+              warnings.push(state.view.text(state.record));
+            } else if (state.carries) {
+              staleSlot = true;
+            }
+          }
+          if (staleSlot && input.driver.reconcileNotice) {
             await reconcileNoticeWithin(input.driver, input.threadId, { kind: "clear", conditional: false });
           }
-          return null;
+          return warnings.length > 0 ? warnings.join("\n\n") : null;
         });
         return { warning, finish, revalidate };
       } catch (cause) {
@@ -1040,7 +1096,7 @@ export async function runPromotedTurn(args: ExecuteTurnArgs): Promise<void> {
     const mode = args.usageNoticeMode ?? (async () => undefined);
     let notice;
     try {
-      notice = await dispatchUsageNotice({
+      notice = await dispatchThreadNotices({
         store, driver, threadId, instanceId: selection.instanceId,
         provenance: turnProvenance(messages, next), kind: turnKind(messages, next, selection.instanceId),
         trigger: "dispatch", mode,
@@ -1330,7 +1386,7 @@ export function watchDriverSession(
           const mode = usageNoticeMode ?? (async () => undefined);
           const current = await store.readThreadRecord(threadId).catch(() => null);
           if (current) {
-            await dispatchUsageNotice({
+            await dispatchThreadNotices({
               store, driver, threadId, instanceId: (turn.modelSelection ?? current.modelSelection).instanceId,
               provenance: "automatic", kind: "native-wake", trigger: "reconcile", mode,
             }).catch(() => undefined);

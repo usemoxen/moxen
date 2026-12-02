@@ -46,7 +46,7 @@ CREATE TABLE threads (
   rest                   TEXT NOT NULL    -- JSON: researchRun, pastResearchRuns, researchRole, researchPicker,
                                          -- continueClaim, providerSessions, instructionState, modeState,
                                          -- nativeSubagents, unsettledAt, usageProtectionOverride, handoffFacts,
-                                         -- modelSelection.options
+                                         -- usageNotices, contextNotices, modelSelection.options
 ) STRICT;
 CREATE INDEX threads_created ON threads(deleted_at, archived_at, hidden, created_at);
 CREATE INDEX threads_project ON threads(project_id, created_at);
