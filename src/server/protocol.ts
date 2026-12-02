@@ -89,6 +89,9 @@ import type {
 import type { Diagnosis } from "../core/diagnostics/doctor.js";
 import type { StoreProblem } from "../core/threads/problems.js";
 import type { StoreImportReport } from "../core/threads/sqlite/import.js";
+import type { StoreInfo, StorePaths, StorePrunePlan, StoreSqlResult } from "../core/threads/sqlite/inspect.js";
+import type { StoreCheckReport } from "../core/threads/sqlite/maintenance.js";
+import type { ThreadTranscript } from "../core/threads/store.js";
 import type { ConfigProblem } from "../core/config.js";
 import type { ExperienceSnapshot } from "../core/experience/experience.js";
 import type { EmbeddingStatus } from "../core/memory/embedding-runtime.js";
@@ -102,7 +105,7 @@ import type { ProviderSummary, ProviderUsageLimits, SkillInventory } from "../co
 import type { BackgroundTaskSummary, ContextBreakdown, ContextWindowUsage } from "../core/providers/spi.js";
 import type { StoredProject } from "../core/projects/projects.js";
 import { RESEARCH_SIZE_MESSAGE, isValidResearchSize } from "../core/threads/researchvocab.js";
-import type { ResearchMessage, ResearchRole, ResearchPlan, ResearchModels, ResearchSize, StoredResearchRun, SendDelivery, SendIfBusy, TurnDelivery, TurnStatus } from "../core/threads/types.js";
+import type { ResearchMessage, ResearchRole, ResearchPlan, ResearchModels, ResearchSize, StoredDelegation, StoredResearchRun, SendDelivery, SendIfBusy, TurnDelivery, TurnStatus } from "../core/threads/types.js";
 import type { ThreadInspection, ThreadListStatus, ThreadReadView, ThreadReading } from "../core/threads/views.js";
 import type {
   InteractionMode,
@@ -332,6 +335,21 @@ export type CommandBody =
    * one runs gets that run's report.
    */
   | { readonly type: "store.import" }
+  /**
+   * A consistent copy of the store's database at `file`, by `VACUUM INTO` on
+   * a read-only connection, which takes no write lock on the live store. The
+   * target must not exist and must live outside the store root; the result is
+   * a plain SQLite file that keeps the store's identity (`user_version`,
+   * `application_id`). Nothing else is touched.
+   */
+  | { readonly type: "store.backup"; readonly file: string }
+  /**
+   * Remove the legacy JSONL ledgers an import copied. `dryRun` lists what
+   * would go, and removes nothing. The real run refuses until the store's own
+   * marker says `store.db` is the store and the import verifies — which no
+   * store is yet (the cut-over, MXN-399).
+   */
+  | { readonly type: "store.prune-legacy"; readonly dryRun?: boolean }
   | { readonly type: "thread.task.cancel"; readonly parentThreadId: string; readonly taskId: string; readonly notifyParent?: boolean }
   /**
    * Settle a task the caller delegated (moxen's `task_settle`), through the
@@ -581,6 +599,8 @@ export interface CommandResults {
   "skills.remove": { readonly movedTo: string };
   "store.quarantine": { readonly movedTo: string };
   "store.import": StoreImportReport;
+  "store.backup": { readonly file: string; readonly bytes: number };
+  "store.prune-legacy": StorePrunePlan;
   "thread.task.cancel": CancelledTask;
   "thread.task.settle": SettledTask;
   "thread.task.send": SentTaskMessage;
@@ -745,6 +765,39 @@ export type Query =
    * `config.read` instead, beside the file that holds them.
    */
   | { readonly type: "store.problems" }
+  /** The store's resolved paths: the root, `store.db`, and the setup gate beside it. No database is opened. */
+  | { readonly type: "store.path" }
+  /**
+   * The store's vitals: format and schema versions, identity, journal mode,
+   * page counts and file size, row counts per table, the import's state, the
+   * daemon's, and whether the legacy JSONL ledgers still stand. Read-only.
+   */
+  | { readonly type: "store.info" }
+  /**
+   * One read-only statement against the imported store: a `SELECT`, an
+   * `EXPLAIN`, or a PRAGMA read. Anything else, several statements and
+   * PRAGMA assignments are refused; the connection itself is read-only, so a
+   * statement that slipped past the check still cannot write. Rows are
+   * capped (`limit`, default 1000, at most 10000).
+   */
+  | { readonly type: "store.sql"; readonly statement: string; readonly limit?: number }
+  /** The imported thread ids, sorted: what a dump of every thread walks. */
+  | { readonly type: "store.dump-threads" }
+  /**
+   * One thread's records as the legacy ledgers held them: the thread record
+   * and its four ledgers, decoded from the database in one snapshot. A
+   * thread with no import behind it is `THREAD_NOT_FOUND`.
+   */
+  | { readonly type: "store.dump"; readonly threadId: string }
+  /** Every delegation row in append order, like the root `delegations.jsonl` read back. */
+  | { readonly type: "store.dump-delegations" }
+  /**
+   * The store's health: `integrity_check`, `foreign_key_check`, and every
+   * live row decoded through the store's own codecs. Read-only; the report
+   * says `ok` only when all three pass. Quarantined rows are counted, not
+   * rejudged — the import treats them as a normal outcome.
+   */
+  | { readonly type: "store.check" }
   /** Skills and slash commands one provider resolves for a working directory. */
   | { readonly type: "skills.list"; readonly instanceId: string; readonly cwd: string }
   /** Background work running in a thread's live session; `live: false` when no session runs here. */
@@ -946,6 +999,13 @@ export interface QueryResults {
   "providers.accounts": { readonly accounts: readonly ProviderAccountSummary[] };
   doctor: Diagnosis;
   "store.problems": { readonly problems: readonly StoreProblem[] };
+  "store.path": StorePaths;
+  "store.info": StoreInfo;
+  "store.sql": StoreSqlResult;
+  "store.dump-threads": { readonly threadIds: readonly string[] };
+  "store.dump": ThreadTranscript;
+  "store.dump-delegations": { readonly delegations: readonly StoredDelegation[] };
+  "store.check": StoreCheckReport;
   "skills.list": SkillInventory;
   "image-generation.availability": { readonly available: boolean; readonly reason: string | null };
   "skills.manage.list": { readonly skills: readonly ManagedSkill[]; readonly roots: SkillRoots };
@@ -1513,6 +1573,10 @@ export function decodeCommand(value: unknown): Command {
       return { ...meta, type, id: requireField(record.id, type, "id") };
     case "store.import":
       return { ...meta, type };
+    case "store.backup":
+      return { ...meta, type, file: requireField(record.file, type, "file") };
+    case "store.prune-legacy":
+      return { ...meta, type, ...optionalBoolean(record, "dryRun", type) };
     case "thread.image.generate":
       return { ...meta, type, parentThreadId: requireThreadId(record.parentThreadId), prompt: requireField(record.prompt, type, "prompt"), ...(record.references === undefined ? {} : { references: requireStrings(record.references, type, "references") }) };
     case "research.role.start":
@@ -2183,10 +2247,19 @@ export function decodeQuery(value: unknown): Query {
     case "settings.read":
     case "experience.read":
     case "store.problems":
+    case "store.path":
+    case "store.info":
+    case "store.check":
+    case "store.dump-threads":
+    case "store.dump-delegations":
     case "config.read":
     case "provider.latest":
     case "app.update.check":
       return { type };
+    case "store.sql":
+      return { type, statement: requireField(record.statement, type, "statement"), ...optionalNumber(record, "limit", type) };
+    case "store.dump":
+      return { type, threadId: requireThreadId(record.threadId) };
     case "handoff.pending":
       return { type, threadId: requireField(record.threadId, type, "threadId") };
     case "knowledge.search":

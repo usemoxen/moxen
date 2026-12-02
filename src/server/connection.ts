@@ -201,6 +201,9 @@ import { SqliteThreadReader } from "../core/threads/sqlite/read.js";
 import { SqliteThreadStore } from "../core/threads/sqlite/store.js";
 import type { StoreImportReport } from "../core/threads/sqlite/import.js";
 import { startImportJob, type ImportJob } from "../core/threads/sqlite/import-job.js";
+import { inspectStore, pruneLegacyPlan, pruneLegacyStore, runStoreSql, storePaths } from "../core/threads/sqlite/inspect.js";
+import { assertBackupTarget } from "../core/threads/sqlite/maintenance.js";
+import { startMaintenanceJob } from "../core/threads/sqlite/maintenance-job.js";
 import { isKnownTurnStatus } from "../core/threads/problems.js";
 import type { ContextBreakdown, ContextWindowUsage, ProviderRuntimeEvent } from "../core/providers/spi.js";
 import { isCompactCommand } from "../core/providers/spi.js";
@@ -1152,6 +1155,21 @@ export class DirectConnection implements ClientApi {
 
   private async viewContext(ctx: OperationContext): Promise<ViewContext> {
     return { store: await this.reads(), storeRoot: ctx.storeRoot, config: ctx.config };
+  }
+
+  /**
+   * One `store dump` read through a short-lived read-only reader: opened per
+   * call, closed after, never the writer. Refuses a store with no finished
+   * import, exactly like the reader every other database read uses.
+   */
+  private async withStoreReader<T>(read: (reader: SqliteThreadReader) => Promise<T>): Promise<T> {
+    if (this.closed) throw new CliError("CONNECTION_CLOSED", "The direct connection is closed.");
+    const reader = SqliteThreadReader.open(this.storeRoot);
+    try {
+      return await read(reader);
+    } finally {
+      reader.close();
+    }
   }
 
   private async importStore(): Promise<StoreImportReport> {
@@ -2466,6 +2484,15 @@ export class DirectConnection implements ClientApi {
         return await (await this.store()).quarantineProblem(command.id);
       case "store.import":
         return await this.importStore();
+      case "store.backup": {
+        // Validated here for the clear error; the job re-checks, and SQLite
+        // itself refuses an existing target, so a file created in between
+        // still cannot be overwritten.
+        const file = assertBackupTarget(this.storeRoot, command.file);
+        return await startMaintenanceJob(this.storeRoot, { kind: "backup", target: file }).report;
+      }
+      case "store.prune-legacy":
+        return await (command.dryRun === true ? pruneLegacyPlan(this.storeRoot) : pruneLegacyStore(this.storeRoot));
       case "usage.wrap":
         await this.usageProtection.wrap(command.provider);
         return accepted;
@@ -4008,6 +4035,29 @@ export class DirectConnection implements ClientApi {
         const store = await this.store();
         return { problems: store.storeProblems() };
       }
+      case "store.path":
+        return storePaths(this.storeRoot);
+      case "store.info":
+        return await inspectStore(this.storeRoot, {
+          running: true,
+          sqliteWrites: this.sqliteWrites,
+          importRunning: this.storeImport !== null,
+        });
+      case "store.sql":
+        return runStoreSql(this.storeRoot, query.statement, query.limit);
+      case "store.dump-threads":
+        return await this.withStoreReader((reader) => reader.listThreadIds()).then((threadIds) => ({ threadIds }));
+      case "store.dump": {
+        const transcript = await this.withStoreReader((reader) => reader.readTranscript(query.threadId));
+        if (transcript === null) {
+          throw new CliError("THREAD_NOT_FOUND", `Thread ${query.threadId} was not found.`, { exitCode: 4, details: { threadId: query.threadId } });
+        }
+        return transcript;
+      }
+      case "store.dump-delegations":
+        return await this.withStoreReader((reader) => reader.readDelegations()).then((delegations) => ({ delegations }));
+      case "store.check":
+        return await startMaintenanceJob(this.storeRoot, { kind: "check" }).report;
       case "harness.profile.export": {
         const { config } = await this.readConfigFile();
         const profile = config.providers?.harness?.profiles?.find((entry) => entry.id === query.profileId.toLowerCase());

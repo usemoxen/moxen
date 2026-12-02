@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "data": {
+    "ok": true,
+    "integrity": [
+      "ok"
+    ],
+    "foreignKeys": [],
+    "decode": [],
+    "decodeTruncated": false,
+    "quarantine": 0
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "data": {
+    "storeRoot": "<root>",
+    "formatVersion": 1,
+    "live": false,
+    "verified": true,
+    "files": [
+      {
+        "path": "delegations.jsonl",
+        "bytes": "<n>"
+      },
+      {
+        "path": "threads/thread-existing/thread.json",
+        "bytes": "<n>"
+      },
+      {
+        "path": "threads/thread-existing/turns.jsonl",
+        "bytes": "<n>"
+      }
+    ],
+    "totalBytes": "<n>",
+    "reason": "The thread store at <root> is still the JSONL store (store.json format version 1), so its ledgers are what Moxen runs on: prune-legacy removes them only once store.db is the live store. Nothing was removed."
+  }
+}

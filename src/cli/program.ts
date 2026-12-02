@@ -37,7 +37,23 @@ import { APP_VERSION } from "../server/api.js";
 import { requestedInteractionMode } from "../core/interactionmode.js";
 import { deleteMemory, editMemory, importClaudeMemory, listMemory, memoryEmbeddings, readMemory, saveMemory, searchMemory } from "./memory/memory.js";
 import { writeError, writeSuccess } from "./output.js";
-import { describeStoreImport, importStore } from "./store/store.js";
+import {
+  confirmPruneLegacy,
+  describeStoreCheck,
+  describeStoreImport,
+  describeStoreInfo,
+  describeStorePath,
+  describeStorePrunePlan,
+  describeStoreSql,
+  dumpStore,
+  importStore,
+  pruneLegacy,
+  storeBackup,
+  storeCheck,
+  storeInfo,
+  storePath,
+  storeSql,
+} from "./store/store.js";
 import {
   createHandoverThread,
   type ThreadCreateOptions,
@@ -1058,6 +1074,77 @@ store
       const context = await commandContext();
       const result = await importStore(context.config);
       writeSuccess(result, context, describeStoreImport(result));
+    }),
+  );
+store.command("path").description("Print the store root and the store.db path. Nothing is opened.").action(() =>
+  action(async () => {
+    const context = await commandContext();
+    const result = await storePath(context.config);
+    writeSuccess(result, context, describeStorePath(result));
+  }),
+);
+store.command("info").description("The store's vitals: format and schema versions, journal mode, file size, row counts per table, the import's state, the daemon's, and the space the legacy JSONL ledgers take. Read-only, safe while the server runs.").action(() =>
+  action(async () => {
+    const context = await commandContext();
+    const result = await storeInfo(context.config);
+    writeSuccess(result, context, describeStoreInfo(result));
+  }),
+);
+store
+  .command("sql")
+  .description("Run one read-only SQL statement (SELECT, EXPLAIN or a PRAGMA read) against the imported store.db. Anything else, several statements and PRAGMA assignments are refused; rows are capped at --limit (default 1000, at most 10000).")
+  .argument("<statement>", "The statement to run.")
+  .option("--limit <rows>", "Rows to return at most (default 1000, at most 10000).")
+  .action((statement: string, options: { limit?: string }) =>
+    action(async () => {
+      const context = await commandContext();
+      const limit = options.limit === undefined ? undefined : Number.parseInt(options.limit, 10);
+      const result = await storeSql(context.config, statement, limit);
+      writeSuccess(result, context, describeStoreSql(result));
+    }),
+  );
+store
+  .command("dump")
+  .description("Dump the imported store as NDJSON, one record per line in the shape the legacy ledger held, so it replaces jq on the ledgers. Without --thread, every imported thread (then every delegation), streamed: memory stays bounded by the largest thread. --json wraps the same records in one envelope, written as it streams.")
+  .option("--thread <id>", "Dump one thread, plus the delegations that name it.")
+  .action((options: { thread?: string }) =>
+    action(async () => {
+      const context = await commandContext();
+      await dumpStore(context.config, { ...(options.thread !== undefined ? { thread: options.thread } : {}), json: context.json });
+    }),
+  );
+store.command("check").description("Check the imported store.db: SQLite's integrity_check and foreign_key_check, and every live row decoded through the store's own codecs. Exits non-zero when problems are found. Read-only, safe while the server runs.").action(() =>
+  action(async () => {
+    const context = await commandContext();
+    const result = await storeCheck(context.config);
+    writeSuccess(result, context, describeStoreCheck(result));
+    if (!result.ok) process.exitCode = 1;
+  }),
+);
+store
+  .command("backup")
+  .description("Copy the imported store.db to <file> as a plain SQLite database (VACUUM INTO on a read-only connection, so the live store is never locked). Refuses an existing file and a file inside the store root.")
+  .argument("<file>", "Where to write the backup, outside the store root.")
+  .action((file: string) =>
+    action(async () => {
+      const context = await commandContext();
+      const result = await storeBackup(context.config, file);
+      writeSuccess(result, context, `Backed up ${result.file} (${result.bytes} bytes); it is a plain SQLite file that keeps the store's identity.`);
+    }),
+  );
+store
+  .command("prune-legacy")
+  .description("Remove the legacy JSONL ledgers an import copied. Refuses until store.db is the live store and the import verifies, which no store is yet: --dry-run lists what would go and removes nothing. The real run needs --yes (or a y/N answer in a terminal).")
+  .option("--dry-run", "List what would be removed; remove nothing.")
+  .option("--yes", "Remove without asking.")
+  .action((options: { dryRun?: boolean; yes?: boolean }) =>
+    action(async () => {
+      const context = await commandContext();
+      const result = await pruneLegacy(context.config, {
+        ...(options.dryRun === true ? { dryRun: true } : {}),
+        ...(options.yes === true ? {} : { confirm: confirmPruneLegacy }),
+      });
+      writeSuccess(result, context, describeStorePrunePlan(result));
     }),
   );
 

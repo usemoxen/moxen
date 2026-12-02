@@ -1,0 +1,17 @@
+{
+  "ok": true,
+  "data": {
+    "columns": [
+      "id",
+      "title"
+    ],
+    "rows": [
+      [
+        "thread-existing",
+        "Existing thread"
+      ]
+    ],
+    "limit": 1000,
+    "capped": false
+  }
+}

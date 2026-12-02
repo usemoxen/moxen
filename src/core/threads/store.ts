@@ -51,6 +51,14 @@ export function resolveStoreRoot(env: NodeJS.ProcessEnv = process.env): string {
 export const STORE_FORMAT_VERSION = FIRST_FORMAT_VERSION;
 
 /**
+ * The format version whose marker says `store.db` is the store (the SQLite
+ * engine), with the JSONL tree kept only as the rollback copy. No build
+ * writes it yet — the cut-over (MXN-399) does — and `prune-legacy` refuses
+ * while a store's marker names anything else.
+ */
+export const SQLITE_STORE_FORMAT_VERSION = 2;
+
+/**
  * How the store moves forward, one version at a time. Empty: no format
  * change has landed yet. A change that reshapes the store adds one entry per
  * version here (see `docs/contributing.md`).

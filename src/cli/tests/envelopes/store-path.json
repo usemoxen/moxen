@@ -1,0 +1,9 @@
+{
+  "ok": true,
+  "data": {
+    "root": "<root>",
+    "database": "<root>/store.db",
+    "openLock": "<root>/store.db-open-lock",
+    "exists": true
+  }
+}

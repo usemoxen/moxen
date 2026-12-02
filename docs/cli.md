@@ -416,6 +416,55 @@ the same as `data.tables.<table>.{source,imported,quarantined}`, with
 total `data.quarantined`. With `--server <name>` it imports the paired
 machine's store.
 
+The rest of the `store` group reads that database back, so it replaces reading
+the ledgers with `jq`. All of them are answered by the server over a
+**read-only** connection, so they are safe to run while the server is writing
+turns, and every one but `path` and `check` refuses with `STORE_NOT_IMPORTED`
+until an import has finished:
+
+- `moxen store path` prints the store root and the `store.db` path (with
+  `--json`: `data.{root,database,openLock,exists}`). Nothing is opened.
+- `moxen store info` reports the store's format and schema versions, its
+  `application_id`, the journal mode, page count and size, the file size, the
+  row count of every table (threads, turns, messages, activities, checkpoints,
+  delegations, quarantine), the import's state, whether the answering server
+  writes through `store.db` (it always is a server that answers, started when
+  none runs), and whether the legacy JSONL ledgers still stand and how much
+  space they take.
+- `moxen store sql "<statement>"` runs **one** read-only statement: a `SELECT`,
+  an `EXPLAIN`, or a PRAGMA's read form. Anything else — writes, several
+  statements, PRAGMA assignments like `query_only = OFF` — is refused, and the
+  connection is read-only besides, so nothing that slipped past the check could
+  write anyway. Rows are capped at `--limit` (default 1000, at most 10000;
+  `data.capped` says the cap was hit). A BLOB column comes back as its UTF-8
+  text, which is what the activity payloads are. An empty result has no
+  columns to name, so `data.columns` is `[]`.
+- `moxen store dump [--thread <id>]` writes the imported store as NDJSON, one
+  record per line in the shape the legacy ledger held: `{"table":"turns",
+  "row":{…the turn as turns.jsonl held it}}`. Without `--thread` it walks every
+  imported thread (then every delegation), streaming: memory stays bounded by
+  the largest thread. `--thread` adds the delegations that name that thread, and
+  refuses `THREAD_NOT_FOUND` for a thread the import does not hold. `--json`
+  wraps the same records in one envelope, written as it streams.
+- `moxen store check` runs SQLite's `integrity_check` and `foreign_key_check`,
+  and decodes every live row through the store's own codecs. It exits non-zero
+  when a problem is found (`data.ok` false; `--json` still prints the whole
+  report). Quarantined rows are counted, not rejudged: the import treats them
+  as a normal outcome, so one bad historical ledger line does not fail the
+  store's check.
+- `moxen store backup <file>` copies the database to `<file>` with
+  `VACUUM INTO` on the read-only connection, which takes no lock on the live
+  store. The target must not exist and must live outside the store root. The
+  result is a plain SQLite file (no `-wal`/`-shm` to carry) that keeps the
+  store's `user_version` and `application_id`.
+- `moxen store prune-legacy` removes the legacy JSONL ledgers an import
+  copied — but only once `store.json` says `store.db` is the live store and
+  the importer's verification still holds, which no store is yet (the
+  cut-over). Until then the real run refuses with `STORE_PRUNE_REFUSED` and
+  removes nothing; `--dry-run` lists exactly what would go. The real run needs
+  `--yes` (or a y/N answer in a terminal). It never touches anything but the
+  ledger files: attachments and the JSONL quarantine folder stay.
+
 ## Providers, models, and efforts
 
 `providers list`, `models list`, and `efforts list` go through the server like every other command, and every call probes live sources rather than reading a cache: `claudeAgent` from its bundled catalog, and one `opencode` instance carrying the whole models.dev catalog (slugs are `provider/model`, matching migrated threads) plus local API-key presence and stored OAuth state. Use them to pick valid `--provider`, `--model`, and `--thinking-effort` values before a handover instead of guessing — unknown ids fail with `PROVIDER_NOT_FOUND` / `MODEL_NOT_FOUND` and list what exists. Choices marked `*` in human output are the model's defaults.

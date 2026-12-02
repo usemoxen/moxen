@@ -30,7 +30,11 @@ await buildKnowledge();
 const result = await Bun.build({
   // The first is the program. The rest are the files worker threads start from, which a
   // compiled binary finds by their path from these entries' shared folder, `src/`.
-  entrypoints: [join(root, "src", "cli", "index.ts"), join(root, "src", "core", "threads", "sqlite", "import-worker.ts")],
+  entrypoints: [
+    join(root, "src", "cli", "index.ts"),
+    join(root, "src", "core", "threads", "sqlite", "import-worker.ts"),
+    join(root, "src", "core", "threads", "sqlite", "maintenance-worker.ts"),
+  ],
   compile: { outfile: out, target },
   define: { "process.env.NODE_ENV": '"production"', __MOXEN_BUILD_REVISION__: JSON.stringify(readGitRevision(root) ?? "unknown") },
   // Native libraries are located on disk at runtime: leave them to node_modules.

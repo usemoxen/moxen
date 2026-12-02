@@ -25,6 +25,8 @@ declare module "bun:sqlite" {
     all(...params: Params): Row[];
     get(...params: Params): Row | null;
     run(...params: Params): StatementResult;
+    /** Lazy rows, one at a time: how a bounded read (a capped `store sql`, a decode sweep) never holds them all. */
+    iterate(...params: Params): IterableIterator<Row>;
   }
 
   export interface Transaction<Params extends readonly unknown[], Result> {
