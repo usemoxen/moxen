@@ -64,7 +64,7 @@ import type {
   WorkspaceMode,
   WorkspaceResolution,
 } from "../types.js";
-import { isCompactCommand, promptWithNotices, type BackgroundTaskSummary, type ContextWindowUsage, type ProviderImage, type ProviderRuntimeEvent, type SteerOrigin } from "../providers/spi.js";
+import { isCompactCommand, promptWithNotices, type BackgroundTaskSummary, type ContextWindowUsage, type ProviderImage, type ProviderRuntimeEvent, type SideQuestionContextSource, type SteerOrigin } from "../providers/spi.js";
 import { driverKindOfInstance } from "../types.js";
 import { prefersColdHandoff } from "../usage/coldresume.js";
 import { usageKeyForInstance } from "../usage/limits.js";
@@ -8384,6 +8384,8 @@ export interface AskedTask {
   readonly text: string;
   /** False when the task had no session to answer from, so the answer is not about this task. */
   readonly withContext: boolean;
+  /** Where its view of the task came from: its own session copied, or a digest of Moxen's record (see `SideAnswer`). */
+  readonly contextSource?: SideQuestionContextSource;
   readonly provider: string;
 }
 

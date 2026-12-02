@@ -832,15 +832,32 @@ export interface SideQuestionInput {
   readonly threadId?: string;
   readonly workingDirectory: string;
   readonly question: string;
+  /**
+   * A plain-text digest of the thread's recent conversation, built from
+   * Moxen's own store by the caller. A driver that cannot copy the thread's
+   * native session may give it to the side session instead of answering with
+   * nothing (LOCAL-053); one that can copy ignores it. Already bounded and
+   * stripped of tool output; absent when the thread has nothing recorded.
+   */
+  readonly transcript?: string;
   /** The thread's model, so the side answer comes from the same one. */
   readonly model?: string;
   readonly signal?: AbortSignal;
 }
 
+/** Where a side answer's view of the thread came from. */
+export type SideQuestionContextSource = "session" | "transcript" | "none";
+
 export interface SideAnswer {
   readonly text: string;
-  /** False when there was no session to copy, so the answer had no thread context. */
+  /** False when there was no session to copy, so the answer had no native thread context. */
   readonly withContext: boolean;
+  /**
+   * `session` when the thread's own session was copied, `transcript` when the
+   * answer rests on a digest of Moxen's record instead, `none` when it had
+   * neither. Absent on drivers that do not say.
+   */
+  readonly contextSource?: SideQuestionContextSource;
 }
 
 /** A fresh, tool-free text request, independent of any thread or provider session. */

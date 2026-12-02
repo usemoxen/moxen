@@ -586,7 +586,7 @@ describe("VibeDriver contract", () => {
       workingDirectory: "/tmp/repo",
       question: "What did we decide?",
     });
-    expect(side).toEqual({ text: "Side answer", withContext: true });
+    expect(side).toEqual({ text: "Side answer", withContext: true, contextSource: "session" });
     const forkReq = btwServer.received.find((r) => r.method === VIBE_METHODS.sessionFork);
     expect((forkReq?.params as Record<string, unknown>)["agentConfig"]).toMatchObject({ enabledTools: [] });
 
@@ -2890,7 +2890,7 @@ describe("vibe /btw side question context (LOCAL-053)", () => {
       question: "How much till you finish?",
     });
 
-    expect(answer).toEqual({ text: "Side answer", withContext: true });
+    expect(answer).toEqual({ text: "Side answer", withContext: true, contextSource: "session" });
     const fork = side.received.find((r) => r.method === VIBE_METHODS.sessionFork);
     expect((fork?.params as Record<string, unknown>)["sourceSessionId"]).toBe("vibe-sess-1");
     // Not one question answered in a brand-new session of its own.
@@ -2908,7 +2908,7 @@ describe("vibe /btw side question context (LOCAL-053)", () => {
 
     const answer = await driver.sideQuestion({ cursor: null, workingDirectory: "/tmp/repo", question: "How much till you finish?" });
 
-    expect(answer).toEqual({ text: "Side answer", withContext: false });
+    expect(answer).toEqual({ text: "Side answer", withContext: false, contextSource: "none" });
     const started = side.received.find((r) => r.method === VIBE_METHODS.sessionStart);
     const config = (started?.params as Record<string, unknown>)["agentConfig"] as Record<string, unknown>;
     const instructions = String(config["instructions"]);
@@ -2942,7 +2942,7 @@ describe("vibe /btw side question context (LOCAL-053)", () => {
       question: "How much till you finish?",
     });
 
-    expect(answer).toEqual({ text: "Side answer", withContext: false });
+    expect(answer).toEqual({ text: "Side answer", withContext: false, contextSource: "none" });
     expect(side.received
       .filter((r) => r.method === VIBE_METHODS.sessionFork)
       .map((r) => (r.params as Record<string, unknown>)["sourceSessionId"]))
@@ -2968,12 +2968,121 @@ describe("vibe /btw side question context (LOCAL-053)", () => {
 
     const answer = await driver.sideQuestion({ cursor: "vibe-sess-1", workingDirectory: "/tmp/repo", question: "How much till you finish?" });
 
-    expect(answer).toEqual({ text: "Side answer", withContext: false });
+    expect(answer).toEqual({ text: "Side answer", withContext: false, contextSource: "none" });
     expect(side.received.some((r) => r.method === VIBE_METHODS.sessionStart)).toBe(false);
     const turn = side.received.find((r) => r.method === VIBE_METHODS.turnStart);
     const blocks = (turn?.params as Record<string, unknown>)["message"] as Array<Record<string, unknown>>;
     expect(String(blocks[0]!["text"])).toContain("nothing of the thread here to read");
     expect(String(blocks[0]!["text"])).toContain("How much till you finish?");
+    await Effect.runPromise(driver.stopSession("any"));
+  });
+
+  /** Moxen's own record of the thread, as the server builds it and hands it to the driver. */
+  const RECORD = [
+    'The thread "Refactor the parser" has run 3 turns.',
+    'Turn 3 is running now, asked "How much till you finish?": nothing below is its reply, because it has not answered yet.',
+    "",
+    "Turn 2",
+    "User: rename the lexer tokens",
+    "Agent: Renamed them in src/lexer.ts; the parser still compiles.",
+    "",
+    "Turn 3",
+    "User: How much till you finish?",
+    "Agent: (working: no reply yet)",
+  ].join("\n");
+
+  it("answers from Moxen's own record when Vibe refuses the copy", async () => {
+    // The side question could not be given the thread's session, so without
+    // the record it opened an empty session and reported the work as absent.
+    const thread = new FakeVibeServer();
+    setupDefaultServer(thread);
+    const side = new FakeVibeServer();
+    setupDefaultServer(side);
+    side.on(VIBE_METHODS.sessionFork, () => {
+      throw new Error("fork_active_turn: the session has an active turn");
+    });
+    answerSideQuestions(side);
+
+    const driver = new VibeDriver({ transport: makeTransport([thread, side]) });
+    await Effect.runPromise(driver.startSession({ threadId: "th-live", workingDirectory: "/tmp/repo" }));
+
+    const answer = await driver.sideQuestion({
+      threadId: "th-live",
+      cursor: "vibe-recorded",
+      workingDirectory: "/tmp/repo",
+      question: "How much till you finish?",
+      transcript: RECORD,
+    });
+
+    const started = side.received.find((r) => r.method === VIBE_METHODS.sessionStart);
+    const instructions = String(((started?.params as Record<string, unknown>)["agentConfig"] as Record<string, unknown>)["instructions"]);
+    // The record the driver was given is what the session reads.
+    expect(instructions).toContain(RECORD);
+    // Read as another agent's running work, never as a first message.
+    expect(instructions).toContain("another agent is having right now");
+    expect(instructions).toContain("Never say the thread has no task in progress");
+    expect(instructions).toContain("if the record does not answer the question, say so plainly");
+    // Not the "cannot see the thread" note, and not the copy rules: there is no copy.
+    expect(instructions).not.toContain("nothing of the thread here to read");
+    expect(instructions).not.toContain("a one-off reply, made on a separate copy");
+    // And the panel must not call this "no thread context": it has the thread's own record.
+    expect(answer).toEqual({ text: "Side answer", withContext: false, contextSource: "transcript" });
+    // The question is asked on its own: the record already travelled in the instructions.
+    const turn = side.received.find((r) => r.method === VIBE_METHODS.turnStart);
+    const blocks = (turn?.params as Record<string, unknown>)["message"] as Array<Record<string, unknown>>;
+    expect(blocks).toHaveLength(1);
+    expect(String(blocks[0]!["text"])).toBe("How much till you finish?");
+    await Effect.runPromise(driver.stopSession("th-live"));
+  });
+
+  it("does not spend the record on a copy that carries the conversation itself", async () => {
+    // A real copy is the thread: the digest would only repeat it, and add a
+    // second voice to a conversation the model is already reading.
+    const side = new FakeVibeServer();
+    setupDefaultServer(side);
+    side.on(VIBE_METHODS.sessionFork, () => ({
+      sourceSessionId: "vibe-sess-1",
+      state: {
+        session: { id: "vibe-btw-fork" },
+        history: [{ id: "e1", type: "message", role: "user", content: [{ type: "text", text: "Refactor the parser" }] }],
+      },
+    }));
+    answerSideQuestions(side);
+    const driver = new VibeDriver({ transport: makeTransport([side]) });
+
+    const answer = await driver.sideQuestion({ cursor: "vibe-sess-1", workingDirectory: "/tmp/repo", question: "How much till you finish?", transcript: RECORD });
+
+    expect(answer).toEqual({ text: "Side answer", withContext: true, contextSource: "session" });
+    const fork = side.received.find((r) => r.method === VIBE_METHODS.sessionFork);
+    const copied = String(((fork?.params as Record<string, unknown>)["agentConfig"] as Record<string, unknown>)["instructions"]);
+    expect(copied).toContain("a one-off reply, made on a separate copy");
+    expect(copied).not.toContain("has run 3 turns");
+    const turn = side.received.find((r) => r.method === VIBE_METHODS.turnStart);
+    expect(String((((turn?.params as Record<string, unknown>)["message"] as Array<Record<string, unknown>>)[0]!)["text"])).toBe("How much till you finish?");
+    await Effect.runPromise(driver.stopSession("any"));
+  });
+
+  it("carries the record into the turn when the copy came back empty", async () => {
+    // A fork of a session whose turn is running can return with no history: its
+    // instructions are the copy rules, so the turn has to carry the record.
+    const side = new FakeVibeServer();
+    setupDefaultServer(side);
+    side.on(VIBE_METHODS.sessionFork, () => ({
+      sourceSessionId: "vibe-sess-1",
+      state: { session: { id: "vibe-btw-empty" }, history: [] },
+    }));
+    answerSideQuestions(side);
+    const driver = new VibeDriver({ transport: makeTransport([side]) });
+
+    const answer = await driver.sideQuestion({ cursor: "vibe-sess-1", workingDirectory: "/tmp/repo", question: "How much till you finish?", transcript: RECORD });
+
+    expect(side.received.some((r) => r.method === VIBE_METHODS.sessionStart)).toBe(false);
+    const turn = side.received.find((r) => r.method === VIBE_METHODS.turnStart);
+    const text = String(((turn?.params as Record<string, unknown>)["message"] as Array<Record<string, unknown>>)[0]!["text"]);
+    expect(text).toContain(RECORD);
+    expect(text).toContain("another agent is having right now");
+    expect(text).not.toContain("nothing of the thread here to read");
+    expect(answer).toEqual({ text: "Side answer", withContext: false, contextSource: "transcript" });
     await Effect.runPromise(driver.stopSession("any"));
   });
 });

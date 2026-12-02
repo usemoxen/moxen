@@ -1069,6 +1069,7 @@ export const es: Catalog = {
   "btw.no_answer_8836": "Sin respuesta.",
   "btw.not_added_to_the_ed5d": "No se añade al hilo · no se usan herramientas",
   "btw.no_thread_context_nothing_3722": "Sin contexto del hilo: todavía no hay nada que copiar",
+  "btw.thread_messages_only_5c41": "Solo mensajes del hilo · sin herramientas",
   "btw.c_copy_bf8e": " c copiar ",
   "ui.nothing_chosen_here_the_b6c8": "Aquí no has elegido nada: vale el valor por defecto.",
   "ui.clear_this_choice_1d45": "↺ Borrar esta elección",

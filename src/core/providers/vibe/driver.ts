@@ -84,6 +84,7 @@ import {
   type ProviderUserInputAnswers,
   type RateLimitWindow,
   type SideAnswer,
+  type SideQuestionContextSource,
   type SideQuestionInput,
   type ThreadId,
   type TokenUsageDelta,
@@ -346,6 +347,25 @@ const SIDE_QUESTION_NO_CONTEXT = [
   "Never say the thread has no task in progress, that it is empty, or that this is the first message of the conversation. Its own agent is working without you; you simply cannot see it.",
   "Answer what the question alone allows, say plainly that you cannot see the thread, and do not offer to run commands or read files: you have no tools for this reply.",
 ].join(" ");
+
+/**
+ * What a `/btw` reply is told when Vibe gave it no copy of the thread but
+ * Moxen handed it the thread's own record instead (LOCAL-053). Without this
+ * the model reads the digest as its own history, or as nothing at all, and
+ * reports the running work as absent.
+ */
+const SIDE_QUESTION_TRANSCRIPT = [
+  "This is a side question with no copy of the thread's session behind it: Moxen's own record of that conversation is below instead.",
+  "Read it as the conversation another agent is having right now, not as yours. That agent was not interrupted: if it was working, it is still working with all its tools, and it will carry on without you.",
+  "Never say the thread has no task in progress, that it is empty, or that this is the first message of the conversation: the record below is that work, and a last request with no reply is the turn running now.",
+  "Answer the user's question about it in plain text. You have no tools for this reply, so do not offer to run commands or read files; if the record does not answer the question, say so plainly instead of guessing.",
+  "Answer now, briefly.",
+].join(" ");
+
+/** The thread's record wrapped in its rules, or the plain no-context note when the thread had nothing to give. */
+function sideQuestionContext(digest: string): string {
+  return digest === "" ? SIDE_QUESTION_NO_CONTEXT : `${SIDE_QUESTION_TRANSCRIPT}\n\n${digest}`;
+}
 
 /** Fresh random gateway identities tried before failing closed on an unavoidable collision. */
 const GATEWAY_NAME_ATTEMPTS = 16;
@@ -2880,8 +2900,9 @@ export class VibeDriver implements ProviderAdapter<CliError> {
    * (compaction, rewind and handoff all replace that id, so the live one is the
    * newest), else from the caller's cursor. A copy that Vibe refuses — a turn
    * still running is the usual reason — is not retried blindly: the next handle
-   * is tried, and with none left the reply is told plainly that it has no
-   * thread to read (LOCAL-053).
+   * is tried, and with none left the reply is told what the thread is by
+   * `input.transcript`, Moxen's own record of it, or that it has no thread to
+   * read when there is none (LOCAL-053).
    */
   sideQuestion = async (input: SideQuestionInput): Promise<SideAnswer> => {
     return await this.withPeer(input.workingDirectory, async (peer) => {
@@ -2900,10 +2921,14 @@ export class VibeDriver implements ProviderAdapter<CliError> {
         instructions,
       });
       const model = resolveVibeModel(input.model);
+      // Moxen's record of the thread, used whenever Vibe gives no copy of it.
+      const digest = input.transcript?.trim() ?? "";
+      const context = sideQuestionContext(digest);
       let vibeSessionId: string | null = null;
       let withContext = false;
-      /** The copy came back with nothing to read: its instructions cannot say so, its turn must. */
-      let noteInTurn = false;
+      let contextSource: SideQuestionContextSource = "none";
+      /** Nothing could be copied, so the session was started here with the context in its instructions. */
+      let startedHere = false;
 
       for (const source of sources) {
         try {
@@ -2921,12 +2946,12 @@ export class VibeDriver implements ProviderAdapter<CliError> {
           vibeSessionId = asNonEmptyString(asRecord(asRecord(forked?.["state"])?.["session"])?.["id"]);
           if (vibeSessionId === null) continue;
           withContext = vibeForkedHistoryCount(forked) !== 0;
-          noteInTurn = !withContext;
+          contextSource = withContext ? "session" : digest === "" ? "none" : "transcript";
           break;
         } catch {
           // This handle gave no copy (Vibe answers `fork_active_turn` with a
           // CONFLICT while the thread's turn runs). Try the next one, then
-          // answer with no context instead of pretending to have it.
+          // answer from the thread's record instead of pretending to have it.
           vibeSessionId = null;
         }
       }
@@ -2936,7 +2961,7 @@ export class VibeDriver implements ProviderAdapter<CliError> {
           await peer.request(
             VIBE_METHODS.sessionStart,
             {
-              agentConfig: sideAgentConfig(SIDE_QUESTION_NO_CONTEXT),
+              agentConfig: sideAgentConfig(context),
               sessionOnly: true,
               ...(model ? { model } : {}),
             },
@@ -2944,9 +2969,14 @@ export class VibeDriver implements ProviderAdapter<CliError> {
           ),
         );
         vibeSessionId = asNonEmptyString(asRecord(asRecord(started?.["state"])?.["session"])?.["id"]);
+        contextSource = digest === "" ? "none" : "transcript";
+        startedHere = true;
       }
 
-      const question = noteInTurn ? `${SIDE_QUESTION_NO_CONTEXT}\n\n${input.question}` : input.question;
+      // A copy's instructions are fixed at fork time, so a copy that came back
+      // empty cannot be told so from them: its turn carries the thread's record.
+      // A session started here already has it in its instructions.
+      const question = withContext || startedHere ? input.question : `${context}\n\n${input.question}`;
 
       if (!vibeSessionId) {
         throw new CliError("VIBE_SIDE_QUESTION_FAILED", "Could not open disposable Mistral Vibe session for /btw.");
@@ -3006,7 +3036,7 @@ export class VibeDriver implements ProviderAdapter<CliError> {
           .filter((e): e is Record<string, unknown> => e !== undefined)
           .map((e) => extractVibeMessageText(e))
           .filter((t) => t.trim().length > 0);
-        return { text: texts.join("\n\n").trim(), withContext };
+        return { text: texts.join("\n\n").trim(), withContext, contextSource };
       } finally {
         input.signal?.removeEventListener("abort", onAbort);
         await peer

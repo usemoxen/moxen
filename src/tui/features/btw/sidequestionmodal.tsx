@@ -11,6 +11,17 @@ import { COLOR, markdownSyntaxStyle, SPINNER_FRAMES, SURFACE } from "../../theme
 import type { SideQuestion } from "./useSideQuestion.js";
 
 /**
+ * What the panel says the answer rests on: the thread's own session copied,
+ * Moxen's digest of its messages (when the provider refused the copy), or
+ * nothing at all. A digest is not "no thread context", so it says so.
+ */
+function footer(entry: SideQuestion): string {
+  if (entry.withContext) return t("btw.not_added_to_the_ed5d");
+  if (entry.contextSource === "transcript") return t("btw.thread_messages_only_5c41");
+  return t("btw.no_thread_context_nothing_3722");
+}
+
+/**
  * A `/btw` answer, over the chat. Readable text stays selectable; the
  * chrome does not. It says outright that nothing here reached the thread,
  * because a side answer that reads like part of the conversation invites
@@ -70,7 +81,7 @@ export function SideQuestionModal({
         )}
       </scrollbox>
       <box style={{ flexDirection: "row", height: 1, flexShrink: 0, marginTop: 1 }}>
-        <OverflowText fg={COLOR.faint} bg={SURFACE.raised} selectable={false} width={Math.max(10, inner - 24)}>{entry.withContext ? t("btw.not_added_to_the_ed5d") : t("btw.no_thread_context_nothing_3722")}</OverflowText>
+        <OverflowText fg={COLOR.faint} bg={SURFACE.raised} selectable={false} width={Math.max(10, inner - 24)}>{footer(entry)}</OverflowText>
         <box style={{ flexGrow: 1 }} backgroundColor={SURFACE.raised} />
         {entry.answer === null ? null : (
           <HoverButton label={t("btw.c_copy_bf8e")} fg={COLOR.dim} hoverFg={COLOR.bright} onClick={() => onCopy(entry.answer!)} />
