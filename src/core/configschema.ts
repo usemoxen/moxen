@@ -830,7 +830,7 @@ const SETTINGS_IN_WRITTEN_ORDER: readonly SettingDescriptor[] = [
   {
     key: "usageProtection",
     label: "Usage protection",
-    description: "Warn before a shared plan allowance runs out, warn the running model too, or pause work and request an orderly wrap-up automatically. Only providers reporting quota windows participate; estimates cannot guarantee avoiding a limit.",
+    description: "Warn before a shared plan allowance runs out, warn the running model too, or pause work and request an orderly wrap-up automatically. Only providers reporting quota windows participate; estimates cannot guarantee avoiding a limit. The same choice decides what the model is told when its thread's own context window passes the Hand off at line.",
     section: "sessions",
     kind: {
       type: "enum",

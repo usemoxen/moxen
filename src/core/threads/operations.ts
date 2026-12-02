@@ -69,7 +69,7 @@ import { driverKindOfInstance } from "../types.js";
 import { prefersColdHandoff } from "../usage/coldresume.js";
 import { usageKeyForInstance } from "../usage/limits.js";
 import { controlPrompt, turnKind, turnProvenance } from "../usage/notice.js";
-import { dispatchUsageNotice, driverKey, ensureDriverSession, executeTurn, imagesOf, runPromotedTurn, type TurnDriver } from "./execute.js";
+import { dispatchThreadNotices, driverKey, ensureDriverSession, executeTurn, imagesOf, runPromotedTurn, type TurnDriver } from "./execute.js";
 import { pendingRuleUpdate, ruleUpdateBlock, withRuleUpdate, type PendingRuleUpdate } from "./rulefiles.js";
 import { SELF_QUEUED_HEADER, TASK_MESSAGE_HEADER, USAGE_CONTINUE_GRACE_MS, USAGE_CONTINUE_PROMPT, agentMessageBody, startedTurn } from "./views.js";
 import { buildRuntimeInstructions, describeInstructionsChange, instructionMetaOf, instructionsUpdateBlock, planInstructions, projectInstructions, projectMemorySetting, runningModelOf, withInstructionsUpdate, type InstructionState, type InstructionsUpdateChanges } from "./instructions.js";
@@ -769,7 +769,7 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
     }
     let notice;
     try {
-      notice = await dispatchUsageNotice({
+      notice = await dispatchThreadNotices({
         store, driver, threadId, instanceId: selection.instanceId,
         provenance: turnProvenance(messages, turn), kind: turnKind(messages, turn, selection.instanceId), trigger: "dispatch", mode,
       });
@@ -4409,7 +4409,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
     const text = imageMention(input.driverPrompt ?? input.prompt.trim(), uploads.map((upload) => upload.name));
     // MXN-385: plan the usage warning for this steer and revalidate it at the
     // acceptance boundary; the reservation commits only once the steer lands.
-    const notice = await dispatchUsageNotice({
+    const notice = await dispatchThreadNotices({
       store, driver, threadId: thread.id, instanceId: sendSelection.instanceId,
       provenance: automatic ? "automatic" : "explicit", kind: control ? "control" : "message", trigger: "dispatch", mode,
     });
@@ -4541,7 +4541,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
   const delivered = [...deliveredSteps(setup), ...(rules ? [async () => rules.commit()] : [])];
   const typed = driverPrompt ?? input.prompt.trim();
   let run: Promise<void>;
-  let notice: Awaited<ReturnType<typeof dispatchUsageNotice>> | undefined;
+  let notice: Awaited<ReturnType<typeof dispatchThreadNotices>> | undefined;
   try {
     // Composed inside the try: every ledger read a prompt needs runs while the
     // claim is held, so a failure frees it instead of leaking a runner nobody owns.
@@ -4549,7 +4549,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
     const prompt = await composeTurnPrompt(ctx, thread, sent.turn.id, setup, typed, rules?.text ?? null, usage);
     // The cold session is attached; reconcile its warning slot before the first
     // prompt, with provenance decided from the send's own automatic/control flags.
-    notice = await dispatchUsageNotice({
+    notice = await dispatchThreadNotices({
       store, driver, threadId: sent.thread.id, instanceId: turnModel.instanceId,
       provenance: automatic ? "automatic" : "explicit", kind: control ? "control" : "message", trigger: "dispatch", mode,
     });

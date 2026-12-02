@@ -143,7 +143,7 @@ CREATE TABLE threads (
   rest                   TEXT NOT NULL    -- JSON: researchRun, pastResearchRuns, researchRole, researchPicker,
                                          -- continueClaim, providerSessions, instructionState, modeState,
                                          -- nativeSubagents, unsettledAt, usageProtectionOverride, handoffFacts,
-                                         -- modelSelection.options
+                                         -- usageNotices, contextNotices, modelSelection.options
 ) STRICT
 
 -- index threads_created
