@@ -77,6 +77,7 @@ import { memoryStartupText } from "../memory/memory.js";
 import { modeChange, modeChangeBlock, withModeChange } from "./modes.js";
 import { ranTurns, toThreadEnvelope } from "./project.js";
 import type { ThreadReads, ThreadStore } from "./store.js";
+import { afterStoreCommit, runStoreSteps, storeStep, type StoreSteps } from "./mutation.js";
 import { readThread, threadStatus } from "./threads.js";
 import {
   adoptProviderTitle,
@@ -987,11 +988,11 @@ async function switchColdRecovery(ctx: OperationContext, row: QueueRow, candidat
   const reading = (await ctx.store.readActivities(row.thread.id)).findLast((activity) => activity.kind === "context-window.updated")?.payload as Record<string, unknown> | undefined;
   const usedTokens = typeof reading?.usedTokens === "number" ? reading.usedTokens : null;
   if (!prefersColdHandoff(ctx.config, { lastActivityAt, usedTokens, now })) return false;
-  await ctx.store.withThreadLock(row.thread.id, async () => {
-    await ctx.store.updateTurn(row.thread.id, candidate.id, { queue: { ...queue, continuation: "stored" } });
-    await ctx.store.appendLedger(row.thread.id, "activity", { id: ctx.store.newId(), threadId: row.thread.id, turnId: candidate.id, kind: "usage.cold-resume", summary: "Prompt cache expired; continuing in a new thread", payload: { lastActivityAt: new Date(lastActivityAt!).toISOString(), usedTokens }, createdAt: ctx.store.nowIso() });
-  });
-  ctx.store.emit(row.thread.id, "queue-changed");
+  await ctx.store.withThreadLock(row.thread.id, () => runStoreSteps(ctx.store, function* (io): StoreSteps<void> {
+    yield* storeStep(io.updateTurn(row.thread.id, candidate.id, { queue: { ...queue, continuation: "stored" } }));
+    yield* storeStep(io.appendLedger(row.thread.id, "activity", { id: ctx.store.newId(), threadId: row.thread.id, turnId: candidate.id, kind: "usage.cold-resume", summary: "Prompt cache expired; continuing in a new thread", payload: { lastActivityAt: new Date(lastActivityAt!).toISOString(), usedTokens }, createdAt: ctx.store.nowIso() }));
+    afterStoreCommit(io, () => ctx.store.emit(row.thread.id, "queue-changed"));
+  }));
   return true;
 }
 

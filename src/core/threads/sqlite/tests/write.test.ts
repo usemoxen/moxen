@@ -16,7 +16,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_CONFIG } from "../../../config.js";
 import type { BackendEvent } from "../../../events/bus.js";
-import { editWorkQueue, revertThread } from "../../operations.js";
+import { driverKey, executeTurn, runPromotedTurn, type TurnDriver } from "../../execute.js";
+import { editWorkQueue, revertThread, runDueScheduledTurn } from "../../operations.js";
 import { parseQueuePolicy, transferDestinationRequestId } from "../../queue.js";
 import { completeTurn, createThread, holdPromotedTurn, interruptTurn, redeliverUnconfirmedSteers, requeueHeldDispatch, sendTurn, settleThread, unsettleThread } from "../../threads.js";
 import { openThreadStore, type StoreTransaction, type ThreadStore } from "../../store.js";
@@ -198,6 +199,67 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
     if (action === "hold") await expect(holdPromotedTurn(sqlite, "thread-2", live.id, LATER)).rejects.toThrow("hold fault");
     else await requeueHeldDispatch(sqlite, "thread-2", live.id, "drain");
     expect(await sqlite.readTranscript("thread-2")).toEqual(before);
+    expect(event).not.toHaveBeenCalled();
+  });
+
+  it("keeps a promoted turn running if its other-provider handback cannot be recorded", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const opener = await sendTurn(sqlite, "thread-2", { prompt: "start me" });
+    const rider = await sendTurn(sqlite, "thread-2", { prompt: "run me elsewhere", delivery: "queue", modelSelection: { instanceId: "claude", model: "m" } });
+    await completeTurn(sqlite, "thread-2", opener.turn.id, { text: "done" });
+    const promoted = (await sqlite.readTurns("thread-2")).find((turn) => turn.id === rider.turn.id)!;
+    expect(promoted.status).toBe("running");
+    const before = await sqlite.readTranscript("thread-2");
+    const event = vi.fn();
+    sqlite.subscribe(event);
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.exec("CREATE TRIGGER reject_held BEFORE INSERT ON activities WHEN new.kind = 'turn.held' BEGIN SELECT RAISE(ABORT, 'held fault'); END");
+    // The runner's own catch keeps this best effort; the rows are the contract.
+    await runPromotedTurn({ store: sqlite, driver: {} as TurnDriver, threadId: "thread-2", storeTurnId: opener.turn.id, prompt: "", modelSelection: { instanceId: "opencode", model: "gpt-5.6-sol" } });
+    expect(await sqlite.readTranscript("thread-2")).toEqual(before);
+    expect(event).not.toHaveBeenCalled();
+  });
+
+  it("keeps the unused session handle when marking the unanswered turn fails", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const key = driverKey("opencode");
+    await sqlite.writeThreadRecord({ ...((await sqlite.readThreadRecord("thread-2"))!), providerSessions: { [key]: "session-1" } });
+    const { turn } = await sendTurn(sqlite, "thread-2", { prompt: "anyone there?" });
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.exec("CREATE TRIGGER reject_unanswered BEFORE UPDATE OF rest ON turns WHEN json_extract(new.rest, '$.unanswered') = 1 BEGIN SELECT RAISE(ABORT, 'unanswered fault'); END");
+    const driver: TurnDriver = {
+      hasSession: () => Effect.succeed(true),
+      startSession: () => Effect.succeed({}),
+      sendTurn: (input) => Effect.succeed({ threadId: input.threadId, turnId: "native-1" }),
+      interruptTurn: () => Effect.void,
+      awaitTurn: async () => ({ status: "completed" as const, text: "", usage: null, error: null }),
+      streamEvents: Stream.never,
+    };
+    await executeTurn({ store: sqlite, driver, threadId: "thread-2", storeTurnId: turn.id, prompt: "anyone there?", freshConversation: true });
+    const settled = (await sqlite.readTurns("thread-2")).find((row) => row.id === turn.id)!;
+    expect(settled.status).toBe("completed");
+    expect(settled.unanswered).toBeUndefined();
+    expect((await sqlite.readThreadRecord("thread-2"))?.providerSessions).toEqual({ [key]: "session-1" });
+  });
+
+  it("keeps a cold recovery in place if recording its switch to a stored handoff fails", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const driverFor = () => { throw new Error("must not touch the provider"); };
+    const ctx = { store: sqlite, storeRoot: sqliteRoot, config: { ...DEFAULT_CONFIG, usageColdResume: "handoff" as const, usageColdResumeAfter: "1h", usageColdResumeTokens: 50_000 }, driverFor };
+    const first = await sendTurn(sqlite, "thread-2", { prompt: "Build it" });
+    await completeTurn(sqlite, "thread-2", first.turn.id, { text: "Paused." });
+    await sqlite.appendLedger("thread-2", "activity", { ...activity("a-cold-ctx", "thread-2", "context-window.updated", ""), turnId: null, payload: { usedTokens: 80_000 } });
+    const { turn: recovery } = await sendTurn(sqlite, "thread-2", {
+      prompt: "Continue", origin: "usage-continue",
+      queue: { ...parseQueuePolicy({ conditions: [], order: 1, sequential: false, continuation: "same-thread" }), automatic: true, requestId: "usage:1" },
+    });
+    const event = vi.fn();
+    sqlite.subscribe(event);
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.exec("CREATE TRIGGER reject_cold BEFORE INSERT ON activities WHEN new.kind = 'usage.cold-resume' BEGIN SELECT RAISE(ABORT, 'cold fault'); END");
+    await expect(runDueScheduledTurn(ctx, "thread-2", Date.parse("2026-11-19T13:00:00.000Z"))).rejects.toThrow("cold fault");
+    expect((await sqlite.readTurns("thread-2")).find((row) => row.id === recovery.id)).toMatchObject({ status: "queued", queue: { continuation: "same-thread" } });
+    expect((await sqlite.readActivities("thread-2")).some((row) => row.kind === "usage.cold-resume")).toBe(false);
     expect(event).not.toHaveBeenCalled();
   });
 

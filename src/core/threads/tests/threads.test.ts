@@ -418,6 +418,28 @@ describe("interrupt", () => {
     expect(result.interrupted).toBe(true);
     expect(result.turn?.status).toBe("interrupted");
   });
+
+  /** A completed or failed turn settled with its own checkpoint: a stop that arrives after must not add another. */
+  it("records a stop's late checkpoint only on a turn it stopped, not one already settled", async () => {
+    const store = await testStore();
+    const thread = await createThread(store, { projectId: "p", title: "t", modelSelection: MODEL });
+    const completed = await sendTurn(store, thread.id, { prompt: "one" });
+    await completeTurn(store, thread.id, completed.turn.id, { text: "done" });
+    const settled = await interruptTurn(store, thread.id, completed.turn.id, undefined, {
+      checkpoint: { id: "k-settled", threadId: thread.id, turnId: completed.turn.id, status: "written", ref: "refs/heads/kp-settled", baseRef: "refs/heads/main", createdAt: store.nowIso() },
+    });
+    expect(settled.interrupted).toBe(false);
+    expect(await store.readCheckpoints(thread.id)).toEqual([]);
+
+    // The turn it did stop is the exception: its runner may still be taking
+    // the checkpoint when the interruption lands, so the stop records it.
+    const stopped = await sendTurn(store, thread.id, { prompt: "two" });
+    await interruptTurn(store, thread.id, stopped.turn.id);
+    const late = { id: "k-late", threadId: thread.id, turnId: stopped.turn.id, status: "written", ref: "refs/heads/kp-late", baseRef: "refs/heads/main", createdAt: store.nowIso() };
+    const again = await interruptTurn(store, thread.id, stopped.turn.id, undefined, { checkpoint: late });
+    expect(again.interrupted).toBe(false);
+    expect(await store.readCheckpoints(thread.id)).toEqual([late]);
+  });
 });
 
 describe("stuck and unreadable turns", () => {
