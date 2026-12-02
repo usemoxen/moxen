@@ -13,8 +13,11 @@ landed the [importer](#importing-the-jsonl-store), run with
 [reader](#reading-from-the-database), which the server uses only behind a
 development flag; step 4 (MXN-395) landed the
 [write half](#writing-through-the-database), `SqliteThreadStore`, behind a
-second development flag. Production still reads and writes the JSONL store,
-and only the importer and the flagged paths touch the database. The rollout
+second development flag; step 9 (MXN-400) landed the
+[inspect and maintenance commands](#inspecting-and-maintaining-the-store),
+`moxen store path|info|sql|dump|check|backup|prune-legacy`. Production still
+reads and writes the JSONL store, and only the importer, the flagged paths and
+those read-only commands touch the database. The rollout
 is in [Rollout](#rollout).
 
 ## Why
@@ -589,6 +592,81 @@ finding of LOCAL-042, resolved by construction — and a read-only open of a
 WAL database whose sidecars are missing names the real problem instead of a
 raw `SQLITE_CANTOPEN` (also LOCAL-042).
 
+## Inspecting and maintaining the store
+
+Step 9 (MXN-400) added `moxen store path`, `info`, `sql`, `dump`, `check`,
+`backup` and `prune-legacy` — the reading that replaces pointing `jq` at the
+ledgers (`docs/cli.md` has each command's flags and `--json` envelope). They
+exist so a store can be inspected without touching the JSONL files, and so
+that once the cut-over lands, the kept legacy tree can finally be removed with
+a command instead of by hand.
+
+**Read-only, by construction.** Every command is answered by the server — a
+client never opens the database, which the layering contract already forbids —
+over `openStoreDatabaseReadOnly`: `readonly: true`, `query_only` on, no
+creating, no gate, no migrations, no writer lock. WAL readers never block the
+daemon's writer, so all of them are safe while turns run. `query_only` is not
+the guarantee it looks like (`PRAGMA query_only = OFF` is itself allowed on a
+connection), so the `sql` statement check refuses PRAGMA assignments and
+multiple statements with a clear error, and the read-only open is what actually
+refuses a write however the statement is spelled. Bun also runs only the first
+statement of a multi-statement string and silently drops the rest, so several
+statements are rejected rather than half-run. Every read but `path` and
+`check` refuses with `STORE_NOT_IMPORTED` until a finished import exists.
+
+**What runs where.** `path` opens nothing. `info`, `sql` and `dump` answer from
+one bounded query each on the server's own thread, like the reads flag's
+reads. `check` (an `integrity_check` plus a decode sweep of every live row)
+and `backup` (a `VACUUM INTO` of the whole file) read everything, so they run
+in a worker thread (`maintenance-job.ts`, `maintenance-worker.ts`), exactly like
+the import — the same rule that keeps unbounded work off the daemon's
+connection.
+
+**`check` reuses the importer's own detectors, not a parallel set.** The
+Moxen-level pass decodes every live row through `records.ts` — the codecs whose
+failures the importer quarantines for — and reports the rows that fail with
+their table, id and reason. `foreign_key_check` and `integrity_check` come from
+SQLite itself. Quarantined rows are counted and reported, not rejudged: the
+importer treats them as a normal outcome, so a store holding one bad
+historical ledger line does not fail its check. The command exits non-zero
+when `ok` is false.
+
+**`backup` is `VACUUM INTO` on the read-only connection.** Chosen over the
+online-backup API because `bun:sqlite` does not expose one, and over copying
+the files because the three-file unit is exactly what must not be copied by
+hand. It holds a read snapshot — it needs no write lock on the live database,
+and it runs beside a second writer's open transaction (pinned by a test). The
+target must not exist and must live outside the store root; SQLite itself also
+refuses an existing output, so a file created between the check and the copy
+still cannot be overwritten. The output is a plain SQLite file — rollback
+journal, no `-wal`/`-shm` to carry — that keeps `user_version` and
+`application_id`, so a restored backup keeps its identity. `query_only`
+counts the copy's write as a write, so the backup lifts that one pragma on its
+read-only connection; the read-only mode itself still refuses any change to
+the live store.
+
+**`prune-legacy` refuses until the cut-over.** Its gates are the store's own
+marker (`store.json` format version 2 says `store.db` is the store; this build
+reads version 1 only, and `readStoreVersion` refuses anything newer) and a
+re-run of the importer's verification — the recorded counts must still match
+and `quick_check` must answer `ok` (`verifyImportedStore` in `import.ts`, the
+same checks, not a parallel set) — in the worker, like the import. Until the
+cut-over (MXN-399) makes the first gate passable, the real run refuses with
+`STORE_PRUNE_REFUSED` and removes nothing; `--dry-run` lists exactly what
+would go and why the real run would refuse. The real run also needs `--yes`
+(or a y/N answer in a terminal), like the other destructive commands. The
+files it names are only the ledgers: each thread's `thread.json` and four
+ledger files, plus the root `delegations.jsonl`. Attachments (which messages
+point at) and the JSONL `quarantine` folder (whose files the importer never
+reads) are never listed and never removed.
+
+**`dump` streams.** `--thread` reads one transcript (the reader's own
+`readTranscript`, one snapshot); without it the CLI walks the imported ids one
+transcript at a time and writes each record as it arrives, so memory is
+bounded by the largest thread, not the store. Each NDJSON line is
+`{"table":"turns","row":{…}}` — the record in the shape the legacy ledger held
+— and `--json` wraps the same records in one envelope written as it streams.
+
 ## Performance budget
 
 | path | today | SQLite | p95 target |
@@ -675,7 +753,7 @@ resumability, and idempotence. Budget 30–60 s on a loaded Windows runner, once
 | 6 | collapse the manual-continue queue transfer into one transaction |
 | 7 | delegations and research runs in SQLite |
 | 8 | cut over, import on open, `FORMAT_TOO_NEW` for a newer schema, keep the legacy tree |
-| 9 | `moxen store path/info/sql/dump/check/backup/prune-legacy` |
+| 9 | `moxen store path/info/sql/dump/check/backup/prune-legacy` (**landed**, MXN-400) |
 | 10 | later: FTS5 search and activity payload compression |
 
 ## Risks

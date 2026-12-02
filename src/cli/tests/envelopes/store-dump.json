@@ -1,0 +1,66 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "table": "threads",
+      "row": {
+        "id": "thread-existing",
+        "projectId": "project-existing",
+        "title": "Existing thread",
+        "modelSelection": {
+          "instanceId": "opencode",
+          "model": "gpt-5.6-sol"
+        },
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "env": {
+          "mode": "local",
+          "path": "<root>/work",
+          "branch": "main"
+        },
+        "createdAt": "<time>",
+        "updatedAt": "<time>",
+        "archivedAt": null,
+        "deletedAt": null,
+        "settledAt": null,
+        "unsettledAt": null,
+        "settledOverride": null,
+        "snoozedUntil": null,
+        "snoozedAt": null,
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false
+      }
+    },
+    {
+      "table": "turns",
+      "row": {
+        "id": "turn-1",
+        "threadId": "thread-existing",
+        "messageId": "msg-1",
+        "status": "completed",
+        "delivery": "started",
+        "runtimeMode": "full-access",
+        "interactionMode": "default",
+        "modelSelection": null,
+        "parentTurnId": null,
+        "error": null,
+        "usage": null,
+        "createdAt": "<time>",
+        "updatedAt": "<time>",
+        "completedAt": "<time>"
+      }
+    },
+    {
+      "table": "delegations",
+      "row": {
+        "id": "del-1",
+        "parentThreadId": "thread-existing",
+        "childThreadId": "thread-child",
+        "prompt": "Review it",
+        "status": "completed",
+        "createdAt": "<time>",
+        "updatedAt": "<time>"
+      }
+    }
+  ]
+}

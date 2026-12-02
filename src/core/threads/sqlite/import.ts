@@ -390,6 +390,17 @@ function tally(counts: Tally, plan: Plan): void {
  * `running`, never `complete`.
  */
 function verify(db: Database, counts: Tally): void {
+  const mismatches = countMismatches(db, counts);
+  if (mismatches.length > 0) {
+    throw new CliError("STORE_IMPORT_MISMATCH", `The imported row counts do not match the JSONL store (${mismatches.join("; ")}). The JSONL store is unchanged.`, {
+      details: { mismatches },
+    });
+  }
+  assertQuickCheck(db);
+}
+
+/** The live and quarantine counts that differ from `counts`, one line each. */
+function countMismatches(db: Database, counts: Tally): string[] {
   const mismatches: string[] = [];
   const quarantined = db.query<{ count: number }, [string, string]>(
     "SELECT count(*) AS count FROM quarantine WHERE table_name = ? AND CASE WHEN json_valid(row_json) THEN json_extract(row_json, '$.origin') END = ?",
@@ -401,17 +412,49 @@ function verify(db: Database, counts: Tally): void {
     const aside = quarantined.get(table, QUARANTINE_ORIGIN)?.count ?? 0;
     if (aside !== counts[table].quarantined) mismatches.push(`${table}: ${aside} quarantined, expected ${counts[table].quarantined}`);
   }
-  if (mismatches.length > 0) {
-    throw new CliError("STORE_IMPORT_MISMATCH", `The imported row counts do not match the JSONL store (${mismatches.join("; ")}). The JSONL store is unchanged.`, {
-      details: { mismatches },
-    });
-  }
+  return mismatches;
+}
+
+/** `PRAGMA quick_check` must answer `ok`, and only that. */
+function assertQuickCheck(db: Database): void {
   const check = db.query<{ quick_check: string }, []>("PRAGMA quick_check").all().map((row) => row.quick_check);
   if (check.length !== 1 || check[0] !== "ok") {
     throw new CliError("STORE_IMPORT_CORRUPT", `SQLite's quick_check failed after the import: ${check.slice(0, 5).join("; ")}. The JSONL store is unchanged.`, {
       details: { problems: check.slice(0, 20) },
     });
   }
+}
+
+/**
+ * The importer's verification, re-run against what it recorded: the live and
+ * quarantine counts must still match `meta.source_rows`, and the file must
+ * check out. This is what tells `prune-legacy` an import is complete *and*
+ * still holds — the same checks, not a parallel set.
+ */
+export function verifyImportedStore(db: Database): void {
+  const recorded = db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'source_rows'").get()?.value;
+  let parsed: unknown = null;
+  if (recorded !== undefined) {
+    try {
+      parsed = JSON.parse(recorded);
+    } catch {
+      parsed = null;
+    }
+  }
+  const counts = parsed as Tally | null;
+  const known = counts !== null && IMPORT_TABLES.every((table) => counts[table] !== undefined);
+  if (counts === null || !known) {
+    throw new CliError("STORE_IMPORT_MISMATCH", "The database records no verified source counts, so its import cannot be re-verified. Run `moxen store import`, then `moxen store check`.", {
+      details: { sourceRows: recorded ?? null },
+    });
+  }
+  const mismatches = countMismatches(db, counts);
+  if (mismatches.length > 0) {
+    throw new CliError("STORE_IMPORT_MISMATCH", `The imported row counts no longer match what the import recorded (${mismatches.join("; ")}). Re-run \`moxen store import\`, then \`moxen store check\`.`, {
+      details: { mismatches },
+    });
+  }
+  assertQuickCheck(db);
 }
 
 function checkInterrupted(signal: ImportOptions["signal"]): void {

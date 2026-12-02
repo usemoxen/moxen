@@ -1,0 +1,40 @@
+{
+  "ok": true,
+  "data": {
+    "storeRoot": "<root>",
+    "database": "<root>/store.db",
+    "formatVersion": 1,
+    "schemaVersion": 4,
+    "applicationId": 1297045582,
+    "sqliteVersion": "<sqlite>",
+    "journalMode": "wal",
+    "pageCount": "<n>",
+    "pageSize": "<n>",
+    "fileSize": "<n>",
+    "rows": {
+      "threads": 1,
+      "turns": 1,
+      "messages": 0,
+      "activities": 0,
+      "checkpoints": 0,
+      "delegations": 1,
+      "quarantine": 0
+    },
+    "import": {
+      "state": "complete",
+      "importedAt": "<time>",
+      "running": false
+    },
+    "daemon": {
+      "running": true,
+      "sqliteWrites": false,
+      "importRunning": false
+    },
+    "legacy": {
+      "exists": true,
+      "threads": 1,
+      "files": 3,
+      "bytes": "<n>"
+    }
+  }
+}
