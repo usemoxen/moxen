@@ -58,6 +58,9 @@ import type {
  */
 function turnRan(turn: StoredTurn): boolean {
   if (turn.status === "queued") return false;
+  // A queued delegation launches a child instead of running here (MXN-370):
+  // it has no messages, so it never takes a turn number or a checkpoint slot.
+  if (turn.delegation !== undefined) return false;
   if (turn.startedAt === undefined && (turn.handoff !== undefined || turn.handoffFailed === true)) return false;
   return !(turn.status === "interrupted" && turn.startedAt === undefined && turn.delivery === "queued");
 }

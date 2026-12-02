@@ -115,6 +115,8 @@ export function queueReasons(entry: Entry, now: number): string[] {
 /** What the entry will do, in words: never the prompt it carries. */
 export function queueDescription(entry: Entry, now: number): string {
   if (isUsageRecovery(entry)) return t("queue.about.recovery");
+  // A queued delegation starts a child instead of running here (MXN-370).
+  if (entry.delegation !== undefined) return entry.status === "running" ? t("queue.delegation.launching") : t("queue.about.delegation", { model: entry.delegation.model });
   if (entry.status === "running") return t("queue.runningNow");
   if (entry.policy.continuation === "stored") return t("queue.about.stored");
   if (entry.policy.continuation === "model") return t("queue.about.model");
@@ -126,10 +128,13 @@ export function queueDescription(entry: Entry, now: number): string {
 export function queueDetails(entry: Entry, threads: readonly { id: string; title: string }[], entries: readonly Entry[], now: number): string[] {
   if (entry.status === "running") return [];
   if (entry.policy.removed) return queueReasons(entry, now);
+  // A queued delegation names the child it will start and the task it carries,
+  // beside its conditions (its thread — the intended parent — is the row).
+  const delegation = entry.delegation !== undefined ? [t("queue.delegation.newTask", { title: entry.delegation.title }), entry.delegation.task] : [];
   const conditions = entry.policy.conditions.map((condition) => queueConditionText(condition, threads, entries, now));
   const held = entry.policy.held ? [t("queue.heldByYou")] : [];
-  if (conditions.length) return [...held, ...conditions];
-  return entry.policy.held ? held : queueReasons(entry, now);
+  if (delegation.length || conditions.length) return [...delegation, ...held, ...conditions];
+  return entry.policy.held ? [...delegation, ...held] : [...delegation, ...queueReasons(entry, now)];
 }
 
 /** The line above the list: what runs next and what it waits for; else what is running, or why nothing is. */

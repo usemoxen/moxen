@@ -96,3 +96,21 @@ it("heads the list with what runs next, even while something runs", () => {
   expect(queueHeadline([running, queued], 0)).toBe("Next: Task a · Thread is running");
   expect(queueHeadline([running], 0)).toBe("Running now: Task run");
 });
+
+it("describes a queued delegation with the child it will start, its task and what it waits for", () => {
+  const NOW = Date.parse("2026-11-05T12:00:00");
+  const delegation: Entry = {
+    ...entry("d"),
+    delegation: { task: "Draft the migration plan and report each step", title: "Migration plan", model: "codex/test-model", childThreadId: null },
+    blocked: ["Waiting for Task a"],
+    policy: { ...entry("d").policy, conditions: [{ type: "thread", threadId: "thread-a" }] },
+  };
+  expect(queueDescription(delegation, NOW)).toBe("Starts a new task on codex/test-model.");
+  expect(queueDescription({ ...delegation, status: "running" }, NOW)).toBe("Starting the task now.");
+  expect(queueDetails(delegation, [{ id: "thread-a", title: "Task a" }], [entry("a")], NOW)).toEqual([
+    "New task: Migration plan",
+    "Draft the migration plan and report each step",
+    "After the thread Task a finishes",
+  ]);
+  expect(queueDetails({ ...delegation, status: "running" }, [], [], NOW)).toEqual([]);
+});

@@ -361,6 +361,34 @@ export interface StoredNativeSubagent {
 
 export type TurnStatus = "queued" | "running" | "completed" | "interrupted" | "failed" | "unknown";
 
+/**
+ * The `delegate` request a queued delegation entry carries (MXN-370), stored
+ * beside its Work queue policy on the turn. Everything `delegate` re-reads at
+ * admission (the parent's modes, the model resolution, the checkout) is
+ * resolved again when the entry launches, so this is the caller's request,
+ * not a frozen decision — except the idempotency key, which makes the launch
+ * exactly-once across restarts and duplicate delivery.
+ */
+export interface StoredDelegationRequest {
+  readonly task: string;
+  /** The child's title, as `delegate`'s own title fallback computes it when absent. */
+  readonly title?: string;
+  readonly provider?: string;
+  readonly model?: string;
+  readonly thinkingEffort?: string;
+  readonly isolation?: "shared" | "worktree";
+  /** A no-project thread's worktree source, as `delegate` resolves it. */
+  readonly repository?: string;
+  readonly runtimeMode?: RuntimeMode;
+  readonly interactionMode?: InteractionMode;
+  /** False leaves the child's settle report to `task_status` (delegate's own rule). */
+  readonly notify?: boolean;
+  readonly fork?: boolean;
+  readonly idempotencyKey?: string;
+  /** Set once the entry launched: the child thread this entry created, kept for the failed-state and display reads. */
+  readonly childThreadId?: string;
+}
+
 /** `background`: a turn the provider started itself, woken by a finished background task or a Monitor event. */
 export type TurnDelivery = "started" | "queued" | "steered" | "restarted" | "injected" | "background";
 
@@ -396,6 +424,15 @@ export interface StoredTurn {
   readonly queue?: QueuePolicy;
   /** The agent thread that queued this turn with `message_queue`; only it may list or change the entry (MXN-401). */
   readonly agentThreadId?: string;
+  /**
+   * A queued delegation request this turn launches instead of running a
+   * provider turn (MXN-370): the `delegate` request in full — task, title,
+   * provider/model/effort, isolation, repository, permission and
+   * interaction mode, notification choice, idempotency key — admitted once
+   * by the Work queue. The turn has no message: nothing runs on this thread.
+   * Absent on turns written before the field existed.
+   */
+  readonly delegation?: StoredDelegationRequest;
   /**
    * Settle left this plain turn queued because the thread was settled or its
    * provider was exhausted — states the admission path reports as blocked —

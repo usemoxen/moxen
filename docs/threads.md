@@ -878,6 +878,26 @@ the earlier entries and the old parent no longer manages them. An agent never
 touches the user's entries or another agent's, and an entry that has started
 running cannot be taken back. The creating thread is recorded on the entry.
 
+The queue also holds **queued delegations** (`delegate` with `queue`): an
+orchestrator's entry to start a new child later, on the model and provider it
+names, once a time or the same conditions above are met. The entry lives on the
+thread that queued it — its intended parent — and the list names the child it
+will start (its intended title and model), the task it carries and what it
+waits for. It never runs a turn there: when admitted, the launch needs none of
+the parent's turns and wakes no provider of its own until then, cutting the
+worktree and starting the child through the ordinary delegation path exactly
+once (an idempotency key makes a restart or a repeated delivery launch the
+original task, never a second one). A request that is no longer valid at
+admission — the parent archived or continued elsewhere, the model gone, the
+permission ceiling now above the parent's own mode, the checkout moved — fails
+the entry visibly with the reason instead of launching, silently dropping or
+retrying forever; adding it back restores it held, so a person decides about
+a retry. The same edit, hold, remove and restore keys apply to it as to any
+entry, and `message_queue_list` shows it (as `kind: "delegation"`) to the agent
+that queued it, which may also change what it waits for or take it back before
+the launch. When the child starts, it reports to its parent through the
+delegation's own notification rule, like a directly started task.
+
 Taking a waiting message back records a before-start cancellation, so the
 transcript does not show it as sent; adding it back and letting it run restores
 it. A turn that already ran keeps `startedAt` through a restore, so it is never
@@ -1640,6 +1660,46 @@ remove it. The result carries the `turnId`, the `threadId`, `status`,
   stored with `origin: "agent-message"`; the transcript labels it "queued by the
   agent", not as the user's. That origin is why it cannot end a usage hold: on a
   protected thread it is an automatic wake-up that waits behind the hold.
+
+### Queueing a delegation for later (`delegate` with `queue`)
+
+`delegate` takes an optional `queue` — `{ at, conditions }` — which queues the
+task as a Work queue entry on the calling thread instead of starting it now.
+It is the same one-call shape as a direct delegation (`task` and `title` with
+any of `provider`, `model`, `effort`, `isolation`, `repository`, `runtimeMode`,
+`mode`, `fork`, `idempotencyKey`; one task only, never `tasks` or
+`researchProposal`), and the same conditions `message_queue` uses: `at` holds
+the launch until a time, `conditions` until the queue's own conditions are
+met, and with both it waits for both.
+
+- The entry is persisted with the request (across restarts), shows in the
+  Work queue with the intended parent (the calling thread), the child's title,
+  the task, the model it will run on and what it waits for, and can be held,
+  edited, removed or restored there like any entry.
+- Admission judges only the entry's own hold, schedule and conditions — never
+  the parent's state: a running, protected or snoozed parent does not hold a
+  child that another provider may owe nothing. When admitted, the launch
+  starts no turn on the parent and needs none of its turns: the worktree is
+  cut and the child started through the ordinary `delegate` path, exactly once
+  (the idempotency key makes a restart, a crash mid-launch or a repeated
+  delivery return the original task rather than a second one).
+- The child's modes follow the delegation's own rules at launch: the runtime
+  mode ceiling, isolation, repository resolution and the model are all
+  re-resolved against the parent and the config as they stand then, and the
+  parent is notified when the child settles (unless `notify: false`), like a
+  directly started task.
+- A request invalid at admission (parent archived or continued in another
+  thread, model removed, ceiling exceeded, worktree unavailable) fails the
+  entry visibly in the Work queue with the reason — never a silent drop, never
+  an endless retry. Restoring adds it back held.
+- While it waits, the agent that queued it manages it through the same tools
+  as its messages: `message_queue_list` (as `kind: "delegation"`),
+  `message_queue_edit` and `message_queue_remove`. Unlike a queued message, a
+  delegation may wait on its own thread going idle: it launches a child rather
+  than running there, so that condition is a real choice, not a cycle.
+- Repeating the call with the same `idempotencyKey` returns the waiting entry;
+  a key whose task already started returns that task instead of queueing a
+  second launch.
 
 ### Continuing your own thread from an agent (`thread_continue`)
 

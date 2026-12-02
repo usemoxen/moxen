@@ -392,6 +392,7 @@ export function encodeTurn(turn: StoredTurn): TurnRow {
   if (turn.executionSeq !== undefined) rest.executionSeq = turn.executionSeq;
   if (turn.heldBySnooze !== undefined) rest.heldBySnooze = turn.heldBySnooze;
   if (turn.agentThreadId !== undefined) rest.agentThreadId = turn.agentThreadId;
+  if (turn.delegation !== undefined) rest.delegation = turn.delegation;
   if (turn.automatic !== undefined) rest.automatic = turn.automatic;
   if (turn.consent !== undefined) rest.consent = turn.consent;
   if (turn.control !== undefined) rest.control = turn.control;
@@ -480,6 +481,7 @@ export function decodeTurn(row: TurnRow): StoredTurn {
     completedAt: row.completed_at,
     ...(rest.startedAt === undefined ? {} : { startedAt: rest.startedAt as string }),
     ...(rest.agentThreadId === undefined ? {} : { agentThreadId: rest.agentThreadId as string }),
+    ...(rest.delegation === undefined ? {} : { delegation: rest.delegation as NonNullable<StoredTurn["delegation"]> }),
     ...(rest.executionSeq === undefined ? {} : { executionSeq: rest.executionSeq as number }),
     ...(rest.usagePause === undefined ? {} : { usagePause: rest.usagePause as NonNullable<StoredTurn["usagePause"]> }),
     ...(rest.handoffOpen === true ? { handoffOpen: true as const } : {}),
