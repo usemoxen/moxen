@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../../config.js";
 import type { BackendEvent } from "../../../events/bus.js";
 import { driverKey, executeTurn, runPromotedTurn, type TurnDriver } from "../../execute.js";
-import { editWorkQueue, revertThread, runDueScheduledTurn } from "../../operations.js";
+import { continueThread, editWorkQueue, revertThread, runDueScheduledTurn, transferQueuedMessages } from "../../operations.js";
 import { parseQueuePolicy, transferDestinationRequestId } from "../../queue.js";
 import { completeTurn, createThread, holdPromotedTurn, interruptTurn, redeliverUnconfirmedSteers, requeueHeldDispatch, sendTurn, settleThread, unsettleThread } from "../../threads.js";
 import { openThreadStore, type StoreTransaction, type ThreadStore } from "../../store.js";
@@ -63,6 +63,18 @@ function activity(id: string, threadId: string, kind: string, summary: string): 
 
 function checkpoint(id: string, threadId: string): StoredCheckpoint {
   return { id, threadId, turnId: "t-1", status: "written", ref: `refs/heads/kp-${id}`, baseRef: "refs/heads/main", createdAt: AT };
+}
+
+/** The driver the continue path needs: a session that starts, answers and ends, nothing more. */
+function continueDriver(): TurnDriver {
+  return {
+    hasSession: () => Effect.succeed(false),
+    startSession: () => Effect.succeed({}),
+    sendTurn: (input: { threadId: string }) => Effect.succeed({ threadId: input.threadId, turnId: "native-1" }),
+    interruptTurn: () => Effect.void,
+    awaitTurn: async () => ({ status: "completed" as const, text: "", usage: null, error: null }),
+    streamEvents: Stream.never,
+  };
 }
 
 /** The same starting store, built through the JSONL writer, for each engine. */
@@ -512,6 +524,124 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
       .rejects.toMatchObject({ code: "REVERT_TRANSFER_BLOCKED" });
     expect(driverFor).not.toHaveBeenCalled();
     expect(await sqlite.readTranscript("thread-2")).toEqual(before);
+  });
+
+  /**
+   * The manual continue's queue transfer is ONE transaction (MXN-397): the
+   * destination's entry, message and activity rows and the source's moved
+   * marks commit together. Each fault below lands on a later write of that
+   * transaction, so the rollback must leave BOTH threads exactly as they
+   * were — no half-moved queue, no duplicated message — and the retry after
+   * the fault must move everything exactly once.
+   */
+  it.each([
+    ["destination message insert", "reject_transfer_message", (db: ReturnType<typeof rawForTest>, source: string, destination: string) => {
+      db.exec(`CREATE TRIGGER reject_transfer_message BEFORE INSERT ON messages WHEN new.thread_id = '${destination}' AND new.text = 'Move gamma' BEGIN SELECT RAISE(ABORT, 'transfer message fault'); END`);
+    }],
+    ["source turn update", "reject_transfer_turn", (db: ReturnType<typeof rawForTest>, source: string, destination: string) => {
+      db.exec(`CREATE TRIGGER reject_transfer_turn BEFORE UPDATE ON turns WHEN new.thread_id = '${source}' AND old.status = 'queued' AND new.status = 'interrupted' BEGIN SELECT RAISE(ABORT, 'transfer turn fault'); END`);
+    }],
+    ["moved-mark activity insert", "reject_transfer_activity", (db: ReturnType<typeof rawForTest>, source: string, destination: string) => {
+      db.exec(`CREATE TRIGGER reject_transfer_activity BEFORE INSERT ON activities WHEN new.thread_id = '${source}' AND new.kind = 'turn.interrupted' BEGIN SELECT RAISE(ABORT, 'transfer activity fault'); END`);
+    }],
+  ] as const)("rolls the whole queue transfer back when the %s faults, and the retry moves everything exactly once", async (_name, trigger, install) => {
+    const { sqlite, sqliteRoot } = await engines();
+    const ctx = { store: sqlite, storeRoot: sqliteRoot, config: DEFAULT_CONFIG, driverFor: () => continueDriver() };
+    const queue = (prompt: string, order: number) =>
+      sendTurn(sqlite, "thread-1", { prompt, queue: { ...parseQueuePolicy({ conditions: [], order }), held: true } });
+    const first = await queue("Move alpha", 5);
+    const second = await queue("Move beta", 6);
+
+    // The first continue is the happy path: one transaction moves both
+    // entries, each waiting on the destination's hand-off opener.
+    const continued = await continueThread(ctx, { threadId: "thread-1" });
+    const destination = continued.threadId;
+    // Let the hand-off opener's stubbed run settle before the rows are compared.
+    const deadline = Date.now() + 10_000;
+    while ((await sqlite.readTurns(destination)).some((turn) => turn.status === "running")) {
+      if (Date.now() > deadline) throw new Error("Timed out waiting for the hand-off turn to settle.");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const opener = (await sqlite.readTurns(destination)).find((turn) => turn.handoffOpen === true)!;
+    const entryOf = async (turnId: string) =>
+      (await sqlite.readTurns(destination)).find((row) => row.queue?.requestId === transferDestinationRequestId(turnId));
+    for (const moved of [first.turn, second.turn]) {
+      const entry = await entryOf(moved.id);
+      expect(entry).toMatchObject({ status: "queued" });
+      expect(entry!.queue!.conditions.at(-1)).toEqual({ type: "entry", threadId: destination, turnId: opener.id, serverWait: true });
+      expect((await sqlite.readTurns("thread-1")).find((turn) => turn.id === moved.id)).toMatchObject({
+        status: "interrupted",
+        handoff: { requestId: `transfer:${moved.id}`, destinationThreadId: destination, landed: true },
+      });
+    }
+    expect((await sqlite.readMessages(destination)).filter((message) => message.id === first.turn.messageId)).toHaveLength(1);
+
+    // The fault lands on a later write of the second continue's transfer.
+    const third = await queue("Move gamma", 7);
+    const fourth = await queue("Move delta", 8);
+    const sourceTurnsBefore = await sqlite.readTurns("thread-1");
+    const destinationTurnsBefore = await sqlite.readTurns(destination);
+    const destinationMessagesBefore = await sqlite.readMessages(destination);
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    install(db, "thread-1", destination);
+    const events: BackendEvent[] = [];
+    sqlite.subscribe((event) => events.push(event));
+    await expect(continueThread(ctx, { threadId: "thread-1" })).rejects.toThrow("fault");
+    // Both threads are exactly as before the move: nothing staged, nothing
+    // half-moved, no duplicated row, and no transfer event fired.
+    expect(await sqlite.readTurns("thread-1")).toEqual(sourceTurnsBefore);
+    expect(await sqlite.readTurns(destination)).toEqual(destinationTurnsBefore);
+    expect(await sqlite.readMessages(destination)).toEqual(destinationMessagesBefore);
+    expect(events.filter((event) => event.type === "backend.thread.changed" && event.reason === "queue-changed" && event.threadId === "thread-1")).toEqual([]);
+
+    // The retry moves everything exactly once — the earlier moves included.
+    db.exec(`DROP TRIGGER ${trigger}`);
+    await expect(continueThread(ctx, { threadId: "thread-1" })).resolves.toMatchObject({ threadId: destination });
+    for (const moved of [third.turn, fourth.turn]) {
+      const entries = (await sqlite.readTurns(destination)).filter((row) => row.queue?.requestId === transferDestinationRequestId(moved.id));
+      expect(entries).toHaveLength(1);
+      expect((await sqlite.readMessages(destination)).filter((message) => message.id === moved.messageId)).toHaveLength(1);
+      expect((await sqlite.readTurns("thread-1")).find((turn) => turn.id === moved.id)).toMatchObject({
+        status: "interrupted",
+        handoff: { landed: true },
+      });
+      expect((await sqlite.readActivities("thread-1")).filter((activity) => activity.turnId === moved.id && activity.kind === "turn.interrupted")).toHaveLength(1);
+    }
+    // Nothing moved twice: the first continue's entries stand exactly once.
+    for (const moved of [first.turn, second.turn]) {
+      expect((await sqlite.readTurns(destination)).filter((row) => row.queue?.requestId === transferDestinationRequestId(moved.id))).toHaveLength(1);
+      expect((await sqlite.readMessages(destination)).filter((message) => message.id === moved.messageId)).toHaveLength(1);
+    }
+  });
+
+  it("takes the transfer's thread locks in sorted order outside its transaction, so opposite transfers cannot deadlock", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const ctx = { store: sqlite, storeRoot: sqliteRoot, config: DEFAULT_CONFIG, driverFor: () => { throw new Error("must not touch the provider"); } };
+    // Hold the lock both sorted transfers take first. A source-then-
+    // destination order deadlocks from here: the thread-1 -> thread-2 move
+    // holds thread-1 waiting for thread-2 while the thread-2 -> thread-1
+    // move holds thread-2 waiting for thread-1. Sorted, they queue.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const holding = sqlite.withThreadLock("thread-1", () => held);
+    const transfers = [
+      transferQueuedMessages(ctx, "thread-1", "thread-2", null),
+      transferQueuedMessages(ctx, "thread-2", "thread-1", null),
+    ];
+    // One macrotask so both transfers reach (and queue behind) their first
+    // lock before it is released.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release();
+    await holding;
+    const settled = await Promise.race([
+      Promise.all(transfers).then(() => "done" as const),
+      new Promise((resolve) => setTimeout(() => resolve("stuck" as const), 2_000)),
+    ]);
+    expect(settled).toBe("done");
+    // A lock or an await inside the transaction would have thrown or hung: the
+    // moves also prove the transaction itself acquires nothing.
+    expect(await sqlite.readTurns("thread-1")).toHaveLength(1);
+    expect(await sqlite.readTurns("thread-2")).toHaveLength(0);
   });
 
   it("rolls back a revert if one ledger deletion fails", async () => {

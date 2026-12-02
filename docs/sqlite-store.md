@@ -14,7 +14,8 @@ landed the [importer](#importing-the-jsonl-store), run with
 development flag; step 4 (MXN-395) landed the
 [write half](#writing-through-the-database), `SqliteThreadStore`, behind a
 second development flag; step 5 (MXN-396) groups lifecycle writes into
-transactions; step 9 (MXN-400) landed the
+transactions; step 6 (MXN-397) collapses the manual-continue queue transfer
+into one transaction; step 9 (MXN-400) landed the
 [inspect and maintenance commands](#inspecting-and-maintaining-the-store),
 `moxen store path|info|sql|dump|check|backup|prune-legacy`. Production still
 reads and writes the JSONL store, and only the importer, the flagged paths and
@@ -40,7 +41,8 @@ macOS arm64, Bun 1.3.11):
 The wins are not one thread's speed. They are the 983-file directory leaving
 every list and poll, a "rewrite the whole ledger to change one field" becoming
 one `UPDATE`, and real multi-row transactions replacing the staging, repair and
-reconcile machinery in MXN-371 (about 510 lines become about 150).
+reconcile machinery in MXN-371 (about 510 lines become about 150, when the
+cut-over deletes the JSONL engine's copy of the protocol).
 
 ## Runtime
 
@@ -513,8 +515,16 @@ A start, steer (including a redelivery receipt), turn outcome with its normal
 checkpoint and queue promotion, family settle or unsettle, a promotion put
 back on hold, the Work queue's edit and cancellation record, the conversation
 cut on revert, and quarantine commit their related edits together. Streaming appends
-still commit individually. The queue transfer still uses its existing protocol
-until MXN-397; this handle can edit multiple threads together when that lands.
+still commit individually. The manual-continue queue transfer is one
+transaction (MXN-397): the destination's entry, message and activity rows and
+the source's moved marks commit together, so this engine runs no claim, stage,
+repair or reconcile protocol — a fault before the commit leaves both threads
+exactly as they were, and a retry moves every row exactly once. The staged
+protocol survives as the JSONL engine's crash machinery until the cut-over
+(MXN-399) and still completes claims the JSONL engine staged before an
+import; the queue pass keeps resuming those. A usage-driven stored handoff's
+follow-up move still stages through that protocol (it needs the queue pass's
+every-pass resume), and moves to the transaction with MXN-388.
 
 `defer(fn)` starts callbacks in registration order after COMMIT, without
 waiting for promises they return. A throw or rejection reports

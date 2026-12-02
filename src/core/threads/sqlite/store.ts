@@ -339,6 +339,8 @@ export class SqliteThreadStore extends ThreadStore {
       readTurns: checked((id) => { checkThreadId(id); return this.turnsOf(id); }),
       readMessages: checked((id) => { checkThreadId(id); return this.messagesOf(id); }),
       readActivities: checked((id) => { checkThreadId(id); return this.activitiesOf(id); }),
+      newId: checked(() => this.newId()),
+      nowIso: checked(() => this.nowIso()),
       findTrackedTurn: checked((id, turnId) => {
         checkThreadId(id);
         if (turnId !== undefined) {
