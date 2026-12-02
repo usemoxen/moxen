@@ -2130,8 +2130,13 @@ export async function threadFamily(store: ThreadStore, threadId: string): Promis
   return [...family];
 }
 
-/** Hold every listed thread's lock at once; ids are taken in sorted order, so concurrent family operations cannot deadlock. */
-async function withThreadLocks<T>(store: ThreadStore, ids: readonly string[], run: () => Promise<T>): Promise<T> {
+/**
+ * Hold every listed thread's lock at once; ids are taken in sorted order, so
+ * concurrent operations over overlapping threads cannot deadlock. Callers that
+ * also hold the queue admission lock take it first themselves: it sorts before
+ * every thread id, so the order stays consistent across paths.
+ */
+export async function withThreadLocks<T>(store: ThreadStore, ids: readonly string[], run: () => Promise<T>): Promise<T> {
   const [first, ...rest] = [...ids].sort();
   if (first === undefined) return await run();
   return await store.withThreadLock(first, () => withThreadLocks(store, rest, run));

@@ -252,6 +252,9 @@ export interface StoreTransaction {
   readTurns(threadId: string): StoredTurn[];
   readMessages(threadId: string): StoredMessage[];
   readActivities(threadId: string): StoredActivity[];
+  /** Mint ids and timestamps inside a transaction: pure, they touch no rows. */
+  newId(): string;
+  nowIso(): string;
   /** Find a locally tracked run by raw id when its thread or turn cannot be decoded. */
   findTrackedTurn(threadId: string, turnId?: string): string | undefined;
   findLiveDelegation(childThreadId: string): StoredDelegation | null;

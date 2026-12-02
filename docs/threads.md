@@ -48,7 +48,11 @@ ledger never leaves an unexplained stop.
 
 With the development SQLite writer enabled, a start or steer appears with
 its message and activity together, and settling a turn records its outcome
-and any queue promotion together. A server crash before commit leaves none
+and any queue promotion together. A manual continue's queue move is one
+transaction too: the new thread's entries and the source's moved marks land
+together, and a crash before that commit leaves the source's queue exactly
+as it was, still runnable there — nothing is ever left staged on this engine.
+A server crash before commit leaves none
 of that operation's edits. A crash after commit may lose a live update or a
 provider dispatch: clients rebuild their view from the store, a committed
 running turn with a dead owner is interrupted by orphan recovery, and a
@@ -1852,7 +1856,9 @@ limit counts client conditions only. A hand-off that dies between staging
 and landing is not lost: the staged claims are durable, keyed to their
 reserved destination, and every work-queue pass resumes their move,
 repairs half-written entries and lands them, without anyone continuing the
-source again.
+source again. That staging protocol is the JSONL store's crash machinery;
+with the development SQLite writer the move is one transaction and nothing
+is ever left staged.
 
 The source thread keeps its rows as history, but nothing moved can run there:
 each moved turn is taken back as removed, and the handoff names the move

@@ -76,9 +76,9 @@ import { buildRuntimeInstructions, describeInstructionsChange, instructionMetaOf
 import { memoryStartupText } from "../memory/memory.js";
 import { modeChange, modeChangeBlock, withModeChange } from "./modes.js";
 import { ranTurns, toThreadEnvelope } from "./project.js";
-import type { ThreadReads, ThreadStore } from "./store.js";
-import { afterStoreCommit, runStoreSteps, storeStep, type StoreSteps } from "./mutation.js";
-import { readThread, threadStatus } from "./threads.js";
+import type { StoreTransaction, ThreadReads, ThreadStore } from "./store.js";
+import { afterStoreCommit, runStoreSteps, storeStep, type MutationStore, type StoreSteps } from "./mutation.js";
+import { readThread, threadStatus, withThreadLocks } from "./threads.js";
 import {
   adoptProviderTitle,
   adoptionBusyError,
@@ -2841,17 +2841,65 @@ export interface StageClaim {
   readonly restaged: string[];
   readonly known: string[];
 }
+
+/**
+ * The turns a manual continue would move to `destinationId`, and the ones an
+ * earlier attempt already staged for it, in send order: the selection
+ * `stageQueuedMessages` claims, the survey reads and the one-transaction
+ * transfer re-verifies. Pure: it writes nothing and judges nothing durable.
+ */
+function transferClaimOf(
+  turns: readonly StoredTurn[],
+  messages: readonly StoredMessage[],
+  destinationId: string,
+): { readonly claimed: string[]; readonly restaged: string[] } {
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  const order = (left: StoredTurn, right: StoredTurn): number =>
+    left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id);
+  const claimed = turns
+    .filter((candidate) => isTransferableQueuedTurn(candidate, byId.get(candidate.messageId)) && landedBatchWhole(messages, candidate))
+    .sort(order)
+    .map((turn) => turn.id);
+  // Prior valid staging for this same destination survives the retry:
+  // still queued and removed under this destination's marker, so the
+  // handoff below keeps excluding it. Another target's abandoned
+  // staging never matches the destination filter.
+  const claimedNow = new Set(claimed);
+  const restaged = turns
+    .filter((turn) => turn.status === "queued" && turn.queue !== undefined && isTransferredTurn(turn) && turn.handoff?.destinationThreadId === destinationId && !claimedNow.has(turn.id))
+    .sort(order)
+    .map((turn) => turn.id);
+  return { claimed, restaged };
+}
+
+/**
+ * The JSONL engine's claim: under the queue admission lock and the source
+ * lock, each transferable turn is staged — removed from the runnable set and
+ * marked with the transfer, keeping status `queued` so entry conditions
+ * elsewhere stay blocked on it until the destination entry exists. A claimed
+ * turn can no longer be admitted on the source, so promotion between claim
+ * and migration simply cannot take one.
+ *
+ * Null when the source is busy: a running turn owns its queue, so a busy
+ * source stages nothing — its queued messages stay and run there, and the
+ * handoff keeps its old shape. Only idle sources move work. Liveness (not
+ * just openness) matches the rest of the queue machinery: an unknown-status
+ * turn blocks the world the same way a running one does.
+ *
+ * JSONL only, and deleted with the rest of the staging protocol at the
+ * SQLite cut-over (MXN-399): the SQLite engine moves the queue in one
+ * transaction (`transferQueuedMessages`), so it has no crash window to
+ * claim through.
+ */
 export async function stageQueuedMessages(ctx: OperationContext, sourceId: string, destinationId: string): Promise<StageClaim | null> {
   const { store } = ctx;
   return await store.withThreadLock(QUEUE_ADMISSION_LOCK, async () =>
     store.withThreadLock(sourceId, async () => {
       const [turns, messages] = await Promise.all([store.readTurns(sourceId), store.readMessages(sourceId)]);
       if (liveTurn(turns)) return null;
-      const byId = new Map(messages.map((message) => [message.id, message]));
-      const claimed: string[] = [];
-      for (const turn of turns
-        .filter((candidate) => isTransferableQueuedTurn(candidate, byId.get(candidate.messageId)) && landedBatchWhole(messages, candidate))
-        .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))) {
+      const { claimed, restaged } = transferClaimOf(turns, messages, destinationId);
+      for (const id of claimed) {
+        const turn = turns.find((candidate) => candidate.id === id)!;
         const queue = turn.queue ?? {
           conditions: [],
           held: false,
@@ -2863,18 +2911,28 @@ export async function stageQueuedMessages(ctx: OperationContext, sourceId: strin
           queue: { ...queue, removed: true },
           handoff: { requestId: transferRequestId(turn.id), destinationThreadId: destinationId },
         });
-        claimed.push(turn.id);
       }
-      // Prior valid staging for this same destination survives the retry:
-      // still queued and removed under this destination's marker, so the
-      // handoff below keeps excluding it. Another target's abandoned
-      // staging never matches the destination filter.
-      const claimedNow = new Set(claimed);
-      const restaged = turns
-        .filter((turn) => turn.status === "queued" && turn.queue !== undefined && isTransferredTurn(turn) && turn.handoff?.destinationThreadId === destinationId && !claimedNow.has(turn.id))
-        .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))
-        .map((turn) => turn.id);
       if (claimed.length > 0) store.emit(sourceId, "queue-changed");
+      return { claimed, restaged, known: turns.map((turn) => turn.id) };
+    }),
+  );
+}
+
+/**
+ * The SQLite engine's stand-in for staging: the same selection, read under
+ * the same locks and written nowhere. It fixes the handoff document's
+ * exclusions and the move's candidate set, and the one-transaction transfer
+ * re-verifies every candidate on its own committed snapshot before moving
+ * it — there is no claim to make durable when the move itself is atomic.
+ * Null when the source is busy, exactly like `stageQueuedMessages`.
+ */
+export async function surveyQueuedMessages(ctx: OperationContext, sourceId: string, destinationId: string): Promise<StageClaim | null> {
+  const { store } = ctx;
+  return await store.withThreadLock(QUEUE_ADMISSION_LOCK, async () =>
+    store.withThreadLock(sourceId, async () => {
+      const [turns, messages] = await Promise.all([store.readTurns(sourceId), store.readMessages(sourceId)]);
+      if (liveTurn(turns)) return null;
+      const { claimed, restaged } = transferClaimOf(turns, messages, destinationId);
       return { claimed, restaged, known: turns.map((turn) => turn.id) };
     }),
   );
@@ -2934,7 +2992,7 @@ function transferMessagesOf(messages: readonly StoredMessage[], turn: StoredTurn
  * repair completes it.
  */
 function buildTransferEntry(
-  store: ThreadStore,
+  io: MutationStore,
   destination: StoredThread,
   sourceTurn: StoredTurn,
   sources: readonly TransferMessage[],
@@ -2987,7 +3045,7 @@ function buildTransferEntry(
     transferMessages: sources.length,
   };
   const turn: StoredTurn = {
-    id: store.newId(),
+    id: io.newId(),
     threadId: destinationId,
     status: "queued",
     delivery: "queued",
@@ -3029,7 +3087,7 @@ function buildTransferEntry(
     ...(source.control !== undefined ? { control: source.control } : {}),
   }));
   const activity: StoredActivity = {
-    id: store.newId(),
+    id: io.newId(),
     threadId: destinationId,
     turnId: turn.id,
     kind: typeof turn.scheduledFor === "string" ? "turn.scheduled" : "turn.queued",
@@ -3069,16 +3127,21 @@ function transferEntryComplete(entry: StoredTurn, destinationMessages: readonly 
  * message id, so a retry never duplicates a row. Until all of them stand,
  * the entry's own `transferMessages` count holds it out of admission, so no
  * half-moved batch runs.
+ *
+ * The JSONL migration repairs its crash windows with this; the one-transaction
+ * transfer completes entries the JSONL era left partial (an imported row) the
+ * same way, inside its own commit. On the JSONL store the steps await one
+ * append at a time; on a transaction handle they run synchronously.
  */
-async function repairTransferEntry(
-  store: ThreadStore,
+function* repairTransferEntry(
+  io: MutationStore,
   destinationId: string,
   entry: StoredTurn,
   sources: readonly TransferMessage[],
   destinationMessages: StoredMessage[],
   destinationActivities: StoredActivity[],
-): Promise<void> {
-  const append = async (source: TransferMessage, id: string): Promise<void> => {
+): StoreSteps<void> {
+  const append = function* (source: TransferMessage, id: string): StoreSteps<void> {
     const repaired: StoredMessage = {
       id,
       threadId: destinationId,
@@ -3092,37 +3155,41 @@ async function repairTransferEntry(
       ...(source.automatic !== undefined ? { automatic: source.automatic } : {}),
       ...(source.control !== undefined ? { control: source.control } : {}),
     };
-    await store.appendLedger(destinationId, "messages", repaired);
+    yield* storeStep(io.appendLedger(destinationId, "messages", repaired));
     destinationMessages.push(repaired);
   };
   // In source order, so the delivered prompt keeps the order the turn sends.
   for (const index of transferMissing(entry, destinationMessages, sources)) {
-    await append(sources[index]!, index === 0 ? entry.messageId : sources[index]!.id);
+    yield* append(sources[index]!, index === 0 ? entry.messageId : sources[index]!.id);
   }
   if (!destinationActivities.some((activity) => activity.turnId === entry.id && (activity.kind === "turn.queued" || activity.kind === "turn.scheduled"))) {
     const activity: StoredActivity = {
-      id: store.newId(),
+      id: io.newId(),
       threadId: destinationId,
       turnId: entry.id,
       kind: typeof entry.scheduledFor === "string" ? "turn.scheduled" : "turn.queued",
       summary: sources[0]!.text.slice(0, 120),
       ...(typeof entry.scheduledFor === "string" ? { payload: { scheduledFor: entry.scheduledFor, reason: entry.scheduleReason ?? "user" } } : {}),
-      createdAt: store.nowIso(),
+      createdAt: io.nowIso(),
     };
-    await store.appendLedger(destinationId, "activity", activity);
+    yield* storeStep(io.appendLedger(destinationId, "activity", activity));
     destinationActivities.push(activity);
   }
 }
 
-/** The source side of a completed move: inert history pointing at the new entry. */
-async function markTransferMoved(
-  store: ThreadStore,
+/**
+ * The source side of a completed move: inert history pointing at the new
+ * entry. On a transaction handle the disarm lands after the commit, so a
+ * rolled-back move never disarms a schedule that still owns its source row.
+ */
+function* markTransferMoved(
+  io: MutationStore,
   sourceId: string,
   sourceTurn: StoredTurn,
   destinationId: string,
   entryId: string,
   now: string,
-): Promise<void> {
+): StoreSteps<void> {
   const queue = sourceTurn.queue ?? {
     conditions: [],
     held: false,
@@ -3130,18 +3197,20 @@ async function markTransferMoved(
     sequential: false,
     continuation: "same-thread" as const,
   };
-  await store.updateTurn(sourceId, sourceTurn.id, {
+  yield* storeStep(io.updateTurn(sourceId, sourceTurn.id, {
     status: "interrupted",
     completedAt: now,
     queue: { ...queue, removed: true },
     handoff: { requestId: transferRequestId(sourceTurn.id), destinationThreadId: destinationId, landed: true },
-  });
+  }));
   // A moved schedule must not fire on the source afterwards: the entry runs
   // on the destination now. (A timer armed in another process finds nothing
   // runnable and stands down on its own.)
-  if (typeof sourceTurn.scheduledFor === "string") disarmScheduledTurn(sourceId, sourceTurn.id);
-  await store.appendLedger(sourceId, "activity", {
-    id: store.newId(),
+  afterStoreCommit(io, () => {
+    if (typeof sourceTurn.scheduledFor === "string") disarmScheduledTurn(sourceId, sourceTurn.id);
+  });
+  yield* storeStep(io.appendLedger(sourceId, "activity", {
+    id: io.newId(),
     threadId: sourceId,
     turnId: sourceTurn.id,
     kind: "turn.interrupted",
@@ -3150,7 +3219,7 @@ async function markTransferMoved(
     // while the ledger keeps the history and the transfer target.
     payload: { beforeStart: true, transferredTo: { threadId: destinationId, turnId: entryId } },
     createdAt: now,
-  });
+  }));
 }
 
 /**
@@ -3159,8 +3228,11 @@ async function markTransferMoved(
  * already happened. Only entries with no destination entry at all are
  * touched: a whole, live destination entry keeps its marker so cross-thread
  * dependents keep following it to the new thread. Runs on every non-manual
- * continue, which never runs the migration itself — without this, a crash
- * between staging and destination creation would leave the source rows
+ * continue under the JSONL engine — the SQLite engine never stages a claim
+ * (its transfer is one transaction), so on a SQLite store this only unstages
+ * claims the JSONL engine staged before an import, and the whole protocol is
+ * deleted at the cut-over (MXN-399). Without the reconcile, a crash between
+ * staging and destination creation would leave the source rows
  * removed and hidden forever.
  *
  * Absence must be proven on a complete snapshot. A failed destination read
@@ -3264,6 +3336,12 @@ export async function reconcileAbandonedTransferClaims(ctx: OperationContext, so
  * cannot dispatch a half-written entry mid-loop; and a destination entry
  * that somehow reaches a runner before its repair is skipped rather than
  * failed (see `runRecoveredTurn`).
+ *
+ * JSONL only: its crash windows — staging, partial entries, abandoned
+ * claims — exist because one JSONL write cannot span two ledgers. The SQLite
+ * engine moves the queue in one transaction (`transferQueuedMessages`) and
+ * has no protocol; this body still runs there for claims the JSONL engine
+ * staged before an import, and both are deleted at the cut-over (MXN-399).
  */
 export async function migrateQueuedMessages(ctx: OperationContext, sourceId: string, destinationId: string): Promise<void> {
   const { store } = ctx;
@@ -3396,7 +3474,9 @@ async function migrateStagedMessages(ctx: OperationContext, sourceId: string, de
         if (entry && (entry.status !== "queued" || entry.queue?.removed === true)) {
           // Already settled or taken back on the destination: the move is
           // over, whatever the source still says.
-          await markTransferMoved(store, sourceId, sourceTurn, destinationId, entry.id, now);
+          await runStoreSteps(store, function* (io): StoreSteps<void> {
+            yield* markTransferMoved(io, sourceId, sourceTurn, destinationId, entry.id, now);
+          });
           continue;
         }
         const sources = transferMessagesOf(messages, sourceTurn);
@@ -3415,7 +3495,9 @@ async function migrateStagedMessages(ctx: OperationContext, sourceId: string, de
           await store.appendLedger(destinationId, "activity", built.activity);
           destinationActivities.push(built.activity);
         } else {
-          await repairTransferEntry(store, destinationId, entry, sources, destinationMessages, destinationActivities);
+          await runStoreSteps(store, function* (io): StoreSteps<void> {
+            yield* repairTransferEntry(io, destinationId, entry, sources, destinationMessages, destinationActivities);
+          });
         }
         const target = existing.find((turn) => turn.queue?.requestId === requestId) ?? null;
         // A destination entry that is still incomplete stays staged: it
@@ -3425,7 +3507,9 @@ async function migrateStagedMessages(ctx: OperationContext, sourceId: string, de
         // the scheduler owns this process (a no-op elsewhere); the source
         // timer is disarmed with the moved mark below.
         if (typeof target.scheduledFor === "string") armScheduledTurn(destinationId, target.id, target.scheduledFor);
-        await markTransferMoved(store, sourceId, sourceTurn, destinationId, target.id, now);
+        await runStoreSteps(store, function* (io): StoreSteps<void> {
+          yield* markTransferMoved(io, sourceId, sourceTurn, destinationId, target.id, now);
+        });
       }
       for (const sourceTurn of abandoned) {
         // Taken back on the source after staging, or moved by an earlier
@@ -3498,6 +3582,176 @@ async function migrateStagedMessages(ctx: OperationContext, sourceId: string, de
     });
     store.emit(sourceId, "queue-changed");
   });
+}
+
+/**
+ * Run a transfer helper's steps inside a SQLite transaction, where every step
+ * is synchronous. A step that would wait is a bug: the transaction must not
+ * span asynchronous work.
+ */
+function drainTransferSteps(steps: StoreSteps<unknown>): void {
+  let step = steps.next();
+  while (!step.done) {
+    const pending = step.value;
+    if (pending instanceof Promise) {
+      void pending.catch(() => undefined);
+      throw new Error("The SQLite queue transfer attempted to wait for asynchronous work inside its transaction.");
+    }
+    step = steps.next();
+  }
+}
+
+/**
+ * SQLite: the manual-continue queue transfer as ONE transaction (MXN-397).
+ * The destination's entry, message and activity rows and the source's moved
+ * marks and interruption activity commit together or not at all, so no claim
+ * is staged and nothing is left to repair or reconcile on this engine: a fault
+ * or crash before the commit leaves both threads exactly as they were — the
+ * source's queue untouched and still runnable there — and a retry moves
+ * everything exactly once, each moved row keeping its source id.
+ *
+ * The caller holds the queue admission lock (the manual continue takes it
+ * around this call). This takes the source and destination thread locks, in
+ * sorted order, before starting the transaction; the transaction itself takes
+ * no lock and waits for nothing, so concurrent transfers in opposite
+ * directions cannot deadlock.
+ *
+ * `claim` is the survey that fixed the handoff document's exclusions on the
+ * first attempt; a retry after a crash re-runs without one, and the
+ * transaction re-surveys inside its own snapshot — nothing was staged, so the
+ * candidates are still ordinary queued turns. Every candidate is re-verified
+ * before it moves: one the user took back or reconfigured since the survey
+ * stays on the source. A claim the JSONL engine staged and the importer
+ * carried completes here too, so a store imported mid-transfer is left with
+ * no staged rows behind.
+ *
+ * Returns the candidates that could not move; the caller refuses the continue
+ * when it is not empty, exactly as the JSONL path refuses over claims its
+ * migration could not land.
+ *
+ * @internal Exported for the SQLite write tests, which pin the transfer's
+ * lock order; production callers reach it through the continue path.
+ */
+export async function transferQueuedMessages(
+  ctx: OperationContext,
+  sourceId: string,
+  destinationId: string,
+  claim: StageClaim | null,
+): Promise<ReadonlySet<string>> {
+  const { store } = ctx;
+  const stuck = new Set<string>();
+  if (store.transaction === undefined) return stuck;
+  await withThreadLocks(store, [sourceId, destinationId], async () => {
+    const landed = store.transaction!((tx) => transferQueuedMessagesTx(tx, store, sourceId, destinationId, claim));
+    for (const id of landed.stuck) stuck.add(id);
+  });
+  return stuck;
+}
+
+/** The one-transaction transfer body; the caller holds the admission, source and destination locks. */
+function transferQueuedMessagesTx(
+  tx: StoreTransaction,
+  store: ThreadStore,
+  sourceId: string,
+  destinationId: string,
+  claim: StageClaim | null,
+): { readonly stuck: ReadonlySet<string>; readonly moved: number } {
+  const stuck = new Set<string>();
+  const turns = tx.readTurns(sourceId);
+  const messages = tx.readMessages(sourceId);
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  // A running turn owns its queue: fresh candidates never move from a busy
+  // source, exactly as the claim refuses to stage one. A claim the JSONL
+  // engine staged still completes, as the migration would move it.
+  const busy = liveTurn(turns) !== null;
+  const { claimed, restaged } = transferClaimOf(turns, messages, destinationId);
+  const surveyed = claim !== null
+    ? new Set([...claim.claimed, ...claim.restaged])
+    : new Set([...claimed, ...restaged]);
+  const order = (left: StoredTurn, right: StoredTurn): number =>
+    left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id);
+  const movable = turns
+    .filter((turn) => {
+      if (!surveyed.has(turn.id)) return false;
+      if (isTransferredTurn(turn)) {
+        // A staged claim: still queued for this destination and still of the
+        // movable shape (an unreadable primary stays staged, as the
+        // migration keeps it, until the row heals).
+        return turn.status === "queued" && turn.queue !== undefined && turn.handoff?.destinationThreadId === destinationId
+          && (byId.get(turn.messageId) === undefined || isMovableTurnShape(turn, byId.get(turn.messageId), true));
+      }
+      // A fresh candidate moves only from an idle source, and only if the
+      // user has not taken it back or reconfigured it since the survey.
+      return !busy && isTransferableQueuedTurn(turn, byId.get(turn.messageId)) && landedBatchWhole(messages, turn);
+    })
+    // Moved entries land in their queue order, like the migration's staged
+    // loop: it is what the Work queue shows and the user can reorder.
+    .sort((left, right) => (left.queue?.order ?? Date.parse(left.createdAt)) - (right.queue?.order ?? Date.parse(right.createdAt)) || order(left, right));
+  if (movable.length === 0) return { stuck, moved: 0 };
+  const destination = tx.readThreadRecord(destinationId);
+  const existing = destination === null ? [] : tx.readTurns(destinationId);
+  // The handoff turn stays first: moved entries wait on it even when the
+  // continuation itself is scheduled, so nothing runs ahead of it.
+  const handoffTurn = [...existing].sort(order).find((turn) => !isTransferDestinationRequestId(turn.queue?.requestId)) ?? null;
+  if (destination === null || handoffTurn === null) {
+    for (const turn of movable) stuck.add(turn.id);
+    return { stuck, moved: 0 };
+  }
+  const destinationMessages = tx.readMessages(destinationId);
+  const destinationActivities = tx.readActivities(destinationId);
+  const now = tx.nowIso();
+  let moved = 0;
+  for (const sourceTurn of movable) {
+    const requestId = transferDestinationRequestId(sourceTurn.id);
+    const entry = existing.find((turn) => turn.queue?.requestId === requestId) ?? null;
+    if (entry !== null && (entry.status !== "queued" || entry.queue?.removed === true)) {
+      // Already settled or taken back on the destination: the move is over,
+      // whatever the source still says.
+      drainTransferSteps(markTransferMoved(tx, sourceId, sourceTurn, destinationId, entry.id, now));
+      moved += 1;
+      continue;
+    }
+    const sources = transferMessagesOf(messages, sourceTurn);
+    if (sources === null) {
+      stuck.add(sourceTurn.id);
+      continue;
+    }
+    if (entry === null) {
+      const built = buildTransferEntry(tx, destination, sourceTurn, sources, requestId, destinationId, handoffTurn.id, now);
+      tx.appendLedger(destinationId, "turns", built.turn);
+      existing.push(built.turn);
+      // In source order, so the delivered prompt keeps it.
+      for (const row of built.messages) tx.appendLedger(destinationId, "messages", row);
+      destinationMessages.push(...built.messages);
+      tx.appendLedger(destinationId, "activity", built.activity);
+      destinationActivities.push(built.activity);
+    } else {
+      // An entry the JSONL era left partial (an imported row) completes
+      // inside this same commit — no repair window is ever left open.
+      drainTransferSteps(repairTransferEntry(tx, destinationId, entry, sources, destinationMessages, destinationActivities));
+    }
+    const target = existing.find((turn) => turn.queue?.requestId === requestId) ?? null;
+    // A destination entry that is still incomplete stays out of admission,
+    // held by its own `transferMessages` count, and the source keeps its
+    // claim — the move is refused, not half-done.
+    if (target === null || !transferEntryComplete(target, destinationMessages, sources)) {
+      stuck.add(sourceTurn.id);
+      continue;
+    }
+    // A moved schedule fires on the destination now; its source timer stands
+    // down with the moved mark. Both after the commit, so a rollback leaves
+    // every timer pointing at rows that still exist.
+    if (typeof target.scheduledFor === "string") tx.defer(() => armScheduledTurn(destinationId, target.id, target.scheduledFor!));
+    drainTransferSteps(markTransferMoved(tx, sourceId, sourceTurn, destinationId, target.id, now));
+    moved += 1;
+  }
+  if (moved > 0) {
+    tx.defer(() => {
+      store.emit(destinationId, "turn-queued");
+      store.emit(sourceId, "queue-changed");
+    });
+  }
+  return { stuck, moved };
 }
 
 /**
@@ -3662,6 +3916,9 @@ async function continueThreadReserved(
   const modelSelection = existing?.modelSelection ?? incoming.modelSelection ?? source.modelSelection;
   const request = saved?.request ?? { ...incoming, modelSelection };
   const transfer = transfersQueuedMessages(request);
+  // The SQLite engine's survey: null there only on a retry, where the
+  // one-transaction transfer re-surveys on its own snapshot.
+  let transferClaim: StageClaim | null = null;
   let handoff;
   if (saved) {
     handoff = { ...saved, facts: existing!.handoffFacts! };
@@ -3670,7 +3927,15 @@ async function continueThreadReserved(
     // Only a manual continue claims ordinary messages. As well as selecting
     // what to transfer, the claim fixes the source snapshot for the opener.
     if (!transfer) await reconcileAbandonedTransferClaims(ctx, source.id);
-    const claim = transfer ? await stageQueuedMessages(ctx, source.id, destinationId) : null;
+    // The JSONL engine claims durably (staging); the SQLite engine only
+    // surveys, because its transfer is one transaction — nothing needs
+    // claiming through a crash window that cannot happen.
+    const claim = transfer
+      ? store.transaction
+        ? await surveyQueuedMessages(ctx, source.id, destinationId)
+        : await stageQueuedMessages(ctx, source.id, destinationId)
+      : null;
+    transferClaim = claim;
     handoff = await prepareHandoff(store, source.id, { projectTitle: project?.title ?? null, preferModelSummary: !request.destinationThreadId && source.usagePause?.handoff === true, ...(request.firstMessage !== undefined ? { firstAction: request.firstMessage } : {}), ...(request.modelSummary ? { modelSummary: request.modelSummary } : {}), ...(request.queuedTurnIds ? { queuedTurnIds: request.queuedTurnIds } : {}), ...(claim ? { knownTurnIds: claim.known, excludedTurnIds: [...claim.claimed, ...claim.restaged] } : {}) });
   }
   const pendingContinuation = saved ?? { request, document: handoff.document, gated: handoff.gated };
@@ -3832,9 +4097,16 @@ async function continueThreadReserved(
   // Moved entries must wait on this opener, even if unrelated work raced
   // onto the destination before we filed it. Finish their writes first.
   if (transfer) {
-    await migrateQueuedMessages(ctx, source.id, created.id);
-    if ((await store.readTurns(source.id)).some((turn) => turn.status === "queued" && isTransferredTurn(turn) && turn.handoff?.destinationThreadId === created.id)) {
-      throw adoptionBusyError(created.id, source.id);
+    if (store.transaction) {
+      // One transaction: everything moves together or nothing does, so the
+      // unmoved candidates say the move never completed.
+      const stuck = await store.withThreadLock(QUEUE_ADMISSION_LOCK, () => transferQueuedMessages(ctx, source.id, created.id, transferClaim));
+      if (stuck.size > 0) throw adoptionBusyError(created.id, source.id);
+    } else {
+      await migrateQueuedMessages(ctx, source.id, created.id);
+      if ((await store.readTurns(source.id)).some((turn) => turn.status === "queued" && isTransferredTurn(turn) && turn.handoff?.destinationThreadId === created.id)) {
+        throw adoptionBusyError(created.id, source.id);
+      }
     }
   }
   // Carried requests whose start conditions are not due land as gated Work
