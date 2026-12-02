@@ -613,6 +613,134 @@ describe("opencode driver", () => {
         expect(server.callsTo("session.prompt")).toHaveLength(2);
       });
 
+      it("does not fail the preparing send when the stopped run reports its own failure late (LOCAL-040)", async () => {
+        const { driver, server, send, holdForks, outcomeOf } = await setup(
+          { abortWaitMs: 30, interruptAckTimeoutMs: 20, noticeSettleWaitMs: 500 },
+          {},
+          { confirmInterrupts: false },
+        );
+        await send();
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+        const releaseFork = holdForks();
+        const nextPending = outcomeOf(send());
+        await waitFor("the recovery fork", () => server.callsTo("session.fork").length === 1);
+
+        // The stop was never confirmed and the stopped run never finished: its
+        // last word is a failure of the old execution, not of the preparing send.
+        await server.pushRaw({
+          type: "session.execution.failed",
+          data: { sessionID: "opencode-session-1", error: { type: "provider.no-route", message: "the stopped run died" } },
+        });
+        releaseFork();
+        const next = await nextPending;
+        expect(next).toHaveProperty("value");
+        expect(server.callsTo("session.prompt")).toHaveLength(2);
+
+        // The new turn still runs: it completes on its own idle, never on the old run's failure.
+        const turnId = (next as { value: { turnId: string } }).value.turnId;
+        const outcome = driver.awaitTurn("thread-1", turnId);
+        const prompted = server.callsTo("session.prompt").at(-1)!.args as { sessionID: string };
+        await server.push({ type: "session.idle", properties: { sessionID: prompted.sessionID } });
+        await expect(outcome).resolves.toMatchObject({ status: "completed" });
+      });
+
+      it("still fails the preparing send when a server-wide fault arrives, since it names no old run (LOCAL-040)", async () => {
+        const { driver, server, send, holdForks, outcomeOf } = await setup(
+          { abortWaitMs: 30, interruptAckTimeoutMs: 20, noticeSettleWaitMs: 500 },
+          {},
+          { confirmInterrupts: false },
+        );
+        await send();
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+        const releaseFork = holdForks();
+        const nextPending = outcomeOf(send());
+        await waitFor("the recovery fork", () => server.callsTo("session.fork").length === 1);
+
+        // A fault with no session of its own cannot be blamed on the stopped run.
+        await server.pushRaw({ type: "location.shutdown", data: {} });
+        releaseFork();
+        const next = await nextPending;
+        expect(next).toMatchObject({ error: { code: "OPENCODE_TURN_FAILED" } });
+        expect((next as { error: { message: string } }).error.message).toContain("shut down");
+        expect(server.callsTo("session.prompt")).toHaveLength(1);
+      });
+
+      it("still fails the preparing send when the late failure is a sign-in error (LOCAL-040)", async () => {
+        const { driver, server, send, holdForks, outcomeOf } = await setup(
+          { abortWaitMs: 30, interruptAckTimeoutMs: 20, noticeSettleWaitMs: 500 },
+          {},
+          { confirmInterrupts: false },
+        );
+        await send();
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+        const releaseFork = holdForks();
+        const nextPending = outcomeOf(send());
+        await waitFor("the recovery fork", () => server.callsTo("session.fork").length === 1);
+
+        // The failure names the old run's session, but a sign-in error is the next
+        // turn's problem too: it must fail the preparing send, not be consumed.
+        await server.pushRaw({
+          type: "session.execution.failed",
+          data: { sessionID: "opencode-session-1", error: { type: "auth", message: "Request failed with 401" } },
+        });
+        releaseFork();
+        const next = await nextPending;
+        expect(next).toMatchObject({ error: { code: "OPENCODE_AUTH_REQUIRED" } });
+        expect((next as { error: { message: string } }).error.message).toContain("not authenticated");
+        expect(server.callsTo("session.prompt")).toHaveLength(1);
+      });
+
+      it("still fails a preparing send with no never-confirmed stop behind it when its session fails (LOCAL-040)", async () => {
+        const { server, abandon, send, holdForks, outcomeOf, removed } = await setup();
+        const parked = await abandon(ARM);
+        // Preparing on the notice-doubt path, with no stopped run to blame a failure on.
+        const release = holdForks();
+        const nextPending = outcomeOf(send());
+        await waitFor("the recovery fork", () => server.callsTo("session.fork").length === 1);
+        await server.pushRaw({
+          type: "session.execution.failed",
+          data: { sessionID: "opencode-session-1", error: { type: "x", message: "boom" } },
+        });
+        release();
+        const next = await nextPending;
+        expect(next).toMatchObject({ error: { code: "OPENCODE_TURN_FAILED" } });
+        expect((next as { error: { message: string } }).error.message).toBe("boom");
+        expect(server.callsTo("session.prompt")).toHaveLength(0);
+        parked.release();
+        await waitFor("the unused copy to go", () => removed().length === 1);
+      });
+
+      it("fails the successor once its own prompt is out, so the consumed late failure cannot blind later ones (LOCAL-040)", async () => {
+        const { driver, server, send, holdForks, outcomeOf } = await setup(
+          { abortWaitMs: 30, interruptAckTimeoutMs: 20, noticeSettleWaitMs: 500 },
+          {},
+          { confirmInterrupts: false },
+        );
+        await send();
+        await Effect.runPromise(driver.interruptTurn("thread-1"));
+        const releaseFork = holdForks();
+        const nextPending = outcomeOf(send());
+        await waitFor("the recovery fork", () => server.callsTo("session.fork").length === 1);
+        await server.pushRaw({
+          type: "session.execution.failed",
+          data: { sessionID: "opencode-session-1", error: { type: "provider.no-route", message: "the stopped run died" } },
+        });
+        releaseFork();
+        const next = await nextPending;
+        expect(next).toHaveProperty("value");
+        expect(server.callsTo("session.prompt")).toHaveLength(2);
+
+        // The successor's prompt is out: a failure now is its own and must end it.
+        const turnId = (next as { value: { turnId: string } }).value.turnId;
+        const outcome = driver.awaitTurn("thread-1", turnId);
+        const prompted = (server.callsTo("session.prompt").at(-1)!.args as { sessionID: string }).sessionID;
+        await server.pushRaw({
+          type: "session.execution.failed",
+          data: { sessionID: prompted, error: { type: "provider.no-route", message: "the new run died" } },
+        });
+        await expect(outcome).resolves.toMatchObject({ status: "failed", error: "the new run died" });
+      });
+
       it("resolves unconfirmed-interrupt recovery before arming a notice so the issued notice reaches the prompt", async () => {
         const { driver, server, reconcile, send } = await setup(
           { abortWaitMs: 30, interruptAckTimeoutMs: 20, noticeSettleWaitMs: 500 },
