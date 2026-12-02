@@ -154,6 +154,8 @@ export const MOXEN_TOOLS: readonly McpTool[] = [
       "By default it works in its own git worktree, on a new branch cut from yours, and commits there. " +
       "The default is always a worktree (except fork: true, which shares your checkout): even when your thread's record names no branch, the worktree is cut from the branch your checkout is on. " +
       "Where there is no branch to cut from, the call fails and tells you to pass isolation shared instead of quietly sharing your checkout. " +
+      "A thread with no project has no checkout at all: pass repository with an absolute folder path inside the git repository (a path inside it names the repository), and the worktree is cut from that repository's current branch, under Moxen's worktrees dir like every worktree it provisions. " +
+      "A repository that is not a git repository, or one with no branch (a detached HEAD), is refused like any other worktree failure; repository goes with isolation worktree only, and a thread with a project does not take it — its own checkout already names the repository. " +
       "One call can start several tasks (at most 20): pass tasks (each with title and task, overriding provider, model, effort, isolation or permission mode where it differs) beside the shared settings, plus rules for instructions every task gets. " +
       "A task entry takes only task, title, provider, model, effort, isolation, runtimeMode and idempotencyKey; anything else is refused. " +
       "An entry on another provider does not inherit the shared model or effort: it names its own model, or its start fails. " +
@@ -221,6 +223,10 @@ export const MOXEN_TOOLS: readonly McpTool[] = [
           type: "string",
           enum: ["worktree", "shared"],
           description: "worktree (default, except for a fork): its own checkout and branch. shared: works in your checkout, for read-only work. Omit it for the default: where there is no branch to cut from, omitting it fails plainly instead of sharing your checkout.",
+        },
+        repository: {
+          type: "string",
+          description: "An absolute folder path inside the git repository to cut the worktree from, for a thread with no project (a path inside it names the repository). Only with isolation worktree; a thread with a project works from its own checkout, as before.",
         },
         fork: {
           type: "boolean",
@@ -1668,6 +1674,10 @@ async function delegateTool(api: ClientApi, parentThreadId: string, args: Record
   if (isolationArg !== undefined && isolationArg !== "worktree" && isolationArg !== "shared") {
     throw new CliError("INVALID_TOOL_INPUT", "isolation must be worktree or shared.");
   }
+  const repository = argString(args, "repository");
+  if (repository !== undefined && !path.isAbsolute(repository.trim())) {
+    throw new CliError("INVALID_TOOL_INPUT", "repository must be an absolute folder path inside a git repository.");
+  }
   const fork = args.fork === true;
   const modeArg = argString(args, "mode");
   if (modeArg !== undefined && modeArg !== "build" && modeArg !== "research" && modeArg !== "review") {
@@ -1682,13 +1692,14 @@ async function delegateTool(api: ClientApi, parentThreadId: string, args: Record
   }
   const idempotencyKey = argString(args, "idempotencyKey");
   const rules = argString(args, "rules");
-  if (args.tasks !== undefined) return await delegateManyTool(api, parentThreadId, args, { isolationArg: isolationArg === "worktree" || isolationArg === "shared" ? isolationArg : undefined, fork, modeArg, provider, model, effort, runtimeMode, idempotencyKey, rules });
+  if (args.tasks !== undefined) return await delegateManyTool(api, parentThreadId, args, { isolationArg: isolationArg === "worktree" || isolationArg === "shared" ? isolationArg : undefined, fork, modeArg, provider, model, effort, runtimeMode, idempotencyKey, repository, rules });
   if (rules !== undefined) throw new CliError("INVALID_TOOL_INPUT", "rules needs tasks: it is shared instructions for several tasks.");
   const task = argString(args, "task", true)!;
   const title = argString(args, "title", true)!;
   return await startDelegation(api, parentThreadId, {
     task, title,
     isolation: isolationArg ?? (fork ? "shared" : "worktree"),
+    ...(repository ? { repository } : {}),
     ...(provider ? { provider } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
@@ -1706,7 +1717,7 @@ async function delegateManyTool(
   api: ClientApi,
   parentThreadId: string,
   args: Record<string, unknown>,
-  shared: { isolationArg: "worktree" | "shared" | undefined; fork: boolean; modeArg: string | undefined; provider: string | undefined; model: string | undefined; effort: string | undefined; runtimeMode: string | undefined; idempotencyKey: string | undefined; rules: string | undefined },
+  shared: { isolationArg: "worktree" | "shared" | undefined; fork: boolean; modeArg: string | undefined; provider: string | undefined; model: string | undefined; effort: string | undefined; runtimeMode: string | undefined; idempotencyKey: string | undefined; repository: string | undefined; rules: string | undefined },
 ) {
   if (args.task !== undefined || args.title !== undefined) {
     throw new CliError("INVALID_TOOL_INPUT", "Pass either task and title for one task, or tasks for several — not both.");
@@ -1744,6 +1755,7 @@ async function delegateManyTool(
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
         ...(runtimeMode ? { runtimeMode: runtimeMode as "approval-required" | "auto-accept-edits" | "auto" | "full-access" } : {}),
+        ...(shared.repository ? { repository: shared.repository } : {}),
         ...((entry.idempotencyKey ?? (shared.idempotencyKey ? batchEntryKey(shared.idempotencyKey, entry.title, entry.task) : undefined)) ? { idempotencyKey: (entry.idempotencyKey ?? batchEntryKey(shared.idempotencyKey!, entry.title, entry.task))! } : {}),
         ...(shared.fork ? { fork: true } : {}),
         ...(shared.modeArg === "research" ? { mode: "research" as const } : {}),
@@ -1879,7 +1891,7 @@ function readBatchEntry(entry: unknown, index: number): BatchEntry {
 async function startDelegation(
   api: ClientApi,
   parentThreadId: string,
-  request: { task: string; title: string; isolation: "worktree" | "shared"; provider?: string; model?: string; effort?: string; runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access"; idempotencyKey?: string; fork?: boolean; mode?: "research" | "review"; researchProposal?: unknown },
+  request: { task: string; title: string; isolation: "worktree" | "shared"; repository?: string; provider?: string; model?: string; effort?: string; runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access"; idempotencyKey?: string; fork?: boolean; mode?: "research" | "review"; researchProposal?: unknown },
 ) {
   const delegated = await api.dispatch({
     type: "thread.delegate",
@@ -1888,6 +1900,7 @@ async function startDelegation(
     wait: false,
     isolation: request.isolation,
     title: request.title,
+    ...(request.repository ? { repository: request.repository } : {}),
     ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
     ...(request.provider ? { provider: request.provider } : {}),
     ...(request.model ? { model: request.model } : {}),

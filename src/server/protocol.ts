@@ -1511,6 +1511,7 @@ export function decodeCommand(value: unknown): Command {
         ...optionalNumber(record, "timeoutMs", type),
         ...optionalBoolean(record, "dryRun", type),
         ...optionalEnum(record, "isolation", ["shared", "worktree"] as const, type),
+        ...optionalString(record, "repository"),
         ...optionalBoolean(record, "notify", type),
         ...optionalBoolean(record, "fork", type),
         ...(record.research === undefined ? {} : { research: decodeResearchPlan(record.research) }),

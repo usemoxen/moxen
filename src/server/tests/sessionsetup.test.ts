@@ -955,6 +955,101 @@ describe("delegating into a worktree from a thread with no saved branch (MXN-270
   });
 });
 
+describe("delegating into a worktree from a thread with no project (LOCAL-010)", () => {
+  /** The way a thread without a folder starts: its own directory under no project. */
+  async function scratchThread(connection: DirectConnection): Promise<string> {
+    return (await connection.dispatch({ type: "thread.create", scratch: true })).threadId;
+  }
+
+  it("cuts the worktree from the repository the call names, under the store's worktrees dir", async () => {
+    const { harness, connection } = await connected();
+    const git = (args: string[]) => runProcess("git", args, { cwd: harness.work });
+    try {
+      // Not main, so only reading the named repository can name the branch.
+      await git(["checkout", "-b", "feature"]);
+      // A folder inside the repository, like the path a model would name.
+      const nested = path.join(harness.work, "nested");
+      await mkdir(nested);
+      const parent = await scratchThread(connection);
+
+      // The plan names the resolved branch too, and provisions nothing.
+      const plan = await connection.dispatch({
+        type: "thread.delegate", parentThreadId: parent, task: "Sub task", isolation: "worktree",
+        repository: nested, dryRun: true,
+      });
+      expect(plan.worktree).toEqual({ path: null, branch: null, baseBranch: "feature" });
+
+      const delegated = await connection.dispatch({
+        type: "thread.delegate", parentThreadId: parent, task: "Sub task", title: "Repo worker",
+        isolation: "worktree", repository: nested,
+      });
+      const worktree = delegated.worktree!;
+      expect(worktree.baseBranch).toBe("feature");
+      expect(worktree.branch).toMatch(/^moxen\//);
+      expect(path.dirname(worktree.path!)).toBe(path.join(harness.root, "worktrees"));
+      expect(existsSync(worktree.path!)).toBe(true);
+      expect((await harness.store.readThreadRecord(delegated.child.id))?.env).toEqual({
+        mode: "worktree",
+        path: worktree.path,
+        branch: worktree.branch,
+      });
+      // Cut from the repository's current branch, not from main.
+      expect((await runProcess("git", ["rev-parse", worktree.branch!], { cwd: harness.work })).stdout.trim())
+        .toBe((await git(["rev-parse", "feature"])).stdout.trim());
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("still refuses a worktree from a scratch thread when no repository is named", async () => {
+    const { connection } = await connected();
+    try {
+      const parent = await scratchThread(connection);
+      await expect(
+        connection.dispatch({ type: "thread.delegate", parentThreadId: parent, task: "Sub task", isolation: "worktree" }),
+      ).rejects.toMatchObject({ code: "WORKTREE_UNAVAILABLE" });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("refuses a repository that is not one, or not on a branch, with WORKTREE_UNAVAILABLE", async () => {
+    const { harness, connection } = await connected();
+    const git = (args: string[]) => runProcess("git", args, { cwd: harness.work });
+    try {
+      const plain = path.join(harness.root, "plain");
+      await mkdir(plain);
+      const parent = await scratchThread(connection);
+      const delegate = (repository: string) =>
+        connection.dispatch({ type: "thread.delegate", parentThreadId: parent, task: "Sub task", isolation: "worktree", repository });
+      await expect(delegate(plain)).rejects.toMatchObject({ code: "WORKTREE_UNAVAILABLE" });
+      await expect(delegate(path.join(harness.root, "no-such-folder"))).rejects.toMatchObject({ code: "WORKTREE_UNAVAILABLE" });
+      await git(["checkout", "--detach"]);
+      await expect(delegate(harness.work)).rejects.toMatchObject({ code: "WORKTREE_UNAVAILABLE" });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("refuses repository for a thread with a project, and with shared isolation", async () => {
+    const { harness, connection } = await connected();
+    try {
+      const project = await connection.dispatch({ type: "project.ensure", cwd: harness.work });
+      const withProject = (await connection.dispatch({ type: "thread.create", projectId: project.project.id })).threadId;
+      await expect(
+        connection.dispatch({ type: "thread.delegate", parentThreadId: withProject, task: "Sub task", isolation: "worktree", repository: harness.work }),
+      ).rejects.toMatchObject({ code: "INVALID_THREAD_OPTION" });
+
+      const scratch = await scratchThread(connection);
+      await expect(
+        connection.dispatch({ type: "thread.delegate", parentThreadId: scratch, task: "Sub task", isolation: "shared", repository: harness.work }),
+      ).rejects.toMatchObject({ code: "INVALID_THREAD_OPTION" });
+    } finally {
+      await connection.close();
+    }
+  });
+});
+
 describe("delegating with an idempotency key, and routing the shared entry per call", () => {
   async function sharedWorld() {
     const harness = await testHarness();

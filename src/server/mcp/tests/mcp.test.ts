@@ -180,6 +180,27 @@ describe("moxen MCP server", () => {
     }
   });
 
+  it("delegates a no-project thread into a worktree of the repository it names (LOCAL-010)", async () => {
+    const harness = await testHarness({});
+    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    try {
+      // The way a thread without a folder starts: its own directory under no project.
+      const parent = (await connection.dispatch({ type: "thread.create", scratch: true })).threadId;
+      const result = await callMoxenTool(connection, parent, "delegate", { task: "Sub task", title: "Repo worker", isolation: "worktree", repository: harness.work });
+      expect(result.isError).toBe(false);
+      const delegated = JSON.parse(result.text) as { taskId: string; isolation: string; worktree: string; branch: string };
+      expect(delegated.isolation).toBe("worktree");
+      expect(path.dirname(delegated.worktree)).toBe(path.join(harness.root, "worktrees"));
+      expect(delegated.branch).toBe("moxen/repo-worker");
+      // A relative path never reaches the server: the tool refuses it up front.
+      const refused = await callMoxenTool(connection, parent, "delegate", { task: "Sub task", title: "Relative", isolation: "worktree", repository: "work" });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain("repository must be an absolute folder path");
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("starts several tasks in one call with shared settings and per-task overrides", async () => {
     const { harness, connection, parentThreadId } = await setup();
     try {

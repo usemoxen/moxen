@@ -5418,6 +5418,13 @@ export interface DelegateRequest extends ModelRequest {
    */
   readonly isolation?: DelegateIsolation;
   /**
+   * An isolated task of a thread with no project names the repository its
+   * worktree is cut from: an absolute folder path inside a git repository
+   * (`resolveDelegationRepository` resolves and checks it). A thread with
+   * a project works from its own checkout, as before.
+   */
+  readonly repository?: string;
+  /**
    * For a delegation not waited on: tell the parent thread when the task
    * settles (default). False leaves it to `task_status`.
    */
@@ -6953,6 +6960,51 @@ function taskOf(child: ThreadEnvelope, taskId = child.id): TaskView {
 }
 
 /**
+ * The repository an isolated task of a thread with no project cuts its
+ * worktree from: an absolute folder path inside a git repository, resolved
+ * the way `project_resolve` resolves one (so a folder inside the repository
+ * names the repository). It is only ever a working directory handed to git
+ * as an argument, never a string inside a command. A path that is no folder
+ * in a repository, or a repository with no branch to cut from, is refused
+ * with the code of every other worktree failure.
+ */
+async function resolveDelegationRepository(
+  ctx: OperationContext,
+  input: string | undefined,
+  parent: { readonly isolated: boolean; readonly project: StoredProject | null; readonly parentThreadId: string },
+): Promise<{ readonly root: string; readonly branch: string } | null> {
+  if (input === undefined) return null;
+  if (!parent.isolated) {
+    throw new CliError("INVALID_THREAD_OPTION", "repository names where a worktree is cut from: use it with isolation \"worktree\".", { exitCode: 2 });
+  }
+  if (parent.project !== null && parent.project.scratch !== true) {
+    throw new CliError(
+      "INVALID_THREAD_OPTION",
+      `repository is for a thread with no project: thread ${parent.parentThreadId} works in ${JSON.stringify(parent.project.title)}.`,
+      { exitCode: 2, details: { threadId: parent.parentThreadId } },
+    );
+  }
+  const trimmed = input.trim();
+  if (!trimmed || !path.isAbsolute(trimmed)) {
+    throw new CliError("INVALID_THREAD_OPTION", "repository must be an absolute folder path inside a git repository.", { exitCode: 2 });
+  }
+  const workspace = await resolveWorkspace(trimmed, ctx.config.workspaceMode).catch((cause: unknown) => {
+    if (cause instanceof CliError && (cause.code === "WORKSPACE_NOT_FOUND" || cause.code === "WORKSPACE_NOT_DIRECTORY")) {
+      throw new CliError("WORKTREE_UNAVAILABLE", `repository cannot be read (${cause.message}) so the task cannot get its own worktree.`, { cause, exitCode: 4 });
+    }
+    throw cause;
+  });
+  if (!workspace.isGitRepository || workspace.branch === null) {
+    throw new CliError(
+      "WORKTREE_UNAVAILABLE",
+      `repository ${workspace.workspaceRoot} is ${workspace.isGitRepository ? "not on a git branch" : "not a git repository"}, so the task cannot get its own worktree.`,
+      { exitCode: 4, details: { repository: workspace.workspaceRoot } },
+    );
+  }
+  return { root: workspace.workspaceRoot, branch: workspace.branch };
+}
+
+/**
  * Run a task in a new child thread of the same project — same env, same
  * modes, the parent's model unless the request overrides it — and by
  * default wait for its turn to settle. The task id is the child thread id.
@@ -7037,17 +7089,27 @@ export async function delegate(ctx: OperationContext, request: DelegateRequest, 
   const interactionMode: InteractionMode = request.interactionMode ?? "default";
   const parentEnv = (await inspectThread(ctx.store, parentThreadId)).env;
   const isolated = request.isolation === "worktree";
-  // When isolated, the branch always comes from the checkout, never the
-  // record: the record can name a branch the checkout has left (detached
-  // HEAD, or moved to another branch since), or none at all (threads the
-  // TUI creates record none).
+  // A thread with no project runs in the store's scratch folder, not a git
+  // repository, so its isolated tasks name the repository their worktree is
+  // cut from. A thread with a project already has one: its own checkout.
+  const repository = await resolveDelegationRepository(ctx, request.repository, {
+    isolated,
+    project,
+    parentThreadId,
+  });
+  // When isolated, the branch always comes from the checkout — or the named
+  // repository — never the record: the record can name a branch the checkout
+  // has left (detached HEAD, or moved to another branch since), or none at
+  // all (threads the TUI creates record none).
   const parentBranch = isolated
-    ? ((await readStatus(parentEnv.path))?.branch ?? null)
+    ? (repository ? repository.branch : ((await readStatus(parentEnv.path))?.branch ?? null))
     : parentEnv.branch;
   if (isolated && !parentBranch) {
     throw new CliError(
       "WORKTREE_UNAVAILABLE",
-      `Thread ${parentThreadId} is not on a git branch, so its task cannot get its own worktree. Delegate with isolation "shared".`,
+      project === null || project.scratch === true
+        ? `Thread ${parentThreadId} has no project and no git repository to cut a worktree from. Pass repository with an absolute folder path inside the git repository, or delegate with isolation "shared".`
+        : `Thread ${parentThreadId} is not on a git branch, so its task cannot get its own worktree. Delegate with isolation "shared".`,
       { exitCode: 4, details: { threadId: parentThreadId } },
     );
   }
@@ -7128,11 +7190,12 @@ export async function delegate(ctx: OperationContext, request: DelegateRequest, 
   const forked = request.fork === true ? await forkParentSession(ctx, parentThreadId, modelSelection, parentEnv.path) : null;
 
   const childThreadId = randomUUID();
-  // Cut from the parent's branch as the parent's checkout has it — not from
-  // origin: the task builds on what the parent has committed so far.
+  // Cut from the parent's branch as the parent's checkout has it — or, for
+  // a thread with no project, from the named repository's — not from origin:
+  // the task builds on what the parent has committed so far.
   const worktree = isolated
     ? await provisionWorktree({
-        projectCwd: parentEnv.path,
+        projectCwd: repository?.root ?? parentEnv.path,
         baseBranch: parentBranch!,
         startFromOrigin: false,
         threadId: childThreadId,

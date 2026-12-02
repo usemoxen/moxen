@@ -350,6 +350,7 @@ export interface ThreadDelegateOptions {
   openMode?: OpenMode;
   dryRun?: boolean;
   isolation?: "shared" | "worktree";
+  repository?: string;
   idempotencyKey?: string;
   interactionMode?: "default" | "research" | "review";
   researchSize?: string;
@@ -388,6 +389,7 @@ export async function delegateTask(config: CliConfig, options: ThreadDelegateOpt
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
     ...(options.isolation !== undefined ? { isolation: options.isolation } : {}),
+    ...(options.repository !== undefined ? { repository: options.repository } : {}),
     ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     ...modelRequestOf(options),
   });
