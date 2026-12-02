@@ -2044,8 +2044,10 @@ export async function interruptTurn(
       return { thread, turn: null, interrupted: false };
     }
     if (isKnownTurnStatus(target.status) && target.status !== "running" && target.status !== "queued") {
-      // An explicit stop can win before the runner finishes taking its checkpoint.
-      if (options.checkpoint) yield* storeStep(io.appendLedger(threadId, "checkpoints", options.checkpoint));
+      // An explicit stop can win before the runner finishes taking its
+      // checkpoint — but only on the turn it stopped: one already completed
+      // or failed settled with its own checkpoint.
+      if (target.status === "interrupted" && options.checkpoint) yield* storeStep(io.appendLedger(threadId, "checkpoints", options.checkpoint));
       // A settled interruption without recorded usage accepts the runner's
       // observed usage inside the same thread lock, without touching status,
       // error, or any already-finalized usage (LOCAL-013).

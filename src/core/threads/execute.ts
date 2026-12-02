@@ -93,6 +93,7 @@ import { recordNativeSubagent } from "./subagents.js";
 import { forgetSession, touchSession, trackSession } from "./idle.js";
 import { failureMessage, reportThreadFailure } from "./failures.js";
 import { ThreadStore } from "./store.js";
+import { afterStoreCommit, runStoreSteps, storeStep, type MutationStore, type StoreSteps } from "./mutation.js";
 import { toolActivityRow, type ToolRuntimeEvent } from "./toolactivity.js";
 import { permissionActivityRow, userInputActivityRow, type UserInputRuntimeEvent } from "./requestactivity.js";
 import type { StoredAttachment, StoredCheckpoint, StoredThread, StoredTurn, TurnUsage } from "./types.js";
@@ -967,6 +968,37 @@ export async function imagesOf(attachments: readonly StoredAttachment[]): Promis
 }
 
 /**
+ * Hand a promotion this runner cannot run back to the queue, held for the
+ * admission path. The requeue and its `turn.held` record commit as ONE
+ * transaction inside the thread lock the caller took, so a write that
+ * fails leaves the turn `running` rather than half-handed-back. The run
+ * claim is already released when this runs; the held event, when one is
+ * asked for, follows the commit.
+ */
+function* handbackPromotedTurn(
+  io: MutationStore,
+  store: ThreadStore,
+  threadId: string,
+  turnId: string,
+  summary: string,
+  emit: boolean,
+): StoreSteps<void> {
+  const fresh = (yield* storeStep(io.readTurns(threadId))).find((turn) => turn.id === turnId);
+  if (!fresh || fresh.status !== "running") return;
+  const now = store.nowIso();
+  yield* storeStep(io.updateTurn(threadId, turnId, { status: "queued", heldAtSettle: true, owner: null, updatedAt: now }));
+  yield* storeStep(io.appendLedger(threadId, "activity", {
+    id: store.newId(),
+    threadId,
+    turnId,
+    kind: "turn.held",
+    summary,
+    createdAt: now,
+  }));
+  if (emit) afterStoreCommit(io, () => store.emit(threadId, "turn-held"));
+}
+
+/**
  * Run the queued turn that settling this one promoted.
  *
  * Settling promotes the oldest queued turn to `running` in the ledger, but
@@ -995,26 +1027,10 @@ export async function runPromotedTurn(args: ExecuteTurnArgs): Promise<void> {
     // the other-provider handback below, so a racing admission cannot start
     // it in between.
     if (isDraining()) {
-      await store.withThreadLock(threadId, async () => {
+      await store.withThreadLock(threadId, () => {
         store.untrackRunning(next.id);
         claimed = null;
-        const fresh = (await store.readTurns(threadId)).find((turn) => turn.id === next.id);
-        if (!fresh || fresh.status !== "running") return;
-        const now = store.nowIso();
-        await store.updateTurn(threadId, next.id, {
-          status: "queued",
-          heldAtSettle: true,
-          owner: null,
-          updatedAt: now,
-        });
-        await store.appendLedger(threadId, "activity", {
-          id: store.newId(),
-          threadId,
-          turnId: next.id,
-          kind: "turn.held",
-          summary: "Held for the server restart",
-          createdAt: now,
-        });
+        return runStoreSteps(store, (io) => handbackPromotedTurn(io, store, threadId, next.id, "Held for the server restart", false));
       });
       return;
     }
@@ -1032,27 +1048,10 @@ export async function runPromotedTurn(args: ExecuteTurnArgs): Promise<void> {
       // requeue, so the tick cannot start it in between; a concurrent
       // interrupt that already took it back wins, so only a still-`running`
       // turn is requeued.
-      await store.withThreadLock(threadId, async () => {
+      await store.withThreadLock(threadId, () => {
         store.untrackRunning(next.id);
         claimed = null;
-        const fresh = (await store.readTurns(threadId)).find((turn) => turn.id === next.id);
-        if (!fresh || fresh.status !== "running") return;
-        const now = store.nowIso();
-        await store.updateTurn(threadId, next.id, {
-          status: "queued",
-          heldAtSettle: true,
-          owner: null,
-          updatedAt: now,
-        });
-        await store.appendLedger(threadId, "activity", {
-          id: store.newId(),
-          threadId,
-          turnId: next.id,
-          kind: "turn.held",
-          summary: "Held for its own provider",
-          createdAt: now,
-        });
-        store.emit(threadId, "turn-held");
+        return runStoreSteps(store, (io) => handbackPromotedTurn(io, store, threadId, next.id, "Held for its own provider", true));
       });
       return;
     }
@@ -1645,16 +1644,19 @@ function turnAnswered(outcome: TurnOutcome, outputSeen: boolean): boolean {
  */
 async function forgetUnansweredSession(store: ThreadStore, args: ExecuteTurnArgs, threadId: string, storeTurnId: string): Promise<void> {
   await store
-    .withThreadLock(threadId, async () => {
-      const thread = await store.readThreadRecord(threadId);
+    .withThreadLock(threadId, () => runStoreSteps(store, function* (io): StoreSteps<void> {
+      const thread = yield* storeStep(io.readThreadRecord(threadId));
       if (thread === null) return;
       const key = driverKey((args.modelSelection ?? thread.modelSelection).instanceId);
       if (thread.providerSessions?.[key] !== undefined) {
         const { [key]: _forgotten, ...providerSessions } = thread.providerSessions;
-        await store.writeThreadRecord({ ...thread, providerSessions });
+        yield* storeStep(io.writeThreadRecord({ ...thread, providerSessions }));
       }
-      await store.updateTurn(threadId, storeTurnId, { unanswered: true });
-    })
+      // One transaction: a turn marked unanswered keeps the session it
+      // never used only if the mark lands, and a failed mark keeps the
+      // session only if the erase rolls back — never one without the other.
+      yield* storeStep(io.updateTurn(threadId, storeTurnId, { unanswered: true }));
+    }))
     .catch(() => undefined);
 }
 
