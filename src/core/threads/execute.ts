@@ -648,7 +648,7 @@ export interface ExecuteTurnArgs {
    * The usage-notice acceptance boundary: called with true when the provider
    * accepted this request, and with false on every pre-acceptance exit.
    */
-  readonly onNoticeDispatch?: (accepted: boolean) => Promise<void>;
+  readonly onNoticeDispatch?: (accepted: boolean, channel?: UsageNoticeChannel) => Promise<void>;
   /**
    * The usage warning to put ahead of the prompt, decided at the final send
    * boundary (mode and window may have changed since preparation). A driver
@@ -688,16 +688,16 @@ export interface UsageNoticeDispatchResult {
   readonly warning: string | null;
   /**
    * Called once at the provider acceptance boundary. Idempotent: acceptance
-   * commits the captured authorization/text delivery before the reservation
+   * commits the captured authorization or warning delivery before the reservation
    * is released; rejection releases it and replans the provider state.
    */
-  readonly finish: (accepted: boolean) => Promise<void>;
+  readonly finish: (accepted: boolean, channel?: UsageNoticeChannel) => Promise<void>;
   /**
    * Revalidate at the final controllable send boundary, and answer the
-   * text-channel block that goes out now. A mode switch, or a window that was
+   * warning block that goes out now. A mode switch, or a window that was
    * replaced, reset or answered since preparation, answers null and removes a
-   * runtime entry before the request goes out. A text warning is recorded as
-   * delivered only if the last answer here carried it.
+   * runtime entry before the request goes out. A per-send warning is recorded
+   * as delivered only if the last answer here carried it.
    */
   readonly revalidate: () => Promise<string | null>;
 }
@@ -805,10 +805,10 @@ async function dispatchRuntimeNotices(input: ThreadNoticeDispatchInput, views: r
       const done = new Promise<void>((resolve) => { release = resolve; });
       const token = input.store.newId();
       if (input.trigger === "dispatch") noticeReservations.set(input.threadId, { done, token });
-      // Whether the request that is going out carries each view's text block.
+      // Whether the request that is going out carries each dispatch warning.
       const carried = views.map(() => false);
       let finished = false;
-      const finish = async (accepted: boolean): Promise<void> => {
+      const finish = async (accepted: boolean, channel: UsageNoticeChannel = "text"): Promise<void> => {
         if (finished) return;
         finished = true;
         await serializeUsageDispatch(input.threadId, async () => {
@@ -821,7 +821,7 @@ async function dispatchRuntimeNotices(input: ThreadNoticeDispatchInput, views: r
                 await state.view.authorize(input.store, input.threadId, state.record).catch(() => undefined);
               }
               if (carried[index]) {
-                await state.view.markDelivered(input.store, input.threadId, state.record, "text").catch(() => undefined);
+                await state.view.markDelivered(input.store, input.threadId, state.record, channel).catch(() => undefined);
               }
             }
           }
@@ -909,10 +909,10 @@ async function dispatchRuntimeNotices(input: ThreadNoticeDispatchInput, views: r
             // ended, or its reading dropped below the line, since the plan was made.
             const same = currentMode === "notify" && currentRecord?.key === state.record.key
               && (!state.carries || (currentRecord.waiting !== false && !state.view.stale(currentRecord, Date.now())));
-            if (same && state.plan.prefix !== null) {
-              carried[index] = true;
+            carried[index] = same && state.plan.prefix !== null;
+            if (carried[index]) {
               warnings.push(state.view.text(state.record));
-            } else if (state.carries) {
+            } else if (!same && state.carries) {
               staleSlot = true;
             }
           }
@@ -2008,7 +2008,7 @@ async function runExecuteTurn(args: ExecuteTurnArgs): Promise<void> {
   const finish = args.onNoticeDispatch;
   const innerArgs: ExecuteTurnArgs = {
     ...args,
-    ...(finish ? { onNoticeDispatch: async (ok: boolean) => { if (ok) accepted = true; await finish(ok); } } : {}),
+    ...(finish ? { onNoticeDispatch: async (ok, channel) => { if (ok) accepted = true; await finish(ok, channel); } } : {}),
   };
   try {
     await runExecuteTurnInner(innerArgs);
@@ -2136,15 +2136,12 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
     const warning = !args.driverTurnId && warningAtSend === undefined ? (await args.revalidateNotice?.()) ?? null : null;
     const warned = (text: string): string => (warning === null ? text : promptWithNotices(text, [warning]));
     const dispatchPrompt = args.driverTurnId ? args.prompt : warned(await withResumeHandoff(args, args.prompt));
-    // A developer-channel driver sends this in place of `dispatchPrompt` when
-    // its items land: the warning is ordinary text there, so it rides this
-    // prompt as well, never the developer items.
     const developerText = developer === undefined ? undefined : warned(developer.prompt);
     if (!args.driverTurnId && controller.signal.aborted) {
       interrupted = true;
       return;
     }
-    let sent: { turnId: string };
+    let sent: { turnId: string; warningChannel?: UsageNoticeChannel };
     try {
       sent = args.driverTurnId
         ? { turnId: args.driverTurnId }
@@ -2152,7 +2149,8 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
             driver.sendTurn({
               threadId,
               prompt: developerText ?? dispatchPrompt,
-              ...(developer ? { notices: developer.notices, fallbackPrompt: dispatchPrompt, storeTurnId } : {}),
+              ...(developer || warningAtSend ? { storeTurnId } : {}),
+              ...(developer ? { notices: developer.notices, fallbackPrompt: dispatchPrompt } : {}),
               ...(warningAtSend ? { warningAtSend } : {}),
               ...(args.images?.length ? { images: args.images } : {}),
               ...(args.modelSelection ? { modelSelection: args.modelSelection } : {}),
@@ -2165,10 +2163,9 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
     }
     recorder.driverTurnId = sent.turnId;
     rememberDriverTurn(driver, threadId, sent.turnId, storeTurnId);
-    // The provider accepted the prompt: the usage-notice reservation commits
-    // its captured authorization or text delivery. Never for a provider-started
-    // turn, which Moxen did not dispatch.
-    if (!args.driverTurnId) await args.onNoticeDispatch?.(true).catch(() => undefined);
+    // The provider accepted the prompt: commit its captured authorization or
+    // warning delivery. Never for a provider-started turn Moxen didn't dispatch.
+    if (!args.driverTurnId) await args.onNoticeDispatch?.(true, sent.warningChannel).catch(() => undefined);
     if (!args.driverTurnId && controller.signal.aborted) {
       // The stop landed while the prompt was going out: `onAbort`'s
       // interrupt found no open turn yet. Stop the run that just started —

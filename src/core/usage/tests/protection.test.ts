@@ -1447,8 +1447,8 @@ describe("usage protection", () => {
   });
 
   it.each([
-    ["text", "reset"], ["text", "answered"], ["runtime", "reset"], ["runtime", "answered"],
-  ] as const)("drops a prepared %s warning when its wait ends before the send (%s)", async (channel, ending) => {
+    ["text", "reset"], ["text", "answered"], ["runtime", "reset"], ["runtime", "answered"], ["runtime", "still waiting"],
+  ] as const)("reconciles a prepared %s warning at send time (%s)", async (channel, ending) => {
     const clears: string[] = [];
     const w = await world("codex", undefined, channel === "runtime"
       ? { notices: { codex: "delivered" }, onNoticeCleared: (threadId) => clears.push(threadId) }
@@ -1475,14 +1475,14 @@ describe("usage protection", () => {
       expect(clears).toEqual([]);
       if (ending === "reset") {
         vi.setSystemTime(now + 2000);
-      } else {
+      } else if (ending === "answered") {
         const thread = (await w.store.readThreadRecord(id))!;
         await w.store.writeThreadRecord({ ...thread, usageNotices: { codex: { ...thread.usageNotices!.codex!, waiting: false } } });
       }
       // The record still has the key the plan was made for.
       expect((await w.store.readThreadRecord(id))?.usageNotices?.codex?.key).toBe(key);
       expect(await notice.revalidate()).toBeNull();
-      if (channel === "runtime") expect(clears).toEqual([id]);
+      if (channel === "runtime") expect(clears).toEqual(ending === "still waiting" ? [] : [id]);
       await notice.finish(true);
       // A stripped text warning was never delivered.
       if (channel === "text") expect((await w.store.readThreadRecord(id))?.usageNotices?.codex?.delivered).toBeNull();
@@ -1496,7 +1496,7 @@ describe("usage protection", () => {
 
   it.each([
     ["fresh", "injects"], ["fresh", "refuses injection"], ["promoted", "injects"], ["promoted", "refuses injection"],
-  ] as const)("sends the warning in the prompt Codex really sends: %s dispatch, the app-server %s", async (path_, runtime) => {
+  ] as const)("sends the warning exactly once on the strongest Codex channel: %s dispatch, the app-server %s", async (path_, runtime) => {
     const injects = runtime === "injects";
     const transport = new FakeCodexTransport(injects ? {} : { failRequests: { "thread/inject_items": "thread/inject_items is not supported yet" } });
     const driver = new CodexDriver({ transport });
@@ -1530,14 +1530,20 @@ describe("usage protection", () => {
       await expect.poll(() => turnStarts().length, { timeout: 10_000 }).toBe(expected);
       const input = ((turnStarts().at(-1)!.params as { input: ReadonlyArray<{ type: string; text?: string }> }).input)
         .map((block) => block.text ?? "").join("");
-      const injected = transport.sessions.flatMap((session) => session.server.requestsTo("thread/inject_items"))
-        .map((request) => JSON.stringify(request.params)).join("");
-      // Exactly once, as ordinary text, on whichever prompt went out.
-      expect(input.split("<moxen-usage-notice>")).toHaveLength(2);
-      expect(injected).not.toContain("<moxen-usage-notice>");
+      const writes = transport.sessions.flatMap((session) => session.server.requestsTo("thread/inject_items"));
+      const items = writes.flatMap((request) => (request.params as { items: Array<{ role: string; content: Array<{ text: string }> }> }).items);
+      const warnings = items.filter((item) => item.content[0]?.text.includes("<moxen-usage-notice>"));
+      expect(input.split("<moxen-usage-notice>")).toHaveLength(injects ? 1 : 2);
       expect(input.includes(USAGE_CONTINUE_PROMPT)).toBe(!injects);
-      if (injects) expect(injected).toContain(JSON.stringify(USAGE_CONTINUE_PROMPT).slice(1, -1));
-      await expect.poll(async () => (await w.store.readThreadRecord(thread.id))?.usageNotices?.codex?.delivered, { timeout: 10_000 }).toBe("text");
+      if (injects) {
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]?.role).toBe("developer");
+        expect(items.some((item) => item.content[0]?.text === USAGE_CONTINUE_PROMPT)).toBe(true);
+      } else {
+        expect(writes).toHaveLength(1);
+        expect(warnings).toHaveLength(0);
+      }
+      await expect.poll(async () => (await w.store.readThreadRecord(thread.id))?.usageNotices?.codex?.delivered, { timeout: 10_000 }).toBe(injects ? "runtime" : "text");
       complete();
       await expect.poll(async () => openTurn(await w.store.readTurns(thread.id)), { timeout: 10_000 }).toBeNull();
     } finally {
