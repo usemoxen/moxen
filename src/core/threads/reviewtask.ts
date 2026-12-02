@@ -14,6 +14,7 @@
  * inside an acknowledgement.
  */
 import type { ThreadStore } from "./store.js";
+import { storeStep, type MutationStore, type StoreSteps } from "./mutation.js";
 import { isMaintenanceTurn } from "./maintenance.js";
 import { reviewVerdictOf } from "./notify.js";
 import type {
@@ -120,7 +121,11 @@ export function reviewDecisionForSettle(input: {
 export async function liveReviewRow(store: ThreadStore, thread: StoredThread): Promise<StoredDelegation | null> {
   const rows = await store.readDelegations().catch(() => [] as StoredDelegation[]);
   const row = rows.find((candidate) => candidate.childThreadId === thread.id && candidate.continuedIn === undefined);
-  if (row === undefined) return null;
+  return reviewRow(row ?? null, thread);
+}
+
+function reviewRow(row: StoredDelegation | null, thread: StoredThread): StoredDelegation | null {
+  if (row === null) return null;
   if (row.reviewTask !== true && row.review === undefined && thread.interactionMode !== "review") return null;
   return row;
 }
@@ -131,25 +136,33 @@ export async function liveReviewRow(store: ThreadStore, thread: StoredThread): P
  * the turn changes nothing. Called before the terminal turn update so the
  * decision is recorded with it.
  */
-export async function settleReviewDecision(input: {
-  readonly store: ThreadStore;
+export function* settleReviewDecision(input: {
+  readonly store: MutationStore;
   readonly thread: StoredThread;
   readonly turn: StoredTurn;
   readonly turns: readonly StoredTurn[];
   readonly status: StoredTurn["status"];
   /** The turn actually ran; a queued message taken back before it started did not. */
   readonly attempted: boolean;
-}): Promise<{ readonly rowId: string; readonly decision: StoredReviewDecision } | null> {
+}): StoreSteps<{ readonly rowId: string; readonly decision: StoredReviewDecision } | null> {
   if (!input.attempted) return null;
-  const row = await liveReviewRow(input.store, input.thread);
+  let row: StoredDelegation | null;
+  try {
+    row = "findLiveDelegation" in input.store
+      ? reviewRow(input.store.findLiveDelegation(input.thread.id), input.thread)
+      : yield* storeStep(liveReviewRow(input.store, input.thread));
+  } catch {
+    // Review bookkeeping cannot keep a turn running when the delegation is unreadable.
+    return null;
+  }
   if (row === null) return null;
-  const messages = await input.store.readMessages(input.thread.id).catch(() => [] as StoredMessage[]);
+  const messages = yield* readForReview(() => input.store.readMessages(input.thread.id));
   // A compaction written before the turn marker existed is known by its prompt.
   if (isMaintenanceTurn(input.turn, messages)) return null;
   const finals = finalTexts(messages);
   const terminal: StoredTurn = { ...input.turn, status: input.status };
   const marker = input.status === "completed" && input.turn.reviewHandoff === true && isHandoffAck(finals.get(input.turn.id) ?? null);
-  const activities = marker ? await input.store.readActivities(input.thread.id).catch(() => [] as StoredActivity[]) : [];
+  const activities = marker ? yield* readForReview(() => input.store.readActivities(input.thread.id)) : [];
   const decision = reviewDecisionForSettle({
     turn: terminal,
     turns: input.turns,
@@ -157,6 +170,14 @@ export async function settleReviewDecision(input: {
     toolWork: marker && turnDidToolWork(activities, input.turn.id),
   });
   return decision === null ? null : { rowId: row.id, decision };
+}
+
+function* readForReview<T>(read: () => T[] | Promise<T[]>): StoreSteps<T[]> {
+  try {
+    return yield* storeStep(read());
+  } catch {
+    return [];
+  }
 }
 
 /**

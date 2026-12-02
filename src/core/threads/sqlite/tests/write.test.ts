@@ -10,15 +10,21 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { DEFAULT_CONFIG } from "../../../config.js";
 import type { BackendEvent } from "../../../events/bus.js";
-import { createThread } from "../../threads.js";
-import { openThreadStore, type ThreadStore } from "../../store.js";
+import { editWorkQueue, revertThread } from "../../operations.js";
+import { parseQueuePolicy, transferDestinationRequestId } from "../../queue.js";
+import { completeTurn, createThread, holdPromotedTurn, interruptTurn, redeliverUnconfirmedSteers, requeueHeldDispatch, sendTurn, settleThread, unsettleThread } from "../../threads.js";
+import { openThreadStore, type StoreTransaction, type ThreadStore } from "../../store.js";
 import type { StoredActivity, StoredCheckpoint, StoredMessage, StoredThread, StoredTurn } from "../../types.js";
 import { importJsonlStore } from "../import.js";
-import { SqliteThreadStore } from "../store.js";
-import { temporaryRoot, underBun } from "./support.js";
+import { SqliteThreadStore, WRITE_QUERIES } from "../store.js";
+import { storeDatabasePath } from "../connection.js";
+import { rawForTest, startChild, temporaryRoot, underBun, waitFor } from "./support.js";
 
 const AT = "2026-11-19T10:20:30.000Z";
 const LATER = "2026-11-19T11:00:00.000Z";
@@ -117,6 +123,375 @@ async function run(script: (store: ThreadStore) => Promise<void>): Promise<Engin
 }
 
 describe.skipIf(!underBun)("the SQLite write half", () => {
+  it("does not warn when a post-commit effect or runner abort returns a plain value", async () => {
+    const { sqlite } = await engines();
+    const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+    try {
+      const push = () => true;
+      sqlite.transaction((tx) => tx.defer(push));
+      const first = await sendTurn(sqlite, "thread-2", { prompt: "interrupt me" });
+      const abortFirst = vi.fn();
+      sqlite.trackRunning(first.turn.id, abortFirst);
+      await interruptTurn(sqlite, "thread-2", first.turn.id);
+      expect(abortFirst).toHaveBeenCalledOnce();
+      const second = await sendTurn(sqlite, "thread-2", { prompt: "settle me" });
+      const abortSecond = vi.fn();
+      sqlite.trackRunning(second.turn.id, abortSecond);
+      await settleThread(sqlite, "thread-2", { stop: true });
+      expect(abortSecond).toHaveBeenCalledOnce();
+      expect(warning).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it("can abort a tracked corrupt turn, then quarantine it once it is untracked", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const { turn: live } = await sendTurn(sqlite, "thread-2", { prompt: "start me" });
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.query("UPDATE turns SET rest = 'not-json' WHERE id = ?").run(live.id);
+    await expect(sqlite.readTurns("thread-2")).rejects.toMatchObject({ code: "INVALID_STORE_ROW" });
+    const problem = sqlite.storeProblems()[0]!;
+    const abort = vi.fn(() => sqlite.untrackRunning(live.id));
+    sqlite.trackRunning(live.id, abort);
+    await expect(sqlite.quarantineProblem(problem.id)).rejects.toMatchObject({ code: "THREAD_BUSY" });
+    await expect(interruptTurn(sqlite, "thread-2", live.id)).resolves.toMatchObject({ interrupted: true, turn: null });
+    expect(abort).toHaveBeenCalledOnce();
+    await sqlite.quarantineProblem(problem.id);
+    expect(await sqlite.readTurns("thread-2")).toEqual([]);
+    expect(db.query("SELECT table_name FROM quarantine").all()).toEqual([{ table_name: "turns" }]);
+  });
+
+  it("settles a turn even when its review delegation cannot be decoded", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const { turn: live } = await sendTurn(sqlite, "thread-2", { prompt: "start me" });
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.query("INSERT INTO delegations (id, parent_thread_id, child_thread_id, status, prompt, created_at, updated_at, rest) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("delegation", "thread-1", "thread-2", "running", "do it", AT, AT, "not-json");
+    await expect(completeTurn(sqlite, "thread-2", live.id, { text: "answer" })).resolves.toMatchObject({ turn: { status: "completed" } });
+    expect(sqlite.storeProblems().some((problem) => problem.kind === "delegation-line")).toBe(true);
+  });
+
+  it("leaves the entire family settled when a later unsettle record write fails", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.query("INSERT INTO delegations (id, parent_thread_id, child_thread_id, status, prompt, created_at, updated_at, rest) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("delegation", "thread-1", "thread-2", "running", "do it", AT, AT, "{}");
+    await settleThread(sqlite, "thread-1");
+    const event = vi.fn();
+    sqlite.subscribe(event);
+    db.exec("CREATE TRIGGER reject_unsettle BEFORE UPDATE OF settled_at ON threads WHEN new.id = 'thread-2' BEGIN SELECT RAISE(ABORT, 'unsettle fault'); END");
+    await expect(unsettleThread(sqlite, "thread-1")).rejects.toThrow("unsettle fault");
+    expect((await sqlite.readThreadRecord("thread-1"))?.settledAt).toBe(AT);
+    expect((await sqlite.readThreadRecord("thread-2"))?.settledAt).toBe(AT);
+    expect(event).not.toHaveBeenCalled();
+  });
+
+  it.each(["hold", "requeue"] as const)("keeps a promoted turn running if the %s activity cannot be recorded", async (action) => {
+    const { sqlite, sqliteRoot } = await engines();
+    const { turn: live } = await sendTurn(sqlite, "thread-2", { prompt: "start me" });
+    const before = await sqlite.readTranscript("thread-2");
+    const event = vi.fn();
+    sqlite.subscribe(event);
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.exec("CREATE TRIGGER reject_hold BEFORE INSERT ON activities WHEN new.kind = 'turn.held' BEGIN SELECT RAISE(ABORT, 'hold fault'); END");
+    if (action === "hold") await expect(holdPromotedTurn(sqlite, "thread-2", live.id, LATER)).rejects.toThrow("hold fault");
+    else await requeueHeldDispatch(sqlite, "thread-2", live.id, "drain");
+    expect(await sqlite.readTranscript("thread-2")).toEqual(before);
+    expect(event).not.toHaveBeenCalled();
+  });
+
+  it("keeps a waiting entry queued if recording its removal fails", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const { turn: queued } = await sendTurn(sqlite, "thread-2", { prompt: "wait", queue: parseQueuePolicy({ conditions: [], held: true }) });
+    const before = await sqlite.readTranscript("thread-2");
+    const event = vi.fn();
+    sqlite.subscribe(event);
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.exec("CREATE TRIGGER reject_remove BEFORE INSERT ON activities WHEN new.kind = 'turn.interrupted' BEGIN SELECT RAISE(ABORT, 'remove fault'); END");
+    const driverFor = () => { throw new Error("must not touch the provider"); };
+    await expect(editWorkQueue({ store: sqlite, storeRoot: sqliteRoot, config: DEFAULT_CONFIG, driverFor }, "thread-2", queued.id, "remove")).rejects.toThrow("remove fault");
+    expect(await sqlite.readTranscript("thread-2")).toEqual(before);
+    expect(event).not.toHaveBeenCalled();
+  });
+  it("keeps the previous usage pause if restoring its queue entry fails", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const { turn: queued } = await sendTurn(sqlite, "thread-2", { prompt: "resume", queue: parseQueuePolicy({ conditions: [], held: true }) });
+    await sqlite.updateTurn("thread-2", queued.id, { status: "interrupted", queue: { ...queued.queue!, removed: true } });
+    const thread = (await sqlite.readThreadRecord("thread-2"))!;
+    await sqlite.writeThreadRecord({ ...thread, usagePause: {
+      provider: "opencode", phase: "resuming", resetsAt: LATER, order: 1, recoveryTurnId: queued.id, handoff: false, error: "Previous attempt failed",
+    } });
+    const before = await sqlite.readTranscript("thread-2");
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.exec("CREATE TRIGGER reject_restore BEFORE UPDATE OF status ON turns BEGIN SELECT RAISE(ABORT, 'restore fault'); END");
+    const driverFor = () => { throw new Error("must not touch the provider"); };
+    await expect(editWorkQueue({ store: sqlite, storeRoot: sqliteRoot, config: DEFAULT_CONFIG, driverFor }, "thread-2", queued.id, "restore")).rejects.toThrow("restore fault");
+    expect(await sqlite.readTranscript("thread-2")).toEqual(before);
+  });
+
+  it("does not move the message or finish the turn if dropping a batched rider fails", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const { turn: running } = await sendTurn(sqlite, "thread-2", { prompt: "start" });
+    await sendTurn(sqlite, "thread-2", { prompt: "next", delivery: "queue" });
+    await sendTurn(sqlite, "thread-2", { prompt: "rider", delivery: "queue" });
+    const before = await sqlite.readTranscript("thread-2");
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.exec("CREATE TRIGGER reject_fold BEFORE DELETE ON turns BEGIN SELECT RAISE(ABORT, 'fold fault'); END");
+    await expect(completeTurn(sqlite, "thread-2", running.id, { text: "answer" })).rejects.toThrow("fold fault");
+    expect(await sqlite.readTranscript("thread-2")).toEqual(before);
+  });
+
+  it("keeps both staged notice rows if deleting the activity fails", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    await sendTurn(sqlite, "thread-2", { prompt: "start" });
+    const staged = await sendTurn(sqlite, "thread-2", { prompt: "notice", delivery: "steer", origin: "task-notification" }, () => "notice");
+    const before = await sqlite.readTranscript("thread-2");
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.exec("CREATE TRIGGER reject_discard BEFORE DELETE ON activities BEGIN SELECT RAISE(ABORT, 'discard fault'); END");
+    await expect(sqlite.discardStagedNoticeSteer("thread-2", staged.messageId)).rejects.toThrow("discard fault");
+    expect(await sqlite.readTranscript("thread-2")).toEqual(before);
+  });
+
+  it("does not run a mutation or its effects while a second connection owns the write lock", async () => {
+    const { sqliteRoot } = await engines();
+    const store = await SqliteThreadStore.open(sqliteRoot, { busyTimeoutMs: 0 });
+    stores.push(store);
+    const other = rawForTest(storeDatabasePath(sqliteRoot));
+    const before = await store.readTranscript("thread-2");
+    const shell = await store.shellVersion();
+    const work = vi.fn();
+    other.exec("BEGIN IMMEDIATE");
+    try {
+      expect(() => store.transaction(work)).toThrow(/locked|busy/i);
+      expect(work).not.toHaveBeenCalled();
+      expect(await store.readTranscript("thread-2")).toEqual(before);
+      expect(await store.shellVersion()).toBe(shell);
+    } finally {
+      other.exec("ROLLBACK");
+    }
+    expect(store.transaction(() => 42)).toBe(42);
+  });
+
+  it("uses indexed lookups for the row edits in a transaction", async () => {
+    const { sqliteRoot } = await engines();
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    for (const [sql, params, index] of [
+      [WRITE_QUERIES.rawTurnIds, ["thread-1"], "turns_thread"],
+      [WRITE_QUERIES.findLiveDelegation, ["thread-2"], "delegations_child"],
+      [WRITE_QUERIES.seedTurnSequence, [1, "thread-1", "t-1"], "turns_id"],
+      [WRITE_QUERIES.clearNoticeIdentity, ["{}", "thread-1", "m-1"], "messages_id"],
+      [WRITE_QUERIES.moveMessages, ["t-2", "thread-1", '["t-1"]'], "messages_turn"],
+      [WRITE_QUERIES.deleteById("turns"), ["thread-1", '["t-1"]'], "turns_id"],
+      [WRITE_QUERIES.deleteById("messages"), ["thread-1", '["m-1"]'], "messages_id"],
+      [WRITE_QUERIES.deleteById("activities"), ["thread-1", '["a-1"]'], "activities_id"],
+      [WRITE_QUERIES.deleteByTurn("messages"), ["thread-1", '["t-1"]'], "messages_turn"],
+      [WRITE_QUERIES.deleteByTurn("activities"), ["thread-1", '["t-1"]'], "activities_turn"],
+      [WRITE_QUERIES.deleteByTurn("checkpoints"), ["thread-1", '["t-1"]'], "checkpoints_thread"],
+    ] as const) {
+      const details = db.query<{ detail: string }, readonly (string | number)[]>(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...params).map((row) => row.detail);
+      expect(details.some((detail) => detail.startsWith("SEARCH") && detail.includes(index)), details.join("\n")).toBe(true);
+    }
+  });
+
+  it("refuses nested and asynchronous transactions and expires rolled-back handles", async () => {
+    const { sqlite } = await engines();
+    const effect = vi.fn();
+    let handle: StoreTransaction | undefined;
+    expect(() => sqlite.transaction((tx) => {
+      handle = tx;
+      tx.appendLedger("thread-2", "messages", message("m-nested", "thread-2", "no"));
+      tx.defer(effect);
+      sqlite.transaction(() => undefined);
+    })).toThrow(/nested SQLite store transaction/);
+    expect(() => handle!.readTurns("thread-2")).toThrow(/no longer active/);
+    expect(() => sqlite.transaction(async (tx) => {
+      tx.appendLedger("thread-2", "messages", message("m-async", "thread-2", "no"));
+      tx.defer(effect);
+    })).toThrow(/must finish synchronously/);
+    expect(await sqlite.readMessages("thread-2")).toEqual([]);
+    expect(effect).not.toHaveBeenCalled();
+  });
+
+  it("excludes a second writer and continues post-commit effects after one throws", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const other = rawForTest(storeDatabasePath(sqliteRoot));
+    other.exec("PRAGMA busy_timeout = 0");
+    const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+    const effects: string[] = [];
+    try {
+      const result = sqlite.transaction((tx) => {
+        expect(() => other.exec("BEGIN IMMEDIATE")).toThrow(/locked|busy/i);
+        tx.appendLedger("thread-2", "messages", message("m-visible", "thread-2", "not yet"));
+        expect(other.query("SELECT id FROM messages WHERE id = 'm-visible'").get()).toBeNull();
+        tx.defer(() => { throw new Error("failed effect"); });
+        tx.defer(async () => { throw new Error("rejected effect"); });
+        tx.defer(() => {
+          effects.push(other.query<{ id: string }>("SELECT id FROM messages WHERE id = 'm-visible'").get()!.id);
+          // Re-entry after commit is legal: the writer lock is gone.
+          sqlite.transaction((next) => next.appendLedger("thread-1", "messages", message("m-reentered", "thread-1", "written")));
+        });
+        return 42;
+      });
+      expect(result).toBe(42);
+      expect(effects).toEqual(["m-visible"]);
+      expect((await sqlite.readMessages("thread-1")).map((row) => row.id)).toContain("m-reentered");
+      expect(warning).toHaveBeenCalledTimes(2);
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it.each(["before-commit", "after-commit"] as const)("recovers whole rows and no deferred effects after a process is killed %s", async (phase) => {
+    const { sqliteRoot } = await engines();
+    const child = startChild(path.join(__dirname, "fixtures", "transaction-crasher.ts"), [sqliteRoot, phase]);
+    expect(await child.exited).not.toBe(0);
+    await waitFor(() => child.output().length > 0, `the crash process reaching ${phase}`);
+    expect(child.output()).toBe(phase);
+    const reopened = await SqliteThreadStore.open(sqliteRoot);
+    stores.push(reopened);
+    const snapshot = await reopened.readTranscript("thread-2");
+    expect(snapshot?.thread.title).toBe(phase === "before-commit" ? "Fixture thread-2" : "Committed title");
+    expect(snapshot?.messages.map((row) => row.id)).toEqual(phase === "before-commit" ? [] : ["crash-message"]);
+  });
+  it.each(["turns", "messages", "activities", "threads"] as const)("rolls back the entire start when writing %s fails", async (table) => {
+    const { sqlite, sqliteRoot } = await engines();
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    const before = await sqlite.readTranscript("thread-2");
+    const events: BackendEvent[] = [];
+    sqlite.subscribe((event) => events.push(event));
+    db.exec(`CREATE TRIGGER reject_start BEFORE ${table === "threads" ? "UPDATE OF updated_at" : "INSERT"} ON ${table} BEGIN SELECT RAISE(ABORT, 'start fault'); END`);
+    const version = await sqlite.threadVersion("thread-2");
+    const shellVersion = await sqlite.shellVersion();
+    await expect(sendTurn(sqlite, "thread-2", { prompt: "start me" })).rejects.toThrow("start fault");
+    expect(await sqlite.readTranscript("thread-2")).toEqual(before);
+    expect(await sqlite.threadVersion("thread-2")).toBe(version);
+    expect(await sqlite.shellVersion()).toBe(shellVersion);
+    expect(events).toEqual([]);
+  });
+
+  it("does not leave a staged steer message when its activity insert fails", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    await sendTurn(sqlite, "thread-2", { prompt: "start me" });
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    const before = await sqlite.readTranscript("thread-2");
+    db.exec("CREATE TRIGGER reject_steer BEFORE INSERT ON activities WHEN new.kind = 'turn.steered' BEGIN SELECT RAISE(ABORT, 'steer fault'); END");
+    await expect(sendTurn(sqlite, "thread-2", { prompt: "steer", delivery: "steer" })).rejects.toThrow("steer fault");
+    expect(await sqlite.readTranscript("thread-2")).toEqual(before);
+  });
+
+  it("does not duplicate a redelivered steer whose receipt write failed or whose recovery raced", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const { turn } = await sendTurn(sqlite, "thread-2", { prompt: "start me" });
+    const steer = await sendTurn(sqlite, "thread-2", { prompt: "steer", delivery: "steer" });
+    const recover = () => redeliverUnconfirmedSteers(sqlite, "thread-2", turn.id, [{ messageId: steer.messageId, text: "steer", images: [] }]);
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON activities WHEN new.kind = 'steer.redelivered' BEGIN SELECT RAISE(ABORT, 'receipt fault'); END");
+    expect(await recover()).toEqual([]);
+    expect(await sqlite.readTurns("thread-2")).toHaveLength(1);
+    db.exec("DROP TRIGGER reject_receipt");
+    expect((await Promise.all([recover(), recover()])).flat()).toHaveLength(1);
+    expect(await sqlite.readTurns("thread-2")).toHaveLength(2);
+  });
+
+  it("does not finish a turn, duplicate its reply, or release its runner when promotion fails", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const { turn } = await sendTurn(sqlite, "thread-2", { prompt: "start me" });
+    await sendTurn(sqlite, "thread-2", { prompt: "rider", delivery: "queue" });
+    sqlite.claimRun(turn.id);
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    const before = await sqlite.readTranscript("thread-2");
+    const events: BackendEvent[] = [];
+    sqlite.subscribe((event) => events.push(event));
+    db.exec("CREATE TRIGGER reject_promotion BEFORE INSERT ON activities WHEN new.kind = 'turn.promoted' BEGIN SELECT RAISE(ABORT, 'promotion fault'); END");
+    await expect(completeTurn(sqlite, "thread-2", turn.id, {
+      text: "answer", checkpoint: { ...checkpoint("settle", "thread-2"), turnId: turn.id },
+    })).rejects.toThrow("promotion fault");
+    expect(await sqlite.readTranscript("thread-2")).toEqual(before);
+    expect(sqlite.isTracked(turn.id)).toBe(true);
+    expect(events).toEqual([]);
+  });
+
+  it("neither settles a family in part nor aborts its runner if a later record write fails", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.query("INSERT INTO delegations (id, parent_thread_id, child_thread_id, status, prompt, created_at, updated_at, rest) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("delegation", "thread-1", "thread-2", "running", "do it", AT, AT, "{}");
+    const { turn: live } = await sendTurn(sqlite, "thread-2", { prompt: "start me" });
+    const abort = vi.fn();
+    sqlite.trackRunning(live.id, abort);
+    const events: BackendEvent[] = [];
+    sqlite.subscribe((event) => events.push(event));
+    db.exec("CREATE TRIGGER reject_settle BEFORE UPDATE OF settled_at ON threads WHEN new.id = 'thread-2' BEGIN SELECT RAISE(ABORT, 'settle fault'); END");
+    await expect(settleThread(sqlite, "thread-1", { stop: true })).rejects.toThrow("settle fault");
+    expect((await sqlite.readThreadRecord("thread-1"))?.settledAt).toBeNull();
+    expect((await sqlite.readTurns("thread-2")).find((row) => row.id === live.id)?.status).toBe("running");
+    expect(sqlite.isTracked(live.id)).toBe(true);
+    expect(abort).not.toHaveBeenCalled();
+    expect(sqlite.storeProblems()).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  it.each(["entry", "opener"] as const)("refuses to revert the transfer %s before touching a provider", async (cut) => {
+    const { sqlite, sqliteRoot } = await engines();
+    const { turn: opener } = await sendTurn(sqlite, "thread-2", { prompt: "handoff" });
+    await completeTurn(sqlite, "thread-2", opener.id);
+    await sqlite.appendLedger("thread-2", "turns", {
+      ...turn("moved", "thread-2", cut === "entry" ? "completed" : "interrupted"),
+      ...(cut === "opener" ? { delivery: "queued", completedAt: AT } : { executionSeq: opener.executionSeq! + 1 }),
+      queue: { ...parseQueuePolicy({ conditions: [] }), requestId: transferDestinationRequestId("source"),
+        ...(cut === "opener" ? { removed: true, conditions: [{ type: "entry", threadId: "thread-2", turnId: opener.id, serverWait: true }] } : {}),
+      },
+    } satisfies StoredTurn);
+    const driverFor = vi.fn(() => { throw new Error("must not touch the provider"); });
+    const before = await sqlite.readTranscript("thread-2");
+    await expect(revertThread({ store: sqlite, storeRoot: sqliteRoot, config: DEFAULT_CONFIG, driverFor }, "thread-2", cut === "entry" ? 1 : 0))
+      .rejects.toMatchObject({ code: "REVERT_TRANSFER_BLOCKED" });
+    expect(driverFor).not.toHaveBeenCalled();
+    expect(await sqlite.readTranscript("thread-2")).toEqual(before);
+  });
+
+  it("rolls back a revert if one ledger deletion fails", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    const ctx = { store: sqlite, storeRoot: sqliteRoot, config: DEFAULT_CONFIG, driverFor: () => ({
+      hasSession: () => Effect.succeed(false), startSession: () => Effect.succeed({}),
+      sendTurn: (input: { threadId: string }) => Effect.succeed({ threadId: input.threadId, turnId: "native-1" }),
+      interruptTurn: () => Effect.void,
+      awaitTurn: async () => ({ status: "completed" as const, text: "", usage: null, error: null }), streamEvents: Stream.never,
+    }) };
+    const before = await sqlite.readTranscript("thread-1");
+    db.exec("CREATE TRIGGER reject_revert BEFORE DELETE ON checkpoints BEGIN SELECT RAISE(ABORT, 'revert fault'); END");
+    await expect(revertThread(ctx, "thread-1", 0)).rejects.toThrow("revert fault");
+    expect(await sqlite.readTranscript("thread-1")).toEqual(before);
+    db.exec("DROP TRIGGER reject_revert");
+    await expect(revertThread(ctx, "thread-1", 0)).resolves.toMatchObject({ removedTurns: 1 });
+    expect(await sqlite.readTranscript("thread-1")).toMatchObject({ turns: [], messages: [], activities: [], checkpoints: [] });
+  });
+
+  it("moves a reported undecodable row aside atomically and never quarantines a fixed row", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.exec("UPDATE messages SET attachments = 'not-json' WHERE id = 'm-1'");
+    await expect(sqlite.readMessages("thread-1")).rejects.toThrow();
+    const [problem] = sqlite.storeProblems();
+    expect(problem).toBeDefined();
+    db.exec("CREATE TRIGGER reject_quarantine BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'quarantine fault'); END");
+    await expect(sqlite.quarantineProblem(problem!.id)).rejects.toThrow("quarantine fault");
+    expect(db.query("SELECT * FROM quarantine").all()).toEqual([]);
+    expect(db.query("SELECT id FROM messages").all()).toEqual([{ id: "m-1" }]);
+    expect(sqlite.storeProblems()).toContainEqual(problem);
+    db.exec("DROP TRIGGER reject_quarantine; UPDATE messages SET attachments = NULL WHERE id = 'm-1'");
+    await expect(sqlite.quarantineProblem(problem!.id)).rejects.toMatchObject({ code: "PROBLEM_STALE" });
+    expect((await sqlite.readMessages("thread-1")).map((row) => row.id)).toEqual(["m-1"]);
+    db.exec("UPDATE messages SET attachments = 'not-json' WHERE id = 'm-1'");
+    await expect(sqlite.readMessages("thread-1")).rejects.toThrow();
+    await sqlite.quarantineProblem(sqlite.storeProblems()[0]!.id);
+    expect(await sqlite.readMessages("thread-1")).toEqual([]);
+    expect(db.query("SELECT table_name FROM quarantine").all()).toEqual([{ table_name: "messages" }]);
+    expect(sqlite.storeProblems()).toEqual([]);
+  });
   it("answers the same as the JSONL store across appends, patches, deletes and optional fields", async () => {
     const both = await run(async (store) => {
       // Ordering, duplicate ids: appended in order, never collapsed.
@@ -126,8 +501,16 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
       // Patch: an existing turn, its return value and its row.
       const patched = await store.updateTurn("thread-1", "t-1", { status: "completed", error: "boom" });
       expect(patched?.error).toBe("boom");
-      // Delete: rows the rewrite drops go; rows it keeps stay in order; new ids are appended.
-      await store.rewriteLedger("thread-1", "messages", [message("m-1", "thread-1", "first"), message("m-3", "thread-1", "appended by the rewrite")]);
+      // Delete both occurrences of an id, without changing the retained row's order.
+      const added = message("m-3", "thread-1", "appended after the delete");
+      if (store.transaction) {
+        store.transaction((tx) => {
+          tx.deleteLedgerRows("thread-1", "messages", new Set(["m-2"]));
+          tx.appendLedger("thread-1", "messages", added);
+        });
+      } else {
+        await store.rewriteLedger("thread-1", "messages", [message("m-1", "thread-1", "first"), added]);
+      }
       // A missing turn patches nothing, like the JSONL store.
       expect(await store.updateTurn("thread-1", "missing-turn", { status: "queued" })).toBeNull();
       // The record: an update and a tombstone delete.
@@ -206,15 +589,14 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
 
     const version = await sqlite.threadVersion("thread-1");
     const countBefore = (await sqlite.readMessages("thread-1")).length;
-    // A row the codec cannot encode (text that is not a string) rolls the
-    // whole rewrite back: no row — not even the valid one written before it —
-    // no event, no version move.
-    await expect(
-      sqlite.rewriteLedger("thread-1", "messages", [
-        message("m-4", "thread-1", "gone with the rollback"),
-        { ...message("m-5", "thread-1", ""), text: undefined as unknown as string },
-      ]),
-    ).rejects.toThrow();
+    // A later codec failure rolls back the edit and suppresses deferred events.
+    expect(() => sqlite.transaction((tx) => {
+      tx.appendLedger("thread-1", "messages", message("m-4", "thread-1", "gone with the rollback"));
+      tx.appendLedger("thread-1", "activity", {
+        ...activity("a-rolled-back", "thread-1", "context-window.updated", "context"), payload: { usedTokens: 10 },
+      });
+      tx.appendLedger("thread-1", "messages", { ...message("m-5", "thread-1", ""), text: undefined as unknown as string });
+    })).toThrow();
     expect((await sqlite.readMessages("thread-1")).length).toBe(countBefore);
     expect((await sqlite.readMessages("thread-1")).some((row) => row.id === "m-4")).toBe(false);
     expect(events.filter((event) => event.type === "backend.context.updated")).toHaveLength(1);
@@ -248,7 +630,8 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
     await expect(sqlite.appendDelegationLocked(delegation)).rejects.toMatchObject(refusal);
     await expect(sqlite.updateDelegation("d-1", { status: "completed" })).rejects.toMatchObject(refusal);
     await expect(sqlite.updateDelegations([{ id: "d-1", patch: { status: "completed" } }])).rejects.toMatchObject(refusal);
-    await expect(sqlite.quarantineProblem("missing")).rejects.toMatchObject(refusal);
+    await expect(sqlite.quarantineProblem("missing")).rejects.toMatchObject({ code: "PROBLEM_NOT_FOUND" });
+    await expect(sqlite.rewriteLedger("thread-1", "messages", [])).rejects.toMatchObject({ code: "SQLITE_REWRITE_UNSUPPORTED" });
     expect(await sqlite.readDelegations()).toEqual([]);
   });
 
@@ -296,7 +679,8 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
     await writeFile(path.join(sqliteRoot, "store.json"), JSON.stringify({ formatVersion: 2 }), "utf8");
     await expect(sqlite.writeThreadRecord({ ...thread, title: "Too new" })).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
     await expect(sqlite.appendLedger("thread-1", "messages", message("m-new", "thread-1", "blocked"))).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
-    await expect(sqlite.rewriteLedger("thread-1", "messages", [])).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
+    expect(() => sqlite.transaction((tx) => tx.deleteLedgerRows("thread-1", "messages", new Set(["m-1"]))))
+      .toThrow(expect.objectContaining({ code: "FORMAT_TOO_NEW" }));
     await expect(sqlite.updateTurn("thread-1", "t-1", { error: "blocked" })).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
     expect((await sqlite.readThreadRecord("thread-1"))?.title).toBe("Fixture thread-1");
     expect((await sqlite.readMessages("thread-1")).map((row) => row.id)).toEqual(["m-1"]);

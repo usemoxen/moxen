@@ -20,6 +20,7 @@ import { isMaintenanceTurn } from "./maintenance.js";
 import { isDraining, serverDrainingError } from "./drain.js";
 import { driverKindOfInstance, type InteractionMode, type ModelSelection, type RuntimeMode } from "../types.js";
 import { ThreadStore, type ThreadReads } from "./store.js";
+import { afterStoreCommit, runStoreSteps, storeStep, type MutationStore, type StoreSteps } from "./mutation.js";
 import { isKnownTurnStatus, type StoreProblem } from "./problems.js";
 import { ranTurns } from "./project.js";
 import { commitReviewDecision, settleReviewDecision } from "./reviewtask.js";
@@ -30,7 +31,9 @@ import type {
   SendDelivery,
   SendIfBusy,
   SendTurnInput,
+  StoredActivity,
   StoredAttachment,
+  StoredCheckpoint,
   StoredDelegation,
   StoredMessage,
   StoredThread,
@@ -155,13 +158,18 @@ export function continuationClaimLive(thread: StoredThread): boolean {
  * `continuationClaimLive` instead.
  */
 export async function continuationInFlight(store: ThreadStore, thread: StoredThread): Promise<{ blocked: boolean; thread: StoredThread }> {
+  if (!thread.continueClaim) return { blocked: false, thread };
+  return await runStoreSteps(store, (io) => checkContinuationClaim(io, store, thread));
+}
+
+function* checkContinuationClaim(io: MutationStore, store: ThreadStore, thread: StoredThread): StoreSteps<{ blocked: boolean; thread: StoredThread }> {
   if (continuationClaimLive(thread)) return { blocked: true, thread };
   if (!thread.continueClaim) return { blocked: false, thread };
   const claim = thread.continueClaim;
-  const current = await store.readThreadRecord(thread.id);
+  const current = yield* storeStep(io.readThreadRecord(thread.id));
   if (current?.continueClaim?.token !== claim.token) return { blocked: false, thread: current ?? thread };
   const healed = { ...current, continueClaim: null, updatedAt: store.nowIso() };
-  await store.writeThreadRecord(healed);
+  yield* storeStep(io.writeThreadRecord(healed));
   return { blocked: false, thread: healed };
 }
 
@@ -423,6 +431,7 @@ export async function sendTurn(
   rawThreadId: string,
   input: SendTurnInput,
   guardNoticeSteer?: (target: StoredTurn) => string | undefined,
+  redelivery?: Pick<StoredActivity, "summary" | "payload">,
 ): Promise<SendTurnResult> {
   const threadId = requireThreadId(rawThreadId);
   const prompt = input.prompt.trim();
@@ -452,9 +461,12 @@ export async function sendTurn(
   const automaticPrompt = origin !== undefined || input.scheduleReason === "usage-reset";
   const withOrigin = origin !== undefined ? { origin, ...(input.notification ? { notification: input.notification } : {}) } : {};
 
-  return await thenDelegationWrites((writes) => store.withThreadLock(threadId, async () => {
+  return await thenDelegationWrites((writes) => store.withThreadLock(threadId, () => runStoreSteps(store, function* (io): StoreSteps<SendTurnResult> {
     const now = store.nowIso();
-    let thread = requireStoredThread(await store.readThreadRecord(threadId), threadId);
+    if (redelivery && (yield* storeStep(io.readActivities(threadId))).some((row) => row.kind === "steer.redelivered" && (
+      redelivery.payload?.messageId !== undefined ? row.payload?.messageId === redelivery.payload.messageId : row.payload?.text === redelivery.payload?.text
+    ))) throw new CliError("STEER_ALREADY_REDELIVERED", "The steer already has a replacement turn.");
+    let thread = requireStoredThread(yield* storeStep(io.readThreadRecord(threadId)), threadId);
     requireNotDeleted(thread);
     requireNotArchived(thread, "receive a new turn");
     if ((origin === "usage-protection" || origin === "usage-continue" && input.queue?.requestId?.startsWith("usage:")) && thread.usageProtectionOverride && usageProtectionOverrideActive(thread.usageProtectionOverride, thread.usageProtectionOverride.provider, Date.parse(now))) {
@@ -464,7 +476,7 @@ export async function sendTurn(
     const usageHeld = thread.usagePause != null && thread.usagePause.phase !== "resuming" && input.usageControl !== true && !manualContinuation;
     if (usageHeld) delivery = "queue";
 
-    let turns = await store.readTurns(threadId);
+    let turns = yield* storeStep(io.readTurns(threadId));
 
     if (threadStatus(thread, Date.parse(now)) === "settled" && !input.wakeSettled && !usageHeld) {
       throw new CliError(
@@ -511,7 +523,7 @@ export async function sendTurn(
       throw serverDrainingError();
     }
     if (joinsExisting ? false : live !== null || manualContinuation || !gateQueued) {
-      const admission = await continuationInFlight(store, thread);
+      const admission = yield* checkContinuationClaim(io, store, thread);
       thread = admission.thread;
       if (admission.blocked) {
         throw continuationBusyError(threadId);
@@ -525,8 +537,8 @@ export async function sendTurn(
         unsettledAt: now,
         updatedAt: now,
       };
-      await store.writeThreadRecord(thread);
-      store.emit(threadId, "unsettle");
+      yield* storeStep(io.writeThreadRecord(thread));
+      afterStoreCommit(io, () => store.emit(threadId, "unsettle"));
     }
 
     const hidden = hiddenTurnsProblem(store, threadId);
@@ -536,9 +548,9 @@ export async function sendTurn(
       if (existing) {
         // The native task edge and its injected message share a run id. Keep
         // both payloads, once, on one queued turn rather than losing either.
-        if (existing.status === "queued" && existing.queue?.wakeUp && input.queue.wakeUp && !(await store.readMessages(threadId)).some((message) => message.turnId === existing.id && message.text === prompt)) {
-          await store.appendLedger(threadId, "messages", { id: store.newId(), threadId, turnId: existing.id, role: "user", text: prompt, createdAt: now, ...withOrigin });
-          store.emit(threadId, "wake-up-updated");
+        if (existing.status === "queued" && existing.queue?.wakeUp && input.queue.wakeUp && !(yield* storeStep(io.readMessages(threadId))).some((message) => message.turnId === existing.id && message.text === prompt)) {
+          yield* storeStep(io.appendLedger(threadId, "messages", { id: store.newId(), threadId, turnId: existing.id, role: "user", text: prompt, createdAt: now, ...withOrigin }));
+          afterStoreCommit(io, () => store.emit(threadId, "wake-up-updated"));
         }
         return { thread, turn: existing, messageId: existing.messageId, delivery: existing.delivery };
       }
@@ -574,22 +586,22 @@ export async function sendTurn(
       const pause = thread.usagePause!;
       // A user send must be a normal turn, never a steer into wrap-up.
       if (running) {
-        await interruptTurnLocked(store, writes, thread, running, now);
+        yield* interruptTurnLocked(io, store, writes, thread, running, now);
         running = null;
-        turns = await store.readTurns(threadId);
+        turns = yield* storeStep(io.readTurns(threadId));
       }
       const recovery = turns.find((turn) => (turn.id === pause.recoveryTurnId || turn.queue?.requestId === `usage:${pause.order}`) && turn.status === "queued");
       if (recovery) {
-        await interruptTurnLocked(store, writes, thread, recovery, now);
-        if (recovery.queue) await store.updateTurn(threadId, recovery.id, { queue: { ...recovery.queue, removed: true } });
-        turns = await store.readTurns(threadId);
+        yield* interruptTurnLocked(io, store, writes, thread, recovery, now);
+        if (recovery.queue) yield* storeStep(io.updateTurn(threadId, recovery.id, { queue: { ...recovery.queue, removed: true } }));
+        turns = yield* storeStep(io.readTurns(threadId));
       }
       // Only a hold that automatic protection placed is being overridden: ending
       // a purely manual /protect leaves automatic protection armed.
       const overridesAutomatic = !pause.forced || (pause.windows?.length ?? 0) > 0;
       thread = { ...thread, usagePause: null, usageProtectionOverride: overridesAutomatic ? captureUsageProtectionOverride(pause.provider, Date.parse(now)) : null, updatedAt: now };
-      await store.writeThreadRecord(thread);
-      store.emit(threadId, "usage-protection-overridden");
+      yield* storeStep(io.writeThreadRecord(thread));
+      afterStoreCommit(io, () => store.emit(threadId, "usage-protection-overridden"));
     }
 
     const runtimeMode: RuntimeMode = input.runtimeMode ?? thread.runtimeMode;
@@ -602,7 +614,7 @@ export async function sendTurn(
 
     if (running && (delivery === "auto" || delivery === "steer")) {
       const messageId = guardNoticeSteer?.(running) ?? store.newId();
-      await store.appendLedger(threadId, "messages", {
+      yield* storeStep(io.appendLedger(threadId, "messages", {
         id: messageId,
         threadId,
         turnId: running.id,
@@ -613,9 +625,9 @@ export async function sendTurn(
         ...(input.control === true ? { control: true as const } : {}),
         ...withAttachments,
         ...withOrigin,
-      });
+      }));
       const result: TurnDelivery = delivery === "steer" ? "steered" : "injected";
-      await store.appendLedger(threadId, "activity", {
+      yield* storeStep(io.appendLedger(threadId, "activity", {
         id: store.newId(),
         threadId,
         turnId: running.id,
@@ -625,31 +637,31 @@ export async function sendTurn(
         // redelivery match on this, never on text.
         payload: { messageId, ...(guardNoticeSteer ? { batchNotice: true } : {}) },
         createdAt: now,
-      });
+      }));
       if (input.handoffNote !== undefined && input.handoffNote.trim()) {
-        await store.appendLedger(threadId, "activity", {
+        yield* storeStep(io.appendLedger(threadId, "activity", {
           id: store.newId(),
           threadId,
           turnId: running.id,
           kind: "handoff-note",
           summary: input.handoffNote.trim().slice(0, 500),
           createdAt: now,
-        });
+        }));
       }
       thread = { ...thread, updatedAt: now };
-      await store.writeThreadRecord(thread);
-      store.emit(threadId, result === "steered" ? "turn-steered" : "message-injected");
+      yield* storeStep(io.writeThreadRecord(thread));
+      afterStoreCommit(io, () => store.emit(threadId, result === "steered" ? "turn-steered" : "message-injected"));
       return { thread, turn: running, messageId, delivery: result };
     }
 
     if (running && delivery === "restart") {
-      await interruptTurnLocked(store, writes, thread, running, now);
+      yield* interruptTurnLocked(io, store, writes, thread, running, now);
     }
 
     // One continue after a usage limit at a time: a second request (a double
     // click, a client and the automatic continue racing) gets the first.
     if (input.scheduleReason === "usage-reset") {
-      const waiting = (await store.readTurns(threadId)).find((row) => row.status === "queued" && row.scheduleReason === "usage-reset");
+      const waiting = (yield* storeStep(io.readTurns(threadId))).find((row) => row.status === "queued" && row.scheduleReason === "usage-reset");
       if (waiting) return { thread, turn: waiting, messageId: waiting.messageId, delivery: waiting.delivery };
     }
 
@@ -692,7 +704,7 @@ export async function sendTurn(
     // A queued send during a drain never starts, however idle the thread:
     // it is held for the admission path like any settle-held turn.
     const drainHeld = isDraining() && delivery === "queue";
-    const status = heldQueue || usageHeld || holdUntil !== null || heldBehind || snoozeHeld || drainHeld || (delivery === "queue" && openTurn(await store.readTurns(threadId))) ? "queued" : "running";
+    const status = heldQueue || usageHeld || holdUntil !== null || heldBehind || snoozeHeld || drainHeld || (delivery === "queue" && openTurn(yield* storeStep(io.readTurns(threadId)))) ? "queued" : "running";
     // The hard net behind the pre-flight gate above: the prediction can
     // drift, and a turn written `running` during the drain would start nowhere.
     if (status === "running" && isDraining()) throw serverDrainingError();
@@ -701,13 +713,13 @@ export async function sendTurn(
     // turns are not starting, so they pass; the handoff clears the claim
     // when it lands, and a dead one heals here.
     if (status === "running") {
-      const admission = await continuationInFlight(store, thread);
+      const admission = yield* checkContinuationClaim(io, store, thread);
       thread = admission.thread;
       if (admission.blocked) {
         throw continuationBusyError(threadId);
       }
     }
-    const executionSeq = status === "running" ? await allocateTurnSeqLocked(store, thread, turns) : undefined;
+    const executionSeq = status === "running" ? yield* allocateTurnSeqLocked(io, thread, turns) : undefined;
     const turn: StoredTurn = {
       id: store.newId(),
       threadId,
@@ -753,8 +765,8 @@ export async function sendTurn(
       updatedAt: now,
       completedAt: null,
     };
-    await store.appendLedger(threadId, "turns", turn);
-    await store.appendLedger(threadId, "messages", {
+    yield* storeStep(io.appendLedger(threadId, "turns", turn));
+    yield* storeStep(io.appendLedger(threadId, "messages", {
       id: turn.messageId,
       threadId,
       turnId: turn.id,
@@ -766,8 +778,8 @@ export async function sendTurn(
       ...withAttachments,
       ...withOrigin,
       ...(origin === "task-notification" ? { queuedTaskNotice: true } : {}),
-    });
-    await store.appendLedger(threadId, "activity", {
+    }));
+    yield* storeStep(io.appendLedger(threadId, "activity", {
       id: store.newId(),
       threadId,
       turnId: turn.id,
@@ -775,22 +787,25 @@ export async function sendTurn(
       summary: prompt.slice(0, 120),
       ...(holdUntil !== null ? { payload: { scheduledFor: holdUntil, reason: scheduleReason } } : {}),
       createdAt: now,
-    });
+    }));
     if (input.handoffNote !== undefined && input.handoffNote.trim()) {
-      await store.appendLedger(threadId, "activity", {
+      yield* storeStep(io.appendLedger(threadId, "activity", {
         id: store.newId(),
         threadId,
         turnId: turn.id,
         kind: "handoff-note",
         summary: input.handoffNote.trim().slice(0, 500),
         createdAt: now,
-      });
+      }));
     }
+    if (redelivery) yield* storeStep(io.appendLedger(threadId, "activity", {
+      ...redelivery, id: store.newId(), threadId, turnId: turn.id, kind: "steer.redelivered", createdAt: now,
+    }));
     thread = { ...thread, ...(executionSeq !== undefined ? { turnSeq: executionSeq } : {}), updatedAt: now };
-    await store.writeThreadRecord(thread);
-    store.emit(threadId, status === "queued" ? "turn-queued" : "turn-started");
+    yield* storeStep(io.writeThreadRecord(thread));
+    afterStoreCommit(io, () => store.emit(threadId, status === "queued" ? "turn-queued" : "turn-started"));
     return { thread, turn, messageId: turn.messageId, delivery: turn.delivery };
-  }));
+  })));
 }
 
 /**
@@ -835,8 +850,8 @@ function queueDelegationWrites(
 }
 
 /** Caller must hold the thread lock. */
-async function interruptTurnLocked(
-  store: ThreadStore,
+function* interruptTurnLocked(
+  io: MutationStore, store: ThreadStore,
   writes: DelegationWrites,
   thread: StoredThread,
   turn: StoredTurn,
@@ -844,9 +859,9 @@ async function interruptTurnLocked(
   usagePause?: StoredTurn["usagePause"],
   reason?: string,
   usage?: StoredTurn["usage"],
-): Promise<StoredTurn> {
-  store.abortRunning(turn.id);
-  store.untrackRunning(turn.id);
+): StoreSteps<StoredTurn> {
+  afterStoreCommit(io, () => store.abortRunning(turn.id));
+  afterStoreCommit(io, () => store.untrackRunning(turn.id));
   // The interruption and its final observed usage commit as ONE row write
   // inside the thread lock, before the interruption event and any queue
   // promotion: rewriting the ledger outside the lock afterwards would erase a
@@ -854,15 +869,15 @@ async function interruptTurnLocked(
   // A running turn interrupted is a real review attempt: a failed or stopped
   // opening never acknowledges, and a tool-using one is no exception. A
   // message taken back before it started is not an attempt at all.
-  const review = await settleReviewDecision({
-    store,
+  const review = yield* settleReviewDecision({
+    store: io,
     thread,
     turn,
-    turns: await store.readTurns(thread.id),
+    turns: yield* storeStep(io.readTurns(thread.id)),
     status: "interrupted",
     attempted: turn.status === "running",
   });
-  const updated = await store.updateTurn(thread.id, turn.id, {
+  const updated = yield* storeStep(io.updateTurn(thread.id, turn.id, {
     status: "interrupted",
     ...(usagePause ? { usagePause } : {}),
     ...(reason ? { error: reason } : {}),
@@ -870,8 +885,8 @@ async function interruptTurnLocked(
     ...(review !== null ? { reviewDecision: review.decision } : {}),
     updatedAt: now,
     completedAt: now,
-  });
-  await store.appendLedger(thread.id, "activity", {
+  }));
+  yield* storeStep(io.appendLedger(thread.id, "activity", {
     id: store.newId(),
     threadId: thread.id,
     turnId: turn.id,
@@ -881,7 +896,7 @@ async function interruptTurnLocked(
     // it from the transcript rather than show a turn that never happened.
     ...(!startedTurn(turn) ? { payload: { beforeStart: true } } : {}),
     createdAt: now,
-  });
+  }));
   if (!updated) {
     throw new CliError("TURN_NOT_FOUND", `No turn exists with id ${turn.id}.`, {
       exitCode: 3,
@@ -889,7 +904,7 @@ async function interruptTurnLocked(
     });
   }
   // A message taken back before it ran settles nothing the parent waits on.
-  queueDelegationWrites(store, writes, thread.id, review, turn.status === "running" ? turn : null);
+  afterStoreCommit(io, () => queueDelegationWrites(store, writes, thread.id, review, turn.status === "running" ? turn : null));
   return updated;
 }
 
@@ -910,9 +925,9 @@ export async function startBackgroundTurn(
   for (let wait = 0; wait < 150 && openTurn(await store.readTurns(threadId)); wait += 1) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  return await store.withThreadLock(threadId, async () => {
+  return await store.withThreadLock(threadId, () => runStoreSteps(store, function* (io): StoreSteps<StoredTurn> {
     const now = store.nowIso();
-    const thread = requireStoredThread(await store.readThreadRecord(threadId), threadId);
+    const thread = requireStoredThread(yield* storeStep(io.readThreadRecord(threadId)), threadId);
     requireNotDeleted(thread);
     requireNotArchived(thread, "start a background turn");
     if (thread.usagePause && thread.usagePause.phase !== "resuming") {
@@ -928,7 +943,7 @@ export async function startBackgroundTurn(
     // Re-checked inside the lock: the wait above runs before it, so two
     // concurrent starts (or a send that won the race) would otherwise both
     // record a running turn.
-    const turns = await store.readTurns(threadId);
+    const turns = yield* storeStep(io.readTurns(threadId));
     const live = liveTurn(turns);
     if (live !== null && live.status === "running") {
       throw new CliError(
@@ -940,7 +955,7 @@ export async function startBackgroundTurn(
     // A manual continuation in flight owns the checkout: a native wake-up
     // waits for the handoff rather than starting beside it. The healed
     // record is the one this turn is cut from, so a dead claim stays dead.
-    const admission = await continuationInFlight(store, thread);
+    const admission = yield* checkContinuationClaim(io, store, thread);
     const admitted = admission.thread;
     if (admission.blocked) {
       throw continuationBusyError(threadId);
@@ -954,7 +969,7 @@ export async function startBackgroundTurn(
         { exitCode: 4, details: { threadId, turnId: live.id } },
       );
     }
-    const executionSeq = await allocateTurnSeqLocked(store, admitted, turns);
+    const executionSeq = yield* allocateTurnSeqLocked(io, admitted, turns);
     const turn: StoredTurn = {
       id: store.newId(),
       threadId,
@@ -974,19 +989,19 @@ export async function startBackgroundTurn(
       updatedAt: now,
       completedAt: null,
     };
-    await store.appendLedger(threadId, "turns", turn);
-    await store.appendLedger(threadId, "activity", {
+    yield* storeStep(io.appendLedger(threadId, "turns", turn));
+    yield* storeStep(io.appendLedger(threadId, "activity", {
       id: store.newId(),
       threadId,
       turnId: turn.id,
       kind: "turn.background",
       summary: "Woken by a background task",
       createdAt: now,
-    });
-    await store.writeThreadRecord({ ...admitted, turnSeq: executionSeq, updatedAt: now });
-    store.emit(threadId, "turn-started");
+    }));
+    yield* storeStep(io.writeThreadRecord({ ...admitted, turnSeq: executionSeq, updatedAt: now }));
+    afterStoreCommit(io, () => store.emit(threadId, "turn-started"));
     return turn;
-  });
+  }));
 }
 
 /**
@@ -997,11 +1012,11 @@ export async function startBackgroundTurn(
  *
  * Caller must hold the thread lock.
  */
-async function seedLegacyExecutionSeqsLocked(
-  store: ThreadStore,
+function* seedLegacyExecutionSeqsLocked(
+  io: MutationStore,
   thread: StoredThread,
   turns: readonly StoredTurn[],
-): Promise<{ highest: number; seeded: Map<string, number> }> {
+): StoreSteps<{ highest: number; seeded: Map<string, number> }> {
   let highest = thread.turnSeq ?? 0;
   for (const turn of turns) {
     if (turn.executionSeq !== undefined && turn.executionSeq > highest) highest = turn.executionSeq;
@@ -1013,11 +1028,15 @@ async function seedLegacyExecutionSeqsLocked(
     highest += 1;
     seeded.set(legacy.id, highest);
   }
-  const rewritten = turns.map((turn) => {
-    const seq = seeded.get(turn.id);
-    return seq === undefined ? turn : { ...turn, executionSeq: seq };
-  });
-  await store.rewriteLedger(thread.id, "turns", rewritten);
+  if ("seedTurnSequences" in io) {
+    io.seedTurnSequences(thread.id, seeded);
+  } else {
+    const rewritten = turns.map((turn) => {
+      const seq = seeded.get(turn.id);
+      return seq === undefined ? turn : { ...turn, executionSeq: seq };
+    });
+    yield* storeStep(io.rewriteLedger(thread.id, "turns", rewritten));
+  }
   return { highest, seeded };
 }
 
@@ -1028,12 +1047,12 @@ async function seedLegacyExecutionSeqsLocked(
  *
  * Caller must hold the thread lock.
  */
-async function allocateTurnSeqLocked(
-  store: ThreadStore,
+function* allocateTurnSeqLocked(
+  io: MutationStore,
   thread: StoredThread,
   turns: readonly StoredTurn[],
-): Promise<number> {
-  const { highest } = await seedLegacyExecutionSeqsLocked(store, thread, turns);
+): StoreSteps<number> {
+  const { highest } = yield* seedLegacyExecutionSeqsLocked(io, thread, turns);
   return highest + 1;
 }
 
@@ -1108,52 +1127,52 @@ export async function reconcileOrphanedTurn(
   const threadId = requireThreadId(rawThreadId);
   const peek = openTurn(await store.readTurns(threadId));
   if (!peek || !isOrphaned(store, peek)) return null;
-  return await thenDelegationWrites((writes) => store.withThreadLock(threadId, async () => {
-    const thread = await store.readThreadRecord(threadId);
-    const running = openTurn(await store.readTurns(threadId));
+  return await thenDelegationWrites((writes) => store.withThreadLock(threadId, () => runStoreSteps(store, function* (io): StoreSteps<{ interrupted: StoredTurn; promoted: StoredTurn | null } | null> {
+    const thread = yield* storeStep(io.readThreadRecord(threadId));
+    const running = openTurn(yield* storeStep(io.readTurns(threadId)));
     if (!thread || !running || !isOrphaned(store, running)) return null;
     const now = store.nowIso();
     const pid = running.owner?.pid;
-    const review = await settleReviewDecision({
-      store,
+    const review = yield* settleReviewDecision({
+      store: io,
       thread,
       turn: running,
-      turns: await store.readTurns(threadId),
+      turns: yield* storeStep(io.readTurns(threadId)),
       status: "interrupted",
       attempted: true,
     });
     const interrupted =
-      (await store.updateTurn(threadId, running.id, {
+      (yield* storeStep(io.updateTurn(threadId, running.id, {
         status: "interrupted",
         error: `The process running this turn (pid ${pid}) exited before it finished.`,
         ...(review !== null ? { reviewDecision: review.decision } : {}),
         updatedAt: now,
         completedAt: now,
-      })) ?? running;
-    await store.appendLedger(threadId, "activity", {
+      }))) ?? running;
+    yield* storeStep(io.appendLedger(threadId, "activity", {
       id: store.newId(),
       threadId,
       turnId: running.id,
       kind: "turn.orphaned",
       summary: `Turn ${running.id} was interrupted: its process (pid ${pid}) exited mid-turn.`,
       createdAt: now,
-    });
-    queueDelegationWrites(store, writes, threadId, review, running);
+    }));
+    afterStoreCommit(io, () => queueDelegationWrites(store, writes, threadId, review, running));
     // A drain reconciles the orphan but starts nothing: a promotion taken
     // here would leave the lock already `running`, so the caller's runner
     // would dispatch it — around every start path's drain check. The queued
     // work is held for the admission path instead, and the next server runs
     // it, the same way a settle or an interrupt holds it.
-    if (isDraining()) await holdQueuedForAdmission(store, threadId, Date.parse(now));
-    else await promoteQueuedLocked(store, threadId, now);
-    const promoted = (await store.readTurns(threadId)).find(
+    if (isDraining()) yield* holdQueuedForAdmission(io, threadId, Date.parse(now));
+    else yield* promoteQueuedLocked(io, store, threadId, now);
+    const promoted = (yield* storeStep(io.readTurns(threadId))).find(
       (turn) => turn.status === "running" && turn.id !== running.id && !store.isTracked(turn.id),
     ) ?? null;
-    const latestThread = (await store.readThreadRecord(threadId)) ?? thread;
-    await store.writeThreadRecord({ ...latestThread, updatedAt: now });
-    store.emit(threadId, "turn-interrupted");
+    const latestThread = (yield* storeStep(io.readThreadRecord(threadId))) ?? thread;
+    yield* storeStep(io.writeThreadRecord({ ...latestThread, updatedAt: now }));
+    afterStoreCommit(io, () => store.emit(threadId, "turn-interrupted"));
     return { interrupted, promoted };
-  }));
+  })));
 }
 
 /** A steer to send again, as named by a driver (`takeUnconfirmedSteers`) or an orphaned turn's ledger rows. */
@@ -1215,6 +1234,12 @@ export async function redeliverUnconfirmedSteers(
     // A system message meant to wake (a task notification) keeps its wake;
     // anything else redelivers only onto a live thread, never waking one put away.
     const wakeSettled = original?.origin === "task-notification" || original?.origin === "background-notification";
+    const receipt = {
+      summary: dropped.length > 0
+        ? `Steer sent again as its own turn without ${dropped.length} missing image${dropped.length === 1 ? "" : "s"}: ${text.slice(0, 120)}`
+        : `Steer sent again as its own turn: ${text.slice(0, 120)}`,
+      payload: { ...(original ? { messageId: original.id } : { text: steer.text }), ...(dropped.length > 0 ? { imagesDropped: dropped } : {}) },
+    };
     const sent = await sendTurn(store, threadId, {
       prompt: text,
       delivery: "queue",
@@ -1224,23 +1249,15 @@ export async function redeliverUnconfirmedSteers(
       ...(original?.notification ? { notification: original.notification } : {}),
       ...(uploads.length > 0 ? { attachments: uploads } : {}),
       ...(wakeSettled ? { wakeSettled: true } : {}),
-    }).catch(() => null);
+    }, undefined, store.transaction ? receipt : undefined).catch(() => null);
     if (!sent) continue;
     copies.push(sent.turn.id);
     redelivered.add(original ? original.id : `text:${steer.text}`);
-    await store
-      .appendLedger(threadId, "activity", {
-        id: store.newId(),
-        threadId,
-        turnId: sent.turn.id,
-        kind: "steer.redelivered",
-        summary: dropped.length > 0
-          ? `Steer sent again as its own turn without ${dropped.length} missing image${dropped.length === 1 ? "" : "s"}: ${text.slice(0, 120)}`
-          : `Steer sent again as its own turn: ${text.slice(0, 120)}`,
-        payload: { ...(original ? { messageId: original.id } : { text: steer.text }), ...(dropped.length > 0 ? { imagesDropped: dropped } : {}) },
-        createdAt: store.nowIso(),
-      })
-      .catch(() => undefined);
+    if (!store.transaction) {
+      await store.appendLedger(threadId, "activity", {
+        ...receipt, id: store.newId(), threadId, turnId: sent.turn.id, kind: "steer.redelivered", createdAt: store.nowIso(),
+      }).catch(() => undefined);
+    }
   }
   return copies;
 }
@@ -1304,16 +1321,16 @@ export async function redeliverOrphanedSteers(store: ThreadStore, rawThreadId: s
  */
 export async function promoteQueuedTurn(store: ThreadStore, rawThreadId: string): Promise<StoredTurn | null> {
   const threadId = requireThreadId(rawThreadId);
-  return await store.withThreadLock(threadId, async () => {
+  return await store.withThreadLock(threadId, () => runStoreSteps(store, function* (io): StoreSteps<StoredTurn | null> {
     const now = store.nowIso();
-    if (openTurn(await store.readTurns(threadId))) return null;
+    if (openTurn(yield* storeStep(io.readTurns(threadId)))) return null;
     // A manual continuation in flight owns the checkout: leave queued work
     // queued. Admission retries once the handoff clears its claim.
-    const record = await store.readThreadRecord(threadId);
-    if (!record || (await continuationInFlight(store, record)).blocked) return null;
-    await promoteQueuedLocked(store, threadId, now);
-    return (await store.readTurns(threadId)).find((turn) => turn.status === "running" && !store.isTracked(turn.id)) ?? null;
-  });
+    const record = yield* storeStep(io.readThreadRecord(threadId));
+    if (!record || (yield* checkContinuationClaim(io, store, record)).blocked) return null;
+    yield* promoteQueuedLocked(io, store, threadId, now);
+    return (yield* storeStep(io.readTurns(threadId))).find((turn) => turn.status === "running" && !store.isTracked(turn.id)) ?? null;
+  }));
 }
 
 /**
@@ -1381,19 +1398,19 @@ export async function holdPromotedTurn(
   until: string,
 ): Promise<boolean> {
   const threadId = requireThreadId(rawThreadId);
-  return await store.withThreadLock(threadId, async () => {
-    const turn = (await store.readTurns(threadId)).find((candidate) => candidate.id === turnId);
+  return await store.withThreadLock(threadId, () => runStoreSteps(store, function* (io): StoreSteps<boolean> {
+    const turn = (yield* storeStep(io.readTurns(threadId))).find((candidate) => candidate.id === turnId);
     if (!turn || turn.status !== "running" || store.isTracked(turnId)) return false;
     const now = store.nowIso();
-    await store.updateTurn(threadId, turnId, {
+    yield* storeStep(io.updateTurn(threadId, turnId, {
       status: "queued",
       scheduledFor: until,
       scheduleReason: "usage-hold",
       // Released: whoever runs it at the reset takes it then.
       owner: null,
       updatedAt: now,
-    });
-    await store.appendLedger(threadId, "activity", {
+    }));
+    yield* storeStep(io.appendLedger(threadId, "activity", {
       id: store.newId(),
       threadId,
       turnId,
@@ -1401,10 +1418,10 @@ export async function holdPromotedTurn(
       summary: "Held until the usage limit resets",
       payload: { until },
       createdAt: now,
-    });
-    store.emit(threadId, "turn-held");
+    }));
+    afterStoreCommit(io, () => store.emit(threadId, "turn-held"));
     return true;
-  });
+  }));
 }
 
 /**
@@ -1468,7 +1485,7 @@ function waitingInteractionMode(turn: StoredTurn, threadMode: InteractionMode): 
  * only messages queued on the same side of it travel with `next`, so nothing
  * queued after it overtakes it. Each keeps its own turn.
  */
-async function batchQueuedLocked(store: ThreadStore, threadId: string, next: StoredTurn, turns: readonly StoredTurn[], now: string, threadMode: InteractionMode, baseModel: ModelSelection): Promise<void> {
+function* batchQueuedLocked(io: MutationStore, store: ThreadStore, threadId: string, next: StoredTurn, turns: readonly StoredTurn[], now: string, threadMode: InteractionMode, baseModel: ModelSelection): StoreSteps<void> {
   if (next.queue && next.scheduleReason !== "usage-reset") return;
   const nextAt = turns.findIndex((turn) => turn.id === next.id);
   const onwards = nextAt < 0 ? [] : turns.slice(nextAt + 1);
@@ -1486,7 +1503,7 @@ async function batchQueuedLocked(store: ThreadStore, threadId: string, next: Sto
   // No candidate means nothing to batch: do not read the message ledger here
   // (a recovery read failure is the recovery's to observe).
   if (candidates.length === 0) return;
-  const messages = await store.readMessages(threadId);
+  const messages = yield* storeStep(io.readMessages(threadId));
   if (isMaintenanceTurn(next, messages)) return;
   const isControl = (turn: StoredTurn): boolean => {
     const kind = driverKindOfInstance((turn.modelSelection ?? baseModel).instanceId);
@@ -1501,13 +1518,19 @@ async function batchQueuedLocked(store: ThreadStore, threadId: string, next: Sto
   const batch = candidates.filter((turn) => side.has(turn.id) && !isMaintenanceTurn(turn, messages) && !isControl(turn));
   if (batch.length === 0) return;
   const folded = new Set(batch.map((turn) => turn.id));
-  await store.rewriteLedger(threadId, "messages", messages.map((message) => (folded.has(message.turnId) ? { ...message, turnId: next.id } : message)));
   // The parent still waits on a message folded into this turn.
   const owed = batch.some((turn) => turn.parentNotice === true || turn.handoffOpen === true);
-  await store.rewriteLedger(threadId, "turns", turns.filter((turn) => !folded.has(turn.id)).map((turn) => (
-    owed && turn.id === next.id ? { ...turn, parentNotice: true as const } : turn
-  )));
-  await store.appendLedger(threadId, "activity", {
+  if ("moveMessages" in io) {
+    io.moveMessages(threadId, folded, next.id);
+    io.deleteLedgerRows(threadId, "turns", folded);
+    if (owed) io.updateTurn(threadId, next.id, { parentNotice: true });
+  } else {
+    yield* storeStep(io.rewriteLedger(threadId, "messages", messages.map((message) => (folded.has(message.turnId) ? { ...message, turnId: next.id } : message))));
+    yield* storeStep(io.rewriteLedger(threadId, "turns", turns.filter((turn) => !folded.has(turn.id)).map((turn) => (
+      owed && turn.id === next.id ? { ...turn, parentNotice: true as const } : turn
+    ))));
+  }
+  yield* storeStep(io.appendLedger(threadId, "activity", {
     id: store.newId(),
     threadId,
     turnId: next.id,
@@ -1515,7 +1538,7 @@ async function batchQueuedLocked(store: ThreadStore, threadId: string, next: Sto
     summary: `${batch.length + 1} queued messages sent together`,
     payload: { turnIds: [...folded] },
     createdAt: now,
-  });
+  }));
 }
 
 /**
@@ -1632,9 +1655,9 @@ function continueStale(turns: readonly StoredTurn[], turn: StoredTurn, instant: 
 }
 
 /** Caller must hold the thread lock. Take back a stale automatic continue before it runs. */
-async function cancelStaleContinueLocked(store: ThreadStore, threadId: string, turn: StoredTurn, now: string): Promise<void> {
-  await store.updateTurn(threadId, turn.id, { status: "interrupted", updatedAt: now, completedAt: now });
-  await store.appendLedger(threadId, "activity", {
+function* cancelStaleContinueLocked(io: MutationStore, store: ThreadStore, threadId: string, turn: StoredTurn, now: string): StoreSteps<void> {
+  yield* storeStep(io.updateTurn(threadId, turn.id, { status: "interrupted", updatedAt: now, completedAt: now }));
+  yield* storeStep(io.appendLedger(threadId, "activity", {
     id: store.newId(),
     threadId,
     turnId: turn.id,
@@ -1644,15 +1667,15 @@ async function cancelStaleContinueLocked(store: ThreadStore, threadId: string, t
     // than show a turn that never happened.
     ...(!startedTurn(turn) ? { payload: { beforeStart: true } } : {}),
     createdAt: now,
-  });
-  store.emit(threadId, "turn-interrupted");
+  }));
+  afterStoreCommit(io, () => store.emit(threadId, "turn-interrupted"));
 }
 
-async function promoteQueuedLocked(store: ThreadStore, threadId: string, now: string, admittedId?: string, summary = false): Promise<string | null> {
-  const thread = requireStoredThread(await store.readThreadRecord(threadId), threadId);
+function* promoteQueuedLocked(io: MutationStore, store: ThreadStore, threadId: string, now: string, admittedId?: string, summary = false): StoreSteps<string | null> {
+  const thread = requireStoredThread(yield* storeStep(io.readThreadRecord(threadId)), threadId);
   const pause = thread.usagePause;
   if (pause && (pause.forced || !summary && pause.phase !== "resuming" && (admittedId === undefined || pause.recoveryTurnId !== admittedId))) return null;
-  let turns = await store.readTurns(threadId);
+  let turns = yield* storeStep(io.readTurns(threadId));
   // A live turn blocks promotion: a running one, an ownerless one, or one
   // with a status no build writes. So does a turns ledger hiding rows.
   if (liveTurn(turns) || hiddenTurnsProblem(store, threadId)) return null;
@@ -1667,13 +1690,13 @@ async function promoteQueuedLocked(store: ThreadStore, threadId: string, now: st
     for (const turn of turns) {
       if (!isStaleContinueTurn(turns, turn, instant)) continue;
       if (turn.queue?.wakeUp === true) {
-        messages ??= await store.readMessages(threadId);
+        messages ??= yield* storeStep(io.readMessages(threadId));
         if (wakeUpHasRiders(messages, turn)) continue;
       }
-      await cancelStaleContinueLocked(store, threadId, turn, now);
+      yield* cancelStaleContinueLocked(io, store, threadId, turn, now);
       stale = true;
     }
-    if (stale) turns = await store.readTurns(threadId);
+    if (stale) turns = yield* storeStep(io.readTurns(threadId));
   }
   const threadHeld = admittedId === undefined && threadStatus(thread, instant) !== "active";
   const next = turns.find((turn) => {
@@ -1704,26 +1727,26 @@ async function promoteQueuedLocked(store: ThreadStore, threadId: string, now: st
     // settle held back are marked, never an ordinary queue: a turn queued
     // behind a protection-interrupted turn keeps waiting for the next send
     // or settle.
-    await holdQueuedForAdmission(store, threadId, instant);
+    yield* holdQueuedForAdmission(io, threadId, instant);
   }
   if (!next) return null;
-  const executionSeq = await allocateTurnSeqLocked(store, thread, turns);
-  await store.writeThreadRecord({
+  const executionSeq = yield* allocateTurnSeqLocked(io, thread, turns);
+  yield* storeStep(io.writeThreadRecord({
     ...thread,
     turnSeq: executionSeq,
     ...(pause && pause.recoveryTurnId === next.id ? { usagePause: { ...pause, phase: "resuming" } } : {}),
-  });
-  await batchQueuedLocked(store, threadId, next, turns, now, thread.interactionMode, thread.modelSelection);
-  await store.updateTurn(threadId, next.id, { status: "running", executionSeq, interactionMode: waitingInteractionMode(next, thread.interactionMode), owner: currentTurnOwner(), startedAt: now, updatedAt: now, ...(next.heldAtSettle || next.heldBySnooze ? { heldAtSettle: undefined, heldBySnooze: undefined } : {}) });
-  await store.appendLedger(threadId, "activity", {
+  }));
+  yield* batchQueuedLocked(io, store, threadId, next, turns, now, thread.interactionMode, thread.modelSelection);
+  yield* storeStep(io.updateTurn(threadId, next.id, { status: "running", executionSeq, interactionMode: waitingInteractionMode(next, thread.interactionMode), owner: currentTurnOwner(), startedAt: now, updatedAt: now, ...(next.heldAtSettle || next.heldBySnooze ? { heldAtSettle: undefined, heldBySnooze: undefined } : {}) }));
+  yield* storeStep(io.appendLedger(threadId, "activity", {
     id: store.newId(),
     threadId,
     turnId: next.id,
     kind: "turn.promoted",
     summary: next.id,
     createdAt: now,
-  });
-  store.emit(threadId, "turn-promoted");
+  }));
+  afterStoreCommit(io, () => store.emit(threadId, "turn-promoted"));
   return next.id;
 }
 
@@ -1733,21 +1756,21 @@ async function promoteQueuedLocked(store: ThreadStore, threadId: string, now: st
  */
 export async function requeueHeldDispatch(store: ThreadStore, threadId: string, turnId: string, reason: string): Promise<void> {
   store.untrackRunning(turnId);
-  await store.withThreadLock(threadId, async () => {
-    const fresh = (await store.readTurns(threadId)).find((candidate) => candidate.id === turnId);
+  await store.withThreadLock(threadId, () => runStoreSteps(store, function* (io): StoreSteps<void> {
+    const fresh = (yield* storeStep(io.readTurns(threadId))).find((candidate) => candidate.id === turnId);
     if (!fresh || fresh.status !== "running" || store.isTracked(turnId)) return;
     const now = store.nowIso();
-    await store.updateTurn(threadId, turnId, { status: "queued", heldAtSettle: true, owner: null, updatedAt: now });
-    await store.appendLedger(threadId, "activity", {
+    yield* storeStep(io.updateTurn(threadId, turnId, { status: "queued", heldAtSettle: true, owner: null, updatedAt: now }));
+    yield* storeStep(io.appendLedger(threadId, "activity", {
       id: store.newId(),
       threadId,
       turnId,
       kind: "turn.held",
       summary: reason,
       createdAt: now,
-    });
-    store.emit(threadId, "turn-held");
-  }).catch(() => undefined);
+    }));
+    afterStoreCommit(io, () => store.emit(threadId, "turn-held"));
+  })).catch(() => undefined);
 }
 
 /**
@@ -1760,11 +1783,11 @@ export async function requeueHeldDispatch(store: ThreadStore, threadId: string, 
  *
  * Caller must hold the thread lock.
  */
-async function holdQueuedForAdmission(store: ThreadStore, threadId: string, instant: number): Promise<void> {
-  for (const turn of await store.readTurns(threadId)) {
+function* holdQueuedForAdmission(io: MutationStore, threadId: string, instant: number): StoreSteps<void> {
+  for (const turn of yield* storeStep(io.readTurns(threadId))) {
     if (turn.status === "queued" && !turn.queue && turn.scheduleReason !== "usage-reset" && turn.scheduleReason !== "usage-hold"
       && !isHeldTurn(turn, instant) && !turn.heldAtSettle && !turn.heldBySnooze) {
-      await store.updateTurn(threadId, turn.id, { heldAtSettle: true });
+      yield* storeStep(io.updateTurn(threadId, turn.id, { heldAtSettle: true }));
     }
   }
 }
@@ -1807,21 +1830,21 @@ export async function holdStrandedPromotions(store: ThreadStore, rawThreadId: st
  */
 export async function promoteDueScheduledTurn(store: ThreadStore, rawThreadId: string, admittedId?: string, summary = false): Promise<StoredTurn | null> {
   const threadId = requireThreadId(rawThreadId);
-  return await store.withThreadLock(threadId, async () => {
+  return await store.withThreadLock(threadId, () => runStoreSteps(store, function* (io): StoreSteps<StoredTurn | null> {
     const now = store.nowIso();
-    const turns = await store.readTurns(threadId);
+    const turns = yield* storeStep(io.readTurns(threadId));
     if (openTurn(turns)) return null;
     // A manual continuation in flight owns the checkout: a due turn waits
     // for the handoff to clear its claim rather than starting beside it.
-    const record = await store.readThreadRecord(threadId);
-    if (!record || (await continuationInFlight(store, record)).blocked) return null;
+    const record = yield* storeStep(io.readThreadRecord(threadId));
+    if (!record || (yield* checkContinuationClaim(io, store, record)).blocked) return null;
     const due = turns.find(
       (turn) => turn.status === "queued" && (admittedId ? turn.id === admittedId : typeof turn.scheduledFor === "string") && !isHeldTurn(turn, Date.parse(now)),
     );
     if (!due) return null;
-    await promoteQueuedLocked(store, threadId, now, admittedId ?? due.id, summary);
-    return (await store.readTurns(threadId)).find((turn) => turn.status === "running" && !store.isTracked(turn.id)) ?? null;
-  });
+    yield* promoteQueuedLocked(io, store, threadId, now, admittedId ?? due.id, summary);
+    return (yield* storeStep(io.readTurns(threadId))).find((turn) => turn.status === "running" && !store.isTracked(turn.id)) ?? null;
+  }));
 }
 
 export interface FinishTurnInput {
@@ -1831,6 +1854,8 @@ export interface FinishTurnInput {
   readonly usage?: TurnUsage | null;
   readonly turnOutputTokens?: number;
   readonly generation?: { readonly characters: number; readonly durationMs: number };
+  /** Prepared outside SQLite, then committed with the outcome. */
+  readonly checkpoint?: StoredCheckpoint;
 }
 
 async function finishTurn(
@@ -1845,10 +1870,10 @@ async function finishTurn(
   if (!turnId) {
     throw new CliError("TURN_ID_REQUIRED", "A non-empty turn id is required.", { exitCode: 2 });
   }
-  return await thenDelegationWrites((writes) => store.withThreadLock(threadId, async () => {
+  return await thenDelegationWrites((writes) => store.withThreadLock(threadId, () => runStoreSteps(store, function* (io): StoreSteps<{ thread: StoredThread; turn: StoredTurn; promotedTurnId: string | null }> {
     const now = store.nowIso();
-    const thread = requireStoredThread(await store.readThreadRecord(threadId), threadId);
-    const turns = await store.readTurns(threadId);
+    const thread = requireStoredThread(yield* storeStep(io.readThreadRecord(threadId)), threadId);
+    const turns = yield* storeStep(io.readTurns(threadId));
     const turn = turns.find((candidate) => candidate.id === turnId);
     if (!turn) {
       throw new CliError("TURN_NOT_FOUND", `No turn exists with id ${turnId}.`, {
@@ -1862,28 +1887,29 @@ async function finishTurn(
         details: { threadId, turnId, status: turn.status },
       });
     }
+    if (input.checkpoint) yield* storeStep(io.appendLedger(threadId, "checkpoints", input.checkpoint));
     if (status === "completed" && input.text !== undefined) {
-      await store.appendLedger(threadId, "messages", {
+      yield* storeStep(io.appendLedger(threadId, "messages", {
         id: store.newId(),
         threadId,
         turnId,
         role: "assistant",
         text: input.text,
         createdAt: now,
-      });
+      }));
     }
-    store.untrackRunning(turnId);
+    afterStoreCommit(io, () => store.untrackRunning(turnId));
     // A review task decides here, before the turn is written: the decision
     // rides on the terminal turn update, and the delegation row follows it.
-    const review = await settleReviewDecision({
-      store,
+    const review = yield* settleReviewDecision({
+      store: io,
       thread,
       turn,
       turns,
       status,
       attempted: true,
     });
-    const updated = await store.updateTurn(threadId, turnId, {
+    const updated = yield* storeStep(io.updateTurn(threadId, turnId, {
       status,
       ...(status === "failed" && input.error !== undefined ? { error: input.error } : {}),
       ...(input.usage !== undefined ? { usage: input.usage } : {}),
@@ -1892,34 +1918,34 @@ async function finishTurn(
       ...(review !== null ? { reviewDecision: review.decision } : {}),
       updatedAt: now,
       completedAt: now,
-    });
+    }));
     if (!updated) {
       throw new CliError("TURN_NOT_FOUND", `No turn exists with id ${turnId}.`, {
         exitCode: 3,
         details: { threadId, turnId },
       });
     }
-    await store.appendLedger(threadId, "activity", {
+    yield* storeStep(io.appendLedger(threadId, "activity", {
       id: store.newId(),
       threadId,
       turnId,
       kind: status === "completed" ? "turn.completed" : "turn.failed",
       summary: status === "failed" ? (input.error ?? turnId) : turnId,
       createdAt: now,
-    });
-    queueDelegationWrites(store, writes, threadId, review, turn);
+    }));
+    afterStoreCommit(io, () => queueDelegationWrites(store, writes, threadId, review, turn));
     // A settle during a drain promotes nothing: a promoted turn would start on
     // a server that is going away. Held for the admission path, it runs once
     // the next server is up.
     let promotedTurnId: string | null = null;
-    if (isDraining()) await holdQueuedForAdmission(store, threadId, Date.parse(now));
-    else promotedTurnId = await promoteQueuedLocked(store, threadId, now);
-    const latestThread = (await store.readThreadRecord(threadId)) ?? thread;
+    if (isDraining()) yield* holdQueuedForAdmission(io, threadId, Date.parse(now));
+    else promotedTurnId = yield* promoteQueuedLocked(io, store, threadId, now);
+    const latestThread = (yield* storeStep(io.readThreadRecord(threadId))) ?? thread;
     const next = { ...latestThread, updatedAt: now };
-    await store.writeThreadRecord(next);
-    store.emit(threadId, status === "completed" ? "turn-completed" : "turn-failed");
+    yield* storeStep(io.writeThreadRecord(next));
+    afterStoreCommit(io, () => store.emit(threadId, status === "completed" ? "turn-completed" : "turn-failed"));
     return { thread: next, turn: updated, promotedTurnId };
-  }));
+  })));
 }
 
 /** Stage 2 drivers call this when the provider run finishes. */
@@ -1973,6 +1999,7 @@ export async function interruptTurn(
   options: {
     readonly reason?: string;
     readonly usage?: StoredTurn["usage"];
+    readonly checkpoint?: StoredCheckpoint;
     /**
      * A reason to leave the turn alone, read under the thread lock at the
      * moment of the write. A caller that decided to stop the turn outside
@@ -1985,11 +2012,23 @@ export async function interruptTurn(
 ): Promise<InterruptTurnResult> {
   const threadId = requireThreadId(rawThreadId);
   const turnId = rawTurnId?.trim() || undefined;
-  return await thenDelegationWrites((writes) => store.withThreadLock(threadId, async () => {
+  const result = await thenDelegationWrites((writes) => store.withThreadLock(threadId, () => runStoreSteps(store, function* (io): StoreSteps<InterruptTurnResult | CliError> {
     const now = store.nowIso();
-    const thread = requireStoredThread(await store.readThreadRecord(threadId), threadId);
-    requireNotArchived(thread, "be interrupted");
-    const turns = await store.readTurns(threadId);
+    let thread: StoredThread | undefined;
+    let turns: StoredTurn[];
+    try {
+      thread = requireStoredThread(yield* storeStep(io.readThreadRecord(threadId)), threadId);
+      requireNotArchived(thread, "be interrupted");
+      turns = yield* storeStep(io.readTurns(threadId));
+    } catch (cause) {
+      if (!(cause instanceof CliError) || cause.code !== "INVALID_STORE_ROW" || !("findTrackedTurn" in io) || options.holdIf?.() === true) throw cause;
+      const tracked = io.findTrackedTurn(threadId, turnId);
+      if (tracked === undefined) throw cause;
+      // Stop only a local run proved to belong to this thread. Its bad row
+      // still needs quarantine; without a thread record, report that error.
+      io.defer(() => store.abortRunning(tracked));
+      return thread === undefined ? cause : { thread, turn: null, interrupted: true };
+    }
     const target = turnId
       ? (turns.find((turn) => turn.id === turnId) ?? null)
       : liveTurn(turns);
@@ -1999,12 +2038,14 @@ export async function interruptTurn(
       // The row is hidden in a skipped line, but this process runs the turn:
       // abort the run. Anything else is for the quarantine, not a stop.
       if (turnId !== undefined && store.isTracked(turnId)) {
-        store.abortRunning(turnId);
+        afterStoreCommit(io, () => store.abortRunning(turnId));
         return { thread, turn: null, interrupted: true };
       }
       return { thread, turn: null, interrupted: false };
     }
     if (isKnownTurnStatus(target.status) && target.status !== "running" && target.status !== "queued") {
+      // An explicit stop can win before the runner finishes taking its checkpoint.
+      if (options.checkpoint) yield* storeStep(io.appendLedger(threadId, "checkpoints", options.checkpoint));
       return { thread, turn: target, interrupted: false };
     }
     // The last word before the write, read under the lock: a caller that
@@ -2023,34 +2064,37 @@ export async function interruptTurn(
     let targetForStop = target;
     let threadForStop = thread;
     if (target.status !== "queued" && target.executionSeq === undefined) {
-      const { highest, seeded } = await seedLegacyExecutionSeqsLocked(store, thread, turns);
+      const { highest, seeded } = yield* seedLegacyExecutionSeqsLocked(io, thread, turns);
       const legacySeq = seeded.get(target.id) ?? highest + 1;
       const nextHighest = Math.max(highest, legacySeq);
       threadForStop = { ...thread, turnSeq: nextHighest };
-      await store.writeThreadRecord(threadForStop);
+      yield* storeStep(io.writeThreadRecord(threadForStop));
       if (!seeded.has(target.id)) {
-        await store.updateTurn(threadId, target.id, { executionSeq: legacySeq });
+        yield* storeStep(io.updateTurn(threadId, target.id, { executionSeq: legacySeq }));
       }
       targetForStop = { ...target, executionSeq: legacySeq };
     }
     const hasRunner = store.isTracked(targetForStop.id);
-    const updated = await interruptTurnLocked(store, writes, threadForStop, targetForStop, now, usagePause, options.reason, options.usage);
+    if (options.checkpoint) yield* storeStep(io.appendLedger(threadId, "checkpoints", options.checkpoint));
+    const updated = yield* interruptTurnLocked(io, store, writes, threadForStop, targetForStop, now, usagePause, options.reason, options.usage);
     if (hasRunner && !isDraining()) {
-      await promoteQueuedLocked(store, threadId, now);
+      yield* promoteQueuedLocked(io, store, threadId, now);
     } else {
       // No runner is alive to take a promotion (a dead runner, or a stop
       // from another process) — or a drain is stopping the server: a
       // promotion it took would start on the way out. Either way the queued
       // turns are held for the admission path instead of stranding one of
       // them `running` with an owner but no run.
-      await holdQueuedForAdmission(store, threadId, Date.parse(now));
+      yield* holdQueuedForAdmission(io, threadId, Date.parse(now));
     }
-    const latestThread = (await store.readThreadRecord(threadId)) ?? threadForStop;
+    const latestThread = (yield* storeStep(io.readThreadRecord(threadId))) ?? threadForStop;
     const next = { ...latestThread, updatedAt: now };
-    await store.writeThreadRecord(next);
-    store.emit(threadId, "turn-interrupted");
+    yield* storeStep(io.writeThreadRecord(next));
+    afterStoreCommit(io, () => store.emit(threadId, "turn-interrupted"));
     return { thread: next, turn: updated, interrupted: true };
-  }));
+  })));
+  if (result instanceof CliError) throw result;
+  return result;
 }
 
 /**
@@ -2102,29 +2146,29 @@ export interface SettleOptions {
 export async function settleThread(store: ThreadStore, rawThreadId: string, options: SettleOptions = {}): Promise<StoredThread> {
   const threadId = requireThreadId(rawThreadId);
   const family = await threadFamily(store, threadId);
-  return await thenDelegationWrites((writes) => withThreadLocks(store, family, async () => {
+  return await thenDelegationWrites((writes) => withThreadLocks(store, family, () => runStoreSteps(store, function* (io): StoreSteps<StoredThread> {
     const now = store.nowIso();
     const members: StoredThread[] = [];
     const blocked: Array<{ id: string; running: boolean; thread: StoredThread }> = [];
     for (const id of family) {
-      const thread = requireStoredThread(await store.readThreadRecord(id), id);
+      const thread = requireStoredThread(yield* storeStep(io.readThreadRecord(id)), id);
       if (id === threadId) requireNotArchived(thread, "change settlement state");
       if (thread.archivedAt != null || thread.deletedAt != null) continue;
       members.push(thread);
-      const running = liveTurn(await store.readTurns(id)) !== null;
+      const running = liveTurn(yield* storeStep(io.readTurns(id))) !== null;
       if (running || thread.hasPendingApprovals || thread.hasPendingUserInput) blocked.push({ id, running, thread });
     }
     if (blocked.length > 0 && options.stop === true) {
       for (const entry of blocked) {
         // Every live turn, queued ones included: a queue left behind would start the moment the settled thread woke.
-        for (const turn of await store.readTurns(entry.id)) {
+        for (const turn of yield* storeStep(io.readTurns(entry.id))) {
           if (turn.status === "running" || turn.status === "queued" || !isKnownTurnStatus(turn.status)) {
-            await interruptTurnLocked(store, writes, entry.thread, turn, now, undefined, "The thread was settled, stopping its work.");
+            yield* interruptTurnLocked(io, store, writes, entry.thread, turn, now, undefined, "The thread was settled, stopping its work.");
           }
         }
         const index = members.findIndex((member) => member.id === entry.id);
         if (index !== -1) members[index] = { ...members[index]!, hasPendingApprovals: false, hasPendingUserInput: false };
-        store.emit(entry.id, "turn-interrupted");
+        afterStoreCommit(io, () => store.emit(entry.id, "turn-interrupted"));
       }
       blocked.length = 0;
     }
@@ -2156,32 +2200,32 @@ export async function settleThread(store: ThreadStore, rawThreadId: string, opti
       // is managed through the Work queue, and automatic input never unsettles
       // a settled thread while held.
       const next: StoredThread = { ...thread, settledAt: now, settledOverride: null, snoozedUntil: null, snoozeGeneration: null, snoozeConditions: null, snoozeLatched: null, updatedAt: now, ...(thread.usagePause?.forced ? { usagePause: null } : {}) };
-      await store.writeThreadRecord(next);
-      store.emit(thread.id, "settled");
+      yield* storeStep(io.writeThreadRecord(next));
+      afterStoreCommit(io, () => store.emit(thread.id, "settled"));
       if (thread.id === threadId) result = next;
     }
     return result ?? members.find((thread) => thread.id === threadId)!;
-  }));
+  })));
 }
 
 /** The mirror of `settleThread`: the thread and its descendants are woken; nothing can block it. Returns the requested thread's record. */
 export async function unsettleThread(store: ThreadStore, rawThreadId: string): Promise<StoredThread> {
   const threadId = requireThreadId(rawThreadId);
   const family = await threadFamily(store, threadId);
-  return await withThreadLocks(store, family, async () => {
+  return await withThreadLocks(store, family, () => runStoreSteps(store, function* (io): StoreSteps<StoredThread> {
     const now = store.nowIso();
     let result: StoredThread | null = null;
     for (const id of family) {
-      const thread = requireStoredThread(await store.readThreadRecord(id), id);
+      const thread = requireStoredThread(yield* storeStep(io.readThreadRecord(id)), id);
       if (id === threadId) requireNotArchived(thread, "change settlement state");
       if (thread.archivedAt != null || thread.deletedAt != null) continue;
       const next: StoredThread = { ...thread, settledAt: null, settledOverride: "active", unsettledAt: now, updatedAt: now };
-      await store.writeThreadRecord(next);
-      store.emit(id, "unsettle");
+      yield* storeStep(io.writeThreadRecord(next));
+      afterStoreCommit(io, () => store.emit(id, "unsettle"));
       if (id === threadId) result = next;
     }
     return result!;
-  });
+  }));
 }
 
 /**

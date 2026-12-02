@@ -27,12 +27,12 @@ declare module "bun:sqlite" {
     run(...params: Params): StatementResult;
   }
 
-  export interface Transaction<Params extends readonly unknown[]> {
-    (...params: Params): void;
-    deferred(...params: Params): void;
+  export interface Transaction<Params extends readonly unknown[], Result> {
+    (...params: Params): Result;
+    deferred(...params: Params): Result;
     /** `BEGIN IMMEDIATE`: every write transaction in the store uses this. */
-    immediate(...params: Params): void;
-    exclusive(...params: Params): void;
+    immediate(...params: Params): Result;
+    exclusive(...params: Params): Result;
   }
 
   export interface DatabaseOptions {
@@ -47,7 +47,8 @@ declare module "bun:sqlite" {
     constructor(filename: string, options?: DatabaseOptions);
     query<Row = Record<string, unknown>, Params extends readonly unknown[] = readonly unknown[]>(sql: string): Statement<Row, Params>;
     exec(sql: string): void;
-    transaction<Params extends readonly unknown[]>(fn: (...params: Params) => void): Transaction<Params>;
+    readonly inTransaction: boolean;
+    transaction<Params extends readonly unknown[], Result>(fn: (...params: Params) => Result): Transaction<Params, Result>;
     close(): void;
   }
 }

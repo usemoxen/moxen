@@ -1238,7 +1238,7 @@ export async function editWorkQueue(ctx: OperationContext, threadId: string, tur
         if (movedOrder !== undefined) next = { ...next, order: movedOrder };
         if (action === "hold" || action === "release") next = { ...next, held: action === "hold" };
         if (action === "remove" || action === "restore") next = { ...next, removed: action === "remove", held: action === "restore" ? true : next.held };
-        if (action === "restore") {
+        if (action === "restore" && !ctx.store.transaction) {
           const thread = await ctx.store.readThreadRecord(threadId);
           if (thread?.usagePause?.recoveryTurnId === turnId) {
             const { error, ...pause } = thread.usagePause;
@@ -1258,10 +1258,37 @@ export async function editWorkQueue(ctx: OperationContext, threadId: string, tur
           summaryToStop = openTurn(await ctx.store.readTurns(threadId)) ?? summaryToStop;
         }
         const patchedStatus = action === "remove" ? { status: "interrupted" as const, completedAt: ctx.store.nowIso() } : action === "restore" ? { status: "queued" as const, completedAt: null } : {};
+        const patchedHandoff = action === "restore" && turn.handoff?.repairAttempts !== undefined
+          ? (() => { const { repairAttempts: _reset, ...kept } = turn.handoff; return { handoff: kept }; })()
+          : {};
+        // Taken back while it waited: the cancellation hides an unsent prompt
+        // from the transcript. A restored turn that already ran keeps its history.
+        const removal = () => ({
+          id: ctx.store.newId(), threadId, turnId, kind: "turn.interrupted", summary: turnId,
+          payload: { beforeStart: true }, createdAt: ctx.store.nowIso(),
+        });
+        const removedBeforeStart = action === "remove" && !startedTurn(turn);
+        if (ctx.store.transaction) {
+          ctx.store.transaction((tx) => {
+            const fresh = tx.readTurns(threadId).find((candidate) => candidate.id === turnId);
+            if (JSON.stringify(fresh) !== JSON.stringify(turn)) {
+              throw new CliError("QUEUE_ENTRY_CHANGED", "The queue entry changed while preparing the edit. Try again.");
+            }
+            if (action === "restore") {
+              const thread = tx.readThreadRecord(threadId);
+              if (thread?.usagePause?.recoveryTurnId === turnId) {
+                const { error, ...pause } = thread.usagePause;
+                if (error !== undefined || pause.phase !== "waiting") tx.writeThreadRecord({ ...thread, usagePause: { ...pause, phase: "waiting" } });
+              }
+            }
+            tx.updateTurn(threadId, turnId, { queue: next, ...patchedStatus, ...(clearStagedTransfer ? { handoff: undefined } : patchedHandoff) });
+            if (removedBeforeStart) tx.appendLedger(threadId, "activity", removal());
+            tx.defer(() => ctx.store.emit(threadId, "queue-edited"));
+          });
+          return;
+        }
         if (clearStagedTransfer) {
-          // Drop the staging claim itself (updateTurn cannot delete a key):
-          // a restored or removed staged entry reads as ordinary queue
-          // history from here on.
+          // A restored or removed staged entry reads as ordinary queue history.
           const current = await ctx.store.readTurns(threadId);
           await ctx.store.rewriteLedger(
             threadId,
@@ -1273,19 +1300,9 @@ export async function editWorkQueue(ctx: OperationContext, threadId: string, tur
             }),
           );
         } else {
-          const patchedHandoff = action === "restore" && turn.handoff?.repairAttempts !== undefined
-            ? (() => { const { repairAttempts: _reset, ...kept } = turn.handoff; return { handoff: kept }; })()
-            : {};
           await ctx.store.updateTurn(threadId, turnId, { queue: next, ...patchedStatus, ...patchedHandoff });
         }
-        // Taken back while it waited: record the before-start cancellation so
-        // the transcript drops it instead of showing it as sent (MXN-401). A
-        // restored turn that already ran keeps its history.
-        const removedBeforeStart = action === "remove" && !startedTurn(turn);
-        if (removedBeforeStart) await ctx.store.appendLedger(threadId, "activity", {
-          id: ctx.store.newId(), threadId, turnId, kind: "turn.interrupted", summary: turnId,
-          payload: { beforeStart: true }, createdAt: ctx.store.nowIso(),
-        });
+        if (removedBeforeStart) await ctx.store.appendLedger(threadId, "activity", removal());
         ctx.store.emit(threadId, "queue-edited");
       };
       await editLocked();
@@ -3147,16 +3164,26 @@ export async function reconcileAbandonedTransferClaims(ctx: OperationContext, so
       unstage.add(turn.id);
     }
     if (unstage.size === 0) return;
-    await store.rewriteLedger(
-      sourceId,
-      "turns",
-      turns.map((candidate) => {
-        if (!unstage.has(candidate.id)) return candidate;
-        const { handoff: _abandoned, ...rest } = candidate;
-        return rest.queue ? { ...rest, queue: { ...rest.queue, removed: false } } : rest;
-      }),
-    );
-    store.emit(sourceId, "queue-changed");
+    if (store.transaction) {
+      store.transaction((tx) => {
+        for (const candidate of tx.readTurns(sourceId)) {
+          if (!unstage.has(candidate.id)) continue;
+          tx.updateTurn(sourceId, candidate.id, { handoff: undefined, ...(candidate.queue ? { queue: { ...candidate.queue, removed: false } } : {}) });
+        }
+        tx.defer(() => store.emit(sourceId, "queue-changed"));
+      });
+    } else {
+      await store.rewriteLedger(
+        sourceId,
+        "turns",
+        turns.map((candidate) => {
+          if (!unstage.has(candidate.id)) return candidate;
+          const { handoff: _abandoned, ...rest } = candidate;
+          return rest.queue ? { ...rest, queue: { ...rest.queue, removed: false } } : rest;
+        }),
+      );
+      store.emit(sourceId, "queue-changed");
+    }
   });
 }
 
@@ -3379,16 +3406,20 @@ async function migrateStagedMessages(ctx: OperationContext, sourceId: string, de
         const live = entry !== null && (entry.status === "running" || (entry.status === "queued" && entry.queue !== undefined && entry.queue.removed !== true));
         const movedOnward = entry !== null && (await onwardWorkPending(store, entry));
         if (whole && (live || movedOnward)) continue;
-        const current = await store.readTurns(sourceId);
-        await store.rewriteLedger(
-          sourceId,
-          "turns",
-          current.map((candidate) => {
-            if (candidate.id !== sourceTurn.id) return candidate;
-            const { handoff: _moved, ...rest } = candidate;
-            return rest;
-          }),
-        );
+        if (store.transaction) {
+          store.transaction((tx) => tx.updateTurn(sourceId, sourceTurn.id, { handoff: undefined }));
+        } else {
+          const current = await store.readTurns(sourceId);
+          await store.rewriteLedger(
+            sourceId,
+            "turns",
+            current.map((candidate) => {
+              if (candidate.id !== sourceTurn.id) return candidate;
+              const { handoff: _moved, ...rest } = candidate;
+              return rest;
+            }),
+          );
+        }
         if (!whole && entry && entry.status === "queued" && entry.queue && entry.queue.removed !== true) {
           const updated = await store.updateTurn(destinationId, entry.id, {
             status: "interrupted",
@@ -4718,6 +4749,22 @@ export async function revertThread(
     return { threadId, keptTurns: Math.min(keepTurns, ran.length), removedTurns: 0, providers: [] };
   }
 
+  const dropped = new Set(removed.map((turn) => turn.id));
+  const assertTransferSafe = (current: readonly StoredTurn[]): void => {
+    const affected = current.find((turn) => {
+      const destination = isTransferDestinationRequestId(turn.queue?.requestId);
+      if (dropped.has(turn.id)) return destination || isTransferredTurn(turn);
+      // A removed entry is still restorable. The wait on its opener, including
+      // an older unmarked wait, would never finish after that opener vanished.
+      return destination && (turn.status === "queued" || turn.status === "interrupted" || turn.status === "failed")
+        && turn.queue?.conditions.some((condition) => condition.type === "entry" && condition.threadId === threadId && dropped.has(condition.turnId));
+    });
+    if (affected) throw new CliError("REVERT_TRANSFER_BLOCKED", "Revert would remove a transferred queue entry or a turn it waits for. Keep that turn when reverting.", {
+      exitCode: 4, details: { threadId, turnId: affected.id },
+    });
+  };
+  if (store.transaction) assertTransferSafe(turns);
+
   // What each provider saw of the dropped turns, in prompts.
   const messages = await store.readMessages(threadId);
   const byDriver = new Map<string, { instanceId: string; selection: ModelSelection; prompts: number }>();
@@ -4811,17 +4858,30 @@ export async function revertThread(
     filesRestored = { files: restored.files, undoRef };
   }
 
-  const dropped = new Set(removed.map((turn) => turn.id));
   const keep = <T extends { turnId?: string | null }>(rows: readonly T[]) =>
     rows.filter((row) => row.turnId == null || !dropped.has(row.turnId));
-  await store.withThreadLock(threadId, async () => {
-    const latest = await store.readTurns(threadId);
+  const assertIdle = (latest: readonly StoredTurn[]): void => {
     if (busy(latest)) {
       throw new CliError("THREAD_BUSY", `Thread ${threadId} started a turn during the revert; revert again once it settles.`, {
         exitCode: 4,
         details: { threadId },
       });
     }
+  };
+  await store.withThreadLock(threadId, async () => {
+    if (store.transaction) {
+      store.transaction((tx) => {
+        const latest = tx.readTurns(threadId);
+        assertIdle(latest);
+        assertTransferSafe(latest);
+        tx.deleteTurnHistory(threadId, dropped);
+        const record = tx.readThreadRecord(threadId);
+        if (record) tx.writeThreadRecord({ ...record, updatedAt: store.nowIso() });
+      });
+      return;
+    }
+    const latest = await store.readTurns(threadId);
+    assertIdle(latest);
     const [activities, checkpoints, currentMessages] = await Promise.all([
       store.readActivities(threadId),
       store.readCheckpoints(threadId),
