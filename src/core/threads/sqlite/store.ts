@@ -4,8 +4,11 @@
  * `SqliteThreadStore` is the JSONL `ThreadStore` with its storage primitives
  * replaced by `store.db`: same record shapes, same lock discipline, and the
  * same events. Lifecycle writes group row edits in a transaction (MXN-396),
- * and what the rollout does not cover fails closed
- * instead of silently writing the JSONL ledgers. Only the server daemon opens
+ * and delegation rows are written here too (MXN-398): appended, patched and
+ * transferred through the same transaction API, with single-key lookups
+ * answered from the schema v1 indexes. Whole-ledger rewrites are the one
+ * operation this engine does not have, and they fail closed instead of
+ * silently writing the JSONL ledgers. Only the server daemon opens
  * it, behind the `MOXEN_SQLITE_WRITES` development flag; until the cut-over
  * the JSONL store remains the default and the source of truth.
  *
@@ -51,7 +54,7 @@ import type {
   StoredTurn,
 } from "../types.js";
 import { openStoreDatabase, openStoreDatabaseReadOnly, storeDatabasePath, type OpenStoreDatabaseOptions } from "./connection.js";
-import { INSERT_ACTIVITY, INSERT_CHECKPOINT, INSERT_MESSAGE, INSERT_THREAD, INSERT_TURN } from "./inserts.js";
+import { INSERT_ACTIVITY, INSERT_CHECKPOINT, INSERT_DELEGATION, INSERT_MESSAGE, INSERT_THREAD, INSERT_TURN } from "./inserts.js";
 import { READ_QUERIES } from "./read.js";
 import {
   decodeActivity,
@@ -62,6 +65,7 @@ import {
   decodeTurn,
   encodeActivity,
   encodeCheckpoint,
+  encodeDelegation,
   encodeMessage,
   encodeScalar,
   encodeThread,
@@ -77,6 +81,22 @@ import {
 export const WRITE_QUERIES = {
   rawTurnIds: "SELECT id FROM turns WHERE thread_id = ? ORDER BY seq",
   findLiveDelegation: "SELECT * FROM delegations WHERE child_thread_id = ? AND continued_in IS NULL ORDER BY seq LIMIT 1",
+  delegationById: "SELECT * FROM delegations WHERE id = ? ORDER BY seq",
+  delegationsByChild: "SELECT * FROM delegations WHERE child_thread_id = ? ORDER BY seq",
+  delegationsByParent: "SELECT * FROM delegations INDEXED BY delegations_parent WHERE parent_thread_id = ? ORDER BY seq",
+  delegationByIdempotency: "SELECT * FROM delegations WHERE parent_thread_id = ? AND idempotency_key = ? ORDER BY seq DESC",
+  putDelegationById: `UPDATE delegations SET
+  id = $id, parent_thread_id = $parent_thread_id, child_thread_id = $child_thread_id,
+  status = $status, notify = $notify, continued_in = $continued_in, continues_task_id = $continues_task_id,
+  idempotency_key = $idempotency_key, base_branch = $base_branch, prompt = $prompt,
+  created_at = $created_at, updated_at = $updated_at, rest = $rest
+WHERE id = $id`,
+  updateDelegation: `UPDATE delegations SET
+  id = $id, parent_thread_id = $parent_thread_id, child_thread_id = $child_thread_id,
+  status = $status, notify = $notify, continued_in = $continued_in, continues_task_id = $continues_task_id,
+  idempotency_key = $idempotency_key, base_branch = $base_branch, prompt = $prompt,
+  created_at = $created_at, updated_at = $updated_at, rest = $rest
+WHERE seq = $seq`,
   seedTurnSequence: "UPDATE turns SET rest = json_set(rest, '$.executionSeq', ?) WHERE thread_id = ? AND id = ?",
   clearNoticeIdentity: "UPDATE messages SET notification = ? WHERE thread_id = ? AND id = ?",
   moveMessages: "UPDATE messages SET turn_id = ? WHERE thread_id = ? AND turn_id IN (SELECT value FROM json_each(?))",
@@ -356,7 +376,19 @@ export class SqliteThreadStore extends ThreadStore {
         ).get(id);
         return row === null ? null : this.decodeLiveRow("delegations", row, decodeDelegation);
       }),
+      delegationsByChild: checked((id) => {
+        checkThreadId(id);
+        return this.db.query<DelegationRow & { seq: number }, [string]>(WRITE_QUERIES.delegationsByChild).all(id)
+          .map((row) => this.decodeLiveRow("delegations", row, decodeDelegation));
+      }),
+      delegationsByParent: checked((id) => {
+        checkThreadId(id);
+        return this.db.query<DelegationRow & { seq: number }, [string]>(WRITE_QUERIES.delegationsByParent).all(id)
+          .map((row) => this.decodeLiveRow("delegations", row, decodeDelegation));
+      }),
       writeThreadRecord: checked((thread) => this.writeThreadSync(thread)),
+      appendDelegation: checked((delegation) => this.appendDelegationSync(delegation)),
+      updateDelegation: checked((delegationId, patch) => this.updateDelegationSync(delegationId, patch)),
       appendLedger: checked((id, name, row) => {
         this.appendSync(id, name, row);
         if (name === "activity") effects.push(() => this.emitContextActivity(id, row as StoredActivity));
@@ -464,49 +496,128 @@ export class SqliteThreadStore extends ThreadStore {
     }));
   }
 
-  // --- Out of scope here: fail closed, never write the other engine ---
+  // --- Delegations: the same writes the JSONL ledger answers, one commit each ---
 
-  override async appendDelegation(_delegation: StoredDelegation): Promise<void> {
-    throw pending("Delegation writes");
+  override async appendDelegation(delegation: StoredDelegation): Promise<void> {
+    await this.assertStoreWriteable();
+    this.write(() => this.appendDelegationSync(delegation));
   }
 
-  override async appendDelegationLocked(_delegation: StoredDelegation): Promise<void> {
-    throw pending("Delegation writes");
+  /**
+   * The ledger lock is the JSONL engine's; here the caller already holds it
+   * and the write is its own transaction, so this is the same write.
+   */
+  override async appendDelegationLocked(delegation: StoredDelegation): Promise<void> {
+    await this.appendDelegation(delegation);
   }
 
+  /**
+   * The JSONL hand-off transfer under the same two locks, with the row edits
+   * in one commit: the source's `continuedIn` patch and the destination row
+   * land together or not at all, so no reader sees a half-moved task.
+   */
   override async transferDelegation(
-    _sourceChildId: string,
-    _build: (
+    sourceChildId: string,
+    build: (
       source: StoredDelegation,
       rows: readonly StoredDelegation[],
     ) => Promise<{ readonly destination: StoredDelegation; readonly sourcePatch: Partial<StoredDelegation> } | null>,
   ): Promise<StoredDelegation | null> {
-    throw pending("Delegation writes");
+    return await this.withThreadLock("!delegations", () => this.withThreadLock(sourceChildId, async () => {
+      await this.assertStoreWriteable();
+      const source = await this.findLiveDelegation(sourceChildId);
+      if (source === null) return null;
+      const built = await build(source, await this.readDelegations());
+      if (built === null || (await this.delegationsByChild(built.destination.childThreadId)).length > 0) return null;
+      const transferred: StoredDelegation = {
+        ...source,
+        ...built.sourcePatch,
+        id: source.id,
+        continuedIn: built.destination.childThreadId,
+        updatedAt: this.nowIso(),
+      };
+      this.write(() => {
+        this.putDelegationAllById(transferred);
+        this.appendDelegationSync(built.destination);
+      });
+      return transferred;
+    }));
   }
 
-  override async updateDelegation(_delegationId: string, _patch: Partial<StoredDelegation>): Promise<StoredDelegation | null> {
-    throw pending("Delegation writes");
+  override async updateDelegation(delegationId: string, patch: Partial<StoredDelegation>): Promise<StoredDelegation | null> {
+    return await this.updateDelegationWith(delegationId, () => patch);
   }
 
+  /**
+   * The JSONL patch flow under the same ledger lock: the row it decides on is
+   * the row it writes. A row that cannot be decoded reads as missing, like a
+   * bad line the JSONL reader skips.
+   */
   override async updateDelegationWith(
-    _delegationId: string,
-    _build: (current: StoredDelegation) => Partial<StoredDelegation> | null | Promise<Partial<StoredDelegation> | null>,
+    delegationId: string,
+    build: (current: StoredDelegation) => Partial<StoredDelegation> | null | Promise<Partial<StoredDelegation> | null>,
   ): Promise<StoredDelegation | null> {
-    throw pending("Delegation writes");
-  }
-
-  override async recordDelegationSettle(_delegationId: string, _turnId: string, _settledSeq?: number): Promise<void> {
-    throw pending("Delegation writes");
+    return await this.withThreadLock("!delegations", async () => {
+      await this.assertStoreWriteable();
+      const rows = this.db.query<DelegationRow & { seq: number }, [string]>(WRITE_QUERIES.delegationById).all(delegationId);
+      if (rows.length === 0) return null;
+      let current: StoredDelegation;
+      try {
+        current = this.decodeLiveRow("delegations", rows[0]!, decodeDelegation);
+      } catch (cause) {
+        if (cause instanceof CliError && cause.code === "INVALID_STORE_ROW") return null;
+        throw cause;
+      }
+      const patch = await build(current);
+      if (patch === null) return null;
+      return this.write(() => this.updateDelegationSync(delegationId, patch));
+    });
   }
 
   override async updateDelegations(patches: ReadonlyArray<{ readonly id: string; readonly patch: Partial<StoredDelegation> }>): Promise<void> {
     if (patches.length === 0) return;
-    throw pending("Delegation writes");
+    await this.withThreadLock("!delegations", async () => {
+      await this.assertStoreWriteable();
+      this.write(() => this.rewriteDelegationsSync(patches));
+    });
   }
 
   override async rewriteDelegationsLocked(patches: ReadonlyArray<{ readonly id: string; readonly patch: Partial<StoredDelegation> }>): Promise<void> {
     if (patches.length === 0) return;
-    throw pending("Delegation writes");
+    await this.assertStoreWriteable();
+    this.write(() => this.rewriteDelegationsSync(patches));
+  }
+
+  // --- Delegation reads: each lookup answers from a schema v1 index ---
+
+  override async findLiveDelegation(childThreadId: string): Promise<StoredDelegation | null> {
+    const row = this.db.query<DelegationRow & { seq: number }, [string]>(WRITE_QUERIES.findLiveDelegation).get(childThreadId);
+    return row === null ? null : this.decodeLiveRow("delegations", row, decodeDelegation);
+  }
+
+  override async delegationsByChild(childThreadId: string): Promise<StoredDelegation[]> {
+    return this.db.query<DelegationRow & { seq: number }, [string]>(WRITE_QUERIES.delegationsByChild).all(childThreadId)
+      .map((row) => this.decodeLiveRow("delegations", row, decodeDelegation));
+  }
+
+  override async delegationsByParent(parentThreadId: string): Promise<StoredDelegation[]> {
+    return this.db.query<DelegationRow & { seq: number }, [string]>(WRITE_QUERIES.delegationsByParent).all(parentThreadId)
+      .map((row) => this.decodeLiveRow("delegations", row, decodeDelegation));
+  }
+
+  /**
+   * The replay lookup, scoped to the caller's lineage: one indexed query per
+   * parent, the newest match across them, as the JSONL scan from the end
+   * answered it. The key is an encoded scalar, so it binds encoded.
+   */
+  override async delegationByIdempotencyKey(parentThreadIds: readonly string[], idempotencyKey: string): Promise<StoredDelegation | null> {
+    const key = encodeScalar(idempotencyKey);
+    let newest: (DelegationRow & { seq: number }) | null = null;
+    for (const parent of new Set(parentThreadIds)) {
+      const row = this.db.query<DelegationRow & { seq: number }, [string, string]>(WRITE_QUERIES.delegationByIdempotency).get(parent, key);
+      if (row !== null && (newest === null || row.seq > newest.seq)) newest = row;
+    }
+    return newest === null ? null : this.decodeLiveRow("delegations", newest, decodeDelegation);
   }
 
   override async quarantineProblem(id: string): Promise<{ movedTo: string }> {
@@ -628,6 +739,68 @@ export class SqliteThreadStore extends ThreadStore {
     if (activity.kind === "context-window.updated" && activity.payload) {
       this.publish({ type: "backend.context.updated", threadId, payload: activity.payload });
     }
+  }
+
+  // --- Delegation row edits: the same semantics the JSONL rewrite gives ---
+
+  /** Append one row, duplicates included, like `appendFile` on the ledger. */
+  private appendDelegationSync(delegation: StoredDelegation): void {
+    this.db.query(INSERT_DELEGATION).run(named(encodeDelegation(delegation)));
+    this.changed = true;
+  }
+
+  /**
+   * Patch the first occurrence of an id and keep it in place. A legacy ledger
+   * may repeat a delegation id; the JSONL patch collapses every occurrence
+   * onto the last row's body, so the same shape is written here without
+   * regenerating `seq`. The answer is the first occurrence's merge, as the
+   * JSONL patch returns it.
+   */
+  private updateDelegationSync(delegationId: string, patch: Partial<StoredDelegation>): StoredDelegation | null {
+    const rows = this.db.query<DelegationRow & { seq: number }, [string]>(WRITE_QUERIES.delegationById).all(delegationId);
+    if (rows.length === 0) return null;
+    const current = this.decodeLiveRow("delegations", rows[0]!, decodeDelegation);
+    const updated: StoredDelegation = { ...current, ...patch, id: delegationId, updatedAt: this.nowIso() };
+    if (rows.length === 1) {
+      this.putDelegationSync(rows[0]!.seq, updated);
+    } else {
+      const last = this.decodeLiveRow("delegations", rows[rows.length - 1]!, decodeDelegation);
+      for (const row of rows) this.putDelegationSync(row.seq, last);
+    }
+    this.changed = true;
+    return updated;
+  }
+
+  /**
+   * Patch several rows by id in one commit, matching the whole-ledger rewrite:
+   * every occurrence of a patched id takes the last occurrence's body merged
+   * with the patch, ids the ledger does not hold are not created, and no other
+   * row is touched.
+   */
+  private rewriteDelegationsSync(patches: ReadonlyArray<{ readonly id: string; readonly patch: Partial<StoredDelegation> }>): void {
+    const wanted = new Map(patches.map((entry) => [entry.id, entry.patch]));
+    const now = this.nowIso();
+    let changed = false;
+    for (const [id, patch] of wanted) {
+      const rows = this.db.query<DelegationRow & { seq: number }, [string]>(WRITE_QUERIES.delegationById).all(id);
+      if (rows.length === 0) continue;
+      const base = this.decodeLiveRow("delegations", rows[rows.length - 1]!, decodeDelegation);
+      const body: StoredDelegation = { ...base, ...patch, id, updatedAt: now };
+      for (const row of rows) this.putDelegationSync(row.seq, body);
+      changed = true;
+    }
+    if (changed) this.changed = true;
+  }
+
+  private putDelegationSync(seq: number, delegation: StoredDelegation): void {
+    const params = named(encodeDelegation(delegation));
+    params.$seq = seq;
+    this.db.query(WRITE_QUERIES.updateDelegation).run(params);
+  }
+
+  /** Write one body onto every occurrence of an id, as the JSONL rewrite's collapse does. */
+  private putDelegationAllById(delegation: StoredDelegation): void {
+    this.db.query(WRITE_QUERIES.putDelegationById).run(named(encodeDelegation(delegation)));
   }
 
   private updateTurnSync(threadId: string, turnId: string, patch: StoreTurnPatch): StoredTurn | null {
@@ -782,12 +955,4 @@ function named(row: object): Record<string, string | number | bigint | boolean |
     params[`$${key}`] = value as string | number | bigint | boolean | null | Uint8Array;
   }
   return params;
-}
-
-/** The refusal every out-of-scope write gives: fail closed, never write the JSONL ledgers. */
-function pending(what: string): CliError {
-  return new CliError(
-    "SQLITE_WRITES_PENDING",
-    `${what} are not written through SQLite yet; with MOXEN_SQLITE_WRITES on this refuses rather than write the JSONL store behind the database's back. Turn MOXEN_SQLITE_WRITES off and restart the server to use it.`,
-  );
 }

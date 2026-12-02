@@ -23,8 +23,8 @@ import { ThreadStore, type ThreadReads } from "./store.js";
 import { afterStoreCommit, runStoreSteps, storeStep, type MutationStore, type StoreSteps } from "./mutation.js";
 import { isKnownTurnStatus, type StoreProblem } from "./problems.js";
 import { ranTurns } from "./project.js";
-import { commitReviewDecision, settleReviewDecision } from "./reviewtask.js";
-import { markDelegationSettle } from "./delegationnotice.js";
+import { commitReviewDecision, commitReviewDecisionSteps, settleReviewDecision } from "./reviewtask.js";
+import { markDelegationSettle, markDelegationSettleSteps } from "./delegationnotice.js";
 import type {
   CreateThreadInput,
   ReadView,
@@ -314,10 +314,12 @@ function requireNotDeleted(thread: StoredThread): void {
   }
 }
 
-export async function createThread(
-  store: ThreadStore,
-  input: CreateThreadInput,
-): Promise<StoredThread> {
+/**
+ * The record a new thread writes, built pure: a caller can build it and write
+ * it inside one transaction (the SQLite delegation create does, so the record
+ * and its delegation row commit together).
+ */
+export function newThreadRecord(store: Pick<ThreadStore, "nowIso" | "newId">, input: CreateThreadInput): StoredThread {
   const projectId = input.projectId.trim();
   if (!projectId) {
     throw new CliError("PROJECT_ID_REQUIRED", "A non-empty project id is required.", {
@@ -332,13 +334,7 @@ export async function createThread(
   }
   const now = store.nowIso();
   const id = input.id?.trim() || store.newId();
-  if (input.id?.trim() && (await store.readThreadRecord(id)) !== null) {
-    throw new CliError("THREAD_ALREADY_EXISTS", `A thread already exists with id ${id}.`, {
-      exitCode: 4,
-      details: { threadId: id },
-    });
-  }
-  const thread: StoredThread = {
+  return {
     id,
     ...(input.hidden === true ? { hidden: true } : {}),
     projectId,
@@ -370,6 +366,19 @@ export async function createThread(
     ...(input.adoptingFrom ? { adoptingFrom: input.adoptingFrom } : {}),
     ...(input.pendingContinuation ? { pendingContinuation: input.pendingContinuation } : {}),
   };
+}
+
+export async function createThread(
+  store: ThreadStore,
+  input: CreateThreadInput,
+): Promise<StoredThread> {
+  const thread = newThreadRecord(store, input);
+  if (input.id?.trim() && (await store.readThreadRecord(thread.id)) !== null) {
+    throw new CliError("THREAD_ALREADY_EXISTS", `A thread already exists with id ${thread.id}.`, {
+      exitCode: 4,
+      details: { threadId: thread.id },
+    });
+  }
   await store.writeThreadRecord(thread);
   store.emit(thread.id, "created");
   return thread;
@@ -811,7 +820,8 @@ export async function sendTurn(
 /**
  * The delegation writes a settled turn owes, run once its thread lock is
  * released: `!delegations` is only ever taken outside a thread lock, because
- * a delegation writer may take a thread lock inside it.
+ * a delegation writer may take a thread lock inside it. Empty on the SQLite
+ * writer, whose settle transaction carries the writes instead.
  */
 type DelegationWrites = Array<{ readonly store: ThreadStore; readonly threadId: string; readonly run: () => Promise<void> }>;
 
@@ -825,7 +835,7 @@ async function thenDelegationWrites<T>(locked: (writes: DelegationWrites) => Pro
     // never turns a settle that happened into a failed one.
     for (const write of writes) {
       await write.run().catch((cause) => {
-        write.store.noteDelegationWriteRefused(cause, write.threadId);
+        write.store.noteDelegationWriteFailed(cause, write.threadId);
       });
     }
   }
@@ -833,18 +843,30 @@ async function thenDelegationWrites<T>(locked: (writes: DelegationWrites) => Pro
 
 /**
  * Queue what a settled turn owes its delegation: the review decision it wrote,
- * and, for `settled`, the notice obligation. Called under the thread lock
- * before the settle is announced, so a watcher the announcement releases still
+ * and, for `settled`, the notice obligation. On the SQLite writer the writes
+ * run inside the settle's own transaction, so the terminal turn row, the
+ * delegation row and its notice marker commit together — a fault on the
+ * delegation write leaves the turn unsettled and nothing half-written. On the
+ * JSONL engine they queue instead, to run once the thread lock is released
+ * under the delegation ledger's own lock. Called under the thread lock before
+ * the settle is announced, so a watcher the announcement releases still
  * counts as waiting on it.
  */
-function queueDelegationWrites(
+function* queueDelegationWrites(
+  io: MutationStore,
   store: ThreadStore,
   writes: DelegationWrites,
   threadId: string,
   review: { readonly rowId: string } | null,
   settled: StoredTurn | null,
-): void {
+): StoreSteps<void> {
   const watched = store.hasSettleWatch(threadId);
+  if (review === null && settled === null) return;
+  if ("defer" in io) {
+    if (review !== null) yield* commitReviewDecisionSteps(io, review.rowId, threadId);
+    if (settled !== null) yield* markDelegationSettleSteps(io, threadId, settled, watched);
+    return;
+  }
   if (review !== null) writes.push({ store, threadId, run: () => commitReviewDecision(store, review.rowId, threadId) });
   if (settled !== null) writes.push({ store, threadId, run: () => markDelegationSettle(store, threadId, settled, watched) });
 }
@@ -904,7 +926,7 @@ function* interruptTurnLocked(
     });
   }
   // A message taken back before it ran settles nothing the parent waits on.
-  afterStoreCommit(io, () => queueDelegationWrites(store, writes, thread.id, review, turn.status === "running" ? turn : null));
+  yield* queueDelegationWrites(io, store, writes, thread.id, review, turn.status === "running" ? turn : null);
   return updated;
 }
 
@@ -1157,7 +1179,7 @@ export async function reconcileOrphanedTurn(
       summary: `Turn ${running.id} was interrupted: its process (pid ${pid}) exited mid-turn.`,
       createdAt: now,
     }));
-    afterStoreCommit(io, () => queueDelegationWrites(store, writes, threadId, review, running));
+    yield* queueDelegationWrites(io, store, writes, threadId, review, running);
     // A drain reconciles the orphan but starts nothing: a promotion taken
     // here would leave the lock already `running`, so the caller's runner
     // would dispatch it — around every start path's drain check. The queued
@@ -1933,7 +1955,7 @@ async function finishTurn(
       summary: status === "failed" ? (input.error ?? turnId) : turnId,
       createdAt: now,
     }));
-    afterStoreCommit(io, () => queueDelegationWrites(store, writes, threadId, review, turn));
+    yield* queueDelegationWrites(io, store, writes, threadId, review, turn);
     // A settle during a drain promotes nothing: a promoted turn would start on
     // a server that is going away. Held for the admission path, it runs once
     // the next server is up.
@@ -2488,6 +2510,5 @@ export async function delegationForChild(
   parentThreadId: string,
   childThreadId: string,
 ): Promise<StoredDelegation | null> {
-  const rows = await store.readDelegations();
-  return rows.find((row) => row.parentThreadId === parentThreadId && row.childThreadId === childThreadId) ?? null;
+  return (await store.delegationsByParent(parentThreadId)).find((row) => row.childThreadId === childThreadId) ?? null;
 }

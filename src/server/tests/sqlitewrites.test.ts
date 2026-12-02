@@ -10,9 +10,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { testHarness, type TestHarness } from "../../core/testing/harness.js";
-import { openStoreDatabaseReadOnly } from "../../core/threads/sqlite/connection.js";
+import { openStoreDatabaseReadOnly, storeDatabasePath } from "../../core/threads/sqlite/connection.js";
 import { importJsonlStore } from "../../core/threads/sqlite/import.js";
-import { underBun, waitFor } from "../../core/threads/sqlite/tests/support.js";
+import { rawForTest, underBun, waitFor } from "../../core/threads/sqlite/tests/support.js";
 import { createThread } from "../../core/threads/threads.js";
 import { DirectConnection, type DirectConnectionOptions } from "../connection.js";
 import type { ShellFrame } from "../protocol.js";
@@ -142,7 +142,7 @@ describe.skipIf(!underBun)("the server's SQLite writes", () => {
     stop();
   });
 
-  it("surfaces swallowed delegation write refusals once per task via store.problems", async () => {
+  it("writes delegation bookkeeping through store.db, recording a real write failure once per task", async () => {
     const harness = await source();
     await addThread(harness, "child-1", "imported delegated task");
     await harness.store.appendDelegation({
@@ -158,15 +158,36 @@ describe.skipIf(!underBun)("the server's SQLite writes", () => {
     await importJsonlStore(harness.root);
     const connection = connect(harness, { sqliteWrites: true });
 
-    // Run two turns on the imported delegated task so settle bookkeeping
-    // (`markDelegationSettle`, `recordDelegationSettle`, `clearCancelledOnSettle`)
-    // hits `SQLITE_WRITES_PENDING` multiple times while being swallowed.
+    // Two turns settle with their delegation bookkeeping written through the
+    // database: nothing is refused, so nothing is reported.
     for (const prompt of ["first work", "second work"]) {
       const started = await connection.dispatch({ type: "thread.turn.start", threadId: "child-1", message: { text: prompt } });
       const outcome = await connection.query({ type: "thread.turn.await", threadId: "child-1", turnId: started.turnId });
       expect(outcome.status).toBe("completed");
     }
+    const written = openStoreDatabaseReadOnly(harness.root)!;
+    try {
+      const row = written.query<{ last_settled_turn_id: string | null; updated_at: string }, [string]>(
+        "SELECT json_extract(rest, '$.lastSettledTurnId') AS last_settled_turn_id, updated_at FROM delegations WHERE id = ?",
+      ).get("deleg-1");
+      expect(row!.last_settled_turn_id).toEqual(expect.any(String));
+      expect(row!.updated_at).not.toBe(AT);
+    } finally {
+      written.close();
+    }
+    expect((await connection.query({ type: "store.problems" })).problems.filter((problem) => problem.kind === "delegation-write")).toEqual([]);
 
+    // A real failure on the post-settle bookkeeping is swallowed so the turn
+    // can still settle, and surfaces once per task, never per settle.
+    const db = rawForTest(storeDatabasePath(harness.root));
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec("CREATE TRIGGER reject_settle_bookkeeping BEFORE UPDATE ON delegations WHEN new.updated_at != old.updated_at BEGIN SELECT RAISE(ABORT, 'bookkeeping fault'); END");
+    for (const prompt of ["third work", "fourth work"]) {
+      const started = await connection.dispatch({ type: "thread.turn.start", threadId: "child-1", message: { text: prompt } });
+      const outcome = await connection.query({ type: "thread.turn.await", threadId: "child-1", turnId: started.turnId });
+      expect(outcome.status).toBe("completed");
+    }
+    db.close();
     const { problems } = await connection.query({ type: "store.problems" });
     const delegationProblems = problems.filter((problem) => problem.kind === "delegation-write");
     expect(delegationProblems).toHaveLength(1);
@@ -174,8 +195,8 @@ describe.skipIf(!underBun)("the server's SQLite writes", () => {
       kind: "delegation-write",
       threadId: "child-1",
     });
-    expect(delegationProblems[0]!.message).toMatch(/MOXEN_SQLITE_WRITES/);
-    expect(delegationProblems[0]!.message).toMatch(/hand-off|running|stuck|notifications/i);
+    expect(delegationProblems[0]!.message).toMatch(/delegation bookkeeping write failed/i);
+    expect(delegationProblems[0]!.message).toMatch(/bookkeeping fault/);
     await expect(connection.dispatch({ type: "store.quarantine", id: delegationProblems[0]!.id })).rejects.toMatchObject({
       code: "PROBLEM_NOT_QUARANTINED",
     });

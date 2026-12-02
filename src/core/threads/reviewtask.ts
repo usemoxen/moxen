@@ -114,16 +114,6 @@ export function reviewDecisionForSettle(input: {
   return pinnedHere ? null : { verdict: null, report: finalText, model };
 }
 
-/**
- * The live delegation row whose thread is a review task (or continues one).
- * Null for an ordinary task, or a thread nobody delegated.
- */
-export async function liveReviewRow(store: ThreadStore, thread: StoredThread): Promise<StoredDelegation | null> {
-  const rows = await store.readDelegations().catch(() => [] as StoredDelegation[]);
-  const row = rows.find((candidate) => candidate.childThreadId === thread.id && candidate.continuedIn === undefined);
-  return reviewRow(row ?? null, thread);
-}
-
 function reviewRow(row: StoredDelegation | null, thread: StoredThread): StoredDelegation | null {
   if (row === null) return null;
   if (row.reviewTask !== true && row.review === undefined && thread.interactionMode !== "review") return null;
@@ -148,9 +138,7 @@ export function* settleReviewDecision(input: {
   if (!input.attempted) return null;
   let row: StoredDelegation | null;
   try {
-    row = "findLiveDelegation" in input.store
-      ? reviewRow(input.store.findLiveDelegation(input.thread.id), input.thread)
-      : yield* storeStep(liveReviewRow(input.store, input.thread));
+    row = reviewRow(yield* storeStep(input.store.findLiveDelegation(input.thread.id)), input.thread);
   } catch {
     // Review bookkeeping cannot keep a turn running when the delegation is unreadable.
     return null;
@@ -178,6 +166,18 @@ function* readForReview<T>(read: () => T[] | Promise<T[]>): StoreSteps<T[]> {
   } catch {
     return [];
   }
+}
+
+/**
+ * Bring the delegation row up to the terminal turns, inside the caller's
+ * store steps. On the SQLite engine the caller is the settle's transaction,
+ * so the decision rides the same commit as the terminal turn row; a fault on
+ * the row write rolls the settle back with it.
+ */
+export function* commitReviewDecisionSteps(io: MutationStore, rowId: string, threadId: string): StoreSteps<void> {
+  const outcome = outcomeFromTurns(yield* storeStep(io.readTurns(threadId)), threadId);
+  if (outcome === null) return;
+  yield* storeStep(io.updateDelegation(rowId, { review: storedOutcome(outcome), reviewTask: true }));
 }
 
 /**

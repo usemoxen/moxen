@@ -258,7 +258,12 @@ export interface StoreTransaction {
   /** Find a locally tracked run by raw id when its thread or turn cannot be decoded. */
   findTrackedTurn(threadId: string, turnId?: string): string | undefined;
   findLiveDelegation(childThreadId: string): StoredDelegation | null;
+  /** Indexed lookups of delegation rows, in append order (delegation locks are the caller's). */
+  delegationsByChild(childThreadId: string): StoredDelegation[];
+  delegationsByParent(parentThreadId: string): StoredDelegation[];
   writeThreadRecord(thread: StoredThread): void;
+  appendDelegation(delegation: StoredDelegation): void;
+  updateDelegation(delegationId: string, patch: Partial<StoredDelegation>): StoredDelegation | null;
   appendLedger(threadId: string, name: LedgerName, row: unknown): void;
   updateTurn(threadId: string, turnId: string, patch: StoreTurnPatch): StoredTurn | null;
   seedTurnSequences(threadId: string, sequences: ReadonlyMap<string, number>): void;
@@ -442,23 +447,23 @@ export class ThreadStore {
   }
 
   /**
-   * Surface a delegation write refused because `MOXEN_SQLITE_WRITES` does not
-   * cover delegations yet (`SQLITE_WRITES_PENDING`) when a best-effort caller
-   * swallows the rejection. Recorded once per affected thread (or once per
-   * store when none is named), so repeated settles or polls never duplicate
-   * it. No-op for any other error, leaving default JSONL mode untouched.
+   * Surface a best-effort delegation write that failed (a storage fault, a
+   * lock timeout), when a caller swallows the rejection so a turn can still
+   * settle. Recorded once per affected thread (or once per store when none is
+   * named), so repeated settles or polls never duplicate it. A row that
+   * cannot be decoded is not recorded here: the read that hit it already
+   * reports it as the bad row it is.
    */
-  noteDelegationWriteRefused(cause: unknown, threadId?: string): void {
-    if (!(cause instanceof CliError) || cause.code !== "SQLITE_WRITES_PENDING") return;
+  noteDelegationWriteFailed(cause: unknown, threadId?: string): void {
+    if (cause instanceof CliError && (cause.code === "INVALID_STORE_ROW" || cause.code === "UNKNOWN_PAYLOAD_ENCODING")) return;
     this.noteProblem({
       kind: "delegation-write",
       ...(threadId === undefined ? {} : { threadId }),
       file: this.delegationsPath(),
       message:
-        "Delegation bookkeeping was refused because MOXEN_SQLITE_WRITES does not write delegations yet: " +
-        "imported running tasks stay marked running (blocking the parent's automatic hand-off and parent settle notifications), " +
-        "cancellation and review updates do not persist, and new non-research delegations are untracked. " +
-        "Turn MOXEN_SQLITE_WRITES off and restart the server.",
+        "A delegation bookkeeping write failed and was skipped so the turn could still settle: " +
+        "settle markers, the review outcome or cancellation state may be out of date. " +
+        `The write failed with: ${cause instanceof Error ? cause.message : String(cause)}`,
     });
   }
 
@@ -511,7 +516,7 @@ export class ThreadStore {
       throw new CliError("PROBLEM_NOT_QUARANTINED", `This problem is a stuck turn, not a bad record: stop it with thread.turn.interrupt instead.`, { details: { id } });
     }
     if (problem.kind === "delegation-write") {
-      throw new CliError("PROBLEM_NOT_QUARANTINED", `This problem is a pending SQLite write path, not a bad record: turn MOXEN_SQLITE_WRITES off and restart the server instead.`, { details: { id } });
+      throw new CliError("PROBLEM_NOT_QUARANTINED", `This problem is a failed delegation write, not a bad record: it clears when a later write succeeds, or when the store is reloaded after the fault is fixed.`, { details: { id } });
     }
     if (problem.kind === "thread-record") {
       const threadId = problem.threadId!;
@@ -1090,6 +1095,39 @@ export class ThreadStore {
       }
     }
     return rows;
+  }
+
+  /**
+   * The live delegation row for a task: the first row that names it as its
+   * child and never continued. The one read the SQLite engine answers from the
+   * `delegations_child` index; here it scans the ledger, exactly as the
+   * callers that used `readDelegations()` did.
+   */
+  async findLiveDelegation(childThreadId: string): Promise<StoredDelegation | null> {
+    const rows = await this.readDelegations();
+    return rows.find((candidate) => candidate.childThreadId === childThreadId && candidate.continuedIn === undefined) ?? null;
+  }
+
+  /**
+   * Indexed delegation lookups for the single keys callers filter the whole
+   * ledger by: child, parent, and a parent's idempotency key (scoped to the
+   * caller's lineage, so several parents may be named). Every row is in
+   * append order. The SQLite engine answers each from its schema v1 index;
+   * here they scan, as the callers did.
+   */
+  async delegationsByChild(childThreadId: string): Promise<StoredDelegation[]> {
+    return (await this.readDelegations()).filter((row) => row.childThreadId === childThreadId);
+  }
+
+  async delegationsByParent(parentThreadId: string): Promise<StoredDelegation[]> {
+    return (await this.readDelegations()).filter((row) => row.parentThreadId === parentThreadId);
+  }
+
+  /** The newest row one of these parents created under this idempotency key, as replay reads it. */
+  async delegationByIdempotencyKey(parentThreadIds: readonly string[], idempotencyKey: string): Promise<StoredDelegation | null> {
+    const lineage = new Set(parentThreadIds);
+    const rows = await this.readDelegations();
+    return [...rows].reverse().find((row) => lineage.has(row.parentThreadId) && row.idempotencyKey === idempotencyKey) ?? null;
   }
 
   async appendDelegation(delegation: StoredDelegation): Promise<void> {
