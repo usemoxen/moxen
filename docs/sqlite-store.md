@@ -15,7 +15,8 @@ development flag; step 4 (MXN-395) landed the
 [write half](#writing-through-the-database), `SqliteThreadStore`, behind a
 second development flag; step 5 (MXN-396) groups lifecycle writes into
 transactions; step 6 (MXN-397) collapses the manual-continue queue transfer
-into one transaction; step 9 (MXN-400) landed the
+into one transaction; step 7 (MXN-398) writes delegations and research runs
+through the database, with indexed delegation lookups; step 9 (MXN-400) landed the
 [inspect and maintenance commands](#inspecting-and-maintaining-the-store),
 `moxen store path|info|sql|dump|check|backup|prune-legacy`. Production still
 reads and writes the JSONL store, and only the importer, the flagged paths and
@@ -408,8 +409,10 @@ written; the next run replaces it.
 `ThreadReads` type in `store.ts`. It answers what the JSONL store answers:
 `null` for a missing thread, `[]` for one with no rows, `INVALID_THREAD_ID`
 for a name that could not be a folder, and every ledger and delegation row in
-`seq` order. The store has no filtered delegation lookup: replay still scans
-`readDelegations()` from the end (`operations.ts`), so the newest match wins.
+`seq` order. The store's single-key delegation lookups (`id`, child, parent,
+an idempotency key scoped to a lineage) answer from the schema v1 indexes on
+the write half (MXN-398); this read half still returns every row, so replay
+resolves the newest match from the whole ledger.
 It differs in three places: `listThreadIds()` is sorted by id where JSONL
 answers in directory order; it lists imported threads only, so a quarantined
 record is absent rather than reported as a store problem; and a row it cannot
@@ -514,7 +517,10 @@ or fail with SQLite's busy error; a reader sees the last committed snapshot.
 A start, steer (including a redelivery receipt), turn outcome with its normal
 checkpoint and queue promotion, family settle or unsettle, a promotion put
 back on hold, the Work queue's edit and cancellation record, the conversation
-cut on revert, and quarantine commit their related edits together. Streaming appends
+cut on revert, and quarantine commit their related edits together. A settle
+also commits the delegation rows it owes in the same transaction (MXN-398):
+the review decision and the notice marker ride the terminal turn's commit.
+Streaming appends
 still commit individually. The manual-continue queue transfer is one
 transaction (MXN-397): the destination's entry, message and activity rows and
 the source's moved marks commit together, so this engine runs no claim, stage,
@@ -566,42 +572,52 @@ tracked run must stop first; stop can still abort it if its record cannot be
 decoded. A stale `running` flag alone does not block quarantine. SQLite saves the raw row (BLOBs as base64) in
 `quarantine`, then deletes the live row in the same commit. If the thread
 record is bad, its ledgers are saved with it before the cascade. Warnings
-about a turn's status, ownership or unavailable delegation writes are not bad
+about a turn's status, ownership or a failed delegation write are not bad
 rows and cannot be quarantined.
 
-**Fail closed.** Creating, patching, settling and transferring delegations
-refuse with `SQLITE_WRITES_PENDING` until MXN-398 instead of writing to JSONL.
-`store.import` refuses with `STORE_IMPORT_REFUSED` while writes are on:
-importing would replace what the daemon has written through SQLite since.
+**Fail closed.** `store.import` refuses with `STORE_IMPORT_REFUSED` while
+writes are on: importing would replace what the daemon has written through
+SQLite since. Everything else the write half covers is written for real; the
+one operation this engine does not have is the whole-ledger rewrite
+(`SQLITE_REWRITE_UNSUPPORTED`).
 
-**What delegation write refusals actually cost.** Several best-effort paths
-swallow delegation write errors so a turn can still settle: settle bookkeeping
-(`markDelegationSettle`, `markDelegationNoticeReported`, `commitReviewDecision`,
-`recordDelegationSettle`, `clearCancelledOnSettle`, `onTurnSettled`),
-cancellation/revive/revert bookkeeping (`noteAutoContinueCancelled`,
-`markCancelled`, `reviveCancelledDelegation`, `revertThread`), background
-continuation adoption (`afterSettle`, startup adoption recovery), and
-non-research `delegateTask` (`recordDelegation`; only full research runs and
-research roles rethrow `SQLITE_WRITES_PENDING`). In `MOXEN_SQLITE_WRITES=1`
-mode that means:
+**Delegations and research runs (MXN-398).** Delegation rows are written
+through the database: `appendDelegation`, the patch and transfer APIs
+(`updateDelegation`/`updateDelegationWith`/`updateDelegations`,
+`transferDelegation`, `recordDelegationSettle`) and the delete-side rewrites
+each commit as their own transaction, every patch landing on the row its own
+transaction reads — the same answers the JSONL ledger gives, pinned by the
+dual-engine tests, including the duplicate-id collapse the JSONL rewrite
+performs. Single-key lookups (`id`, child, parent, idempotency key scoped to a
+lineage) are store methods answered from the schema v1 indexes here; the JSONL
+engine scans the ledger as the callers always did. A settle's delegation row
+and its notice marker ride the settle's own transaction (`queueDelegationWrites`
+writes inline there), so a fault on either the terminal turn or the delegation
+row leaves the turn unsettled and nothing half-written; on JSONL the same
+writes still run after the thread lock is released, under `!delegations`. A
+delegated task's creation commits its child record, its delegation row and a
+research run's new membership together, so a fault leaves no untracked child
+and an idempotent retry is exactly-once. Research run record updates
+(`beginResearchRun`, `syncResearchRun`, `submitResearchMessage`) read and
+write the lead's record in one transaction, so no half-written run survives
+a fault. The best-effort paths that swallow a delegation write error so a
+turn can still settle (post-settle bookkeeping, cancellation and revert
+reconciliation) now only surface **real** failures: one `delegation-write`
+problem per affected thread, naming the error, via `store.noteProblem` —
+`moxen doctor` and the TUI problems modal show it. A settle's own delegation
+write is not best-effort: a fault there fails the settle whole.
 
-- An imported task that was running stays `status: "running"` forever (and
-  cancelling it cannot mark it `cancelled`). `readLongThreadSnapshot` keeps
-  counting it as a running subthread, which permanently blocks the parent's
-  automatic hand-off.
-- `settleGeneration` and `reportedGeneration` never advance, so startup
-  recovery never sends owed parent notifications for settled tasks (and cannot
-  mark delivered notices reported).
-- Review outcomes are not copied onto the delegation row, cancellation marks
-  cannot be written, cleared, revived or restored on revert, and creating a new
-  non-research delegated or review task starts an untracked child thread with
-  no delegation row.
-
-Every swallowed `SQLITE_WRITES_PENDING` refusal records a `delegation-write`
-entry once per affected thread via `store.noteProblem`, surfacing through
-`store.problems`, `moxen doctor`, and the TUI problems modal with what is stuck
-and that `MOXEN_SQLITE_WRITES` must be turned off and the server restarted.
-Default JSONL mode never throws `SQLITE_WRITES_PENDING` and is unaffected.
+**What the delegation write refusals used to cost (history).** Until MXN-398
+the SQLite writer refused every delegation write with
+`SQLITE_WRITES_PENDING`, and the best-effort paths swallowed the refusal: an
+imported task stayed `status: "running"` forever (blocking the parent's
+automatic hand-off), `settleGeneration`/`reportedGeneration` never advanced
+(so startup recovery sent no owed parent notifications), review outcomes and
+cancellation marks never persisted, and a new non-research delegated task
+started an untracked child. Each swallowed refusal recorded a
+`delegation-write` problem telling the user to turn `MOXEN_SQLITE_WRITES`
+off. Delegations are real now, so that machinery records genuine failures
+only.
 
 **Streaming appends swallow write failures (pre-existing).** The live turn
 recorder (`execute.ts` lines 1712, 1832, 1923) chains
@@ -785,7 +801,7 @@ resumability, and idempotence. Budget 30–60 s on a loaded Windows runner, once
 | 4 | write turns, messages, activities and the thread record through SQLite |
 | 5 | `transaction(fn)` with synchronous callbacks and deferred effects |
 | 6 | collapse the manual-continue queue transfer into one transaction |
-| 7 | delegations and research runs in SQLite |
+| 7 | delegations and research runs in SQLite (**landed**, MXN-398) |
 | 8 | cut over, import on open, `FORMAT_TOO_NEW` for a newer schema, keep the legacy tree |
 | 9 | `moxen store path/info/sql/dump/check/backup/prune-legacy` (**landed**, MXN-400) |
 | 10 | later: FTS5 search and activity payload compression |
