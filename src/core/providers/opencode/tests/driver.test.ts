@@ -1064,6 +1064,76 @@ describe("opencode driver", () => {
     expect(outcome.error).toContain("opencode auth login");
   });
 
+  it("keeps lifecycle and non-auth errors when ids contain 401, while still mapping upstream 401s to OPENCODE_AUTH_REQUIRED", async () => {
+    const uuidThread = "100e9665-8d55-4013-a23d-97b9dc433ad4";
+    const wordThread = "thread-401";
+    const transport = new FakeOpencodeTransport();
+    const driver = new OpenCodeDriver({ transport, env: { ANTHROPIC_API_KEY: "test-key" }, abortWaitMs: 30, interruptAckTimeoutMs: 30 });
+    drivers.push(driver);
+    await startSession(driver, uuidThread);
+    const server = transport.servers[0]!;
+    server.nextSessionIDs = ["opencode-session-2"];
+    await startSession(driver, wordThread);
+
+    // Steering an idle thread whose id contains a word-bounded `401` keeps TURN_NOT_RUNNING.
+    await expect(Effect.runPromise(driver.steerTurn(wordThread, "nope"))).rejects.toMatchObject({ code: "TURN_NOT_RUNNING" });
+
+    // A busy send on threads whose ids contain `401` (both inside a UUID and word-bounded) keeps TURN_BUSY.
+    const firstUuid = await Effect.runPromise(driver.sendTurn({ threadId: uuidThread, prompt: "first" }));
+    await expect(Effect.runPromise(driver.sendTurn({ threadId: uuidThread, prompt: "second" }))).rejects.toMatchObject({ code: "TURN_BUSY" });
+    await Effect.runPromise(driver.sendTurn({ threadId: wordThread, prompt: "first" }));
+    await expect(Effect.runPromise(driver.sendTurn({ threadId: wordThread, prompt: "second" }))).rejects.toMatchObject({ code: "TURN_BUSY" });
+
+    // A session.error mentioning a UUID containing `401` is not rewritten to sign-in guidance.
+    const uuidOutcome = driver.awaitTurn(uuidThread, firstUuid.turnId);
+    await server.push({
+      type: "session.error",
+      properties: { sessionID: "opencode-session-1", error: { message: `upstream failure for turn-${uuidThread}` } },
+    });
+    await expect(uuidOutcome).resolves.toMatchObject({
+      status: "failed",
+      error: `upstream failure for turn-${uuidThread}`,
+    });
+
+    // Interrupting a send waiting behind an abort on `thread-401` keeps TURN_ABORTED.
+    const heldAborts: Array<() => void> = [];
+    const deliverAbort = server.abortSession.bind(server);
+    server.abortSession = async (sessionID: string) => {
+      await new Promise<void>((resolve) => { heldAborts.push(resolve); });
+      await deliverAbort(sessionID);
+    };
+    const stopping = Effect.runPromise(driver.interruptTurn(wordThread));
+    await waitFor("the held abort", () => heldAborts.length === 1);
+    await server.push({ type: "session.error", properties: { sessionID: "opencode-session-2", error: { message: "boom" } } });
+    await stopping;
+    const queued = Effect.runPromise(driver.sendTurn({ threadId: wordThread, prompt: "queued" })).then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const stopQueued = Effect.runPromise(driver.interruptTurn(wordThread));
+    server.abortSession = deliverAbort;
+    for (const release of heldAborts.splice(0)) release();
+    await stopQueued;
+    expect(await queued).toMatchObject({ error: { code: "TURN_ABORTED" } });
+
+    // Genuine upstream 401s (raw or wrapped in OPENCODE_REQUEST_FAILED) still map to OPENCODE_AUTH_REQUIRED.
+    const rawPrompt = server.prompt.bind(server);
+    server.prompt = async () => {
+      throw new CliError("OPENCODE_REQUEST_FAILED", "OpenCode session.prompt failed: Request failed with 401.");
+    };
+    await expect(Effect.runPromise(driver.sendTurn({ threadId: wordThread, prompt: "auth-wrapped" }))).rejects.toMatchObject({
+      code: "OPENCODE_AUTH_REQUIRED",
+    });
+    server.prompt = async () => {
+      throw new CliError("OPENCODE_REQUEST_FAILED", `OpenCode session.prompt failed: upstream id ${uuidThread} timed out.`);
+    };
+    await expect(Effect.runPromise(driver.sendTurn({ threadId: wordThread, prompt: "uuid-wrapped" }))).rejects.toMatchObject({
+      code: "OPENCODE_REQUEST_FAILED",
+    });
+    server.prompt = rawPrompt;
+  });
+
   it("parks permission requests until answered", async () => {
     const { transport, driver } = start();
     await startSupervised(driver);
