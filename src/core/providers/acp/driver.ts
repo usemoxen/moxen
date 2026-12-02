@@ -20,7 +20,15 @@ import * as Stream from "effect/Stream";
 import { plainSkill, type ModelSummary, type SkillInventory, type SkillSummary } from "../../catalog/summary.js";
 import { CliError } from "../../errors.js";
 import { escapes, isolationViolation, rawInputViolation, type WorktreeIsolation } from "../../threads/isolation.js";
-import type { ModelSelection, RuntimeMode } from "../../types.js";
+import type { CliConfig, ModelSelection, RuntimeMode } from "../../types.js";
+import { isFastSelection, modelPriceFor, priceUsage } from "../../usage/prices.js";
+import {
+  createAcpSessionCost,
+  liveAcpCounterDelta,
+  observeAcpIdleCost,
+  settleAcpTurnCost,
+  type AcpSessionCostState,
+} from "./cost.js";
 import { APP_VERSION } from "../../version.js";
 import { conversationContextBreakdown } from "../context.js";
 import { assessCommandLine, classifyPath } from "../harness/commandsafety.js";
@@ -148,6 +156,8 @@ export interface AcpDriverOptions {
   readonly connectMcp?: ConnectMcp;
   /** Override home directory for local skill discovery (test seam). */
   readonly skillHome?: string;
+  /** Provider pricing config used to estimate unreported turns against the cumulative cost baseline. */
+  readonly pricesConfig?: Pick<CliConfig, "providers">;
 }
 
 export interface AcpTurnOutcome {
@@ -254,11 +264,16 @@ interface AcpTranscriptTurn {
   liveUsage: TokenUsageDelta | null;
   /**
    * The main prompt's terminal outcome while a sibling steering prompt is still
-   * pending, so the turn can reconcile it when the last sibling exits,
-   * whatever the order (LOCAL-009). Null while no sibling has taken over the
-   * settle.
+   * pending, so the turn can reconcile all prompt outcomes independently of
+   * exit order (LOCAL-009, LOCAL-013).
    */
   mainOutcome: AcpMainPromptOutcome | null;
+  /** Settled non-abandoned sibling steer results indexed by submission order (LOCAL-013). */
+  readonly steerOutcomes: unknown[];
+  nextSteerIndex: number;
+  /** Model slug and fast-lane flag active for this turn, used to price unreported token turns against the cumulative counter baseline (LOCAL-013). */
+  readonly model: string | null;
+  readonly fast: boolean;
   /**
    * High-water mark of `usage_update.cost` readings observed while THIS turn is
    * open (null when none arrived): a cached reading from a previous turn is
@@ -293,6 +308,8 @@ interface InFlightAcpPrompt {
   readonly turn: AcpTranscriptTurn;
   /** The turn's own request (true) or a sibling steering prompt (false). */
   readonly isMain: boolean;
+  /** Submission-order slot in `turn.steerOutcomes` (-1 for the main prompt). */
+  readonly steerIndex: number;
   readonly done: Promise<void>;
   readonly resolveDone: () => void;
   abandoned: boolean;
@@ -312,6 +329,7 @@ interface AcpMainPromptOutcome {
 
 interface AcpSession {
   readonly threadId: ThreadId;
+  readonly startInput: ProviderSessionStartInput;
   readonly agent: AcpAgentLaunchSpec;
   readonly peer: JsonRpcPeer;
   readonly clientHandlers: AcpClientHandlers;
@@ -332,27 +350,8 @@ interface AcpSession {
   availableCommands: AcpAvailableCommand[];
   title: string | null;
   context: ContextWindowUsage | null;
-  /**
-   * The effective cost baseline, expressed in CUMULATIVE `usage_update.cost`
-   * counter units (LOCAL-009): every in-turn reading strictly above it is the
-   * open turn's spend. Distinct from the spend the turn ledger has BOOKED —
-   * the two track different things: settled turns move the baseline to the
-   * counter reading they actually used (or by the cost they booked when the
-   * counter was silent or lagging), so spend the ledger already booked is
-   * never rebooked when the counter catches up. An out-of-turn (idle) reading
-   * raises it, never lowers it. Null only while the counter's origin is
-   * unknown — a resumed session with no idle reading yet; post-resume
-   * prompt-result costs never establish it — in which case no delta is
-   * reported at all.
-   */
-  costBaselineUsd: number | null;
-  /**
-   * Sum of explicit prompt-result costs booked while the baseline was still
-   * unknown (a resumed session before its first idle reading). The first idle
-   * reading initialises the baseline to at least this sum: it may already
-   * include those charges, so the two are never added (LOCAL-009).
-   */
-  bookedWhileUnknownUsd: number;
+  /** Cumulative-counter cost accounting state (see `cost.ts`, LOCAL-013). */
+  costState: AcpSessionCostState;
   tier: string | null;
   readonly sessionAllowKeys: Set<string>;
   readonly transcript: AcpTranscriptTurn[];
@@ -376,6 +375,10 @@ interface AcpSession {
   cancelledStreamHardTimer: ReturnType<typeof setTimeout> | null;
   usageRefreshInFlight: Promise<void> | null;
   lastForcedUsageRefreshAt: number;
+  /** True when the session was retired because an abandoned prompt never acknowledged `session/cancel` (LOCAL-013). */
+  retiredByDrainTimeout: boolean;
+  /** True when a cancel was sent without a drainable prompt handle (timeout or background turn) so the next turn must retire this session first (LOCAL-013). */
+  needsRetireBeforeNextTurn: boolean;
   closed: boolean;
 }
 
@@ -778,8 +781,11 @@ export class AcpDriver implements ProviderAdapter<CliError> {
   private readonly lazyMcpEnabled: boolean;
   private readonly connectMcp: ConnectMcp | undefined;
   private readonly skillHome: string;
+  private pricesConfig: Pick<CliConfig, "providers">;
   private readonly probeUsageFn: (command: string, env: NodeJS.ProcessEnv, options?: { readonly force?: boolean }) => Promise<AntigravityUsageSnapshot | null>;
   private readonly sessions = new Map<ThreadId, AcpSession>();
+  /** Incremented on explicit stopSession/stopAll so an in-flight drain-timeout restart never resurrects a stopped thread. */
+  private readonly stopEpochs = new Map<ThreadId, number>();
   /** ACP session id per Moxen thread, kept past session teardown for resume. */
   private readonly resumable = new Map<ThreadId, string>();
   /** Latest provider-generated session title keyed by ACP session id. */
@@ -814,6 +820,7 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     this.lazyMcpEnabled = options.lazyMcp ?? this.provider === "antigravity";
     this.connectMcp = options.connectMcp;
     this.skillHome = options.skillHome ?? os.homedir();
+    this.pricesConfig = options.pricesConfig ?? { providers: {} };
     if (this.provider === "antigravity") {
       this.compaction = { type: "slash-command", command: "/compact" };
     }
@@ -842,6 +849,11 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     for (const [id, spec] of Object.entries(agents)) {
       this.agents.set(id.trim().toLowerCase(), spec);
     }
+  }
+
+  /** Refresh provider pricing overrides used to price unreported turns against the cumulative baseline. */
+  setPricesConfig(config: Pick<CliConfig, "providers">): void {
+    this.pricesConfig = config;
   }
 
   readonly sessionTitle = async (cursor: string, _workingDirectory: string): Promise<string | null> => {
@@ -1416,6 +1428,7 @@ export class AcpDriver implements ProviderAdapter<CliError> {
         const startedAt = new Date().toISOString();
         session = {
           threadId: input.threadId,
+          startInput: input,
           agent,
           peer,
           clientHandlers,
@@ -1439,13 +1452,7 @@ export class AcpDriver implements ProviderAdapter<CliError> {
           availableCommands: [],
           title: initialTitle,
           context: null,
-          // The effective baseline starts at zero for a new session's
-          // cumulative counter; a resumed session's counter origin stays
-          // UNKNOWN until an idle reading establishes it (post-resume
-          // prompt-result costs never do), because nothing else can say where
-          // the provider's counter started.
-          costBaselineUsd: resumed ? null : 0,
-          bookedWhileUnknownUsd: 0,
+          costState: createAcpSessionCost(resumed),
           tier,
           sessionAllowKeys: new Set(),
           transcript: [],
@@ -1463,6 +1470,8 @@ export class AcpDriver implements ProviderAdapter<CliError> {
           cancelledStreamHardTimer: null,
           usageRefreshInFlight: null,
           lastForcedUsageRefreshAt: 0,
+          retiredByDrainTimeout: false,
+          needsRetireBeforeNextTurn: false,
           closed: false,
         };
 
@@ -1508,23 +1517,33 @@ export class AcpDriver implements ProviderAdapter<CliError> {
 
   sendTurn = (input: ProviderSendTurnInput): Effect.Effect<ProviderTurnStartResult, CliError> =>
     this.attempt("ACP_TURN_FAILED", `Could not send turn on thread ${input.threadId}`, async () => {
-      const session = this.requireSession(input.threadId);
+      let session = this.requireSession(input.threadId);
       if (session.sendingTurn || this.openTurn(session)) {
         throw new CliError("ACP_TURN_BUSY", `Thread ${input.threadId} already has a running ACP turn.`);
       }
+      const stopEpoch = this.stopEpochs.get(input.threadId) ?? 0;
       session.sendingTurn = true;
       try {
-        // Abandon-and-drain contract (LOCAL-009): a turn cancelled by
-        // session/cancel, a fatal sibling failure, or an interrupt marks every
-        // still-pending prompt abandoned; they finish when the agent
-        // acknowledges the cancellation, bounded by the drain timeout. Wait
-        // for all of them here so their trailing output cannot leak into the
-        // turn this send is about to admit.
+        // Abandon-and-drain contract (LOCAL-009, LOCAL-013): wait for every
+        // abandoned prompt to acknowledge `session/cancel`. If the drain wait
+        // expires without acknowledgement (or a prior cancel had no drainable
+        // prompt handle), the tainted session is retired and replaced with a
+        // fresh peer before admitting another turn so stale output can never
+        // leak into the new turn.
         if (session.abandonedPrompts.size > 0) {
           await Promise.all([...session.abandonedPrompts].map((prompt) => prompt.done));
         }
+        if (session.needsRetireBeforeNextTurn && !session.closed) {
+          session.retiredByDrainTimeout = true;
+          this.closeSession(session, "interrupted", null);
+        }
         if (session.closed) {
-          throw new CliError("SESSION_NOT_FOUND", `No active ACP session for thread ${input.threadId}.`);
+          if (!session.retiredByDrainTimeout || (this.stopEpochs.get(input.threadId) ?? 0) !== stopEpoch) {
+            throw new CliError("SESSION_NOT_FOUND", `No active ACP session for thread ${input.threadId}.`);
+          }
+          const retired = session;
+          retired.sendingTurn = false;
+          session = await this.restartRetiredSession(retired, input, stopEpoch);
         }
         if (this.openTurn(session)) {
           throw new CliError("ACP_TURN_BUSY", `Thread ${input.threadId} already has a running ACP turn.`);
@@ -1569,6 +1588,10 @@ export class AcpDriver implements ProviderAdapter<CliError> {
           usage: null,
           liveUsage: null,
           mainOutcome: null,
+          steerOutcomes: [],
+          nextSteerIndex: 0,
+          model: session.currentModel,
+          fast: isFastSelection(input.modelSelection),
           counterHighUsd: null,
           sawUsageUpdate: false,
           hasAssistantTextSinceLastTool: false,
@@ -1596,7 +1619,7 @@ export class AcpDriver implements ProviderAdapter<CliError> {
           session.capabilities.promptCapabilities.image,
         );
 
-        const inFlight = this.createInFlightPrompt(turn, true);
+        const inFlight = this.createInFlightPrompt(turn, true, -1);
         turn.activePrompts.add(inFlight);
         session.inFlightPrompt = inFlight;
 
@@ -1621,7 +1644,34 @@ export class AcpDriver implements ProviderAdapter<CliError> {
       }
     });
 
-  private createInFlightPrompt(turn: AcpTranscriptTurn, isMain: boolean): InFlightAcpPrompt {
+  private async restartRetiredSession(
+    retired: AcpSession,
+    input: ProviderSendTurnInput,
+    stopEpoch: number,
+  ): Promise<AcpSession> {
+    await Effect.runPromise(
+      this.startSession({
+        ...retired.startInput,
+        resumeCursor: retired.acpSessionId,
+        runtimeMode: input.runtimeMode ?? retired.runtimeMode,
+        ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
+      }),
+    );
+    const replacement = this.sessions.get(input.threadId);
+    if (!replacement || replacement.closed || (this.stopEpochs.get(input.threadId) ?? 0) !== stopEpoch) {
+      if (replacement && !replacement.closed) {
+        this.closeSession(replacement, "interrupted", null);
+      }
+      throw new CliError("SESSION_NOT_FOUND", `No active ACP session for thread ${input.threadId}.`);
+    }
+    if (retired.pendingInstructions !== null && replacement.pendingInstructions === null) {
+      replacement.pendingInstructions = retired.pendingInstructions;
+    }
+    replacement.sendingTurn = true;
+    return replacement;
+  }
+
+  private createInFlightPrompt(turn: AcpTranscriptTurn, isMain: boolean, steerIndex: number): InFlightAcpPrompt {
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => {
       resolveDone = resolve;
@@ -1629,6 +1679,7 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     return {
       turn,
       isMain,
+      steerIndex,
       done,
       resolveDone,
       abandoned: false,
@@ -1637,27 +1688,84 @@ export class AcpDriver implements ProviderAdapter<CliError> {
   }
 
   /**
-   * Prompt reconciliation (LOCAL-009). A turn has one main prompt and zero or
-   * more sibling steering prompts; a steer rejected before the ack window
-   * leaves the plain turn running, one rejected after it is fatal. `acked?`
-   * refers to the steer's acknowledgment state.
+   * Prompt reconciliation (LOCAL-009, LOCAL-013). A turn has one main prompt
+   * and zero or more sibling steering prompts; a steer rejected before the ack
+   * window leaves the turn running, one rejected after it is immediately fatal.
    *
-   * | main outcome  | steer outcome  | acked? | order        | turn settles as                                | cancel? | usage kept                 | suppression/drain            |
-   * |-------------- | -------------- | ------ | ------------ | ---------------------------------------------- | ------- | -------------------------- | ---------------------------- |
-   * | success       | success        | yes    | any          | last sibling's result (stop reason)            | no      | main's, else sibling's     | none                         |
-   * | success       | early refusal  | no     | any          | stored main result                             | no      | main's                     | none                         |
-   * | success       | late rejection | yes    | main first   | failed (steer error)                           | yes     | main's                     | suppress + drain siblings    |
-   * | failed        | still pending  | either | main first   | held; the last sibling reconciles it           | -       | -                          | -                            |
-   * | failed        | success        | yes    | any          | failed (main error)                            | no      | main's if it reported one  | none                         |
-   * | failed        | early refusal  | no     | any          | failed (main error)                            | no      | main's if it reported one  | none                         |
-   * | failed        | late rejection | yes    | any          | failed (steer error; fatal path wins)          | yes     | main's if it reported one  | suppress + drain siblings    |
-   * | still pending | late rejection | yes    | steer first  | failed (steer error); main abandoned + drained | yes     | observed spend only        | suppress + drain the abandoned main |
-   * | still pending | early refusal | no     | steer first  | keeps running on the main prompt               | no      | live                       | none                         |
-   *
-   * Usage combination rule: when both the main prompt and the settling sibling
-   * reported usage, the MAIN prompt's report wins — it is the turn's own
-   * request; the sibling's is kept only when the main reported none.
+   * When all remaining prompts have exited, outcomes reconcile independently of
+   * exit order:
+   * - Main RPC rejection fails the turn (preserving any steer usage reported).
+   * - Among JSON-RPC results, severity order is `failed` (`refusal`) >
+   *   `interrupted` (`cancelled`) > `completed`, so a successful steer can
+   *   never hide a refused or cancelled main prompt (or vice versa).
+   * - Usage prefers the main prompt's report when present, else the first
+   *   sibling steer that reported one (by submission order, never exit order).
    */
+  private resolveTurnPromptUsage(
+    mainOutcome: AcpMainPromptOutcome | null,
+    steerOutcomes: readonly unknown[],
+  ): Record<string, unknown> | null {
+    if (mainOutcome !== null && !mainOutcome.failed) {
+      const mainUsage = asRecord(asRecord(mainOutcome.value)?.["usage"]);
+      if (mainUsage !== null) return mainUsage;
+    }
+    for (const steer of steerOutcomes) {
+      if (steer === undefined) continue;
+      const steerUsage = asRecord(asRecord(steer)?.["usage"]);
+      if (steerUsage !== null) return steerUsage;
+    }
+    return null;
+  }
+
+  private reconcileTurnOutcomes(session: AcpSession, turn: AcpTranscriptTurn): void {
+    if (turn.status !== "running" || session.closed) return;
+    const storedMain = turn.mainOutcome;
+    turn.mainOutcome = null;
+    const steers = turn.steerOutcomes.filter((entry) => entry !== undefined);
+    const combinedUsage = this.resolveTurnPromptUsage(storedMain, steers);
+
+    if (storedMain !== null && storedMain.failed) {
+      if (combinedUsage !== null && turn.usage === null) {
+        const parsed = parseAcpTurnUsage(combinedUsage);
+        if (parsed !== null) turn.usage = parsed;
+      }
+      this.settleFailedTurn(session, turn, storedMain.value, storedMain.carriedInstructions, false);
+      return;
+    }
+
+    const results: unknown[] = [];
+    if (storedMain !== null) results.push(storedMain.value);
+    for (const steer of steers) results.push(steer);
+    if (results.length === 0) return;
+
+    const severity = (result: unknown): number => {
+      const status = acpStopReasonToStatus(asRecord(result)?.["stopReason"]);
+      if (status === "failed") return 2;
+      if (status === "interrupted") return 1;
+      return 0;
+    };
+
+    let chosen = results[0]!;
+    let chosenSeverity = severity(chosen);
+    for (let i = 1; i < results.length; i += 1) {
+      const candidate = results[i]!;
+      const candidateSeverity = severity(candidate);
+      // Higher severity always wins (failed > interrupted > completed).
+      // Among all-completed results, the last submitted prompt's stopReason stands.
+      if (candidateSeverity > chosenSeverity || (chosenSeverity === 0 && candidateSeverity === 0)) {
+        chosen = candidate;
+        chosenSeverity = candidateSeverity;
+      }
+    }
+
+    const chosenRecord = asRecord(chosen);
+    const merged =
+      combinedUsage !== null
+        ? { ...(chosenRecord ?? {}), usage: combinedUsage }
+        : (chosenRecord ?? chosen);
+    this.settleFromPromptResult(session, turn, merged, storedMain?.carriedInstructions ?? null);
+  }
+
   private handlePromptSuccess(
     session: AcpSession,
     turn: AcpTranscriptTurn,
@@ -1669,40 +1777,13 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     turn.activePrompts.delete(inFlight);
     this.finishInFlightPrompt(session, inFlight);
     if (inFlight.abandoned || turn.status !== "running" || session.closed) return;
-    // The main prompt holds its terminal outcome for the last sibling to
-    // reconcile, whatever the order.
-    if (isMainPrompt && turn.activePrompts.size > 0) {
-      turn.mainOutcome = { failed: false, value: result, carriedInstructions };
-      return;
-    }
     if (isMainPrompt) {
-      this.settleFromPromptResult(session, turn, result, carriedInstructions);
-      return;
+      turn.mainOutcome = { failed: false, value: result, carriedInstructions };
+    } else if (inFlight.steerIndex >= 0) {
+      turn.steerOutcomes[inFlight.steerIndex] = result;
     }
-    // A sibling that is not the last to exit keeps waiting.
     if (turn.activePrompts.size > 0) return;
-    const stored = turn.mainOutcome;
-    turn.mainOutcome = null;
-    if (stored === null) {
-      // No stored main outcome (defensive; the main is the only other writer):
-      // settle from the sibling's own result.
-      this.settleFromPromptResult(session, turn, result, null);
-      return;
-    }
-    if (stored.failed) {
-      this.settleFailedTurn(session, turn, stored.value, stored.carriedInstructions, false);
-      return;
-    }
-    // The last sibling's stop reason settles the turn; the main prompt's usage
-    // wins when it reported one, and its carried instructions travel with it.
-    const mainUsage = asRecord(asRecord(stored.value)?.["usage"]);
-    const record = asRecord(result);
-    this.settleFromPromptResult(
-      session,
-      turn,
-      mainUsage !== null ? { ...(record ?? {}), usage: mainUsage } : (record ?? result),
-      stored.carriedInstructions,
-    );
+    this.reconcileTurnOutcomes(session, turn);
   }
 
   /** Settle the turn from a prompt result (its own, or the stored main result after an early steer refusal). */
@@ -1794,14 +1875,13 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     this.finishInFlightPrompt(session, inFlight);
     if (inFlight.abandoned || turn.status !== "running" || session.closed) return;
     if (!inFlight.isMain && afterAck) {
-      // A late (post-ack) steer failure is fatal whatever else is pending
-      // (state table): cancel the session turn, fail with the steer's error,
-      // and keep the main prompt's recorded usage when it already completed —
-      // settleTurn abandons every sibling still pending so the next send
-      // drains it instead of leaking its trailing output.
+      // A late (post-ack) steer failure is fatal whatever else is pending:
+      // cancel the session turn, fail with the steer's error, and keep any
+      // prompt usage already reported by the main prompt or an earlier steer.
       const stored = turn.mainOutcome;
-      if (stored !== null && !stored.failed && turn.usage === null) {
-        const usage = parseAcpTurnUsage(asRecord(asRecord(stored.value)?.["usage"]));
+      if (turn.usage === null) {
+        const combinedUsage = this.resolveTurnPromptUsage(stored, turn.steerOutcomes);
+        const usage = parseAcpTurnUsage(combinedUsage);
         if (usage !== null) turn.usage = usage;
       }
       this.settleFailedTurn(
@@ -1813,11 +1893,12 @@ export class AcpDriver implements ProviderAdapter<CliError> {
       );
       return;
     }
-    // The main prompt's failure with siblings still pending is stored and
-    // reconciled by the last sibling to exit, whatever the order; other
-    // failures with siblings pending keep waiting for them.
-    if (turn.activePrompts.size > 0) {
-      if (inFlight.isMain) turn.mainOutcome = { failed: true, value: cause, carriedInstructions };
+    if (inFlight.isMain) {
+      turn.mainOutcome = { failed: true, value: cause, carriedInstructions };
+    }
+    if (turn.activePrompts.size > 0) return;
+    if (turn.mainOutcome !== null) {
+      this.reconcileTurnOutcomes(session, turn);
       return;
     }
     this.settleFailedTurn(session, turn, cause, carriedInstructions, afterAck);
@@ -1845,10 +1926,17 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     ) {
       session.pendingInstructions = carriedInstructions;
     }
-    if (fatal || (cause instanceof CliError && cause.code === "PEER_REQUEST_TIMEOUT")) {
+    const timedOut = cause instanceof CliError && cause.code === "PEER_REQUEST_TIMEOUT";
+    if (fatal || timedOut) {
       this.cancelAllParked(session);
       session.peer.notify(ACP_METHODS.sessionCancel, { sessionId: session.acpSessionId });
       this.startCancelledStreamSuppression(session);
+      if (timedOut) {
+        // JsonRpcPeer already dropped the timed-out request id, so no reply can
+        // acknowledge `session/cancel`: retire this session before admitting
+        // another turn (LOCAL-013).
+        session.needsRetireBeforeNextTurn = true;
+      }
     }
     const agentLabel = session.agent.name ?? session.agent.id;
     const err = toCliError("ACP_TURN_FAILED", `ACP turn failed for ${agentLabel}`, cause, agentLabel);
@@ -1870,22 +1958,6 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     this.settleTurn(session, turn, "failed", err.message, { code: err.code, message: err.message });
   }
 
-  /**
-   * With every sibling exited, settle the turn from the main prompt's stored
-   * terminal outcome when one exists: its result (with its carried
-   * instructions), or its error (LOCAL-009).
-   */
-  private settleFromStoredMainOutcome(session: AcpSession, turn: AcpTranscriptTurn): void {
-    const stored = turn.mainOutcome;
-    if (stored === null) return;
-    turn.mainOutcome = null;
-    if (stored.failed) {
-      this.settleFailedTurn(session, turn, stored.value, stored.carriedInstructions, false);
-      return;
-    }
-    this.settleFromPromptResult(session, turn, stored.value, stored.carriedInstructions);
-  }
-
   private runSteerTurn(
     threadId: ThreadId,
     text: string,
@@ -1904,7 +1976,8 @@ export class AcpDriver implements ProviderAdapter<CliError> {
         images,
         session.capabilities.promptCapabilities.image,
       );
-      const inFlight = this.createInFlightPrompt(open, false);
+      const steerIndex = open.nextSteerIndex++;
+      const inFlight = this.createInFlightPrompt(open, false, steerIndex);
       open.activePrompts.add(inFlight);
       session.inFlightPrompt = inFlight;
 
@@ -1929,15 +2002,14 @@ export class AcpDriver implements ProviderAdapter<CliError> {
         (cause) => {
           if (!acknowledged) {
             // Early refusal before acknowledgment: hand the error back to the
-            // steer caller; if it removed the last pending prompt, settle the
-            // turn from the main prompt's stored terminal outcome, whatever it
-            // was (LOCAL-009 state table).
+            // steer caller; if it removed the last pending prompt, reconcile
+            // the remaining prompt outcomes (LOCAL-009, LOCAL-013).
             earlyRejection = cause;
             rejectedEarly = true;
             open.activePrompts.delete(inFlight);
             this.finishInFlightPrompt(session, inFlight);
             if (open.activePrompts.size === 0 && open.status === "running" && !session.closed) {
-              this.settleFromStoredMainOutcome(session, open);
+              this.reconcileTurnOutcomes(session, open);
             }
           } else {
             // Past acknowledgment the steer is a real in-flight prompt: fail the
@@ -2002,6 +2074,7 @@ export class AcpDriver implements ProviderAdapter<CliError> {
         } else if (session.inFlightPrompt && session.inFlightPrompt.turn === open) {
           this.abandonInFlightPrompt(session, session.inFlightPrompt);
         } else if (open.origin === "background") {
+          session.needsRetireBeforeNextTurn = true;
           this.startCancelledStreamSuppression(session);
         }
         this.settleTurn(session, open, "interrupted", null);
@@ -2088,8 +2161,10 @@ export class AcpDriver implements ProviderAdapter<CliError> {
 
   stopSession = (threadId: ThreadId): Effect.Effect<void, CliError> =>
     Effect.promise(async () => {
+      this.stopEpochs.set(threadId, (this.stopEpochs.get(threadId) ?? 0) + 1);
       const session = this.sessions.get(threadId);
       if (!session) return;
+      session.retiredByDrainTimeout = false;
       await this.closeSessionGracefully(session, "interrupted", null);
     });
 
@@ -2128,8 +2203,14 @@ export class AcpDriver implements ProviderAdapter<CliError> {
 
   stopAll = (): Effect.Effect<void, CliError> =>
     Effect.promise(async () => {
+      for (const threadId of this.sessions.keys()) {
+        this.stopEpochs.set(threadId, (this.stopEpochs.get(threadId) ?? 0) + 1);
+      }
       await Promise.all(
-        [...this.sessions.values()].map((session) => this.closeSessionGracefully(session, "interrupted", null)),
+        [...this.sessions.values()].map((session) => {
+          session.retiredByDrainTimeout = false;
+          return this.closeSessionGracefully(session, "interrupted", null);
+        }),
       );
     });
 
@@ -2367,19 +2448,8 @@ export class AcpDriver implements ProviderAdapter<CliError> {
           }
         }
         const prev = session.context;
-        // ACP `usage_update.cost` is the session's CUMULATIVE cost (ACP v1):
-        // an out-of-turn reading is never booked to a turn. It names the
-        // counter's position directly: it establishes an unknown baseline (a
-        // resumed session's origin) and raises a known one, but never lowers
-        // it (the counter never resets). The excess above what the ledger
-        // booked is unattributed spend that cannot be pinned on any turn — the
-        // next in-turn delta anchors on it instead. Establishing an unknown
-        // origin uses at least the result costs booked while it was unknown:
-        // the reading may already include those charges, so the two are never
-        // added — a lagging first reading would otherwise re-anchor the
-        // baseline below spend the ledger already booked.
         if (parsed.costUsd !== undefined && !activeTurn) {
-          session.costBaselineUsd = Math.max(session.costBaselineUsd ?? session.bookedWhileUnknownUsd, parsed.costUsd);
+          session.costState = observeAcpIdleCost(session.costState, parsed.costUsd);
         }
         session.context = {
           usedTokens: parsed.used,
@@ -2394,7 +2464,7 @@ export class AcpDriver implements ProviderAdapter<CliError> {
               : {}),
         };
         const prevLive = activeTurn?.liveUsage ?? null;
-        const anchor = this.counterDeltaAnchor(session);
+        const liveDelta = activeTurn !== null ? liveAcpCounterDelta(session.costState, activeTurn.counterHighUsd) : undefined;
         // Live cost delta from the per-turn high-water: only a reading
         // STRICTLY above the anchor counts — an unchanged snapshot is not
         // evidence of zero spend, the counter can lag the turn's own final
@@ -2405,8 +2475,8 @@ export class AcpDriver implements ProviderAdapter<CliError> {
           cacheCreate: 0,
           output: 0,
           thinking: 0,
-          ...(anchor !== null && activeTurn !== null && activeTurn.counterHighUsd !== null && activeTurn.counterHighUsd > anchor
-            ? { costUsd: activeTurn.counterHighUsd - anchor }
+          ...(liveDelta !== undefined
+            ? { costUsd: liveDelta }
             // Token-only update: retain the open turn's last known cost delta
             // and refresh the token fields independently.
             : prevLive?.costUsd !== undefined
@@ -2798,6 +2868,10 @@ export class AcpDriver implements ProviderAdapter<CliError> {
       usage: null,
       liveUsage: null,
       mainOutcome: null,
+      steerOutcomes: [],
+      nextSteerIndex: 0,
+      model: session.currentModel,
+      fast: false,
       counterHighUsd: null,
       sawUsageUpdate: false,
       hasAssistantTextSinceLastTool: false,
@@ -3364,16 +3438,13 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     };
   }
 
-  /**
-   * The anchor a turn's cumulative-counter delta counts from: every reading
-   * strictly above it is that turn's spend — the effective baseline, in
-   * cumulative-counter units (LOCAL-009). Null only while the origin is
-   * unknown — a resumed session that has not seen an out-of-turn reading; no
-   * counter delta can be attributed then, because nothing can say where the
-   * provider's counter started.
-   */
-  private counterDeltaAnchor(session: AcpSession): number | null {
-    return session.costBaselineUsd;
+  private estimatedTurnCostUsd(session: AcpSession, turn: AcpTranscriptTurn): number | null {
+    if (turn.usage === null || turn.usage.costUsd !== undefined) return null;
+    const model = turn.model ?? session.currentModel;
+    if (!model) return null;
+    const price = modelPriceFor(this.pricesConfig, this.provider, model, this.usageInstanceId);
+    if (price === null) return null;
+    return priceUsage(price, turn.usage, turn.fast);
   }
 
   private settleTurn(
@@ -3401,68 +3472,14 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     this.finishReasoning(session, turn);
     this.pauseGenerationTimer(turn);
     turn.activeSegment = null;
-    // Reconcile cost at settle (any status, including failed/interrupted turns
-    // where spend was observed). Cost accounting table (LOCAL-009):
-    //
-    // The effective baseline (`costBaselineUsd`, cumulative-counter units —
-    // NOT the booked-ledger sum) says where the session's counter stood when
-    // everything booked so far was accounted for. `turn.counterHighUsd` is
-    // the high-water of cost readings observed while THIS turn was open.
-    // The anchor (`counterDeltaAnchor`) is null while the counter's origin is
-    // unknown (a resumed session that never saw an out-of-turn reading), so
-    // no counter delta can be attributed then.
-    //
-    // | in-turn counter reading        | result cost? | stored turn costUsd                     | baseline after settle |
-    // | ----------------------------- | ------------ | ---------------------------------------- | ---------------------- |
-    // | none                          | yes          | result cost                              | += booked cost |
-    // | none                          | no           | none (undefined) — the estimate applies  | unchanged |
-    // | strictly above the anchor     | yes          | max(counter delta, result cost)          | to the reading used / += booked cost |
-    // | strictly above the anchor     | no           | counter delta                            | to the reading used |
-    // | equal to or below the anchor  | yes          | result cost (the snapshot is not proof of zero spend) | += booked cost |
-    // | equal to or below the anchor  | no           | none (undefined) — the estimate applies  | unchanged |
-    //
-    // Which source wins when both report? The session counter: ACP v1 defines
-    // `usage_update.cost` as the session's CUMULATIVE cost, while the prompt
-    // result carries no standard cost field (a vendor-specific per-turn figure)
-    // — so a strictly-grown counter wins over a lower result cost, and a result
-    // cost fills the gaps where the counter was silent or has not caught up
-    // (an unchanged snapshot is not proof of zero spend; it may just lag the
-    // turn's own final spend).
-    //
-    // The baseline must advance with the counter so spend is never rebooked:
-    // when the counter provided the delta, the baseline moves to that reading
-    // (the counter bookkeeping is already at that position the reading named);
-    // when a RESULT cost won (the counter was silent, lagging, or lower), the
-    // baseline moves by the booked amount only, anticipating the counter
-    // absorbing exactly that spend as it catches up. An unchanged or lower
-    // reading never forces an explicit $0 and never invents a negative delta.
-    // While the origin is UNKNOWN the baseline never advances; result costs
-    // booked then accumulate in `bookedWhileUnknownUsd`, and the first idle
-    // reading initialises the baseline to at least their sum — the two are
-    // never added, because the reading may already include those charges.
-    // Invariant: the booked turn ledger totals the counter's movement — the
-    // baseline advances ONLY past spend already accounted for, later growth
-    // reconciles against it instead of rebooking, and out-of-turn excess is
-    // never booked to any turn.
-    const anchor = this.counterDeltaAnchor(session);
-    const resultCost = turn.usage?.costUsd;
-    const counterHigh = turn.counterHighUsd;
-    const counterDelta = anchor !== null && counterHigh !== null && counterHigh > anchor ? counterHigh - anchor : undefined;
-    const fromCounter = counterDelta !== undefined && resultCost !== undefined && counterDelta >= resultCost;
-    const turnCost: number | undefined = counterDelta !== undefined
-      ? (resultCost !== undefined ? Math.max(counterDelta, resultCost) : counterDelta)
-      : resultCost;
-    if (turnCost !== undefined) {
-      if (anchor === null) {
-        // Result cost booked while the counter origin is unknown: the baseline
-        // stays unknown (result costs never establish it) and the sum is kept
-        // for the first idle reading to initialise against, so a lagging first
-        // reading cannot re-anchor below the spend already booked (LOCAL-009).
-        session.bookedWhileUnknownUsd += turnCost;
-      } else {
-        session.costBaselineUsd = fromCounter ? counterHigh : anchor + turnCost;
-      }
-    }
+    // Reconcile cost through the single ACP session cost model (`cost.ts`, LOCAL-013).
+    const settledCost = settleAcpTurnCost(session.costState, {
+      counterHighUsd: turn.counterHighUsd,
+      resultCostUsd: turn.usage?.costUsd,
+      estimatedCostUsd: this.estimatedTurnCostUsd(session, turn),
+    });
+    session.costState = settledCost.next;
+    const turnCost = settledCost.turnCostUsd;
     settleAndPublishTurn({
       open: turn,
       waiters: session.waiters,
@@ -3576,7 +3593,12 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     if (entry.graceTimer !== null) return;
     const timer = setTimeout(() => {
       entry.graceTimer = null;
-      this.finishInFlightPrompt(session, entry);
+      if (session.closed) return;
+      // The agent never acknowledged `session/cancel` within the drain window:
+      // retire the session so the stale in-flight prompt can never leak into a
+      // future turn (LOCAL-013).
+      session.retiredByDrainTimeout = true;
+      this.closeSession(session, "interrupted", null);
     }, this.cancelDrainTimeoutMs);
     timer.unref?.();
     entry.graceTimer = timer;

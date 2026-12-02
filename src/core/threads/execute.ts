@@ -82,7 +82,7 @@ import {
   pinCheckpointRef,
   pruneCheckpointRefs,
 } from "../checkpoints/git.js";
-import { adoptProviderTitle, completeTurn, failTurn, failUnstartedTurn, holdPromotedTurn, interruptTurn, openTurn, promoteQueuedTurn, redeliverUnconfirmedSteers, requeueUnownedTurn, sendTurn, startBackgroundTurn, turnPrompt, usageNoticeParts, updateThreadMeta } from "./threads.js";
+import { adoptProviderTitle, completeTurn, failTurn, failUnstartedTurn, holdPromotedTurn, interruptTurn, openTurn, promoteQueuedTurn, redeliverUnconfirmedSteers, requeueUnownedTurn, sendTurn, startBackgroundTurn, turnPrompt, usageNoticeParts, updateThreadMeta, type InterruptTurnResult } from "./threads.js";
 import { captureRuleBaseline, pendingRuleUpdate, refreshRuleBaseline, ruleUpdateBlock } from "./rulefiles.js";
 import { isolationInstructions, resolveIsolation } from "./isolation.js";
 import { recordNativeSubagent } from "./subagents.js";
@@ -320,6 +320,7 @@ export function driverForInstance(
   if (existing) {
     if (existing instanceof CodexDriver) existing.setSecretEnv(secretEnv);
     if (existing instanceof AcpDriver && providers !== undefined) {
+      existing.setPricesConfig({ providers });
       if (existing.provider === "antigravity") {
         const resolved = resolveAntigravityAccount(providers.antigravity, instanceId);
         existing.setAgents({ [resolved.instanceId]: resolved.spec, antigravity: resolved.spec });
@@ -359,7 +360,10 @@ export function driverForInstance(
   } else if (kind === "harness") {
     driver = factories.harness?.() ?? new HarnessDriver({ config: providers?.harness });
   } else if (kind === "acp") {
-    driver = factories.acp?.() ?? new AcpDriver({ agents: resolveAcpAgentsMap(providers?.acp) });
+    driver = factories.acp?.() ?? new AcpDriver({
+      agents: resolveAcpAgentsMap(providers?.acp),
+      ...(providers ? { pricesConfig: { providers } } : {}),
+    });
   } else if (kind === "antigravity") {
     const resolved = resolveAntigravityAccount(providers?.antigravity, instanceId);
     driver = factories.antigravity?.() ?? new AcpDriver({
@@ -367,6 +371,7 @@ export function driverForInstance(
       ...(resolved.accountId ? { instanceId: resolved.instanceId } : {}),
       env: resolved.env,
       agents: { [resolved.instanceId]: resolved.spec, antigravity: resolved.spec },
+      ...(providers ? { pricesConfig: { providers } } : {}),
     });
   } else if (kind === "vibe") {
     driver = factories.vibe?.() ?? new VibeDriver({
@@ -1986,6 +1991,7 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
       ...(args.onContextReading ? { onRecorded: args.onContextReading } : {}),
       ...(args.config ? { config: args.config } : {}),
       ...(args.modelSelection ? { modelSelection: args.modelSelection } : {}),
+      driverTurnId: recorder.driverTurnId,
     }).finally(() => {
       liveReading = false;
     });
@@ -2017,13 +2023,14 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
   // Stopped by an interrupt: the provider may well have read the prompt, so its handle stays.
   let interrupted = false;
   let attemptSeq: number | undefined;
-  // Final observed usage of an interrupted run (LOCAL-009): captured at the
-  // abort signal, before the driver's interrupt settles its turn and the open
-  // turn's live usage is gone, and read by THIS run's driver turn id so
-  // another turn's usage can never stand in.
+  // Final observed usage of an interrupted run (LOCAL-009, LOCAL-013):
+  // captured ONLY once this run has its own driver turn id, never by thread,
+  // so an abort before `sendTurn` returns can never sample another turn's usage.
   let finalObservedUsage: TurnUsage | null = null;
   const captureFinalObservedUsage = (): void => {
-    if (finalObservedUsage === null) finalObservedUsage = driver.liveTurnUsage?.(threadId, recorder.driverTurnId ?? undefined) ?? null;
+    if (finalObservedUsage === null && recorder.driverTurnId !== null) {
+      finalObservedUsage = driver.liveTurnUsage?.(threadId, recorder.driverTurnId) ?? null;
+    }
   };
   store.trackRunning(storeTurnId, () => controller.abort());
   const liveContext = setInterval(readLive, LIVE_CONTEXT_MS);
@@ -2111,13 +2118,11 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
       const turns = await store.readTurns(threadId);
       if (!turns.some((turn) => turn.id !== storeTurnId && turn.status === "running")) {
         captureFinalObservedUsage();
-        await Effect.runPromise(driver.interruptTurn(threadId)).catch(() => undefined);
+        await Effect.runPromise(driver.interruptTurn(threadId, sent.turnId)).catch(() => undefined);
       }
-      // The abort's first capture could not name this run's driver turn
-      // (the prompt was still going out), so it read the thread's open turn
-      // instead — exactly what LOCAL-009 forbids. Re-capture, now that the
-      // driver turn id is known, so the interrupted usage stays this turn's.
-      finalObservedUsage = null;
+      // If `driver.interruptTurn` settled usage that was not readable beforehand,
+      // capture it now by this run's driver turn id without overwriting an
+      // already-captured pre-interrupt sample (LOCAL-013).
       captureFinalObservedUsage();
       // And never enter the wait: an abort that already fired cannot reach a
       // driver waiter registered this late, so a run stopped mid-send would
@@ -2136,6 +2141,7 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
       ...(args.config ? { config: args.config } : {}),
       ...(args.modelSelection ? { modelSelection: args.modelSelection } : {}),
       inFlightUsage: outcome.usage,
+      driverTurnId: recorder.driverTurnId,
     });
     if (outcome.status === "failed") recordTools.noteFailure();
     if (outcome.status !== "completed" || !outcome.text) await recordTools.saveUnfinishedText();
@@ -2149,37 +2155,24 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
     await recordTools.saveUnfinishedText();
     if (cause instanceof CliError && cause.code === "TURN_ABORTED") {
       interrupted = true;
-      // The abort bypassed the normal outcome path: keep the final observed
-      // usage (captured at the abort, by this run's driver turn id, before the
-      // driver interrupt settles it) on the stored turn so interrupted spend
-      // stays in the ledger (LOCAL-009).
-      const observed = finalObservedUsage ?? driver.liveTurnUsage?.(threadId, recorder.driverTurnId ?? undefined) ?? null;
+      // Only sample by THIS run's driver turn id (never thread-scoped when
+      // aborted before `sendTurn` returned a turn id) (LOCAL-009, LOCAL-013).
+      const observed =
+        finalObservedUsage ??
+        (recorder.driverTurnId !== null ? (driver.liveTurnUsage?.(threadId, recorder.driverTurnId) ?? null) : null);
       // As in `settleTurn`: the checkpoint and the context reading land
       // before the outcome, so whoever sees the turn stop sees both — but
       // bounded, so a hung checkpoint cannot hold the outcome (MXN-290 review).
-      await recordPreOutcome(store, driver, args, cwd, pre);
+      await recordPreOutcome(store, driver, args, cwd, pre, recorder.driverTurnId);
       const copies = await redeliverSteers(store, driver, threadId, storeTurnId);
-      const interruption = await interruptTurn(store, threadId, storeTurnId, undefined, observed === null ? {} : { usage: observed }).catch(() => null);
-      if (observed !== null && (interruption === null || interruption.interrupted === false)) {
-        // An explicit stop already committed this interruption without the
-        // usage: retain it on that row only, under the same lock, never
-        // rewriting the ledger from an older snapshot and never touching the
-        // status or a usage the stop finalized (LOCAL-009).
-        await store
-          .withThreadLock(threadId, async () => {
-            const row = (await store.readTurns(threadId)).find((turn) => turn.id === storeTurnId);
-            if (!row || row.usage !== null || row.status !== "interrupted") return;
-            await store.updateTurn(threadId, storeTurnId, { usage: observed });
-          })
-          .catch(() => undefined);
-      }
+      const interruption = await commitInterruptedTurn(store, threadId, storeTurnId, { usage: observed });
       // Already terminal: the interrupt promoted nothing, so run the copies' promotion here.
       if (interruption === null || interruption.interrupted === false) await runStrandedRedelivery(args, copies);
       return;
     }
     const message = cause instanceof Error ? cause.message : String(cause);
     recordTools.noteFailure();
-    await recordPreOutcome(store, driver, args, cwd, pre);
+    await recordPreOutcome(store, driver, args, cwd, pre, recorder.driverTurnId);
     const copies = await redeliverSteers(store, driver, threadId, storeTurnId);
     let settled = false;
     try {
@@ -2246,6 +2239,8 @@ async function recordContextUsage(
     readonly modelSelection?: ModelSelection;
     /** Settled outcome usage when called right before `settleTurn`; falls back to `driver.liveTurnUsage`. */
     readonly inFlightUsage?: TurnUsage | null;
+    /** This run's driver turn id (`null` before `sendTurn` returns so pre-send aborts never sample by thread). */
+    readonly driverTurnId?: string | null;
   } = {},
 ): Promise<void> {
   if (!driver.contextUsage) return;
@@ -2258,14 +2253,26 @@ async function recordContextUsage(
   ]).finally(() => clearTimeout(timer));
   if (raw === null) return;
   let usage: ContextWindowUsage = raw;
-  const isClaude = options.modelSelection !== undefined && driverKindOfInstance(options.modelSelection.instanceId) === "claude";
-  if (usage.costUsd === undefined || isClaude) {
+  const optionKind =
+    options.modelSelection !== undefined ? driverKindOfInstance(options.modelSelection.instanceId) : null;
+  const needsCostResolve =
+    usage.costUsd === undefined ||
+    optionKind === null ||
+    optionKind === "claude" ||
+    optionKind === "acp" ||
+    optionKind === "antigravity";
+  if (needsCostResolve) {
     const [thread, turns] = await Promise.all([
       store.readThreadRecord(threadId).catch(() => null),
       store.readTurns(threadId).catch(() => []),
     ]);
     if (thread) {
-      const liveUsage = options.inFlightUsage ?? driver.liveTurnUsage?.(threadId) ?? null;
+      const effectiveKind = driverKindOfInstance((options.modelSelection ?? thread.modelSelection).instanceId);
+      const liveUsage =
+        options.inFlightUsage ??
+        (options.driverTurnId === null
+          ? null
+          : (driver.liveTurnUsage?.(threadId, options.driverTurnId) ?? null));
       const costUsd = resolveContextCostUsd(
         thread,
         turns,
@@ -2273,7 +2280,15 @@ async function recordContextUsage(
         usage.costUsd,
         liveUsage ? { turnId, modelSelection: options.modelSelection ?? null, usage: liveUsage } : null,
       );
-      if (costUsd !== null) usage = { ...usage, costUsd };
+      if (costUsd !== null) {
+        usage = { ...usage, costUsd };
+      } else if (effectiveKind === "acp" || effectiveKind === "antigravity") {
+        // ACP's `contextUsage().costUsd` is the raw cumulative session counter,
+        // never a thread total: omit it when no thread cost can be computed
+        // rather than publishing pre-resume or partial session spend (LOCAL-013).
+        const { costUsd: _raw, ...withoutCost } = usage;
+        usage = withoutCost;
+      }
     }
   }
   if (options.shouldRecord && !options.shouldRecord(usage)) return;
@@ -2312,6 +2327,7 @@ async function recordPreOutcome(
   args: ExecuteTurnArgs,
   cwd: string | null,
   pre: string | null,
+  driverTurnId: string | null,
 ): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
@@ -2319,6 +2335,7 @@ async function recordPreOutcome(
       await recordContextUsage(store, driver, args.threadId, args.storeTurnId, {
         ...(args.config ? { config: args.config } : {}),
         ...(args.modelSelection ? { modelSelection: args.modelSelection } : {}),
+        driverTurnId,
       }).catch(() => undefined);
       await settleCheckpoints(store, args, cwd, pre).catch(() => undefined);
     })(),
@@ -2370,6 +2387,46 @@ async function runStrandedRedelivery(args: ExecuteTurnArgs, copies: readonly str
   if (next) await runPromotedTurn(args).catch(() => undefined);
 }
 
+const INTERRUPTION_LEDGER_ATTEMPTS = 3;
+const INTERRUPTION_LEDGER_RETRY_MS = 15;
+
+/**
+ * Single interruption commit path (LOCAL-013): persists status and observed
+ * usage inside `interruptTurn`'s thread lock — both when transitioning a
+ * running turn and when attaching usage to an already-settled interruption —
+ * retrying transient ledger write failures before reporting and giving up.
+ */
+async function commitInterruptedTurn(
+  store: ThreadStore,
+  threadId: string,
+  storeTurnId: string,
+  options: { readonly reason?: string; readonly usage?: TurnUsage | null },
+): Promise<InterruptTurnResult | null> {
+  const opts = {
+    ...(options.reason ? { reason: options.reason } : {}),
+    ...(options.usage != null ? { usage: options.usage } : {}),
+  };
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= INTERRUPTION_LEDGER_ATTEMPTS; attempt += 1) {
+    try {
+      return await interruptTurn(store, threadId, storeTurnId, undefined, opts);
+    } catch (cause) {
+      lastError = cause;
+      if (attempt < INTERRUPTION_LEDGER_ATTEMPTS) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, INTERRUPTION_LEDGER_RETRY_MS * attempt);
+          timer.unref?.();
+        });
+      }
+    }
+  }
+  reportThreadFailure(
+    "interrupt",
+    `Failed to persist interrupted turn ${storeTurnId} on thread ${threadId} after ${INTERRUPTION_LEDGER_ATTEMPTS} attempts: ${failureMessage(lastError)}`,
+  );
+  return null;
+}
+
 async function settleTurn(
   store: ThreadStore,
   args: ExecuteTurnArgs,
@@ -2391,32 +2448,13 @@ async function settleTurn(
       ...(outcome.generation !== undefined ? { generation: outcome.generation } : {}),
     });
   } else if (outcome.status === "interrupted") {
-    // A run stopped without Moxen's interrupt recording the stop first: the
-    // process closed its provider sessions (a server shutdown or restart) or
-    // the provider ended the turn. Record why, rather than leave an
-    // interruption nothing explains. The driver's final observed usage (spend
-    // it booked for the interrupted turn) commits inside the same locked
-    // interruption transaction — before the interruption event and the queue
-    // promotion — so a turn admitted by the promotion is never erased, and a
-    // later priced turn cannot make this spend disappear (LOCAL-009).
-    const live = (await store.readTurns(threadId)).find((turn) => turn.id === storeTurnId);
-    const reason = live?.status === "running" ? "Moxen or the provider stopped this run before it finished." : undefined;
-    const interruption = await interruptTurn(store, threadId, storeTurnId, undefined, {
-      ...(reason ? { reason } : {}),
-      ...(outcome.usage ? { usage: outcome.usage } : {}),
-    }).catch(() => null);
-    if (outcome.usage && (interruption === null || interruption.interrupted === false)) {
-      // An explicit stop already committed the interruption without the usage:
-      // retain it on that row only, under the same lock, never rewriting the
-      // ledger from an older snapshot (LOCAL-009).
-      await store
-        .withThreadLock(threadId, async () => {
-          const row = (await store.readTurns(threadId)).find((turn) => turn.id === storeTurnId);
-          if (!row || row.usage !== null || row.status !== "interrupted") return;
-          await store.updateTurn(threadId, storeTurnId, { usage: outcome.usage! });
-        })
-        .catch(() => undefined);
-    }
+    // Single interruption path (LOCAL-013): persists status (if still running)
+    // and observed usage inside `interruptTurn`'s thread lock, with bounded
+    // retry on transient ledger write failures.
+    await commitInterruptedTurn(store, threadId, storeTurnId, {
+      reason: "Moxen or the provider stopped this run before it finished.",
+      usage: outcome.usage,
+    });
   } else {
     await failTurn(store, threadId, storeTurnId, {
       error: outcome.error ?? "Turn failed.",
