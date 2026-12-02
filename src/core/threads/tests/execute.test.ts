@@ -1806,7 +1806,14 @@ describe("driver event pump", () => {
             }),
           );
         }),
-      contextUsage: async () => ({ usedTokens: 12_000, maxTokens: 100_000, costUsd: 0.3 }),
+      contextUsage: async () => ({
+        usedTokens: 12_000,
+        maxTokens: 100_000,
+        cachedInputTokens: null,
+        autoCompactThreshold: null,
+        compactsAutomatically: null,
+        costUsd: 0.3,
+      }),
       liveTurnUsage: () => ({ input: 500, cacheRead: 0, cacheCreate: 0, output: 50, thinking: 0, costUsd: 0.3 }),
       streamEvents: Stream.fromQueue(queue),
     };
@@ -1859,7 +1866,14 @@ describe("driver event pump", () => {
       }),
       // Raw cumulative pre-resume counter ($5.00), while the driver left
       // live/outcome costUsd undefined because the resumed origin is unknown.
-      contextUsage: async () => ({ usedTokens: 12_000, maxTokens: 100_000, costUsd: 5.0 }),
+      contextUsage: async () => ({
+        usedTokens: 12_000,
+        maxTokens: 100_000,
+        cachedInputTokens: null,
+        autoCompactThreshold: null,
+        compactsAutomatically: null,
+        costUsd: 5.0,
+      }),
       liveTurnUsage: () => ({ input: 500, cacheRead: 0, cacheCreate: 0, output: 50, thinking: 0 }),
       streamEvents: Stream.never,
     };
