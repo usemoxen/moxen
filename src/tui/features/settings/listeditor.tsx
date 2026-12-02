@@ -11,12 +11,12 @@ import { Chip } from "../../ui/chip.js";
 import { useHover } from "../../hooks/useHover.js";
 import { t, tx } from "../../i18n/index.js";
 import { COLOR, SURFACE } from "../../theme.js";
-import { TEXT_OPTION, sliderChoices, itemRows, pairNames, selectable, withPair, type EditorOption, type EditorRow } from "../../model/listeditor.js";
+import { TEXT_OPTION, sliderChoices, itemRows, orderSelectedWords, pairNames, parseWordList, selectable, withPair, type EditorOption, type EditorRow } from "../../model/listeditor.js";
 import type { ListField, ListItemView, SettingDescriptor, SettingEnds } from "../../../core/configschema.js";
 import type { HarnessRun } from "./useSettings.js";
 import type { DiscoverResult, DiscoveredModel } from "../../../core/types.js";
 import { MCP_PRESETS, PROVIDER_PRESETS, freeName, mcpTarget, type McpRunner, type ProviderPreset } from "../../../core/providers/harness/presets.js";
-import { filterEntries, acpAgentDocument, mcpDocument, profileDocument, tokensShort } from "../../model/addwizard.js";
+import { filterEntries, acpAgentDocument, discoveredModelDetail, mcpDocument, modelDocument, profileDocument } from "../../model/addwizard.js";
 import type { HarnessApiFormat } from "../../../core/types.js";
 import type { QueryResult } from "../../../server/protocol.js";
 
@@ -35,7 +35,24 @@ export type Screen = { readonly profile: string | null; readonly model: string |
 
 type Overlay =
   | { readonly type: "pick"; readonly title: string; readonly description: string; readonly options: readonly EditorOption[]; readonly index: number; readonly key: string; readonly value?: string; readonly ends?: SettingEnds; readonly custom?: (option: EditorOption) => void }
-  | { readonly type: "multi"; readonly title: string; readonly description: string; readonly entries: readonly MultiEntry[]; readonly checked: readonly string[]; readonly filter: string; readonly index: number; readonly done: (ids: readonly string[]) => void; /** Enter saves what is checked, even nothing: the list is a set to edit, not a choice of one. */ readonly exact?: boolean }
+  | {
+      readonly type: "multi";
+      readonly title: string;
+      readonly description: string;
+      readonly entries: readonly MultiEntry[];
+      readonly checked: readonly string[];
+      readonly filter: string;
+      readonly index: number;
+      readonly done: (ids: readonly string[]) => void;
+      /** Enter saves what is checked, even nothing: the list is a set to edit, not a choice of one. */
+      readonly exact?: boolean;
+      /** False hides the search bar for short fixed checklists (e.g. reasoning efforts). */
+      readonly searchable?: boolean;
+      /** Optional custom-entry callback (triggered with `a` when not searchable, or via the bottom action row). */
+      readonly addCustom?: (checked: readonly string[], entries: readonly MultiEntry[]) => void;
+      /** Label for the bottom custom-entry row (defaults to "+ Add custom value…"). */
+      readonly addCustomLabel?: string;
+    }
   | { readonly type: "wait"; readonly title: string; readonly message: string }
   | { readonly type: "text"; readonly title: string; readonly hint: string; readonly initial: string; readonly placeholder: string; readonly secret: boolean; readonly submit: (text: string) => void };
 
@@ -85,7 +102,12 @@ export function ListEditor({
   run: HarnessRun | null;
   onTest: (profileId: string, model?: string) => void;
   onProbe: (profileId: string, model?: string) => void;
-  onDiscover: (baseUrl: string, apiFormat: HarnessApiFormat, apiKeyEnv?: string) => Promise<DiscoverResult>;
+  onDiscover: (
+    baseUrl: string,
+    apiFormat: HarnessApiFormat,
+    apiKeyEnv?: string,
+    extra?: { readonly profileId?: string; readonly apiKey?: string },
+  ) => Promise<DiscoverResult>;
   onAcpRegistry?: () => Promise<{ readonly agents: readonly AcpRegistryPreset[]; readonly source: "network" | "cache" | "empty" }>;
   onExport: (profileId: string, file: string) => void;
   onImport: (file: string) => void;
@@ -254,6 +276,48 @@ export function ListEditor({
       ask(row.label, row.description, (text) => onSet(key, text), row.value === undefined ? "" : String(row.value));
       return;
     }
+    if (row.control.kind === "multi") {
+      const baseOptions = row.control.options;
+      const openMulti = (entries: readonly MultiEntry[], checked: readonly string[]) => {
+        const orderedOptions: readonly EditorOption[] = entries.map((entry) => ({ value: entry.id, label: entry.label, ...(entry.detail ? { description: entry.detail } : {}) }));
+        setOverlay({
+          type: "multi",
+          title: row.label,
+          description: row.description,
+          entries,
+          checked,
+          filter: "",
+          index: 0,
+          exact: true,
+          searchable: false,
+          ...(row.control.kind === "multi" && row.control.allowCustom === true
+            ? {
+                addCustom: (currentChecked, currentEntries) => {
+                  ask(t("le.customWordTitle", { label: row.label }), t("le.customWordHelp"), (raw) => {
+                    const added = parseWordList(raw);
+                    if (added.length === 0) return openMulti(currentEntries, currentChecked);
+                    const nextEntries = [...currentEntries];
+                    const nextChecked = [...currentChecked];
+                    for (const word of added) {
+                      if (!nextEntries.some((entry) => entry.id === word)) {
+                        nextEntries.push({ id: word, label: word, detail: t("le.customWordBadge") });
+                      }
+                      if (!nextChecked.includes(word)) nextChecked.push(word);
+                    }
+                    openMulti(nextEntries, nextChecked);
+                  });
+                },
+              }
+            : {}),
+          done: (ids) => onSet(key, orderSelectedWords(ids, orderedOptions).join(", ")),
+        });
+      };
+      openMulti(
+        baseOptions.map((option) => ({ id: option.value, label: option.label, detail: option.description ?? "" })),
+        parseWordList(row.value),
+      );
+      return;
+    }
     const current = row.value === undefined ? "" : String(row.value);
     if (row.control.kind !== "pick") return;
     const options = row.control.options;
@@ -317,43 +381,74 @@ export function ListEditor({
       (url) => {
         const baseUrl = url.trim();
         if (baseUrl === "") return;
-        if (preset.keyEnv === null) return findModels(preset, baseUrl, "", taken);
-        ask(
-          t("le.keyEnv"),
-          t("le.keyEnvHelp"),
-          (name) => findModels(preset, baseUrl, name.trim(), taken),
-          preset.keyEnv,
-          "OPENAI_API_KEY",
-        );
+        if (preset.keyEnv === null) return findModels(preset, baseUrl, "", undefined, taken);
+        askAuth(preset, baseUrl, taken);
       },
       preset.baseUrl,
       "http://192.168.1.20:8080",
     );
   };
 
-  const findModels = (preset: ProviderPreset, baseUrl: string, keyEnv: string, taken: ReadonlySet<string>) => {
+  const askAuth = (preset: ProviderPreset, baseUrl: string, taken: ReadonlySet<string>) => {
+    const envName = preset.keyEnv ?? "OPENAI_API_KEY";
+    setOverlay({
+      type: "pick",
+      title: t("le.authTitle", { label: tx(preset.label) }),
+      description: t("le.authHelp"),
+      options: [
+        { value: "keychain", label: t("le.authKeychain"), description: t("le.authKeychainHelp") },
+        { value: "env", label: t("le.authEnv", { name: envName }), description: t("le.authEnvHelp") },
+        { value: "none", label: t("le.authNone"), description: t("le.authNoneHelp") },
+      ],
+      index: 0,
+      key: "",
+      custom: (option) => {
+        if (option.value === "none") return findModels(preset, baseUrl, "", undefined, taken);
+        if (option.value === "keychain") {
+          ask(
+            t("le.authKeychainPrompt", { label: tx(preset.label) }),
+            t("le.authKeychainPromptHelp"),
+            (secret) => findModels(preset, baseUrl, "", secret.trim() === "" ? undefined : secret.trim(), taken),
+            "",
+            t("le.pasteKey"),
+            true,
+          );
+          return;
+        }
+        ask(
+          t("le.keyEnv"),
+          t("le.keyEnvHelp"),
+          (name) => findModels(preset, baseUrl, name.trim(), undefined, taken),
+          envName,
+          "OPENAI_API_KEY",
+        );
+      },
+    });
+  };
+
+  const findModels = (preset: ProviderPreset, baseUrl: string, keyEnv: string, apiKey: string | undefined, taken: ReadonlySet<string>) => {
     const mine = (flow.current += 1);
     setOverlay({ type: "wait", title: t("le.lookingForModels"), message: t("le.askingModels", { url: baseUrl }) });
-    void onDiscover(baseUrl, preset.apiFormat, keyEnv === "" ? undefined : keyEnv).then((result) => {
+    void onDiscover(baseUrl, preset.apiFormat, keyEnv === "" ? undefined : keyEnv, apiKey ? { apiKey } : undefined).then((result) => {
       if (flow.current !== mine) return;
       if (result.ok) {
         setOverlay({
           type: "multi",
           title: t("le.modelsOn", { host: result.host }),
           description: t("le.modelsFound", { count: result.models.length }),
-          entries: result.models.map((model) => ({ id: model.id, label: model.id, detail: model.contextWindow === undefined ? "" : tokensShort(model.contextWindow) })),
+          entries: result.models.map((model) => ({ id: model.id, label: model.id, detail: discoveredModelDetail(model) })),
           checked: [],
           filter: "",
           index: 0,
-          done: (ids) => nameProvider(preset, baseUrl, keyEnv, taken, result.models.filter((model) => ids.includes(model.id))),
+          done: (ids) => nameProvider(preset, baseUrl, keyEnv, apiKey, taken, result.models.filter((model) => ids.includes(model.id))),
         });
       } else {
-        ask(t("le.modelName"), t("le.modelNameHelp", { message: result.message }), (name) => name.trim() !== "" && nameProvider(preset, baseUrl, keyEnv, taken, [{ id: name.trim() }]));
+        ask(t("le.modelName"), t("le.modelNameHelp", { message: result.message }), (name) => name.trim() !== "" && nameProvider(preset, baseUrl, keyEnv, apiKey, taken, [{ id: name.trim() }]));
       }
     });
   };
 
-  const nameProvider = (preset: ProviderPreset, baseUrl: string, keyEnv: string, taken: ReadonlySet<string>, models: readonly DiscoveredModel[]) => {
+  const nameProvider = (preset: ProviderPreset, baseUrl: string, keyEnv: string, apiKey: string | undefined, taken: ReadonlySet<string>, models: readonly DiscoveredModel[]) => {
     if (models.length === 0) return;
     ask(t("le.nameProvider"), t("le.nameProviderHelp"), (id) => {
       const clean = id.trim().toLowerCase();
@@ -361,9 +456,61 @@ export function ListEditor({
       const saved = onSet(`${descriptor.key}[${clean}]`, profileDocument(preset, { baseUrl, keyEnv, models }));
       setScreen({ profile: clean, model: null });
       setCursor(0);
-      // Check the connection right away, so the profile opens with its first answer.
-      void Promise.resolve(saved).then((ok) => ok !== false && onTest(clean, models[0]!.id));
+      // Save an entered key into the OS keychain, then check the connection so the profile opens with its first answer.
+      void Promise.resolve(saved).then(async (ok) => {
+        if (ok === false) return;
+        if (apiKey !== undefined && apiKey !== "") {
+          const keyOk = await Promise.resolve(onSet(`${descriptor.key}[${clean}].apiKey`, apiKey));
+          if (keyOk === false) return;
+        }
+        onTest(clean, models[0]!.id);
+      });
     }, freeName(preset.profileId, taken));
+  };
+
+  const startAddModel = () => {
+    if (profile === undefined || screen.profile === null) return;
+    const profileId = screen.profile;
+    const askManual = (hint: string) =>
+      ask(t("le.modelName"), hint, (name) => {
+        if (name.trim() !== "") onSet(`${descriptor.key}[${profileId}].models[${name.trim()}]`, "{}");
+      });
+    const baseUrlRaw = profile.fields.find((field) => field.path === "baseUrl")?.value;
+    if (typeof baseUrlRaw !== "string" || baseUrlRaw.trim() === "") return askManual(t("le.modelNameShort"));
+    const formatRaw = profile.fields.find((field) => field.path === "apiFormat")?.value;
+    const apiFormat: HarnessApiFormat = formatRaw === "responses" || formatRaw === "anthropic" ? formatRaw : "chat";
+    const keyEnvRaw = profile.fields.find((field) => field.path === "apiKeyEnv")?.value;
+    const apiKeyEnv = typeof keyEnvRaw === "string" && keyEnvRaw.trim() !== "" ? keyEnvRaw.trim() : undefined;
+    const existingIds = new Set((profile.fields.find((field) => field.path === "models")?.items ?? []).map((entry) => entry.id));
+
+    const mine = (flow.current += 1);
+    setOverlay({ type: "wait", title: t("le.lookingForModels"), message: t("le.askingModels", { url: baseUrlRaw }) });
+    void onDiscover(baseUrlRaw, apiFormat, apiKeyEnv, { profileId }).then((result) => {
+      if (flow.current !== mine) return;
+      if (!result.ok) return askManual(t("le.modelNameHelp", { message: result.message }));
+      const available = result.models.filter((entry) => !existingIds.has(entry.id));
+      if (available.length === 0) return askManual(t("le.allModelsAdded"));
+      setOverlay({
+        type: "multi",
+        title: t("le.modelsOn", { host: result.host }),
+        description: t("le.modelsFound", { count: available.length }),
+        entries: available.map((entry) => ({ id: entry.id, label: entry.id, detail: discoveredModelDetail(entry) })),
+        checked: [],
+        filter: "",
+        index: 0,
+        addCustomLabel: t("le.typeModelName"),
+        addCustom: () => askManual(t("le.modelNameShort")),
+        done: (ids) => {
+          const picked = available.filter((entry) => ids.includes(entry.id));
+          void (async () => {
+            for (const entry of picked) {
+              const ok = await Promise.resolve(onSet(`${descriptor.key}[${profileId}].models[${entry.id}]`, modelDocument(entry)));
+              if (ok === false) break;
+            }
+          })();
+        },
+      });
+    });
   };
 
   const startAddMcp = () => {
@@ -555,21 +702,33 @@ export function ListEditor({
       return;
     }
     if (overlay?.type === "multi") {
-      const shown = filterEntries(overlay.entries, overlay.filter);
+      const searchable = overlay.searchable !== false;
+      const shown = searchable ? filterEntries(overlay.entries, overlay.filter) : overlay.entries;
+      const maxIndex = overlay.addCustom !== undefined ? shown.length : Math.max(0, shown.length - 1);
       if (escape) setOverlay(null);
-      else if (key.name === "down") setOverlay({ ...overlay, index: Math.min(overlay.index + 1, Math.max(0, shown.length - 1)) });
-      else if (key.name === "up") setOverlay({ ...overlay, index: Math.max(overlay.index - 1, 0) });
-      else if (key.name === "space") {
+      else if (key.name === "down" || (!searchable && key.name === "j" && !key.ctrl)) setOverlay({ ...overlay, index: Math.min(overlay.index + 1, maxIndex) });
+      else if (key.name === "up" || (!searchable && key.name === "k" && !key.ctrl)) setOverlay({ ...overlay, index: Math.max(overlay.index - 1, 0) });
+      else if (!searchable && !key.ctrl && !key.meta && key.name === "a" && overlay.addCustom !== undefined) {
+        overlay.addCustom(overlay.checked, overlay.entries);
+      } else if (key.name === "space") {
+        if (overlay.addCustom !== undefined && overlay.index === shown.length) {
+          overlay.addCustom(overlay.checked, overlay.entries);
+          return;
+        }
         const entry = shown[overlay.index];
         if (entry !== undefined) setOverlay({ ...overlay, checked: overlay.checked.includes(entry.id) ? overlay.checked.filter((id) => id !== entry.id) : [...overlay.checked, entry.id] });
       } else if (enter) {
+        if (overlay.addCustom !== undefined && overlay.index === shown.length) {
+          overlay.addCustom(overlay.checked, overlay.entries);
+          return;
+        }
         const ids = overlay.exact === true || overlay.checked.length > 0 ? overlay.checked : shown[overlay.index] === undefined ? [] : [shown[overlay.index]!.id];
         if (ids.length > 0 || overlay.exact === true) {
           setOverlay(null);
           overlay.done(ids);
         }
-      } else if (key.name === "backspace") setOverlay({ ...overlay, filter: overlay.filter.slice(0, -1), index: 0 });
-      else if (!key.ctrl && !key.meta && key.sequence !== undefined && key.sequence.length === 1 && key.sequence >= " ") setOverlay({ ...overlay, filter: overlay.filter + key.sequence, index: 0 });
+      } else if (searchable && key.name === "backspace") setOverlay({ ...overlay, filter: overlay.filter.slice(0, -1), index: 0 });
+      else if (searchable && !key.ctrl && !key.meta && key.sequence !== undefined && key.sequence.length === 1 && key.sequence >= " ") setOverlay({ ...overlay, filter: overlay.filter + key.sequence, index: 0 });
       return;
     }
     if (overlay?.type === "pick") {
@@ -617,11 +776,7 @@ export function ListEditor({
       }
       if (activeRow?.kind === "field") edit(activeRow);
       else if (activeRow?.kind === "child") go({ profile: screen.profile, model: activeRow.id });
-      else if (activeRow?.kind === "addChild") {
-        ask(t("le.modelName"), t("le.modelNameShort"), (name) => {
-          if (name.trim() !== "") onSet(`${descriptor.key}[${screen.profile}].models[${name.trim()}]`, "{}");
-        });
-      }
+      else if (activeRow?.kind === "addChild") startAddModel();
     }
   }, { capture: true });
 
@@ -636,7 +791,13 @@ export function ListEditor({
   const hint = overlay?.type === "pick"
     ? t("le.hint.pick")
     : overlay?.type === "multi"
-      ? t("le.hint.multi")
+      ? overlay.searchable === false
+        ? overlay.addCustom !== undefined
+          ? t("le.hint.multiChecklistCustom")
+          : t("le.hint.multiChecklist")
+        : overlay.exact === true
+          ? t("le.hint.multiSave")
+          : t("le.hint.multi")
       : overlay?.type === "wait"
         ? t("le.hint.wait")
     : overlay?.type === "text"
@@ -733,7 +894,7 @@ export function ListEditor({
               setCursor(stops.indexOf(index));
               if (row.kind === "field") edit(row);
               else if (row.kind === "child") go({ profile: screen.profile, model: row.id });
-              else if (row.kind === "addChild") ask(t("le.modelName"), t("le.modelNameShort"), (name) => name.trim() !== "" && onSet(`${descriptor.key}[${screen.profile}].models[${name.trim()}]`, "{}"));
+              else if (row.kind === "addChild") startAddModel();
             }} />
           ))}
           </>
@@ -748,24 +909,31 @@ export function ListEditor({
 }
 
 function MultiPick({ overlay, width, move, toggle }: { overlay: Extract<Overlay, { type: "multi" }>; width: number; move: (index: number) => void; toggle: (id: string) => void }) {
-  const shown = filterEntries(overlay.entries, overlay.filter);
-  const index = Math.min(overlay.index, Math.max(0, shown.length - 1));
+  const searchable = overlay.searchable !== false;
+  const shown = searchable ? filterEntries(overlay.entries, overlay.filter) : overlay.entries;
+  const maxIndex = overlay.addCustom !== undefined ? shown.length : Math.max(0, shown.length - 1);
+  const index = Math.min(overlay.index, maxIndex);
   return (
     <>
       <text fg={COLOR.bright} bg={SURFACE.raised} selectable={false}>{overlay.title}</text>
       <text fg={COLOR.dim} bg={SURFACE.raised} wrapMode="word" selectable={false}>{overlay.description}</text>
-      <box style={{ flexDirection: "row", height: 1, marginTop: 1, paddingLeft: 1 }} backgroundColor={SURFACE.hover}>
-        <text fg={COLOR.dim} bg={SURFACE.hover} selectable={false}>{"⌕  "}</text>
-        <text fg={COLOR.bright} bg={SURFACE.hover} selectable={false}>{overlay.filter === "" ? "" : overlay.filter}</text>
-        <text fg={overlay.filter === "" ? COLOR.faint : COLOR.accent} bg={SURFACE.hover} selectable={false}>{overlay.filter === "" ? t("le.searchName") : "▏"}</text>
-      </box>
+      {searchable ? (
+        <box style={{ flexDirection: "row", height: 1, marginTop: 1, paddingLeft: 1 }} backgroundColor={SURFACE.hover}>
+          <text fg={COLOR.dim} bg={SURFACE.hover} selectable={false}>{"⌕  "}</text>
+          <text fg={COLOR.bright} bg={SURFACE.hover} selectable={false}>{overlay.filter === "" ? "" : overlay.filter}</text>
+          <text fg={overlay.filter === "" ? COLOR.faint : COLOR.accent} bg={SURFACE.hover} selectable={false}>{overlay.filter === "" ? t("le.searchName") : "▏"}</text>
+        </box>
+      ) : null}
       <box style={{ flexDirection: "column", marginTop: 1 }} backgroundColor={SURFACE.raised}>
         {shown.length === 0 ? <text fg={COLOR.dim} bg={SURFACE.raised} selectable={false}>{t("le.noModel")}</text> : null}
         {shown.map((entry, at) => (
           <Line key={entry.id} id={`list-option-${at}`} left={`${at === index ? "▌ " : "  "}${overlay.checked.includes(entry.id) ? "☑" : "☐"} ${entry.label}`} right={entry.detail} active={at === index} width={width} onPress={() => { move(at); toggle(entry.id); }} />
         ))}
+        {overlay.addCustom !== undefined ? (
+          <Line id={`list-option-${shown.length}`} left={`${shown.length === index ? "▌ " : "  "}${overlay.addCustomLabel ?? t("le.addCustomWord")}`} right={searchable ? "" : "a"} active={shown.length === index} accent width={width} onPress={() => overlay.addCustom?.(overlay.checked, overlay.entries)} />
+        ) : null}
       </box>
-      {overlay.checked.length > 0 ? <text fg={COLOR.accent} bg={SURFACE.raised} selectable={false}>{t("le.picked", { count: overlay.checked.length })}</text> : null}
+      {overlay.checked.length > 0 ? <text fg={COLOR.accent} bg={SURFACE.raised} selectable={false}>{overlay.exact === true ? t("le.selectedSave", { count: overlay.checked.length }) : t("le.picked", { count: overlay.checked.length })}</text> : null}
     </>
   );
 }

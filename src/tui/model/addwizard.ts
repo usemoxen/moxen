@@ -8,13 +8,41 @@ import type { ProviderPreset } from "../../core/providers/harness/presets.js";
  * server still validates them like any typed value.
  */
 
+/** The fields of one discovered model, ready to save in a profile document or as a standalone `models[<id>]` edit. */
+export function modelRecord(model: DiscoveredModel, includeId = true): Record<string, unknown> {
+  return {
+    ...(includeId ? { id: model.id } : {}),
+    ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
+    ...(model.maxOutput !== undefined ? { maxOutput: model.maxOutput } : {}),
+    ...(model.vision !== undefined ? { vision: model.vision } : {}),
+    ...(model.family !== undefined ? { family: model.family } : {}),
+    ...(model.efforts !== undefined && model.efforts.length > 0 ? { efforts: [...model.efforts] } : {}),
+  };
+}
+
+/** One discovered model as the JSON `settings.set` takes for `providers.harness.profiles[<id>].models[<modelId>]`. */
+export function modelDocument(model: DiscoveredModel): string {
+  return JSON.stringify(modelRecord(model, false));
+}
+
+/** Short summary shown on the right of a discovered model row (`1M · vision · low–max`). */
+export function discoveredModelDetail(model: DiscoveredModel): string {
+  const parts: string[] = [];
+  if (model.contextWindow !== undefined) parts.push(tokensShort(model.contextWindow));
+  if (model.vision === true) parts.push("vision");
+  if (model.efforts !== undefined && model.efforts.length > 0) {
+    parts.push(model.efforts.length === 1 ? model.efforts[0]! : `${model.efforts[0]!}–${model.efforts[model.efforts.length - 1]!}`);
+  }
+  return parts.join(" · ");
+}
+
 /** The profile a finished provider flow saves. Only the key's variable NAME is ever stored here. */
 export function profileDocument(preset: ProviderPreset, input: { readonly baseUrl: string; readonly keyEnv: string; readonly models: readonly DiscoveredModel[] }): string {
   return JSON.stringify({
     apiFormat: preset.apiFormat,
     baseUrl: input.baseUrl.trim(),
     ...(input.keyEnv.trim() === "" ? {} : { apiKeyEnv: input.keyEnv.trim() }),
-    models: input.models.map((model) => (model.contextWindow === undefined ? { id: model.id } : { id: model.id, contextWindow: model.contextWindow })),
+    models: input.models.map((model) => modelRecord(model, true)),
   });
 }
 

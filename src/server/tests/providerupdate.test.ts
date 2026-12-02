@@ -9,8 +9,8 @@ describe("harness.models.discover on the wire", () => {
     ).toMatchObject({ type: "harness.models.discover", apiFormat: "chat" });
     for (const format of ["chat", "responses", "anthropic"]) {
       expect(
-        decodeCommand({ type: "harness.models.discover", baseUrl: "http://h", apiFormat: format }),
-      ).toMatchObject({ apiFormat: format });
+        decodeCommand({ type: "harness.models.discover", baseUrl: "http://h", apiFormat: format, profileId: "mistral", apiKey: "k" }),
+      ).toMatchObject({ apiFormat: format, profileId: "mistral", apiKey: "k" });
     }
     expect(() => decodeCommand({ type: "harness.models.discover", baseUrl: "http://h", apiFormat: "openai" })).toThrow(
       /apiFormat must be one of chat, responses, anthropic/,

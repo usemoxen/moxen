@@ -112,9 +112,9 @@ export function chatRequestBody(request: ChatRequest): Record<string, unknown> {
   if (sampling?.minP !== undefined) body.min_p = sampling.minP;
   if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
   const kwargs: Record<string, unknown> = { ...quirks.chatTemplateKwargs };
-  if (request.effort) {
+  if (request.effort && quirks.effortMode !== "none") {
     if (quirks.effortKwarg) kwargs[quirks.effortKwarg] = request.effort;
-    if (quirks.effortParam) body[quirks.effortParam] = request.effort;
+    else if (quirks.effortParam) body[quirks.effortParam] = request.effort;
   }
   if (Object.keys(kwargs).length > 0) body.chat_template_kwargs = kwargs;
   return body;
@@ -251,6 +251,18 @@ function reasoningDelta(delta: Record<string, unknown>): string {
   return "";
 }
 
+/** Extract text from Mistral-style `thinking` chunk payloads (`string` or `[{ type: "text", text }]`). */
+function extractThinkingText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (!Array.isArray(value)) return "";
+  let out = "";
+  for (const entry of value) {
+    const record = asRecord(entry);
+    if (typeof record?.text === "string") out += record.text;
+  }
+  return out;
+}
+
 export async function failureFrom(response: Response): Promise<ChatHttpError> {
   let text = "";
   try {
@@ -348,6 +360,26 @@ export async function* streamChat(request: ChatRequest): AsyncGenerator<ModelEve
       if (typeof delta.content === "string" && delta.content !== "") {
         for (const piece of splitter.push(delta.content)) {
           yield piece.kind === "reasoning" ? { type: "reasoning.delta", text: piece.text } : { type: "text.delta", text: piece.text };
+        }
+      } else if (Array.isArray(delta.content)) {
+        // Mistral and similar APIs stream typed content blocks (`thinking` / `text`) inside `delta.content`.
+        for (const rawPart of delta.content) {
+          if (typeof rawPart === "string") {
+            for (const piece of splitter.push(rawPart)) {
+              yield piece.kind === "reasoning" ? { type: "reasoning.delta", text: piece.text } : { type: "text.delta", text: piece.text };
+            }
+            continue;
+          }
+          const part = asRecord(rawPart);
+          if (!part) continue;
+          if (part.type === "thinking" || part.type === "reasoning") {
+            const thought = extractThinkingText(part.thinking) || (typeof part.text === "string" ? part.text : "");
+            if (thought !== "") yield { type: "reasoning.delta", text: thought };
+          } else if (part.type === "text" && typeof part.text === "string" && part.text !== "") {
+            for (const piece of splitter.push(part.text)) {
+              yield piece.kind === "reasoning" ? { type: "reasoning.delta", text: piece.text } : { type: "text.delta", text: piece.text };
+            }
+          }
         }
       }
       if (Array.isArray(delta.tool_calls)) {

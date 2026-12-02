@@ -25,7 +25,7 @@ import { excludedSkills } from "../core/skills/discovery.js";
 import { randomUUID } from "node:crypto";
 import { readExperience, updateExperience } from "../core/experience/experience.js";
 import { discoverModels } from "../core/providers/harness/discover.js";
-import { primeProfileKey } from "../core/providers/harness/profiles.js";
+import { primeProfileKey, readProfileApiKey } from "../core/providers/harness/profiles.js";
 import { exportProfileDocument, freeProfileId, parseProfileDocument } from "../core/providers/harness/profileio.js";
 import { testMcpServer } from "../core/mcptest.js";
 import { searchThreadsView } from "../core/threads/search.js";
@@ -2802,8 +2802,26 @@ export class DirectConnection implements ClientApi {
         const { profile, model } = await this.harnessModel(command.profileId, command.model, false);
         return await testProfile({ profile, model, ...(this.harnessFetch ? { fetch: this.harnessFetch } : {}) });
       }
-      case "harness.models.discover":
-        return await discoverModels({ baseUrl: command.baseUrl, apiFormat: command.apiFormat, apiKeyEnv: command.apiKeyEnv, ...(this.harnessFetch ? { fetch: this.harnessFetch } : {}) });
+      case "harness.models.discover": {
+        let apiKey = command.apiKey;
+        let apiKeyEnv = command.apiKeyEnv;
+        if (command.profileId) {
+          const { fileConfig } = await this.readConfigFile();
+          const profile = fileConfig.providers?.harness?.profiles?.find((entry) => entry.id === command.profileId!.toLowerCase());
+          if (profile) {
+            await primeProfileKey(profile);
+            apiKey = apiKey ?? readProfileApiKey(profile);
+            apiKeyEnv = apiKeyEnv ?? profile.apiKeyEnv;
+          }
+        }
+        return await discoverModels({
+          baseUrl: command.baseUrl,
+          apiFormat: command.apiFormat,
+          apiKeyEnv,
+          apiKey,
+          ...(this.harnessFetch ? { fetch: this.harnessFetch } : {}),
+        });
+      }
       case "harness.profile.probe": {
         const { profile, model } = await this.harnessModel(command.profileId, command.model, true);
         if (this.probing.has(profile.id)) throw new CliError("PROBE_RUNNING", `A probe of "${profile.id}" is already running.`);

@@ -130,10 +130,24 @@ export function useSettings(client: ClientApi, open: boolean): SettingsState {
   );
 
   const discover = useCallback(
-    (baseUrl: string, apiFormat: HarnessApiFormat, apiKeyEnv?: string): Promise<DiscoverResult> =>
-      client.dispatch({ type: "harness.models.discover", baseUrl, apiFormat, ...(apiKeyEnv ? { apiKeyEnv } : {}) }).catch(
-        (cause: unknown): DiscoverResult => ({ ok: false, host: null, message: cause instanceof Error ? cause.message : String(cause) }),
-      ),
+    (
+      baseUrl: string,
+      apiFormat: HarnessApiFormat,
+      apiKeyEnv?: string,
+      extra?: { readonly profileId?: string; readonly apiKey?: string },
+    ): Promise<DiscoverResult> =>
+      client
+        .dispatch({
+          type: "harness.models.discover",
+          baseUrl,
+          apiFormat,
+          ...(apiKeyEnv ? { apiKeyEnv } : {}),
+          ...(extra?.profileId ? { profileId: extra.profileId } : {}),
+          ...(extra?.apiKey ? { apiKey: extra.apiKey } : {}),
+        })
+        .catch(
+          (cause: unknown): DiscoverResult => ({ ok: false, host: null, message: cause instanceof Error ? cause.message : String(cause) }),
+        ),
     [client],
   );
 

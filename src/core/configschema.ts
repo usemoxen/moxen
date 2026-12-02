@@ -199,8 +199,8 @@ export type ListFieldKind =
   | { readonly type: "boolean" }
   | { readonly type: "secret" }
   | { readonly type: "enum"; readonly choices: readonly SettingChoice[] }
-  /** A list of words kept as an array: `separator` is how they are typed (`shell` honours quotes). */
-  | { readonly type: "words"; readonly separator: "comma" | "shell" }
+  /** A list of words kept as an array: `separator` is how they are typed (`shell` honours quotes). When `choices` are given, editors offer a checklist while still allowing custom words. */
+  | { readonly type: "words"; readonly separator: "comma" | "shell"; readonly choices?: readonly SettingChoice[] }
   /** `KEY=value` pairs kept as an object. `secret`: values are never shown, and typing `KEY=<hidden>` keeps the stored one. */
   | { readonly type: "pairs"; readonly secret?: boolean }
   /** A list inside the item (a profile's models), addressed `path[<id>]`. */

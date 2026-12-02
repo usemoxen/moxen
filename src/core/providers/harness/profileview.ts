@@ -6,6 +6,7 @@
  */
 import { itemEfforts } from "../../configlist.js";
 import type { ListEffective, ListFieldView, ListItemView, ListResolvedRow } from "../../configschema.js";
+import { formatWords } from "../../mcpview.js";
 import type { CliConfig, HarnessModelConfig, HarnessProfileConfig, HarnessProviderConfig } from "../../types.js";
 import { compactLineFor, compactionModeFor, driverProviders } from "../../threads/longthreads.js";
 import { resolveCompactionSettings, quirkInputs } from "./profiles.js";
@@ -14,13 +15,17 @@ import { detectQuirkFamily, isQuirkFamily, quirkOrigins, resolveQuirks, type Mod
 
 type Scalar = string | number | boolean | undefined;
 
-function leaf(source: unknown, path: string): Scalar {
+function rawLeaf(source: unknown, path: string): unknown {
   let current: unknown = source;
   for (const segment of path.split(".")) {
     if (current === null || typeof current !== "object") return undefined;
     current = (current as Record<string, unknown>)[segment];
   }
-  return typeof current === "string" || typeof current === "number" || typeof current === "boolean" ? current : undefined;
+  return current;
+}
+
+function scalarOf(value: unknown): Scalar {
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? value : undefined;
 }
 
 const ORIGIN: Record<QuirkOrigin, string> = {
@@ -76,7 +81,8 @@ function fieldViews(fields: readonly (typeof HARNESS_PROFILE_FIELDS)[number][], 
   return fields.map((field) => {
     const items = nested[field.path];
     if (items !== undefined) return { path: field.path, value: undefined, explicit: items.length > 0, items };
-    const value = leaf(raw, field.path);
+    const found = rawLeaf(raw, field.path);
+    const value = field.kind.type === "words" ? formatWords(found, field.kind.separator) : scalarOf(found);
     const inForce = effective[field.path];
     const choices = field.kind.type === "effort" ? itemEfforts(raw as Record<string, unknown>).map((effort) => ({ value: effort, label: effort })) : undefined;
     return { path: field.path, value, explicit: value !== undefined, ...(inForce ? { effective: inForce } : {}), ...(choices ? { choices } : {}) };

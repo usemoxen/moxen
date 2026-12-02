@@ -1184,6 +1184,10 @@ export function resolveProfileProviderConfig(
 export interface DiscoveredModel {
   readonly id: string;
   readonly contextWindow?: number;
+  readonly maxOutput?: number;
+  readonly vision?: boolean;
+  readonly family?: string;
+  readonly efforts?: readonly string[];
 }
 
 export type DiscoverResult =

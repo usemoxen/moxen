@@ -15,7 +15,10 @@ function kindText(kind: SettingKind | ListFieldKind): string {
     }
     case "secret": return "Secret. The user enters it in masked Settings; never put a value in a model-visible command or file.";
     case "pairs": return `${kind.secret ? "Secret values; use masked Settings. " : ""}KEY=value pairs, one per line.`;
-    case "words": return `Words separated by ${kind.separator === "comma" ? "commas" : "spaces (quote arguments containing spaces)"}.`;
+    case "words": {
+      const base = `Words separated by ${kind.separator === "comma" ? "commas" : "spaces (quote arguments containing spaces)"}.`;
+      return kind.choices && kind.choices.length > 0 ? `${base} Common choices: ${kind.choices.map((choice) => choice.value).join(", ")}.` : base;
+    }
     case "effort": return "An effort from this profile's models; inspect live choices.";
     case "string": return `Text.${"source" in kind && kind.source ? ` Choices come from ${kind.source}; inspect the live settings/catalog.` : ""}`;
     case "boolean": return "Boolean: true or false.";

@@ -177,6 +177,13 @@ export async function runHarnessProfiles(): Promise<void> {
   for (const expected of ["← Model servers", "└ Colab Qwen", "├ Endpoint", "├ Sampling", "└ Template quirks"]) {
     if (!sideRows.some((row) => row.includes(expected) && row.indexOf(expected) < 28)) fail(`the sidebar inside a profile is missing "${expected}"`);
   }
+  // Each tree level indents 2 columns under its parent's label (`└` aligns under `M` of `Model servers`, `├` under `C` of `Colab Qwen`).
+  const backSideRow = sideRows.find((row) => row.includes("← Model servers"))!;
+  const profSideRow = sideRows.find((row) => row.includes("└ Colab Qwen"))!;
+  const endSideRow = sideRows.find((row) => row.includes("├ Endpoint"))!;
+  if (profSideRow.indexOf("└") !== backSideRow.indexOf("Model servers") || endSideRow.indexOf("├") !== profSideRow.indexOf("Colab Qwen")) {
+    fail(`focused profile sidebar tree alignment is broken:\n${backSideRow}\n${profSideRow}\n${endSideRow}`);
+  }
   if (sideRows.some((row) => row.includes("Web search") && row.indexOf("Web search") < 28)) fail("the sidebar inside a profile still lists the other Moxen Harness pages");
   // A heading in the sidebar narrows the editor to it, and tab steps through them.
   const samplingRow = sideRows.findIndex((row) => row.includes("├ Sampling") && row.indexOf("├ Sampling") < 28);
@@ -261,10 +268,17 @@ export async function runHarnessProfiles(): Promise<void> {
   for (const expected of ["Model family", "qwen3", "the model's name", "262,144", "from a probe"]) {
     if (!modelFrame.includes(expected)) fail(`the model editor is missing "${expected}"`);
   }
-  // The model has headings in the sidebar too, and it opens on the first.
+  // The model appears in the sidebar under its profile, with its own headings nested beneath it.
   if (modelFrame.includes("systemFirstOnly")) fail("the model editor opened on everything instead of its first heading");
-  for (const expected of ["├ Model", "└ In force"]) {
-    if (!modelFrame.split("\n").some((row) => row.includes(expected) && row.indexOf(expected) < 28)) fail(`the sidebar inside a model is missing "${expected}"`);
+  const modelSideRows = modelFrame.split("\n");
+  for (const expected of ["└ qwen3.8-flash", "├ Model", "└ In force"]) {
+    if (!modelSideRows.some((row) => row.includes(expected) && row.indexOf(expected) < 28)) fail(`the sidebar inside a model is missing "${expected}"`);
+  }
+  const modelProfRow = modelSideRows.find((row) => row.includes("└ Colab Qwen"))!;
+  const modelNodeRow = modelSideRows.find((row) => row.includes("└ qwen3.8-flash"))!;
+  const modelHeadRow = modelSideRows.find((row) => row.includes("├ Model"))!;
+  if (modelNodeRow.indexOf("└") !== modelProfRow.indexOf("Colab Qwen") || modelHeadRow.indexOf("├") !== modelNodeRow.indexOf("qwen3.8-flash")) {
+    fail(`focused model sidebar tree alignment is broken:\n${modelProfRow}\n${modelNodeRow}\n${modelHeadRow}`);
   }
   const inForce = await openHeading("In force");
   if (!inForce.includes("systemFirstOnly")) fail("the model's In force heading does not show the probed quirks");
@@ -314,7 +328,7 @@ export async function runHarnessProfiles(): Promise<void> {
   const presets = setup.captureCharFrame();
   console.log("--- add a provider ---");
   console.log(presets);
-  for (const expected of ["Add a provider", "Ollama", "LM Studio", "llama.cpp server", "vLLM", "OpenAI-compatible, hosted", "Other server"]) {
+  for (const expected of ["Add a provider", "Ollama", "LM Studio", "llama.cpp server", "vLLM", "Anthropic", "OpenAI", "Mistral API", "OpenAI-compatible, hosted", "Other server"]) {
     if (!presets.includes(expected)) fail(`the provider presets are missing "${expected}"`);
   }
   await act(async () => setup.mockInput.pressEnter());

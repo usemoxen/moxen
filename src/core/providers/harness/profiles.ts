@@ -290,6 +290,21 @@ export interface ResolvedHarnessTarget {
 }
 
 /**
+ * Effort to send on background/summary requests (compaction, titles). On Chat
+ * Completions, only send an effort when the model lists supported levels
+ * (`model.efforts`): sending `reasoning_effort: "low"` to a non-reasoning
+ * model or one that only accepts `["high", "max"]` can fail with HTTP 400.
+ */
+export function summaryEffortFor(target: ResolvedHarnessTarget, configured: string): string | undefined {
+  if (target.profile.apiFormat !== "chat") return configured;
+  const offered = target.model.efforts;
+  if (!offered || offered.length === 0) return undefined;
+  if (offered.includes(configured)) return configured;
+  if (offered.includes("low")) return "low";
+  return offered[0];
+}
+
+/**
  * The profile, model and quirks for a model selection. A model the profile
  * does not list is still sent as asked: an endpoint can serve more than its
  * profile names, and refusing would make the config a gate on the server.

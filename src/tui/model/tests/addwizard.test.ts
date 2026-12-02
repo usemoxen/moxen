@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { PROVIDER_PRESETS } from "../../../core/providers/harness/presets.js";
-import { filterEntries, mcpDocument, profileDocument, tokensShort } from "../addwizard.js";
+import { discoveredModelDetail, filterEntries, mcpDocument, modelDocument, profileDocument, tokensShort } from "../addwizard.js";
 
 describe("add wizard documents", () => {
   const ollama = PROVIDER_PRESETS.find((preset) => preset.id === "ollama")!;
@@ -15,10 +15,19 @@ describe("add wizard documents", () => {
     });
   });
 
-  it("stores only the key's variable name", () => {
-    const doc = JSON.parse(profileDocument(hosted, { baseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY", models: [{ id: "m" }] }));
+  it("stores only the key's variable name and keeps discovered model capabilities", () => {
+    const doc = JSON.parse(profileDocument(hosted, { baseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY", models: [{ id: "m", contextWindow: 1_048_576, maxOutput: 131_072, vision: true, efforts: ["low", "high", "max"] }] }));
+    expect(doc.apiFormat).toBe("responses");
     expect(doc.apiKeyEnv).toBe("OPENAI_API_KEY");
     expect(doc.apiKey).toBeUndefined();
+    expect(doc.models).toEqual([{ id: "m", contextWindow: 1_048_576, maxOutput: 131_072, vision: true, efforts: ["low", "high", "max"] }]);
+    expect(JSON.parse(modelDocument({ id: "zai-glm-5-4", contextWindow: 1_048_576, maxOutput: 131_072, vision: true, efforts: ["low", "high", "max"] }))).toEqual({
+      contextWindow: 1_048_576,
+      maxOutput: 131_072,
+      vision: true,
+      efforts: ["low", "high", "max"],
+    });
+    expect(discoveredModelDetail({ id: "zai-glm-5-4", contextWindow: 1_048_576, vision: true, efforts: ["low", "high", "max"] })).toBe("1M · vision · low–max");
   });
 
   it("reads an MCP target as a command with arguments, or an address", () => {

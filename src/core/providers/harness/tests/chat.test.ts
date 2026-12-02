@@ -87,6 +87,22 @@ describe("streamChat", () => {
     expect(out.at(-1)).toEqual({ type: "finish", reason: "length" });
   });
 
+  it("reads Mistral-style array delta.content thinking and text blocks", async () => {
+    const events = [
+      delta({ content: [{ type: "thinking", thinking: [{ type: "text", text: "step 1" }], closed: false }] }),
+      delta({ content: [{ type: "thinking", thinking: [{ type: "text", text: " step 2" }], closed: true }, { type: "text", text: "Answer: " }] }),
+      delta({ content: "42" }, "stop"),
+    ];
+    const out = await collect(request(sseResponse(events)));
+    expect(out).toEqual([
+      { type: "reasoning.delta", text: "step 1" },
+      { type: "reasoning.delta", text: " step 2" },
+      { type: "text.delta", text: "Answer: " },
+      { type: "text.delta", text: "42" },
+      { type: "finish", reason: "stop" },
+    ]);
+  });
+
   it("classifies a too-long prompt as context overflow and a 503 as retryable", async () => {
     const overflow = new Response(JSON.stringify({ error: { message: "request (300000 tokens) exceeds the available context size (262144 tokens)" } }), { status: 400 });
     await expect(collect(request(overflow))).rejects.toMatchObject({ contextOverflow: true, retryable: false, status: 400 });
@@ -132,6 +148,13 @@ describe("chatRequestBody", () => {
     });
     expect(qwen4Body.reasoning_effort).toBe("xhigh");
     expect(qwen4Body).not.toHaveProperty("chat_template_kwargs");
+    const suppressed = chatRequestBody({
+      ...request(sseResponse([])),
+      effort: "high",
+      quirks: { ...DEFAULT_QUIRKS, effortMode: "none", effortParam: null },
+    });
+    expect(suppressed).not.toHaveProperty("reasoning_effort");
+    expect(suppressed).not.toHaveProperty("chat_template_kwargs");
   });
 
   it("omits tool_choice for a server that rejects it", () => {

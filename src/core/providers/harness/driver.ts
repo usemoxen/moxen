@@ -67,7 +67,7 @@ import { CANCELLED_MESSAGE, classificationOf, declinedMessage, decidePermission,
 import { instructionsChangedReminder, instructionsIn, buildSystemPrompt, MCP_SECTION_HEADING, mcpSection } from "./prompt.js";
 import { openMcpPool, untrustedContext, type ConnectMcp, type McpPool } from "./mcp.js";
 import { discoverSkills, skillTool, type Skill } from "./skills.js";
-import { primeProfileKey, readProfileApiKey, resolveCompactionSettings, resolveHarnessTarget, type ResolvedHarnessTarget } from "./profiles.js";
+import { primeProfileKey, readProfileApiKey, resolveCompactionSettings, resolveHarnessTarget, summaryEffortFor, type ResolvedHarnessTarget } from "./profiles.js";
 import { HarnessTranscript } from "./session.js";
 import { cleanTitle, settledPrefix, SIDE_QUESTION_INSTRUCTION, SIDE_QUESTION_NO_CONTEXT, TITLE_INSTRUCTION } from "./sidequery.js";
 import { askTool, SESSION_TOOL_NAMES, todoTool } from "./tools/index.js";
@@ -1349,7 +1349,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
     try {
       const reply = await this.askAside(target, session, session.transcript.messages, TITLE_INSTRUCTION, {
         maxTokens: Math.min(target.model.maxOutput ?? 4096, 4096),
-        effort: resolveCompactionSettings(this.config, target.profile, target.model.id).effort,
+        effort: summaryEffortFor(target, resolveCompactionSettings(this.config, target.profile, target.model.id).effort),
       });
       const title = cleanTitle(reply);
       if (title === null) return null;
@@ -1434,7 +1434,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
         quirks: target.quirks,
         sampling: target.profile.sampling,
         maxTokens: target.model.maxOutput,
-        effort: settings.effort,
+        effort: summaryEffortFor(target, settings.effort),
         promptCacheKey: session.sessionId,
         signal,
       };

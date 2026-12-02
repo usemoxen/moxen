@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveCompactionSettings } from "../profiles.js";
+import { resolveCompactionSettings, summaryEffortFor } from "../profiles.js";
 import { chatCompletionsUrl, harnessProfileId, normalizeHarnessConfig, readProfileApiKey, resolveHarnessTarget } from "../profiles.js";
 
 const profile = {
@@ -73,5 +73,27 @@ describe("harness profiles", () => {
     expect(resolveCompactionSettings({ profiles: [], autoCompactPercent: 80 }, own.profiles![0]!).fraction).toBe(0.5);
     expect(() => normalizeHarnessConfig({ profiles: [{ ...profile, compaction: { fraction: 2 } }] })).toThrow(/compaction\.fraction/);
     expect(() => normalizeHarnessConfig({ profiles: [{ ...profile, compaction: { auto: "yes" } }] })).toThrow(/compaction\.auto/);
+  });
+
+  it("gates chat summary/title effort by the model's configured efforts so non-reasoning or high-only models never receive an unsupported value", () => {
+    const config = normalizeHarnessConfig({
+      profiles: [
+        {
+          ...profile,
+          id: "mistral",
+          models: [
+            { id: "mistral-small" },
+            { id: "zai-glm-5-4", efforts: ["low", "high", "max"] },
+            { id: "glm-5.2", efforts: ["high", "max"] },
+          ],
+        },
+        { ...profile, id: "resp", apiFormat: "responses", models: [{ id: "gpt-6" }] },
+      ],
+    });
+    expect(summaryEffortFor(resolveHarnessTarget(config, "harness/mistral", "mistral-small"), "low")).toBeUndefined();
+    expect(summaryEffortFor(resolveHarnessTarget(config, "harness/mistral", "zai-glm-5-4"), "low")).toBe("low");
+    expect(summaryEffortFor(resolveHarnessTarget(config, "harness/mistral", "zai-glm-5-4"), "high")).toBe("high");
+    expect(summaryEffortFor(resolveHarnessTarget(config, "harness/mistral", "glm-5.2"), "low")).toBe("high");
+    expect(summaryEffortFor(resolveHarnessTarget(config, "harness/resp", "gpt-6"), "low")).toBe("low");
   });
 });

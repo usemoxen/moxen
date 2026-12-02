@@ -48,11 +48,18 @@ export interface ModelsDevModelCost {
   readonly output: number | null;
 }
 
+export interface ModelsDevModelLimits {
+  readonly context: number | null;
+  readonly output: number | null;
+}
+
 export interface ModelsDevModel {
   readonly id: string;
   readonly name: string;
   readonly reasoningOptions: ReadonlyArray<ModelsDevReasoningOption>;
   readonly cost: ModelsDevModelCost | null;
+  readonly limit?: ModelsDevModelLimits | null;
+  readonly vision?: boolean;
 }
 
 /**
@@ -112,6 +119,24 @@ function parseCost(raw: unknown): ModelsDevModelCost | null {
   return { input, output };
 }
 
+function parseLimit(raw: unknown): ModelsDevModelLimits | null {
+  const entry = asRecord(raw);
+  if (!entry) return null;
+  const positive = (value: unknown): number | null =>
+    typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
+  const context = positive(entry.context);
+  const output = positive(entry.output);
+  if (context === null && output === null) return null;
+  return { context, output };
+}
+
+function parseVision(raw: unknown): boolean | undefined {
+  const modalities = asRecord(raw);
+  const input = modalities?.input;
+  if (!Array.isArray(input)) return undefined;
+  return input.some((entry) => entry === "image");
+}
+
 function parseModel(id: string, raw: unknown): ModelsDevModel | null {
   const entry = asRecord(raw);
   if (!entry) return null;
@@ -123,7 +148,16 @@ function parseModel(id: string, raw: unknown): ModelsDevModel | null {
       return parsed ? [parsed] : [];
     })
     : [];
-  return { id, name, reasoningOptions, cost: parseCost(entry.cost) };
+  const limit = parseLimit(entry.limit);
+  const vision = parseVision(entry.modalities);
+  return {
+    id,
+    name,
+    reasoningOptions,
+    cost: parseCost(entry.cost),
+    ...(limit !== null ? { limit } : {}),
+    ...(vision !== undefined ? { vision } : {}),
+  };
 }
 
 function parseProvider(id: string, raw: unknown): ModelsDevProvider | null {
@@ -221,6 +255,18 @@ export async function isFreeOpencodeModel(providerID: string, modelID: string): 
     (entry) => entry.id === modelID || entry.id.toLowerCase() === modelID.toLowerCase(),
   );
   return model?.cost?.input === 0;
+}
+
+/** Read the local models.dev catalog without hitting the network: disk cache first, else the bundled snapshot. */
+export async function loadLocalModelsDevCatalog(cachePath: string = defaultModelsDevCachePath()): Promise<ModelsDevCatalog> {
+  try {
+    const raw = JSON.parse(fs.readFileSync(cachePath, "utf8")) as unknown;
+    const parsed = parseModelsDevCatalog(raw);
+    if (parsed.length > 0) return parsed;
+  } catch {
+    // Fall back to the pinned snapshot when there is no cache yet.
+  }
+  return (await snapshotCatalog()) ?? [];
 }
 
 export function resolveModelsDevUrl(env: NodeJS.ProcessEnv = process.env): string {

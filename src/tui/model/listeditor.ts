@@ -21,6 +21,7 @@ export const TEXT_OPTION = "\u0000text";
 
 export type FieldControl =
   | { readonly kind: "pick"; readonly options: readonly EditorOption[]; readonly ends?: SettingEnds }
+  | { readonly kind: "multi"; readonly options: readonly EditorOption[]; readonly allowCustom?: boolean }
   | { readonly kind: "text"; readonly multiline: boolean }
   /** A key: typed into a masked input, kept in the OS keychain. */
   | { readonly kind: "secret" }
@@ -96,7 +97,22 @@ export function fieldControl(field: ListField, value: SettingValue, choices: rea
       return { kind: "secret" };
     case "pairs":
       return { kind: "pairs", secret: kind.secret === true };
-    case "words":
+    case "words": {
+      if (kind.choices === undefined || kind.choices.length === 0) return { kind: "text", multiline: false };
+      const options: EditorOption[] = kind.choices.map((choice) => ({
+        value: choice.value,
+        label: tx(choice.label),
+        ...(choice.description ? { description: tx(choice.description) } : {}),
+      }));
+      const seen = new Set(options.map((entry) => entry.value));
+      for (const custom of parseWordList(value)) {
+        if (!seen.has(custom)) {
+          seen.add(custom);
+          options.push({ value: custom, label: custom, description: t("settings.setInFile") });
+        }
+      }
+      return { kind: "multi", options, allowCustom: true };
+    }
     case "list":
       return { kind: "text", multiline: false };
     case "effort":
@@ -176,6 +192,32 @@ export function itemRows(fields: readonly ListField[], item: ListItemView): read
 
 /** Rows the cursor can land on. */
 export const selectable = (row: EditorRow): boolean => row.kind === "field" || row.kind === "child" || row.kind === "addChild";
+
+/** The words currently saved in a comma-separated list value, in order, deduplicated. */
+export function parseWordList(value: SettingValue): string[] {
+  if (value === undefined) return [];
+  const raw = Array.isArray(value) ? value.map(String) : String(value).split(/[,\s]+/);
+  const out: string[] = [];
+  for (const entry of raw) {
+    const clean = entry.trim();
+    if (clean !== "" && !out.includes(clean)) out.push(clean);
+  }
+  return out;
+}
+
+/** Order selected words by the schema's canonical option order, keeping any custom words afterwards. */
+export function orderSelectedWords(selected: readonly string[], options: readonly EditorOption[]): string[] {
+  const picked = new Set(selected.map((entry) => entry.trim()).filter((entry) => entry !== ""));
+  const ordered: string[] = [];
+  for (const option of options) {
+    if (picked.has(option.value)) {
+      ordered.push(option.value);
+      picked.delete(option.value);
+    }
+  }
+  for (const rest of picked) ordered.push(rest);
+  return ordered;
+}
 
 /** The names in a field's `NAME=value` lines. */
 export function pairNames(value: SettingValue): string[] {

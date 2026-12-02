@@ -26,8 +26,11 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   { id: "lmstudio", label: "LM Studio", hint: "localhost:1234", apiFormat: "chat", baseUrl: "http://localhost:1234", keyEnv: null, profileId: "lmstudio" },
   { id: "llamacpp", label: "llama.cpp server", hint: "localhost:8080", apiFormat: "chat", baseUrl: "http://localhost:8080", keyEnv: null, profileId: "llamacpp" },
   { id: "vllm", label: "vLLM", hint: "localhost:8000", apiFormat: "chat", baseUrl: "http://localhost:8000", keyEnv: null, profileId: "vllm" },
-  { id: "openai", label: "OpenAI-compatible, hosted", hint: "address + key", apiFormat: "chat", baseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY", profileId: "openai" },
-  { id: "anthropic", label: "Anthropic-compatible", hint: "address + key", apiFormat: "anthropic", baseUrl: "", keyEnv: "ANTHROPIC_API_KEY", profileId: "anthropic" },
+  { id: "anthropic", label: "Anthropic", hint: "api.anthropic.com", apiFormat: "anthropic", baseUrl: "https://api.anthropic.com", keyEnv: "ANTHROPIC_API_KEY", profileId: "anthropic" },
+  { id: "openai", label: "OpenAI", hint: "api.openai.com (Responses)", apiFormat: "responses", baseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY", profileId: "openai" },
+  { id: "mistral", label: "Mistral API", hint: "api.mistral.ai", apiFormat: "chat", baseUrl: "https://api.mistral.ai/v1", keyEnv: "MISTRAL_API_KEY", profileId: "mistral" },
+  { id: "openai-compatible", label: "OpenAI-compatible, hosted", hint: "address + key", apiFormat: "chat", baseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY", profileId: "openai-compat" },
+  { id: "anthropic-compatible", label: "Anthropic-compatible", hint: "address + key", apiFormat: "anthropic", baseUrl: "", keyEnv: "ANTHROPIC_API_KEY", profileId: "anthropic-compat" },
   { id: "other", label: "Other server", hint: "enter its address", apiFormat: "chat", baseUrl: "", keyEnv: null, profileId: "server" },
 ];
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { normalizeConfig } from "../../../core/config.js";
 import { describeSettings } from "../../../core/configschema.js";
-import { TEXT_OPTION, itemRows, selectable } from "../listeditor.js";
+import { TEXT_OPTION, itemRows, orderSelectedWords, selectable } from "../listeditor.js";
 
 const config = normalizeConfig({
   providers: { harness: { autoCompactTokens: 131072, profiles: [{ id: "p", baseUrl: "http://h", compaction: { keepRecentTokens: 33000 }, models: [{ id: "my-qwen3-tune" }] }] } },
@@ -39,6 +39,21 @@ describe("list editor rows", () => {
     const modelFields = (kind.fields.find((entry) => entry.path === "models")!.kind as { fields: typeof kind.fields }).fields;
     const modelRows = itemRows(modelFields, model);
     expect(modelRows.find((row) => row.kind === "field" && row.path === "family")).toMatchObject({ shown: "qwen3", origin: "the model's name" });
+  });
+
+  it("displays saved reasoning efforts and offers a checklist control preserving custom levels in canonical order", () => {
+    const withEfforts = normalizeConfig({
+      providers: { harness: { profiles: [{ id: "m", baseUrl: "https://api.mistral.ai/v1", models: [{ id: "zai-glm-5-4", efforts: ["low", "high", "max", "custom-level"] }] }] } },
+    });
+    const item = describeSettings(withEfforts).find((entry) => entry.descriptor.key === "providers.harness.profiles")!.items![0]!;
+    const model = item.fields.find((entry) => entry.path === "models")!.items![0]!;
+    const modelFields = (kind.fields.find((entry) => entry.path === "models")!.kind as { fields: typeof kind.fields }).fields;
+    const effortRow = itemRows(modelFields, model).find((row) => row.kind === "field" && row.path === "efforts") as Extract<(typeof rows)[number], { kind: "field" }>;
+    expect(effortRow).toMatchObject({ shown: "low, high, max, custom-level", explicit: true, origin: null });
+    expect(effortRow.control.kind).toBe("multi");
+    const options = effortRow.control.kind === "multi" ? effortRow.control.options : [];
+    expect(options.map((entry) => entry.value)).toContain("custom-level");
+    expect(orderSelectedWords(["max", "custom-level", "low"], options)).toEqual(["low", "max", "custom-level"]);
   });
 });
 
@@ -83,12 +98,13 @@ describe("fields that depend on another field of the same item", () => {
 
   it("offers only the template quirks the profile's API format reads", () => {
     const chat = rowsFor({});
-    expect(chat).toEqual(expect.arrayContaining(["quirks.systemRole", "quirks.reasoningField", "quirks.mergeAdjacentRoles"]));
+    expect(chat).toEqual(expect.arrayContaining(["quirks.systemRole", "quirks.reasoningField", "quirks.effortMode", "quirks.mergeAdjacentRoles"]));
     expect(chat).not.toContain("quirks.cacheControl");
     expect(chat).not.toContain("quirks.sendReasoning");
     const anthropic = rowsFor({ apiFormat: "anthropic" });
     expect(anthropic).toEqual(expect.arrayContaining(["quirks.cacheControl", "quirks.anthropicThinking", "quirks.reasoningReplay", "quirks.parallelToolCalls"]));
     expect(anthropic).not.toContain("quirks.systemRole");
+    expect(anthropic).not.toContain("quirks.effortMode");
     expect(rowsFor({ apiFormat: "responses" })).toContain("quirks.sendReasoning");
   });
 });

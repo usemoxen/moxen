@@ -191,7 +191,12 @@ export function SettingsModal({
   /** Start an MCP server and list its tools. */
   onTestMcp: (name: string) => void;
   onProbe: (profileId: string, model?: string) => void;
-  onDiscover: (baseUrl: string, apiFormat: HarnessApiFormat, apiKeyEnv?: string) => Promise<DiscoverResult>;
+  onDiscover: (
+    baseUrl: string,
+    apiFormat: HarnessApiFormat,
+    apiKeyEnv?: string,
+    extra?: { readonly profileId?: string; readonly apiKey?: string },
+  ) => Promise<DiscoverResult>;
   onExport: (profileId: string, file: string) => void;
   onImport: (file: string) => void;
   notice: { readonly text: string; readonly error: boolean } | null;
@@ -507,16 +512,27 @@ export function SettingsModal({
     });
     const focus = nested.find((list) => list.key === focusedList);
     if (focus !== undefined) {
-      // Inside an entry only what leads to it stays: the list, its siblings and its own headings.
+      // Inside an entry only what leads to it stays: the list, its siblings, the open model (if any) and its headings.
+      // `← ` shifts the back row's label 2 columns right, so its children start with 2 spaces to align `├`/`└` under the label.
       out.push({ section: focus.section, group: focus.group, label: `← ${focus.group ?? tx(SECTION_LABEL[focus.section])}`, prefix: "", back: true });
       focus.items.forEach((item, at) => {
         const last = at === focus.items.length - 1;
-        out.push({ section: focus.section, group: focus.group, label: item.title, prefix: last ? "└ " : "├ ", profile: item.id, list: focus.key });
+        out.push({ section: focus.section, group: focus.group, label: item.title, prefix: `  ${last ? "└ " : "├ "}`, profile: item.id, list: focus.key });
         if (item.id !== editorScreen.profile) return;
+        const branch = `  ${last ? "  " : "│ "}`;
         const headings = openHeadings(focus.key, item.id);
+        if (editorScreen.model !== null) {
+          const openModel = editorScreen.model;
+          out.push({ section: focus.section, group: focus.group, label: openModel, prefix: `${branch}└ `, profile: item.id, list: focus.key, model: openModel });
+          if (headings.length < 2) return;
+          headings.forEach((heading, index) => {
+            out.push({ section: focus.section, group: focus.group, label: heading, prefix: `${branch}  ${index === headings.length - 1 ? "└ " : "├ "}`, profile: item.id, list: focus.key, model: openModel, heading });
+          });
+          return;
+        }
         if (headings.length < 2) return;
         headings.forEach((heading, index) => {
-          out.push({ section: focus.section, group: focus.group, label: heading, prefix: `${last ? "  " : "│ "}${index === headings.length - 1 ? "└ " : "├ "}`, profile: item.id, list: focus.key, heading, ...(editorScreen.model === null ? {} : { model: editorScreen.model }) });
+          out.push({ section: focus.section, group: focus.group, label: heading, prefix: `${branch}${index === headings.length - 1 ? "└ " : "├ "}`, profile: item.id, list: focus.key, heading });
         });
       });
       return out;
@@ -603,8 +619,9 @@ export function SettingsModal({
     } else if (entry.accountInstance !== undefined) {
       setSelectedAccount(entry.accountInstance);
       switchTab("providers:profile", null);
-    } else if (entry.model !== undefined && entry.heading !== undefined) setEditorHeading(entry.heading);
-    else if (entry.profile !== undefined && entry.list !== undefined) openEntry(entry.list, entry.profile, entry.heading ?? null);
+    } else if (entry.model !== undefined) {
+      setEditorHeading(entry.heading ?? (entry.list !== undefined && entry.profile !== undefined ? (openHeadings(entry.list, entry.profile)[0] ?? null) : null));
+    } else if (entry.profile !== undefined && entry.list !== undefined) openEntry(entry.list, entry.profile, entry.heading ?? null);
     else {
       if (entry.section === "providers:overview") setSelectedAccount(null);
       switchTab(entry.section, entry.group);
@@ -620,6 +637,7 @@ export function SettingsModal({
     }
     if (focusedList !== null) {
       if (entry.profile !== editorScreen.profile) return false;
+      if ((entry.model ?? null) !== editorScreen.model) return false;
       // Where you are is the heading shown, or the entry itself when it has too few headings to list.
       const headings = entry.list === undefined || entry.profile === undefined ? [] : openHeadings(entry.list, entry.profile);
       const shown = headings.includes(editorHeading ?? "") ? editorHeading : (headings[0] ?? null);
@@ -932,7 +950,7 @@ export function SettingsModal({
                 const before = entries.slice(0, at).findLast((candidate) => candidate.prefix === "" && candidate.profile === undefined);
                 const heads = top && focusedList === null && (before === undefined || SECTION_CATEGORY[before.section] !== category);
                 return (
-                  <Fragment key={`${entry.section}#${entry.group ?? ""}#${entry.profile ?? ""}#${entry.accountInstance ?? ""}#${entry.heading ?? ""}${entry.back === true ? "#back" : ""}`}>
+                  <Fragment key={`${entry.section}#${entry.group ?? ""}#${entry.profile ?? ""}#${entry.model ?? ""}#${entry.accountInstance ?? ""}#${entry.heading ?? ""}${entry.back === true ? "#back" : ""}`}>
                     {heads ? <CategoryHeading label={tx(category)} first={at === 0} width={TAB_WIDTH} /> : null}
                     <SectionTab
                       id={`settings-side-${at}`}
@@ -1638,7 +1656,7 @@ function SectionTab({ id, label, prefix, active, width, onSelect }: { id: string
     <box id={id} style={{ flexDirection: "row", height: 1, flexShrink: 0, marginRight: 1 }} backgroundColor={bg} onMouseDown={onSelect} selectable={false} {...handlers}>
       <text fg={active ? COLOR.accent : COLOR.faint} bg={bg} selectable={false}>{active ? "▌ " : "  "}</text>
       {prefix === "" ? null : <text fg={COLOR.faint} bg={bg} selectable={false}>{prefix}</text>}
-      <OverflowText fg={active ? COLOR.bright : hovered ? COLOR.text : COLOR.dim} bg={bg} selectable={false} width={width - 4 - prefix.length} active={active || hovered}>{label}</OverflowText>
+      <OverflowText fg={active ? COLOR.bright : hovered ? COLOR.text : COLOR.dim} bg={bg} selectable={false} width={Math.max(4, width - 4 - prefix.length)} active={active || hovered}>{label}</OverflowText>
     </box>
   );
 }

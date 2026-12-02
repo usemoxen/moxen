@@ -15,6 +15,7 @@
 import { CliError } from "../../errors.js";
 
 export type ReasoningField = "reasoning_content" | "reasoning" | "reasoning_text";
+export type EffortMode = "param" | "kwarg" | "none";
 
 export interface ModelQuirks {
   /**
@@ -42,6 +43,8 @@ export interface ModelQuirks {
   readonly reasoningField: ReasoningField;
   /** Sent as `chat_template_kwargs` on every request (e.g. Qwen's `preserve_thinking`). */
   readonly chatTemplateKwargs: Readonly<Record<string, unknown>>;
+  /** Chat Completions only. Where the chosen reasoning effort is placed: top-level `reasoning_effort`, inside `chat_template_kwargs`, or omitted. */
+  readonly effortMode: EffortMode;
   /** Top-level request field that carries the reasoning effort, or null when the server takes none. */
   readonly effortParam: string | null;
   /** Key inside `chat_template_kwargs` that carries the reasoning effort, or null. */
@@ -73,7 +76,8 @@ export const DEFAULT_QUIRKS: ModelQuirks = {
   reasoningReplay: "field",
   reasoningField: "reasoning_content",
   chatTemplateKwargs: {},
-  effortParam: null,
+  effortMode: "param",
+  effortParam: "reasoning_effort",
   effortKwarg: null,
   omitToolChoice: false,
   images: "none",
@@ -94,7 +98,7 @@ const FAMILY_PRESETS: Record<QuirkFamily, Partial<ModelQuirks>> = {
   qwen4: { effortParam: "reasoning_effort", images: "native" },
   // Qwen 3.6+ templates only render earlier `<think>` blocks when told to (Oh My Pi: `qwenPreserveThinking`);
   // 3.8+ take the effort as a template kwarg. Unconfirmed against a live server.
-  qwen3: { chatTemplateKwargs: { preserve_thinking: true }, effortKwarg: "reasoning_effort" },
+  qwen3: { chatTemplateKwargs: { preserve_thinking: true }, effortMode: "kwarg", effortParam: null, effortKwarg: "reasoning_effort" },
   mistral: {
     assistantAfterToolResult: true,
     toolResultName: true,
@@ -115,7 +119,7 @@ export function detectQuirkFamily(modelId: string): QuirkFamily {
   if (/qwen\s*-?3|qwq/.test(id)) return "qwen3";
   if (/mistral|mixtral|magistral|devstral|codestral|ministral/.test(id)) return "mistral";
   if (/deepseek/.test(id)) return "deepseek";
-  if (/\bglm|chatglm/.test(id)) return "glm";
+  if (/(?:^|[\s/_-])glm|chatglm/.test(id)) return "glm";
   if (/kimi|moonshot/.test(id)) return "kimi";
   if (/claude/.test(id)) return "claude";
   return "generic";
@@ -130,6 +134,7 @@ const ENUMS: Record<string, readonly string[]> = {
   emptyAssistantContent: ["empty", "dot"],
   reasoningReplay: ["none", "field", "text"],
   reasoningField: ["reasoning_content", "reasoning", "reasoning_text"],
+  effortMode: ["param", "kwarg", "none"],
   images: ["native", "none"],
   anthropicThinking: ["adaptive", "budget", "off"],
 };
@@ -239,7 +244,21 @@ export function resolveQuirks(input: ResolveQuirksInput): ModelQuirks {
   const preset = FAMILY_PRESETS[family];
   let quirks: ModelQuirks = { ...DEFAULT_QUIRKS, ...preset, ...input.probed };
   if (input.preserveThinking === false) quirks = { ...quirks, reasoningReplay: "none" };
-  if (input.overrides) quirks = { ...quirks, ...input.overrides };
+  if (input.overrides) {
+    quirks = { ...quirks, ...input.overrides };
+    // A profile-level `effortMode` chooses where reasoning effort goes unless `effortParam`/`effortKwarg` were pinned explicitly alongside it.
+    if (input.overrides.effortMode !== undefined) {
+      const hasParam = "effortParam" in input.overrides;
+      const hasKwarg = "effortKwarg" in input.overrides;
+      if (input.overrides.effortMode === "none") {
+        quirks = { ...quirks, ...(hasParam ? {} : { effortParam: null }), ...(hasKwarg ? {} : { effortKwarg: null }) };
+      } else if (input.overrides.effortMode === "kwarg") {
+        quirks = { ...quirks, ...(hasParam ? {} : { effortParam: null }), ...(hasKwarg ? {} : { effortKwarg: quirks.effortKwarg ?? "reasoning_effort" }) };
+      } else {
+        quirks = { ...quirks, ...(hasParam ? {} : { effortParam: quirks.effortParam ?? "reasoning_effort" }), ...(hasKwarg ? {} : { effortKwarg: null }) };
+      }
+    }
+  }
   if (input.vision !== undefined) quirks = { ...quirks, images: input.vision ? "native" : "none" };
   if (quirks.reasoningReplay === "none" && "preserve_thinking" in quirks.chatTemplateKwargs) {
     const kwargs = { ...quirks.chatTemplateKwargs };

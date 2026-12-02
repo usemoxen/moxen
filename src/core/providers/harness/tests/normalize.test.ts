@@ -144,8 +144,18 @@ describe("quirks", () => {
     expect(resolveQuirks({ modelId: "qwen4-max-preview" })).toMatchObject({ effortParam: "reasoning_effort", effortKwarg: null, images: "native" });
     expect(detectQuirkFamily("qwen3.8-flash-next")).toBe("qwen3");
     expect(detectQuirkFamily("unsloth/Mistral-7B")).toBe("mistral");
+    expect(detectQuirkFamily("zai-glm-5-4")).toBe("glm");
+    expect(detectQuirkFamily("zai_glm_5_4")).toBe("glm");
     expect(detectQuirkFamily("llama-3")).toBe("generic");
     expect(resolveQuirks({ modelId: "my-finetune", family: "mistral" }).assistantAfterToolResult).toBe(true);
+    // Top-level reasoning_effort is the default across Chat families; Qwen 3 keeps chat_template_kwargs.
+    expect(resolveQuirks({ modelId: "zai-glm-5-4" })).toMatchObject({ effortMode: "param", effortParam: "reasoning_effort", effortKwarg: null });
+    expect(resolveQuirks({ modelId: "mistral-large-4-0" })).toMatchObject({ effortMode: "param", effortParam: "reasoning_effort", effortKwarg: null });
+    expect(resolveQuirks({ modelId: "deepseek-v4-1-flash-1017" })).toMatchObject({ effortMode: "param", effortParam: "reasoning_effort", effortKwarg: null });
+    expect(resolveQuirks({ modelId: "qwen3.8-flash-next" })).toMatchObject({ effortMode: "kwarg", effortParam: null, effortKwarg: "reasoning_effort" });
+    expect(resolveQuirks({ modelId: "zai-glm-5-4", overrides: { effortMode: "none" } })).toMatchObject({ effortParam: null, effortKwarg: null });
+    expect(resolveQuirks({ modelId: "zai-glm-5-4", overrides: { effortMode: "kwarg" } })).toMatchObject({ effortParam: null, effortKwarg: "reasoning_effort" });
+    expect(resolveQuirks({ modelId: "qwen3.8-flash-next", overrides: { effortMode: "param" } })).toMatchObject({ effortParam: "reasoning_effort", effortKwarg: null });
   });
 
   it("stops asking the template to render earlier thinking when the profile drops it", () => {

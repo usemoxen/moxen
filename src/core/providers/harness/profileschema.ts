@@ -15,6 +15,18 @@ const FAMILY_CHOICES: readonly SettingChoice[] = QUIRK_FAMILIES.map((family) =>
   family === "generic" ? choice(family, "Generic", "No known quirks beyond the safe defaults.") : choice(family, family),
 );
 
+/** Standard reasoning effort levels offered in the checklist picker, in canonical low-to-high order. */
+export const HARNESS_EFFORT_CHOICES: readonly SettingChoice[] = [
+  choice("none", "none", "No reasoning."),
+  choice("off", "off", "Switch reasoning off."),
+  choice("minimal", "minimal", "Barely any reasoning, fastest."),
+  choice("low", "low", "Fast answers, little reasoning."),
+  choice("medium", "medium", "Balanced speed and depth."),
+  choice("high", "high", "Deeper reasoning for harder tasks."),
+  choice("xhigh", "xhigh", "Extended reasoning, slower, more tokens."),
+  choice("max", "max", "Deepest reasoning, slowest, most tokens."),
+];
+
 const MODEL_FIELDS: readonly ListField[] = [
   {
     path: "contextWindow",
@@ -50,10 +62,10 @@ const MODEL_FIELDS: readonly ListField[] = [
   {
     path: "efforts",
     label: "Reasoning efforts",
-    description: "Levels the model picker offers, comma-separated (low, medium, high). A chat server gets the pick only if its family has an effort setting (Qwen does).",
+    description: "Reasoning levels the model picker offers for this model. Sent as reasoning_effort on chat servers unless overridden under Template quirks.",
     unset: { text: "none" },
     group: "Model",
-    kind: { type: "words", separator: "comma" },
+    kind: { type: "words", separator: "comma", choices: HARNESS_EFFORT_CHOICES },
   },
 ];
 
@@ -68,6 +80,7 @@ const QUIRK_FORMATS: Readonly<Record<string, ListField["visibleWhen"]>> = {
   systemRole: CHAT_ONLY,
   emptyAssistantContent: CHAT_ONLY,
   reasoningField: CHAT_ONLY,
+  effortMode: CHAT_ONLY,
   cacheControl: { path: "apiFormat", in: ["anthropic"] },
   anthropicThinking: { path: "apiFormat", in: ["anthropic"] },
   sendReasoning: { path: "apiFormat", in: ["responses"] },
@@ -150,6 +163,20 @@ const QUIRK_FIELDS: readonly ListField[] = ([
     description: "Which field carries reasoning in the server's replies and in what is sent back.",
     group: "Template quirks",
     kind: { type: "enum", choices: [choice("reasoning_content", "reasoning_content"), choice("reasoning", "reasoning"), choice("reasoning_text", "reasoning_text")] },
+  },
+  {
+    path: "quirks.effortMode",
+    label: "How reasoning effort is sent",
+    description: "Where a chat server expects the chosen reasoning effort.",
+    group: "Template quirks",
+    kind: {
+      type: "enum",
+      choices: [
+        choice("param", "Top-level reasoning_effort", "OpenAI, Mistral, Z.ai, DeepSeek, Qwen 4 and most hosted APIs."),
+        choice("kwarg", "In chat_template_kwargs", "Inside chat_template_kwargs.reasoning_effort (Qwen 3 templates)."),
+        choice("none", "Do not send", "Never send a reasoning effort field."),
+      ],
+    },
   },
   {
     path: "quirks.anthropicThinking",

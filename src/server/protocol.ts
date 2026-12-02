@@ -398,7 +398,7 @@ export type CommandBody =
    * Which models a server lists (`GET /v1/models`), before any profile exists. Takes the NAME of the
    * environment variable holding a key, never a key. Failures come back as a result, not an error.
    */
-  | { readonly type: "harness.models.discover"; readonly baseUrl: string; readonly apiFormat: HarnessApiFormat; readonly apiKeyEnv?: string }
+  | { readonly type: "harness.models.discover"; readonly baseUrl: string; readonly apiFormat: HarnessApiFormat; readonly apiKeyEnv?: string; readonly profileId?: string; readonly apiKey?: string }
   /** Runs a provider CLI's own updater (`claude update`, `opencode upgrade`) on the machine the sessions run on. */
   | { readonly type: "provider.update"; readonly provider: UpdatableProvider }
   /** Runs provider CLI updaters in parallel across all (or selected) updatable CLIs; one failure never hides others. */
@@ -1745,6 +1745,8 @@ export function decodeCommand(value: unknown): Command {
         baseUrl: requireField(record.baseUrl, type, "baseUrl"),
         apiFormat: apiFormat ?? "chat",
         ...(asString(record.apiKeyEnv) !== null ? { apiKeyEnv: asString(record.apiKeyEnv)! } : {}),
+        ...(asString(record.profileId) !== null ? { profileId: asString(record.profileId)! } : {}),
+        ...(asString(record.apiKey) !== null ? { apiKey: asString(record.apiKey)! } : {}),
       };
     }
     case "harness.profile.probe":

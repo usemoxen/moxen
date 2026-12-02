@@ -37,6 +37,58 @@ describe("discoverModels", () => {
     expect(JSON.stringify([chat, anthropic])).not.toContain("sk-secret");
   });
 
+  it("extracts Mistral/Anthropic/OpenAI metadata, skips non-chat models, enriches missing specs, and accepts direct apiKey", async () => {
+    const urls: string[] = [];
+    const mistral = await discoverModels({
+      baseUrl: "https://api.mistral.ai/v1",
+      apiFormat: "chat",
+      apiKey: "msk-secret",
+      fetch: async (url) => {
+        urls.push(String(url));
+        return json({
+          data: [
+            { id: "mistral-embed", capabilities: { completion_chat: false } },
+            { id: "zai-glm-5-4", max_context_length: 1_048_576, capabilities: { completion_chat: true, vision: true } },
+            { id: "mistral-large-4-0", max_context_length: 262_144, capabilities: { completion_chat: true, vision: true } },
+          ],
+        });
+      },
+    });
+    expect(mistral).toEqual({
+      ok: true,
+      host: "api.mistral.ai",
+      models: [
+        { id: "zai-glm-5-4", contextWindow: 1_048_576, maxOutput: 131_072, vision: true, efforts: ["low", "high", "max"] },
+        { id: "mistral-large-4-0", contextWindow: 262_144, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high"] },
+      ],
+    });
+    expect(JSON.stringify(mistral)).not.toContain("msk-secret");
+
+    const anthropic = await discoverModels({
+      baseUrl: "https://api.anthropic.com",
+      apiFormat: "anthropic",
+      apiKey: "ant-secret",
+      fetch: async (url) => {
+        urls.push(String(url));
+        return json({ data: [{ id: "claude-opus-5", max_input_tokens: 1_000_000 }] });
+      },
+    });
+    expect(urls[1]).toBe("https://api.anthropic.com/v1/models?limit=100");
+    expect(anthropic).toMatchObject({
+      ok: true,
+      host: "api.anthropic.com",
+      models: [{ id: "claude-opus-5", contextWindow: 1_000_000, maxOutput: 128_000, vision: true }],
+    });
+
+    const openai = await discoverModels({
+      baseUrl: "https://api.openai.com/v1",
+      apiFormat: "responses",
+      fetch: async () => json({ data: [{ id: "text-embedding-3-large" }, { id: "whisper-1" }, { id: "gpt-image-2" }, { id: "gpt-5-nano" }] }),
+    });
+    expect(openai.ok && openai.models.map((m) => m.id)).toEqual(["gpt-5-nano"]);
+    expect(openai.ok && openai.models[0]).toMatchObject({ id: "gpt-5-nano", contextWindow: 400_000, maxOutput: 128_000, vision: true });
+  });
+
   it("explains each way it can fail", async () => {
     const down = await discoverModels({ baseUrl: "http://h:1", apiFormat: "chat", fetch: async () => { throw new Error("ECONNREFUSED"); } });
     expect(down).toMatchObject({ ok: false, host: "h:1" });
@@ -59,6 +111,9 @@ describe("presets", () => {
     expect(new Set(PROVIDER_PRESETS.map((preset) => preset.id)).size).toBe(PROVIDER_PRESETS.length);
     expect(new Set(MCP_PRESETS.map((preset) => preset.id)).size).toBe(MCP_PRESETS.length);
     for (const preset of PROVIDER_PRESETS) if (preset.keyEnv !== null) expect(preset.keyEnv).toMatch(/^[A-Z][A-Z0-9_]*$/);
+    expect(PROVIDER_PRESETS.find((preset) => preset.id === "anthropic")).toMatchObject({ apiFormat: "anthropic", baseUrl: "https://api.anthropic.com", keyEnv: "ANTHROPIC_API_KEY" });
+    expect(PROVIDER_PRESETS.find((preset) => preset.id === "openai")).toMatchObject({ apiFormat: "responses", baseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY" });
+    expect(PROVIDER_PRESETS.find((preset) => preset.id === "mistral")).toMatchObject({ apiFormat: "chat", baseUrl: "https://api.mistral.ai/v1", keyEnv: "MISTRAL_API_KEY" });
   });
 
   it("starts an npm preset with the runner chosen, and leaves a non-npm one alone", () => {
