@@ -2005,6 +2005,13 @@ export async function interruptTurn(
       return { thread, turn: null, interrupted: false };
     }
     if (isKnownTurnStatus(target.status) && target.status !== "running" && target.status !== "queued") {
+      // A settled interruption without recorded usage accepts the runner's
+      // observed usage inside the same thread lock, without touching status,
+      // error, or any already-finalized usage (LOCAL-013).
+      if (target.status === "interrupted" && target.usage === null && options.usage != null) {
+        const updated = await store.updateTurn(threadId, target.id, { usage: options.usage });
+        return { thread, turn: updated ?? target, interrupted: false };
+      }
       return { thread, turn: target, interrupted: false };
     }
     // The last word before the write, read under the lock: a caller that

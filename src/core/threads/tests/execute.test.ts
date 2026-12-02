@@ -1878,4 +1878,127 @@ describe("driver event pump", () => {
     expect(contextRow).toBeDefined();
     expect(contextRow?.payload?.["costUsd"]).toBeUndefined();
   });
+
+  it("never samples liveTurnUsage by thread when an abort lands before sendTurn returns its driver turn id (LOCAL-013)", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "moxen-abort-presend-"));
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const store = await openThreadStore(root);
+    const thread = await createThread(store, {
+      projectId: "project-1",
+      title: "Abort pre-send",
+      modelSelection: { instanceId: "antigravity/default", model: "gemini-4-neon" },
+      env: { mode: "local", path: root, branch: null },
+    });
+    const { turn } = await (await import("../threads.js")).sendTurn(store, thread.id, { prompt: "go" });
+    const usageOther = { input: 900, cacheRead: 0, cacheCreate: 0, output: 90, thinking: 0, costUsd: 0.99 };
+    const usageThis = { input: 100, cacheRead: 10, cacheCreate: 0, output: 40, thinking: 0, costUsd: 0.42 };
+    const calls: Array<string | undefined> = [];
+    let sendStarted!: () => void;
+    const sendEntered = new Promise<void>((resolve) => { sendStarted = resolve; });
+    let releaseSend!: (res: { threadId: string; turnId: string }) => void;
+    let interruptedThisTurn = false;
+
+    const driver: TurnDriver = {
+      hasSession: () => Effect.succeed(true),
+      startSession: () => Effect.succeed({}),
+      sendTurn: () =>
+        Effect.promise(
+          () =>
+            new Promise<{ threadId: string; turnId: string }>((resolve) => {
+              releaseSend = resolve;
+              sendStarted();
+            }),
+        ),
+      interruptTurn: () =>
+        Effect.sync(() => {
+          // Simulate a driver whose liveTurnUsage clears once interruptTurn runs after sendTurn returned.
+          if (calls.includes("d-1")) interruptedThisTurn = true;
+        }),
+      awaitTurn: async () => ({ status: "interrupted", text: "", usage: null, error: null }),
+      liveTurnUsage: (_threadId, driverTurnId) => {
+        calls.push(driverTurnId);
+        if (driverTurnId === "d-1") return interruptedThisTurn ? null : usageThis;
+        return usageOther;
+      },
+      streamEvents: Stream.never,
+    };
+
+    const running = executeTurn({ store, driver, threadId: thread.id, storeTurnId: turn.id, prompt: "go" });
+    await sendEntered;
+    // Interrupt BEFORE sendTurn resolves with its driver turn id.
+    await interruptTurn(store, thread.id, turn.id);
+    // Must not have sampled by thread (undefined) before sendTurn returned.
+    expect(calls).not.toContain(undefined);
+    releaseSend({ threadId: thread.id, turnId: "d-1" });
+    await running;
+
+    expect(calls).not.toContain(undefined);
+    const stored = (await store.readTurns(thread.id)).find((t) => t.id === turn.id);
+    expect(stored?.status).toBe("interrupted");
+    expect(stored?.usage?.costUsd).toBeCloseTo(0.42, 9);
+  });
+
+  it("retries a failed ledger write after a settled interruption so observed usage is not lost (LOCAL-013)", async () => {
+    for (const mode of ["aborted-wait", "settled-outcome"] as const) {
+      const root = await mkdtemp(path.join(os.tmpdir(), `moxen-interrupt-retry-${mode}-`));
+      cleanup.push(() => rm(root, { recursive: true, force: true }));
+      const store = await openThreadStore(root);
+      const thread = await createThread(store, {
+        projectId: "project-1",
+        title: `Interrupt retry ${mode}`,
+        modelSelection: { instanceId: "antigravity/default", model: "gemini-4-neon" },
+        env: { mode: "local", path: root, branch: null },
+      });
+      const { turn } = await (await import("../threads.js")).sendTurn(store, thread.id, { prompt: "go" });
+      const observed = { input: 100, cacheRead: 10, cacheCreate: 0, output: 40, thinking: 0, costUsd: 0.42 };
+
+      let markAwaiting!: () => void;
+      const awaiting = new Promise<void>((resolve) => { markAwaiting = resolve; });
+      let resolveAwait!: (outcome: { status: "interrupted"; text: string; usage: typeof observed; error: null }) => void;
+
+      const driver: TurnDriver = {
+        hasSession: () => Effect.succeed(true),
+        startSession: () => Effect.succeed({}),
+        sendTurn: (input) => Effect.succeed({ threadId: input.threadId, turnId: "d-1" }),
+        interruptTurn: () => Effect.void,
+        awaitTurn: (_threadId, _turnId, signal) =>
+          new Promise((resolve, reject) => {
+            resolveAwait = resolve;
+            if (mode === "aborted-wait") {
+              signal?.addEventListener("abort", () => reject(new CliError("TURN_ABORTED", "Interrupted before result")), { once: true });
+            }
+            markAwaiting();
+          }),
+        liveTurnUsage: (_threadId, driverTurnId) => (driverTurnId === "d-1" ? observed : null),
+        streamEvents: Stream.never,
+      };
+
+      const running = executeTurn({ store, driver, threadId: thread.id, storeTurnId: turn.id, prompt: "go" });
+      await awaiting;
+
+      // Explicit stop commits the interruption without usage first.
+      await interruptTurn(store, thread.id, turn.id);
+
+      // Inject a transient ledger write failure on the first usage-persistence attempt.
+      const originalUpdateTurn = store.updateTurn.bind(store);
+      let failOnce = true;
+      store.updateTurn = async (tid, turnIdArg, patch) => {
+        if (failOnce && turnIdArg === turn.id && patch.usage !== undefined) {
+          failOnce = false;
+          throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+        }
+        return await originalUpdateTurn(tid, turnIdArg, patch);
+      };
+
+      if (mode === "settled-outcome") {
+        resolveAwait({ status: "interrupted", text: "", usage: observed, error: null });
+      }
+      await running;
+      store.updateTurn = originalUpdateTurn;
+
+      const stored = (await store.readTurns(thread.id)).find((t) => t.id === turn.id);
+      expect(stored?.status, mode).toBe("interrupted");
+      expect(stored?.usage?.costUsd, mode).toBeCloseTo(0.42, 9);
+    }
+  });
 });
