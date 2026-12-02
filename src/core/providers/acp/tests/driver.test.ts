@@ -3451,3 +3451,124 @@ describe("LOCAL-009 round 7: the first idle reading on a resumed session", () =>
     await Effect.runPromise(driver.stopAll());
   });
 });
+
+describe("LOCAL-013: ACP drain session retirement and order-independent steering", () => {
+  const promptScript = () => {
+    const pending: Array<{ resolve: (value: unknown) => void; reject: (cause: unknown) => void }> = [];
+    return {
+      pending,
+      script: {
+        onPrompt: () =>
+          new Promise((resolve, reject) => {
+            pending.push({ resolve, reject });
+          }),
+      } as const,
+    };
+  };
+
+  it("retires the ACP session when cancel drain expires so stale cancelled output cannot reach the next turn (LOCAL-013)", async () => {
+    const { pending, script } = promptScript();
+    const transport = new FakeAcpTransport(script);
+    const driver = new AcpDriver({ provider: "antigravity", transport, cancelDrainTimeoutMs: 80 });
+    await Effect.runPromise(driver.startSession(START));
+    const oldSession = transport.sessions[0]!;
+    const t1 = await Effect.runPromise(driver.sendTurn({ threadId: "thread-1", prompt: "first" }));
+    await Effect.runPromise(driver.interruptTurn("thread-1", t1.turnId));
+    expect((await driver.awaitTurn("thread-1", t1.turnId)).status).toBe("interrupted");
+
+    // Turn 1's prompt never acknowledges session/cancel. Turn 2 waits for the
+    // drain timeout, which must retire the tainted session and start a fresh one.
+    const t2 = await Effect.runPromise(driver.sendTurn({ threadId: "thread-1", prompt: "second" }));
+    expect(oldSession.client.closed).toBe(true);
+    expect(transport.sessions).toHaveLength(2);
+
+    // Late cancelled output sent on the old session must never reach Turn 2.
+    oldSession.server.notifyUpdate("acp-sess-1", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "STALE CANCELLED CHUNK" },
+    });
+    transport.sessions[1]!.server.notifyUpdate("acp-sess-1", {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "FRESH TURN 2" },
+    });
+    pending[1]!.resolve({ stopReason: "end_turn" });
+    const o2 = await driver.awaitTurn("thread-1", t2.turnId);
+    expect(o2.status).toBe("completed");
+    expect(o2.text).toBe("FRESH TURN 2");
+    await Effect.runPromise(driver.stopAll());
+  });
+
+  it("retires an idle ACP session when cancel drain expires before the next turn arrives (LOCAL-013)", async () => {
+    const { script } = promptScript();
+    const transport = new FakeAcpTransport(script);
+    const driver = new AcpDriver({ provider: "antigravity", transport, cancelDrainTimeoutMs: 60 });
+    await Effect.runPromise(driver.startSession(START));
+    const oldSession = transport.sessions[0]!;
+    const t1 = await Effect.runPromise(driver.sendTurn({ threadId: "thread-1", prompt: "first" }));
+    await Effect.runPromise(driver.interruptTurn("thread-1", t1.turnId));
+    await driver.awaitTurn("thread-1", t1.turnId);
+
+    // Wait past the drain timeout without calling sendTurn: the unacknowledged
+    // session must be retired so hasSession() is false and the peer is closed.
+    await vi.waitFor(() => expect(oldSession.client.closed).toBe(true), { timeout: 500 });
+    expect(await Effect.runPromise(driver.hasSession("thread-1"))).toBe(false);
+    await Effect.runPromise(driver.stopAll());
+  });
+
+  it("preserves steer usage regardless of whether main or steer exits last (LOCAL-013)", async () => {
+    for (const order of ["main-first", "steer-first"] as const) {
+      const { pending, script } = promptScript();
+      const transport = new FakeAcpTransport(script);
+      const driver = new AcpDriver({ provider: "antigravity", transport });
+      await Effect.runPromise(driver.startSession(START));
+      const sent = await Effect.runPromise(driver.sendTurn({ threadId: "thread-1", prompt: "start work" }));
+      void Effect.runPromise(Effect.exit(driver.steerTurn!("thread-1", "focus on tests")));
+      await vi.waitFor(() => expect(pending).toHaveLength(2));
+      await new Promise((r) => setTimeout(r, 80));
+
+      const mainResult = { stopReason: "end_turn" };
+      const steerResult = { stopReason: "end_turn", usage: { inputTokens: 600, outputTokens: 80, cost: 0.18 } };
+      if (order === "main-first") {
+        pending[0]!.resolve(mainResult);
+        await Promise.resolve();
+        pending[1]!.resolve(steerResult);
+      } else {
+        pending[1]!.resolve(steerResult);
+        await Promise.resolve();
+        pending[0]!.resolve(mainResult);
+      }
+
+      const outcome = await driver.awaitTurn("thread-1", sent.turnId);
+      expect(outcome.status, order).toBe("completed");
+      expect(outcome.usage?.input, order).toBe(600);
+      expect(outcome.usage?.output, order).toBe(80);
+      expect(outcome.usage?.costUsd, order).toBeCloseTo(0.18, 9);
+      await Effect.runPromise(driver.stopAll());
+    }
+  });
+
+  it("does not let a successful steer hide a refused or cancelled main prompt (LOCAL-013)", async () => {
+    for (const [stopReason, expectedStatus] of [
+      ["refusal", "failed"],
+      ["cancelled", "interrupted"],
+    ] as const) {
+      const { pending, script } = promptScript();
+      const transport = new FakeAcpTransport(script);
+      const driver = new AcpDriver({ provider: "antigravity", transport });
+      await Effect.runPromise(driver.startSession(START));
+      const sent = await Effect.runPromise(driver.sendTurn({ threadId: "thread-1", prompt: "start work" }));
+      void Effect.runPromise(Effect.exit(driver.steerTurn!("thread-1", "focus on tests")));
+      await vi.waitFor(() => expect(pending).toHaveLength(2));
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Main prompt resolves first with refusal/cancelled; steer succeeds last.
+      pending[0]!.resolve({ stopReason });
+      await Promise.resolve();
+      pending[1]!.resolve({ stopReason: "end_turn" });
+
+      const outcome = await driver.awaitTurn("thread-1", sent.turnId);
+      expect(outcome.status, stopReason).toBe(expectedStatus);
+      await Effect.runPromise(driver.stopAll());
+    }
+  });
+});
