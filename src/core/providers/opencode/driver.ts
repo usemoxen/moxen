@@ -536,8 +536,17 @@ function emptyUsage(): TokenUsageDelta {
   return { input: 0, cacheRead: 0, cacheCreate: 0, output: 0, thinking: 0 };
 }
 
+/** Driver/transport wrappers whose message can carry an upstream OpenCode SDK/server error. */
+const UPSTREAM_ERROR_CODES: ReadonlySet<string> = new Set([
+  "OPENCODE_REQUEST_FAILED",
+  "OPENCODE_TURN_FAILED",
+]);
+
 function toCliError(code: string, message: string, cause: unknown, cwd?: string): CliError {
-  // Auth patterns win even over SDK wrappers carrying the message.
+  // Structured driver/lifecycle CliErrors (TURN_ABORTED, TURN_BUSY, …) keep
+  // their code even if an embedded id or path matches an auth pattern; only raw
+  // errors and SDK/turn wrappers can carry an upstream auth failure.
+  if (cause instanceof CliError && !UPSTREAM_ERROR_CODES.has(cause.code)) return cause;
   const text = cause instanceof Error ? cause.message : String(cause);
   if (isOpencodeAuthErrorText(text)) {
     return new CliError("OPENCODE_AUTH_REQUIRED", opencodeSignedOutMessage({ cwd: cwd ?? process.cwd() }), {

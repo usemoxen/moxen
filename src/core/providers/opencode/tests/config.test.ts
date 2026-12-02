@@ -172,8 +172,12 @@ describe("opencode config", () => {
 
   it("detects auth errors and points at opencode auth login", () => {
     expect(isOpencodeAuthErrorText("Request failed with 401")).toBe(true);
+    expect(isOpencodeAuthErrorText("HTTP 401 Unauthorized")).toBe(true);
     expect(isOpencodeAuthErrorText("unauthorized")).toBe(true);
     expect(isOpencodeAuthErrorText("rate limited, retry later")).toBe(false);
+    // Substring `401` inside UUIDs or larger numbers must not trigger auth detection.
+    expect(isOpencodeAuthErrorText("Turn turn-100e9665-8d55-4013-a23d-97b9dc433ad4 was stopped before its input was sent.")).toBe(false);
+    expect(isOpencodeAuthErrorText("connect ECONNREFUSED 127.0.0.1:54012")).toBe(false);
     const message = opencodeSignedOutMessage({ cwd: "/repo" });
     expect(message).toContain("opencode auth login");
     // v2 ships the ChatGPT and SuperGrok logins itself.

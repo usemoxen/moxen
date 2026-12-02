@@ -162,7 +162,7 @@ function withMoxenSystem(raw: unknown, system: string): Record<string, unknown> 
 export { compareSemver, parseSemver } from "../semver.js";
 
 const AUTH_ERROR_PATTERNS: ReadonlyArray<RegExp> = [
-  /401/,
+  /\b401\b/,
   /unauthorized/i,
   /not authenticated/i,
   /invalid api key/i,
