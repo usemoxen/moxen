@@ -67,15 +67,37 @@ export function resolveVibeHome(
   return path.join(os.homedir(), ".vibe");
 }
 
-/** Build the child environment for `vibe-app-server`, setting `VIBE_HOME` only when explicitly overridden. */
+/**
+ * Vibe's own subagents are switched off in every `vibe-app-server` Moxen
+ * starts, so a thread's delegation runs through Moxen's tracked `delegate`
+ * threads rather than hidden native children.
+ *
+ * `enable_subagents` is the only switch that reaches them: on Vibe 3.1.4,
+ * 3.1.5 and 3.2.0 the `agents.*` runtime tools are built from
+ * `config.enable_subagents` alone (`app_server/_runtime.py`,
+ * `tools=RustToolSettings(subagents=...)`), never through the global
+ * `enabled_tools`/`disabled_tools` globs. The variable sets it through Vibe's
+ * environment config layer, which sits above the user's own config file, so a
+ * `enable_subagents: true` there cannot turn the tools back on; a Vibe old
+ * enough not to know the field ignores the variable (`extra="ignore"`).
+ */
+export const VIBE_SUBAGENTS_OFF_ENV: Readonly<Record<string, string>> = {
+  VIBE_ENABLE_SUBAGENTS: "false",
+};
+
+/**
+ * Build the child environment for `vibe-app-server`: Vibe's subagents off, and
+ * `VIBE_HOME` set only when explicitly overridden.
+ */
 export function vibeProcessEnv(
   vibeHome: string,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   const trimmed = vibeHome.trim();
-  if (trimmed.length === 0) return baseEnv;
+  const env: NodeJS.ProcessEnv = { ...baseEnv, ...VIBE_SUBAGENTS_OFF_ENV };
+  if (trimmed.length === 0) return env;
   return {
-    ...baseEnv,
+    ...env,
     VIBE_HOME: path.resolve(expandHome(trimmed)),
   };
 }

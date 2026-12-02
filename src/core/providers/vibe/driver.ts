@@ -14,8 +14,10 @@
  *   returned `state.session.id` as the live `vibeSessionId` / `resumeCursor`.
  * - Model/effort picks always pass `sessionOnly: true` so Moxen never mutates
  *   the user's global `vibe` CLI default.
- * - Vibe's native `task` subagent tool is always disabled (`disabledTools`) so
- *   delegation runs through Moxen's tracked `delegate` threads.
+ * - Vibe's own subagents are always off: `enable_subagents` is forced false in
+ *   the child environment (`VIBE_SUBAGENTS_OFF_ENV`) and `task`/`agents.*` ride
+ *   `disabledTools`, so delegation runs through Moxen's tracked `delegate`
+ *   threads instead of hidden native children.
  * - Per-tool MCP exclusions (`mcp__<server>__<tool>`) ride the same
  *   `disabledTools` filter over Vibe's published `<server>_<tool>` display
  *   names (`vibeMcpExclusionPlan`): with every offered tool list known

@@ -23,6 +23,7 @@ import {
   isVibeGatewayToolName,
   parseVibeEffectiveConfig,
   vibeGatewayIdentityFree,
+  VIBE_ALWAYS_DISABLED_TOOLS,
   VIBE_METHODS,
 } from "../protocol.js";
 import type { VibeTransport } from "../transport.js";
@@ -443,6 +444,31 @@ describe("VibeDriver contract", () => {
 
     await Effect.runPromise(driver.stopSession("th-1"));
     await Effect.runPromise(Fiber.interrupt(fiber));
+  });
+
+  it("always disables Vibe's own subagent tools on the session offer", async () => {
+    // Vibe 3.1.4+ builds its real subagent tools as the `agents.*` runtime
+    // group (`list`, `list_configs`, `spawn`, `send_message`, `interrupt`) and
+    // no tool-name filter reaches them: only `enable_subagents` turns them off,
+    // and Moxen forces that off in the child environment (`vibeProcessEnv`,
+    // pinned in transport.test.ts). This list is the second lock, so a Vibe
+    // that routes the namespace through its global tool filters stays shut too.
+    expect(VIBE_ALWAYS_DISABLED_TOOLS.length).toBeGreaterThanOrEqual(2);
+    expect(VIBE_ALWAYS_DISABLED_TOOLS).toContain("task");
+    expect(VIBE_ALWAYS_DISABLED_TOOLS).toContain("agents.*");
+
+    const server = new FakeVibeServer();
+    setupDefaultServer(server);
+    const driver = new VibeDriver({ transport: makeTransport([server]) });
+    await Effect.runPromise(driver.startSession({
+      threadId: "th-subagents",
+      workingDirectory: "/tmp/repo",
+    }));
+
+    const disabled = (lastSessionOpen(server)?.params as Record<string, unknown>)["agentConfig"] as Record<string, unknown>;
+    expect(disabled["disabledTools"]).toEqual(expect.arrayContaining(["task", "agents.*"]));
+
+    await Effect.runPromise(driver.stopSession("th-subagents"));
   });
 
   it("enforces worktree isolation on approval callbacks even in full-access and blocks session-wide approvals", async () => {
