@@ -12,6 +12,8 @@ export interface SideQuestion {
   readonly error: string | null;
   /** False when the thread had no session to copy, so the answer lacks its context. */
   readonly withContext: boolean;
+  /** Where its view of the thread came from: the thread's session, Moxen's digest of it, or nothing. */
+  readonly contextSource?: "session" | "transcript" | "none";
 }
 
 /**
@@ -47,7 +49,7 @@ export function useSideQuestion(client: ClientApi, threadId: string | null): {
       const id = nextId.current++;
       setHistory((entries) => [
         ...entries.slice(-19),
-        { id, threadId, question: text, status: "asking", answer: null, error: null, withContext: true },
+        { id, threadId, question: text, status: "asking", answer: null, error: null, withContext: true, contextSource: "session" },
       ]);
       setOpen(true);
       void client
@@ -55,7 +57,7 @@ export function useSideQuestion(client: ClientApi, threadId: string | null): {
         .then((result) => {
           setHistory((entries) =>
             entries.map((entry) =>
-              entry.id === id ? { ...entry, status: "answered", answer: result.text, withContext: result.withContext } : entry,
+              entry.id === id ? { ...entry, status: "answered", answer: result.text, withContext: result.withContext, ...(result.contextSource === undefined ? {} : { contextSource: result.contextSource }) } : entry,
             ),
           );
         })

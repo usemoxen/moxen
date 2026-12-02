@@ -1633,10 +1633,13 @@ async function taskAskTool(api: ClientApi, parentThreadId: string, args: Record<
     answer: answered.text,
     withContext: answered.withContext,
     provider: answered.provider,
+    ...(answered.contextSource === undefined ? {} : { contextSource: answered.contextSource }),
     note: [
-      "A side question: answered on a copy of the task's thread, with no tools, and nothing was added to the task or its turn.",
+      answered.contextSource === "transcript"
+        ? "A side question: the task's own session could not be copied, so this answer came from Moxen's digest of the task's recent messages instead — the requests and replies, without tool output. Nothing was added to the task or its turn, and the answer had no tools."
+        : "A side question: answered on a copy of the task's thread, with no tools, and nothing was added to the task or its turn.",
       "If the answer says it cannot run a command or read a file, that is this answer's limit, not a fault in the task.",
-      ...(answered.withContext ? [] : ["The task had no session to read its context from, so this answer is not about the task's work."]),
+      ...(answered.withContext || answered.contextSource === "transcript" ? [] : ["The task had no session to read its context from, so this answer is not about the task's work."]),
     ].join(" "),
   });
 }

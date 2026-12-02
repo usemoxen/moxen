@@ -27,6 +27,7 @@ import type { ImageAttachmentUpload } from "../core/attachments.js";
 import { SKILL_SOURCES, type SkillAddress, type SkillSource, type ManagedSkill, type SkillRoots } from "../core/skills/management.js";
 import { parseSkillProviders } from "../core/skills/routing.js";
 import type { McpProviderKind } from "../core/mcp.js";
+import type { SideQuestionContextSource } from "../core/providers/spi.js";
 import { CliError } from "../core/errors.js";
 import type { KnowledgeReading, KnowledgeSearch } from "../core/knowledge/types.js";
 import { knowledgeInput } from "../core/knowledge/input.js";
@@ -620,7 +621,7 @@ export interface CommandResults {
   };
   "thread.continue": { readonly threadId: string; readonly title: string; readonly scheduledFor: string | null } & Accepted;
   "thread.continue-agent": ContinuedOwnThread & Accepted;
-  "thread.side-question": { readonly text: string; readonly withContext: boolean; readonly provider: string };
+  "thread.side-question": { readonly text: string; readonly withContext: boolean; readonly provider: string; readonly contextSource?: SideQuestionContextSource };
   "forge.request.create": { readonly url: string | null } & Accepted;
   "forge.request.comment": Accepted;
   "forge.request.merge": Accepted;

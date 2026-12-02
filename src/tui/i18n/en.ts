@@ -1075,6 +1075,7 @@ export const en = {
   "btw.no_answer_8836": "No answer.",
   "btw.not_added_to_the_ed5d": "Not added to the thread · no tools run",
   "btw.no_thread_context_nothing_3722": "No thread context: nothing to copy yet",
+  "btw.thread_messages_only_5c41": "Thread messages only · no tools run",
   "btw.c_copy_bf8e": " c copy ",
   "ui.nothing_chosen_here_the_b6c8": "Nothing chosen here: the default applies.",
   "ui.clear_this_choice_1d45": "↺ Clear this choice",

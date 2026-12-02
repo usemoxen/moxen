@@ -192,4 +192,28 @@ async function runSide(): Promise<void> {
   await act(async () => new Promise((resolve) => setTimeout(resolve, 200)));
   await bare.flush();
   if (!bare.captureCharFrame().includes("No thread context")) fail("side answer without a session does not say it lacked context");
+
+  // A provider that refused the copy but got Moxen's own record has context:
+  // the panel must not tell the user there was none (LOCAL-053).
+  const digest = await testRender(
+    <SideQuestionModal
+      entry={entry({ status: "answered", withContext: false, contextSource: "transcript", answer: "Ran the parser tests; the lexer work is still going." })}
+      onCopy={() => {}}
+      screenWidth={80}
+      screenHeight={20}
+      left={4}
+      top={2}
+      width={72}
+      height={14}
+      onClose={() => {}}
+    />,
+    { width: 80, height: 20, exitOnCtrlC: false },
+  );
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 200)));
+  await digest.flush();
+  const digestFrame = digest.captureCharFrame();
+  console.log("--- side question (from the thread's messages) ---");
+  console.log(digestFrame);
+  if (!digestFrame.includes("Thread messages only")) fail("a side answer read from the thread's messages does not say so");
+  if (digestFrame.includes("No thread context")) fail("a side answer read from the thread's messages claims it had no thread context");
 }

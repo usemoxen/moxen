@@ -93,6 +93,7 @@ import { redactMcpServers, mcpServerEntryFor, parseNameList, type McpServerSpec 
 import { projectAgentSettings, SETTINGS_READ_TOOL, type AgentSettingsResult } from "./settingsagent.js";
 import { ensureStoredProject, listStoredProjects, removeStoredProject, renameStoredProject, workspaceRootsEqual } from "../core/projects/projects.js";
 import { agentReadBudget, readThreadForAgent, type CallerContext } from "../core/threads/agentread.js";
+import { sideQuestionDigest } from "../core/threads/sidedigest.js";
 import { appendMemory, claudeMemoryDir, deleteMemory, editMemory, importClaudeMemories, listMemories, MAX_MEMORIES, memoryIndexText, readMemory, saveMemory, searchMemories, type MemoryLocation } from "../core/memory/memory.js";
 import { EmbeddingRuntime } from "../core/memory/embedding-runtime.js";
 import { SemanticMemory } from "../core/memory/semantic.js";
@@ -3348,7 +3349,9 @@ export class DirectConnection implements ClientApi {
    * `/btw`. The thread's own provider answers, on a copy of its session so
    * the thread never sees the question. Providers that cannot copy a
    * session into a tool-less one-shot say so rather than falling back to
-   * something that would touch the thread.
+   * something that would touch the thread. A driver that wants it gets Moxen's
+   * own bounded digest of the thread's conversation too, for the case where
+   * the provider refuses the copy (LOCAL-053).
    */
   private async sideQuestion(input: { readonly threadId: string; readonly question: string }): Promise<CommandResult<"thread.side-question">> {
     const { store } = await this.context();
@@ -3367,11 +3370,16 @@ export class DirectConnection implements ClientApi {
     // The live session's handle if this process holds one, else the one
     // the thread last recorded — either way a copy, never the session itself.
     const cursor = driver.resumeCursor?.(thread.id) ?? thread.providerSessions?.[provider] ?? null;
+    // Moxen's own record of the thread, for a driver whose provider refuses
+    // the copy; never sent anywhere but the thread's own provider session.
+    const transcript = await store.readTranscript(thread.id);
+    const digest = transcript === null ? null : sideQuestionDigest({ title: thread.title, turns: transcript.turns, messages: transcript.messages });
     const answer = await driver.sideQuestion({
       cursor,
       threadId: thread.id,
       workingDirectory: thread.env.path,
       question: input.question.trim(),
+      ...(digest === null ? {} : { transcript: digest }),
       model: selection.model,
     });
     return { ...answer, provider };
