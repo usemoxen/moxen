@@ -3369,6 +3369,7 @@ export class DirectConnection implements ClientApi {
     const cursor = driver.resumeCursor?.(thread.id) ?? thread.providerSessions?.[provider] ?? null;
     const answer = await driver.sideQuestion({
       cursor,
+      threadId: thread.id,
       workingDirectory: thread.env.path,
       question: input.question.trim(),
       model: selection.model,

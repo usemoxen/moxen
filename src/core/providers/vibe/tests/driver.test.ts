@@ -545,7 +545,8 @@ describe("VibeDriver contract", () => {
 
     btwServer.on(VIBE_METHODS.sessionFork, () => ({
       sourceSessionId: "vibe-s3",
-      state: { session: { id: "vibe-btw-fork" }, history: [] },
+      // A copy that carries the thread: a fork with no history is no context (LOCAL-053).
+      state: { session: { id: "vibe-btw-fork" }, history: [{ id: "u1", type: "message", role: "user", content: [{ type: "text", text: "First" }] }] },
     }));
     btwServer.on(VIBE_METHODS.turnStart, () => {
       setTimeout(() => {
@@ -2843,6 +2844,137 @@ describe("VibeDriver lazy MCP gateway (LOCAL-032)", () => {
     const probeStart = probeServer.received.find((r) => r.method === VIBE_METHODS.sessionStart);
     const probeAgentCfg = (probeStart?.params as Record<string, unknown>)["agentConfig"] as Record<string, unknown>;
     expect(probeAgentCfg["disabledTools"]).toContain("re:.*");
+  });
+});
+
+describe("vibe /btw side question context (LOCAL-053)", () => {
+  /** Answer whatever side question arrives: one assistant message, then the turn ends. */
+  function answerSideQuestions(server: FakeVibeServer): void {
+    server.on(VIBE_METHODS.turnStart, () => {
+      setTimeout(() => {
+        server.sendNotification(VIBE_METHODS.historyEntryAdded, {
+          entry: { id: "side-a", type: "message", role: "assistant", content: [{ type: "text", text: "Side answer" }], generationStatus: "completed" },
+        });
+        server.sendNotification(VIBE_METHODS.turnCompleted, { turn: { id: "side-t", status: "completed" } });
+      }, 10);
+      return { turn: { id: "side-t", status: "in_progress" } };
+    });
+  }
+
+  it("copies the live session's own handle while a turn is running, not a null cursor", async () => {
+    // The live session's id is the newest handle the driver holds — compaction,
+    // rewind and handoff all replace it — so a /btw asked mid-turn must copy
+    // it rather than open an empty session.
+    const thread = new FakeVibeServer();
+    setupDefaultServer(thread);
+    thread.on(VIBE_METHODS.turnStart, () => ({ turn: { id: "live-t", status: "in_progress" } }));
+    const side = new FakeVibeServer();
+    setupDefaultServer(side);
+    side.on(VIBE_METHODS.sessionFork, () => ({
+      sourceSessionId: "vibe-sess-1",
+      state: {
+        session: { id: "vibe-btw-fork" },
+        history: [{ id: "e1", type: "message", role: "user", content: [{ type: "text", text: "Work on MXN-348" }] }],
+      },
+    }));
+    answerSideQuestions(side);
+
+    const driver = new VibeDriver({ transport: makeTransport([thread, side]) });
+    await Effect.runPromise(driver.startSession({ threadId: "th-live", workingDirectory: "/tmp/repo" }));
+    await Effect.runPromise(driver.sendTurn({ threadId: "th-live", prompt: "Work on MXN-348" }));
+
+    const answer = await driver.sideQuestion({
+      threadId: "th-live",
+      cursor: null,
+      workingDirectory: "/tmp/repo",
+      question: "How much till you finish?",
+    });
+
+    expect(answer).toEqual({ text: "Side answer", withContext: true });
+    const fork = side.received.find((r) => r.method === VIBE_METHODS.sessionFork);
+    expect((fork?.params as Record<string, unknown>)["sourceSessionId"]).toBe("vibe-sess-1");
+    // Not one question answered in a brand-new session of its own.
+    expect(side.received.some((r) => r.method === VIBE_METHODS.sessionStart)).toBe(false);
+    await Effect.runPromise(driver.stopSession("th-live"));
+  });
+
+  it("tells the model it has no thread context instead of answering as a first message", async () => {
+    // Nothing told the model the session was empty, so it reported the thread
+    // as having no task in progress and this as the first message.
+    const side = new FakeVibeServer();
+    setupDefaultServer(side);
+    answerSideQuestions(side);
+    const driver = new VibeDriver({ transport: makeTransport([side]) });
+
+    const answer = await driver.sideQuestion({ cursor: null, workingDirectory: "/tmp/repo", question: "How much till you finish?" });
+
+    expect(answer).toEqual({ text: "Side answer", withContext: false });
+    const started = side.received.find((r) => r.method === VIBE_METHODS.sessionStart);
+    const config = (started?.params as Record<string, unknown>)["agentConfig"] as Record<string, unknown>;
+    const instructions = String(config["instructions"]);
+    expect(instructions).toContain("nothing of the thread here to read");
+    expect(instructions).toContain("Never say the thread has no task in progress");
+    // And never the copy rules: there is no copy.
+    expect(instructions).not.toContain("a one-off reply, made on a separate copy");
+    await Effect.runPromise(driver.stopSession("any"));
+  });
+
+  it("tries every handle, then falls back with the no-context instruction when Vibe refuses the copy", async () => {
+    // Vibe answers `fork_active_turn` with a CONFLICT while the thread's turn
+    // runs; a bare catch turned that into an empty session that answered as if
+    // the thread were new.
+    const thread = new FakeVibeServer();
+    setupDefaultServer(thread);
+    const side = new FakeVibeServer();
+    setupDefaultServer(side);
+    side.on(VIBE_METHODS.sessionFork, () => {
+      throw new Error("fork_active_turn: the session has an active turn");
+    });
+    answerSideQuestions(side);
+
+    const driver = new VibeDriver({ transport: makeTransport([thread, side]) });
+    await Effect.runPromise(driver.startSession({ threadId: "th-live", workingDirectory: "/tmp/repo" }));
+
+    const answer = await driver.sideQuestion({
+      threadId: "th-live",
+      cursor: "vibe-recorded",
+      workingDirectory: "/tmp/repo",
+      question: "How much till you finish?",
+    });
+
+    expect(answer).toEqual({ text: "Side answer", withContext: false });
+    expect(side.received
+      .filter((r) => r.method === VIBE_METHODS.sessionFork)
+      .map((r) => (r.params as Record<string, unknown>)["sourceSessionId"]))
+      .toEqual(["vibe-sess-1", "vibe-recorded"]);
+    const started = side.received.find((r) => r.method === VIBE_METHODS.sessionStart);
+    const config = (started?.params as Record<string, unknown>)["agentConfig"] as Record<string, unknown>;
+    expect(String(config["instructions"])).toContain("nothing of the thread here to read");
+    await Effect.runPromise(driver.stopSession("th-live"));
+  });
+
+  it("does not count a copy with nothing saved in it as context", async () => {
+    // A fork made while the thread's turn is still running can come back with
+    // no history at all: its instructions already carry the copy rules, so the
+    // turn itself has to say there is nothing to read.
+    const side = new FakeVibeServer();
+    setupDefaultServer(side);
+    side.on(VIBE_METHODS.sessionFork, () => ({
+      sourceSessionId: "vibe-sess-1",
+      state: { session: { id: "vibe-btw-empty" }, history: [] },
+    }));
+    answerSideQuestions(side);
+    const driver = new VibeDriver({ transport: makeTransport([side]) });
+
+    const answer = await driver.sideQuestion({ cursor: "vibe-sess-1", workingDirectory: "/tmp/repo", question: "How much till you finish?" });
+
+    expect(answer).toEqual({ text: "Side answer", withContext: false });
+    expect(side.received.some((r) => r.method === VIBE_METHODS.sessionStart)).toBe(false);
+    const turn = side.received.find((r) => r.method === VIBE_METHODS.turnStart);
+    const blocks = (turn?.params as Record<string, unknown>)["message"] as Array<Record<string, unknown>>;
+    expect(String(blocks[0]!["text"])).toContain("nothing of the thread here to read");
+    expect(String(blocks[0]!["text"])).toContain("How much till you finish?");
+    await Effect.runPromise(driver.stopSession("any"));
   });
 });
 
