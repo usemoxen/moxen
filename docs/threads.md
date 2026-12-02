@@ -46,6 +46,16 @@ another host is never judged. A running turn that a server shutdown stops
 is recorded interrupted with that reason, and so is one a settle ends, so a
 ledger never leaves an unexplained stop.
 
+With the development SQLite writer enabled, a start or steer appears with
+its message and activity together, and settling a turn records its outcome
+and any queue promotion together. A server crash before commit leaves none
+of that operation's edits. A crash after commit may lose a live update or a
+provider dispatch: clients rebuild their view from the store, a committed
+running turn with a dead owner is interrupted by orphan recovery, and a
+recorded steer without confirmation can be sent again. This is not a promise
+that the provider saw a prompt exactly once. The default JSONL store is
+unchanged.
+
 A stop for a restart drains first. The server takes no new turns while it
 waits — a send that would start one is refused with `SERVER_DRAINING`, and
 admission, settle promotions and orphan recovery hold their entries — while
@@ -2041,6 +2051,10 @@ own model-summary turn while counting it in the thread's total.
 Files stay as they are unless asked back too (`--restore-files`),
 in which case the worktree returns to the first dropped turn's snapshot
 and the replaced state is pinned under a `revert-*` ref to undo by.
+With the development SQLite writer enabled, the conversation cut is one
+transaction. Revert refuses a cut that would remove a transferred queue entry
+or strand a remaining entry waiting for a removed turn, including an entry
+you could restore from the Work queue. Keep that turn when reverting.
 
 ## Usage accounting
 

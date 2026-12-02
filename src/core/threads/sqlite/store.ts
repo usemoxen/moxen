@@ -2,19 +2,16 @@
  * The write half of the thread store on SQLite (MXN-395).
  *
  * `SqliteThreadStore` is the JSONL `ThreadStore` with its storage primitives
- * replaced by `store.db`: same record shapes, same lock discipline, same
- * patch and rewrite semantics, same events — everything a flow calls through
- * `ctx.store` keeps working, and what this step does not cover fails closed
+ * replaced by `store.db`: same record shapes, same lock discipline, and the
+ * same events. Lifecycle writes group row edits in a transaction (MXN-396),
+ * and what the rollout does not cover fails closed
  * instead of silently writing the JSONL ledgers. Only the server daemon opens
  * it, behind the `MOXEN_SQLITE_WRITES` development flag; until the cut-over
  * the JSONL store remains the default and the source of truth.
  *
- * Inherited from `ThreadStore` because they are engine-neutral: the
- * per-thread promise-chain mutex (`withThreadLock`), the event bus, the
- * in-memory problem registry, running-turn tracking, settle watches, ids and
- * the clock, attachment files (which live beside the ledgers whichever engine
- * writes them), and the staged-notice helpers, which are built from the
- * overridden read and rewrite primitives below.
+ * The thread mutex, event bus, problem registry, run tracking, settle watches,
+ * ids, clock and attachment files are inherited from `ThreadStore`. SQLite
+ * supplies its own staged-notice cleanup and never rewrites an entire ledger.
  *
  * Every write is one `BEGIN IMMEDIATE` transaction, short and synchronous —
  * no filesystem, git or provider work inside it — and each write bumps the
@@ -36,8 +33,12 @@ import { storedInteractionMode } from "../../interactionmode.js";
 import {
   checkThreadId,
   readStoreVersion,
+  readStoreVersionSync,
   ThreadStore,
   type LedgerName,
+  type RunStoreTransaction,
+  type StoreTransaction,
+  type StoreTurnPatch,
   type ThreadStoreOptions,
   type ThreadTranscript,
 } from "../store.js";
@@ -62,6 +63,7 @@ import {
   encodeActivity,
   encodeCheckpoint,
   encodeMessage,
+  encodeScalar,
   encodeThread,
   encodeTurn,
   type ActivityRow,
@@ -71,8 +73,15 @@ import {
   type TurnRow,
 } from "./records.js";
 
-/** Every statement this class runs beyond `READ_QUERIES`, so a plan test can hold them to the schema's indexes. */
+/** Hot-path write queries, exported so tests can hold them to the schema's indexes. */
 export const WRITE_QUERIES = {
+  rawTurnIds: "SELECT id FROM turns WHERE thread_id = ? ORDER BY seq",
+  findLiveDelegation: "SELECT * FROM delegations WHERE child_thread_id = ? AND continued_in IS NULL ORDER BY seq LIMIT 1",
+  seedTurnSequence: "UPDATE turns SET rest = json_set(rest, '$.executionSeq', ?) WHERE thread_id = ? AND id = ?",
+  clearNoticeIdentity: "UPDATE messages SET notification = ? WHERE thread_id = ? AND id = ?",
+  moveMessages: "UPDATE messages SET turn_id = ? WHERE thread_id = ? AND turn_id IN (SELECT value FROM json_each(?))",
+  deleteById: (table: LedgerShape["table"]) => `DELETE FROM ${table} WHERE thread_id = ? AND id IN (SELECT value FROM json_each(?))`,
+  deleteByTurn: (table: Exclude<LedgerShape["table"], "turns">) => `DELETE FROM ${table} WHERE thread_id = ? AND turn_id IN (SELECT value FROM json_each(?))`,
   threadVersion: "SELECT version FROM threads WHERE id = ?",
   bumpVersion: "UPDATE threads SET version = version + 1 WHERE id = ?",
   updateThread: `UPDATE threads SET
@@ -85,7 +94,7 @@ export const WRITE_QUERIES = {
   has_pending_user_input = $has_pending_user_input, continued_from = $continued_from,
   usage_pause = $usage_pause, rest = $rest
 WHERE id = $id`,
-  turnById: "SELECT * FROM turns WHERE thread_id = ? AND id = ?",
+  turnById: "SELECT * FROM turns WHERE thread_id = ? AND id = ? ORDER BY seq LIMIT 1",
   turnExists: "SELECT 1 AS one FROM turns WHERE thread_id = ? AND id = ? LIMIT 1",
   turnHasDuplicate: "SELECT 1 AS one FROM turns WHERE thread_id = ? GROUP BY id HAVING count(*) > 1 LIMIT 1",
   updateTurn: `UPDATE turns SET
@@ -113,6 +122,18 @@ const LEDGERS: { readonly [name in LedgerName]: LedgerShape } = {
   checkpoints: { table: "checkpoints", insert: INSERT_CHECKPOINT, encode: (row) => encodeCheckpoint(row as StoredCheckpoint) },
 };
 
+type LiveTable = LedgerShape["table"] | "threads" | "delegations";
+
+interface BadRow {
+  readonly table: LiveTable;
+  readonly key: string | number;
+  readonly snapshot: string;
+}
+
+function rawRowJson(row: object): string {
+  return JSON.stringify(row, (_key, value: unknown) => value instanceof Uint8Array ? { base64: Buffer.from(value).toString("base64") } : value);
+}
+
 export interface SqliteStoreOptions extends ThreadStoreOptions {
   /** Milliseconds a writer waits for another process. Tests shorten it. */
   readonly busyTimeoutMs?: number;
@@ -132,6 +153,10 @@ export class SqliteThreadStore extends ThreadStore {
   private readonly epoch = randomUUID();
   private readonly db: Database;
   private readonly databasePath: string;
+  private writing = false;
+  private changed = false;
+  private ownVersion = 0;
+  private readonly badRows = new Map<string, BadRow>();
 
   private constructor(root: string, db: Database, options: SqliteStoreOptions) {
     super(root, options);
@@ -177,7 +202,13 @@ export class SqliteThreadStore extends ThreadStore {
 
   /** Close the connection. Windows keeps the file locked until the process exits, so this runs in `close()`. */
   close(): void {
+    this.requireOutsideWrite();
     this.db.close();
+  }
+
+  override emit(threadId: string, reason: string): void {
+    this.requireOutsideWrite();
+    super.emit(threadId, reason);
   }
 
   // --- Reads: the same answers the JSONL store gives, from `store.db` ---
@@ -230,7 +261,7 @@ export class SqliteThreadStore extends ThreadStore {
   }
 
   async readDelegations(): Promise<StoredDelegation[]> {
-    return this.db.query<DelegationRow, []>(READ_QUERIES.delegations).all().map(decodeDelegation);
+    return this.delegationsOf();
   }
 
   async readDelegationsStrict(): Promise<StoredDelegation[]> {
@@ -248,6 +279,7 @@ export class SqliteThreadStore extends ThreadStore {
   }
 
   async readTranscript(threadId: string): Promise<ThreadTranscript | null> {
+    this.requireOutsideWrite();
     checkThreadId(threadId);
     let transcript: ThreadTranscript | null = null;
     // One snapshot for the record and all four ledgers, like the reader: no
@@ -286,11 +318,95 @@ export class SqliteThreadStore extends ThreadStore {
   /** The thread-list counterpart: one token over everything the sidebar's rows are built from. */
   async shellVersion(): Promise<string> {
     const others = this.db.query<{ data_version: number }, []>("PRAGMA data_version").get()!.data_version;
-    const own = this.db.query<{ changes: number }, []>("SELECT total_changes() AS changes").get()!.changes;
-    return `sqlite:${this.epoch}:${others}:${own}`;
+    return `sqlite:${this.epoch}:${others}:${this.ownVersion}`;
   }
 
-  // --- Writes: one BEGIN IMMEDIATE each, events only after commit ---
+  // --- Writes: one BEGIN IMMEDIATE per mutation, events only after commit ---
+
+  override readonly transaction: RunStoreTransaction = (fn) => {
+    this.requireOutsideWrite();
+    readStoreVersionSync(this.root);
+    const effects: Array<() => unknown> = [];
+    let active = true;
+    // SQLite itself can end a transaction on a statement error. A caller that
+    // catches that error must not be able to write in autocommit mode.
+    const checked = <A extends unknown[], R>(run: (...args: A) => R) => (...args: A): R => {
+      if (!active || !this.db.inTransaction) throw new Error("This SQLite store transaction is no longer active.");
+      return run(...args);
+    };
+    const tx: StoreTransaction = {
+      readThreadRecord: checked((id) => { checkThreadId(id); return this.readThreadSync(id); }),
+      readTurns: checked((id) => { checkThreadId(id); return this.turnsOf(id); }),
+      readMessages: checked((id) => { checkThreadId(id); return this.messagesOf(id); }),
+      readActivities: checked((id) => { checkThreadId(id); return this.activitiesOf(id); }),
+      findTrackedTurn: checked((id, turnId) => {
+        checkThreadId(id);
+        if (turnId !== undefined) {
+          return this.isTracked(turnId) && this.db.query(WRITE_QUERIES.turnExists).get(id, turnId) !== null ? turnId : undefined;
+        }
+        return this.db.query<{ id: string }, [string]>(WRITE_QUERIES.rawTurnIds)
+          .all(id).find((row) => this.isTracked(row.id))?.id;
+      }),
+      findLiveDelegation: checked((id) => {
+        checkThreadId(id);
+        const row = this.db.query<DelegationRow & { seq: number }, [string]>(
+          WRITE_QUERIES.findLiveDelegation,
+        ).get(id);
+        return row === null ? null : this.decodeLiveRow("delegations", row, decodeDelegation);
+      }),
+      writeThreadRecord: checked((thread) => this.writeThreadSync(thread)),
+      appendLedger: checked((id, name, row) => {
+        this.appendSync(id, name, row);
+        if (name === "activity") effects.push(() => this.emitContextActivity(id, row as StoredActivity));
+      }),
+      updateTurn: checked((id, turnId, patch) => this.updateTurnSync(id, turnId, patch)),
+      seedTurnSequences: checked((id, sequences) => {
+        checkThreadId(id);
+        const update = this.db.query(WRITE_QUERIES.seedTurnSequence);
+        let changes = 0;
+        for (const [turnId, seq] of sequences) changes += update.run(seq, id, turnId).changes;
+        if (changes > 0) this.bumpVersion(id);
+      }),
+      deleteLedgerRows: checked((id, name, ids) => this.deleteRows(id, name, ids)),
+      moveMessages: checked((id, from, to) => this.moveMessages(id, from, to)),
+      deleteTurnHistory: checked((id, turnIds) => this.deleteTurnHistory(id, turnIds)),
+      defer: checked((effect) => { effects.push(effect); }),
+    };
+    const result = this.write(() => {
+      try {
+        const value = fn(tx);
+        if (value != null && typeof (value as { then?: unknown }).then === "function") {
+          void Promise.resolve(value).catch(() => undefined);
+          throw new Error("SQLite store transaction callbacks must finish synchronously.");
+        }
+        return value;
+      } finally {
+        active = false;
+      }
+    });
+    // There is nothing to roll back now. Report a failed effect without
+    // making the committed mutation look retryable or skipping later effects.
+    const reportFailure = () => process.emitWarning("A post-commit SQLite store effect failed.", { code: "STORE_EFFECT_FAILED" });
+    for (const effect of effects) {
+      try {
+        const pending = effect();
+        if (pending != null && typeof (pending as { then?: unknown }).then === "function") void Promise.resolve(pending).catch(reportFailure);
+      } catch {
+        reportFailure();
+      }
+    }
+    return result;
+  };
+
+  override async withThreadLock<T>(threadId: string, run: () => Promise<T>): Promise<T> {
+    this.requireOutsideWrite();
+    return await super.withThreadLock(threadId, run);
+  }
+
+  protected override async assertStoreWriteable(): Promise<void> {
+    this.requireOutsideWrite();
+    await super.assertStoreWriteable();
+  }
 
   /**
    * The JSONL store writes the record as one file, whatever exists; the
@@ -301,86 +417,49 @@ export class SqliteThreadStore extends ThreadStore {
   async writeThreadRecord(thread: StoredThread): Promise<void> {
     checkThreadId(thread.id);
     await this.assertStoreWriteable();
-    this.write(() => {
-      const params = named(encodeThread(thread));
-      if (this.db.query<{ one: number }, [string]>("SELECT 1 AS one FROM threads WHERE id = ?").get(thread.id) === null) {
-        this.db.query(INSERT_THREAD).run(params);
-      } else {
-        this.db.query(WRITE_QUERIES.updateThread).run(params);
-      }
-      this.bumpVersion(thread.id);
-    });
+    this.write(() => this.writeThreadSync(thread));
   }
 
   /** Appends one row, duplicates included, like `appendFile` on a ledger. */
   async appendLedger(threadId: string, name: LedgerName, row: unknown): Promise<void> {
     checkThreadId(threadId);
     await this.assertStoreWriteable();
-    const append = (): void => {
-      this.write(() => {
-        this.assertThreadRow(threadId);
-        this.insertRow(threadId, name, row);
-        this.bumpVersion(threadId);
-      });
-    };
-    if (name === "messages" || name === "activity") await this.withThreadLock(`\0ledger:${name}:${threadId}`, async () => append());
-    else append();
-    if (name === "activity") {
-      const activity = row as StoredActivity;
-      if (activity.kind === "context-window.updated" && activity.payload) {
-        this.publish({ type: "backend.context.updated", threadId, payload: activity.payload });
-      }
-    }
+    this.write(() => this.appendSync(threadId, name, row));
+    if (name === "activity") this.emitContextActivity(threadId, row as StoredActivity);
   }
 
-  /**
-   * Replace a ledger from an explicit row list, with the JSONL rewrite's
-   * semantics: a row with an id is written onto every occurrence of that id
-   * (the last row supplied for an id wins), ids absent from the list drop
-   * their rows, and rows the list adds are appended. The bad-line branches
-   * have no counterpart: the database holds no lines it cannot decode.
-   */
-  async rewriteLedger(threadId: string, name: LedgerName, rows: readonly unknown[]): Promise<void> {
-    checkThreadId(threadId);
-    await this.assertStoreWriteable();
-    this.write(() => {
-      this.rewriteLedgerInTransaction(threadId, name, rows);
-    });
+  override async rewriteLedger(_threadId: string, _name: LedgerName, _rows: readonly unknown[]): Promise<void> {
+    throw new CliError("SQLITE_REWRITE_UNSUPPORTED", "SQLite mutations edit specific rows inside a transaction, not whole ledgers.");
   }
 
-  /**
-   * Patch the first occurrence of a turn, like `ThreadStore.updateTurn`. When
-   * the thread's turns ledger holds no duplicate ids — the case every live
-   * ledger holds — the patch lands as a single `UPDATE` keyed by the `turns_id`
-   * index. When the ledger holds any duplicate id (even for another turn),
-   * take the full rewrite path so duplicate bodies collapse onto the last row's
-   * body, matching the JSONL rewrite.
-   */
   async updateTurn(threadId: string, turnId: string, patch: Partial<StoredTurn>): Promise<StoredTurn | null> {
+    this.requireOutsideWrite();
     checkThreadId(threadId);
     if (this.db.query<{ one: number }, [string, string]>(WRITE_QUERIES.turnExists).get(threadId, turnId) === null) return null;
     await this.assertStoreWriteable();
-    let updated: StoredTurn | null = null;
-    this.write(() => {
-      const hasDuplicate = this.db.query<{ one: number }, [string]>(WRITE_QUERIES.turnHasDuplicate).get(threadId) !== null;
-      if (!hasDuplicate) {
-        const row = this.db.query<TurnRow, [string, string]>(WRITE_QUERIES.turnById).get(threadId, turnId);
-        if (row === null) return;
-        updated = { ...decodeTurn(row), ...patch, id: turnId, threadId };
-        const params = named(encodeTurn(updated));
-        params.$thread_id = threadId;
-        this.db.query(WRITE_QUERIES.updateTurn).run(params);
-        this.bumpVersion(threadId);
-        return;
-      }
-      const turns = this.turnsOf(threadId);
-      const index = turns.findIndex((turn) => turn.id === turnId);
-      if (index < 0) return;
-      updated = { ...turns[index]!, ...patch, id: turnId, threadId };
-      const next = [...turns.slice(0, index), updated, ...turns.slice(index + 1)];
-      this.rewriteLedgerInTransaction(threadId, "turns", next);
-    });
-    return updated;
+    return this.write(() => this.updateTurnSync(threadId, turnId, patch));
+  }
+
+  override async discardStagedNoticeSteer(threadId: string, messageId: string): Promise<void> {
+    await this.withThreadLock(threadId, async () => this.transaction((tx) => {
+      const messages = tx.readMessages(threadId);
+      if (!messages.some((row) => row.id === messageId && row.origin === "task-notification" && !row.queuedTaskNotice)) return;
+      tx.deleteLedgerRows(threadId, "messages", new Set([messageId]));
+      tx.deleteLedgerRows(threadId, "activity", new Set(tx.readActivities(threadId)
+        .filter((row) => row.payload?.batchNotice === true && row.payload.messageId === messageId).map((row) => row.id)));
+    }));
+  }
+
+  override async clearStagedNoticeIdentities(threadId: string, messageId: string): Promise<void> {
+    await this.withThreadLock(threadId, async () => this.transaction((tx) => {
+      const staged = tx.readMessages(threadId).find((row) => row.id === messageId && row.origin === "task-notification" && !row.queuedTaskNotice);
+      if (!staged?.notification?.notices) return;
+      if (tx.readActivities(threadId).some((row) => row.payload?.messageId === messageId && (row.kind === "steer.accepted" || row.kind === "steer.confirmed"))) return;
+      const { notices: _notices, noticeEntries: _noticeEntries, ...notification } = staged.notification;
+      this.db.query(WRITE_QUERIES.clearNoticeIdentity)
+        .run(JSON.stringify(notification), threadId, encodeScalar(messageId));
+      this.bumpVersion(threadId);
+    }));
   }
 
   // --- Out of scope here: fail closed, never write the other engine ---
@@ -428,27 +507,69 @@ export class SqliteThreadStore extends ThreadStore {
     throw pending("Delegation writes");
   }
 
-  /** Non-file problems keep the JSONL-side refusal; the file-based kinds have no JSONL file to move aside in this mode. */
   override async quarantineProblem(id: string): Promise<{ movedTo: string }> {
     const problem = this.storeProblems().find((entry) => entry.id === id);
-    if (problem !== undefined && (problem.kind === "turn-status" || problem.kind === "turn-ownerless" || problem.kind === "delegation-write")) {
-      return await super.quarantineProblem(id);
+    const reported = this.badRows.get(id);
+    if (!problem || !reported) {
+      await this.assertStoreWriteable();
+      if (!problem) throw new CliError("PROBLEM_NOT_FOUND", `No bad record is reported with id ${id}.`, { details: { id } });
+      throw new CliError("PROBLEM_NOT_QUARANTINED", problem.message, { details: { id } });
     }
-    throw pending("Moving bad records aside");
+    return await this.withThreadLock(problem.threadId ?? "!delegations", async () => {
+      const { table, key, snapshot } = reported;
+      const rowId = this.transaction((tx) => {
+        const column = table === "threads" ? "id" : "seq";
+        const row = this.db.query(`SELECT * FROM ${table} WHERE ${column} = ?`).get(key);
+        if (row === null || rawRowJson(row) !== snapshot) {
+          tx.defer(() => this.dropProblem(id));
+          return null;
+        }
+        // A corrupt thread record's FK cascade must not erase its ledgers.
+        // Copy them too, and never move the record of a live run aside.
+        const tracked = table === "threads" ? tx.findTrackedTurn(key as string) !== undefined
+          : table === "turns" && this.isTracked((row as unknown as TurnRow).id);
+        if (tracked) {
+          throw new CliError("THREAD_BUSY", "This record belongs to a live turn. Stop the turn before moving it aside.", { details: { id } });
+        }
+        const insert = this.db.query("INSERT INTO quarantine (at, reason, table_name, row_json) VALUES (?, ?, ?, ?)");
+        const at = this.nowIso();
+        const quarantined = insert.run(at, "undecodable-live-row", table, snapshot).lastInsertRowid;
+        if (table === "threads") {
+          for (const { table: ledger } of Object.values(LEDGERS)) {
+            for (const child of this.db.query(`SELECT * FROM ${ledger} WHERE thread_id = ? ORDER BY seq`).all(key)) {
+              insert.run(at, "quarantined-thread", ledger, rawRowJson(child));
+            }
+          }
+        }
+        this.db.query(`DELETE FROM ${table} WHERE ${column} = ?`).run(key);
+        if (problem.threadId !== undefined && table !== "threads") this.bumpVersion(problem.threadId);
+        this.changed = true;
+        tx.defer(() => this.dropProblem(id));
+        if (problem.threadId !== undefined) tx.defer(() => this.emit(problem.threadId!, "quarantined"));
+        return quarantined;
+      });
+      if (rowId === null) throw new CliError("PROBLEM_STALE", "The reported SQLite row changed or is already gone. Read the thread again.", { details: { id } });
+      return { movedTo: `${this.databasePath} (quarantine row ${rowId})` };
+    });
+  }
+
+  override dropProblem(id: string): void {
+    this.badRows.delete(id);
+    super.dropProblem(id);
   }
 
   // --- Paths: a problem report names the file the rows live in, and here that is the database ---
 
   override turnsFile(threadId: string): string {
-    return this.ledgerPath(threadId);
+    return this.ledgerPath(threadId, "turns");
   }
 
   override messagesFile(threadId: string): string {
-    return this.ledgerPath(threadId);
+    return this.ledgerPath(threadId, "messages");
   }
 
   override activitiesFile(threadId: string): string {
-    return this.ledgerPath(threadId);
+    return this.ledgerPath(threadId, "activities");
   }
 
   override delegationsPath(): string {
@@ -457,13 +578,84 @@ export class SqliteThreadStore extends ThreadStore {
 
   // --- Internals ---
 
-  /** Run one write transaction: `BEGIN IMMEDIATE`, the statements, `COMMIT`; a throw rolls back and propagates. */
-  private write(statements: () => void): void {
-    this.db.transaction(statements).immediate();
+  private requireOutsideWrite(): void {
+    if (this.writing) throw new Error("Cannot start a nested SQLite store transaction or use asynchronous store operations inside one.");
+  }
+
+  /** A shell token tracks commits, not SQLite's total_changes() (which counts rolled-back writes). */
+  private write<T>(statements: () => T): T {
+    this.requireOutsideWrite();
+    this.writing = true;
+    this.changed = false;
+    try {
+      const result = this.db.transaction(statements).immediate();
+      if (this.changed) this.ownVersion++;
+      return result;
+    } finally {
+      this.writing = false;
+    }
   }
 
   private bumpVersion(threadId: string): void {
     this.db.query(WRITE_QUERIES.bumpVersion).run(threadId);
+    this.changed = true;
+  }
+
+  private writeThreadSync(thread: StoredThread): void {
+    checkThreadId(thread.id);
+    const params = named(encodeThread(thread));
+    if (this.db.query<{ one: number }, [string]>("SELECT 1 AS one FROM threads WHERE id = ?").get(thread.id) === null) {
+      this.db.query(INSERT_THREAD).run(params);
+    } else {
+      this.db.query(WRITE_QUERIES.updateThread).run(params);
+    }
+    this.bumpVersion(thread.id);
+  }
+
+  private appendSync(threadId: string, name: LedgerName, row: unknown): void {
+    checkThreadId(threadId);
+    this.assertThreadRow(threadId);
+    const ledger = LEDGERS[name];
+    const params = named(ledger.encode(row));
+    params.$thread_id = threadId;
+    this.db.query(ledger.insert).run(params);
+    this.bumpVersion(threadId);
+  }
+
+  private emitContextActivity(threadId: string, activity: StoredActivity): void {
+    if (activity.kind === "context-window.updated" && activity.payload) {
+      this.publish({ type: "backend.context.updated", threadId, payload: activity.payload });
+    }
+  }
+
+  private updateTurnSync(threadId: string, turnId: string, patch: StoreTurnPatch): StoredTurn | null {
+    checkThreadId(threadId);
+    const row = this.db.query<TurnRow & { seq: number }, [string, string]>(WRITE_QUERIES.turnById).get(threadId, turnId);
+    if (row === null) return null;
+    const { handoff: previousHandoff, ...current } = this.decodeLiveRow("turns", row, decodeTurn, threadId);
+    const { handoff: nextHandoff, ...changes } = patch;
+    const handoff = "handoff" in patch ? nextHandoff : previousHandoff;
+    const updated = { ...current, ...changes, ...(handoff === undefined ? {} : { handoff }), id: turnId, threadId };
+    const put = (turn: StoredTurn) => this.db.query(WRITE_QUERIES.updateTurn).run(named(encodeTurn(turn)));
+    if (this.db.query<{ one: number }, [string]>(WRITE_QUERIES.turnHasDuplicate).get(threadId) === null) {
+      put(updated);
+    } else {
+      // Imported duplicate IDs used to collapse onto the last body on any
+      // patch. Keep that behavior, but never delete and reinsert their seqs.
+      const turns = this.turnsOf(threadId);
+      turns[turns.findIndex((turn) => turn.id === turnId)] = updated;
+      const last = new Map(turns.map((turn) => [turn.id, turn]));
+      const duplicates = new Set<string>();
+      const seen = new Set<string>();
+      for (const turn of turns) {
+        if (seen.has(turn.id)) duplicates.add(turn.id);
+        seen.add(turn.id);
+      }
+      duplicates.add(turnId);
+      for (const id of duplicates) put(last.get(id)!);
+    }
+    this.bumpVersion(threadId);
+    return updated;
   }
 
   private assertThreadRow(threadId: string): void {
@@ -476,80 +668,89 @@ export class SqliteThreadStore extends ThreadStore {
     }
   }
 
-  private insertRow(threadId: string, name: LedgerName, row: unknown): void {
-    const ledger = LEDGERS[name];
-    const params = named(ledger.encode(row));
-    params.$thread_id = threadId;
-    this.db.query(ledger.insert).run(params);
+  private deleteRows(threadId: string, name: LedgerName, ids: ReadonlySet<string>): void {
+    checkThreadId(threadId);
+    if (ids.size === 0) return;
+    const keys = JSON.stringify(name === "messages" ? [...ids].map(encodeScalar) : [...ids]);
+    if (this.db.query(WRITE_QUERIES.deleteById(LEDGERS[name].table)).run(threadId, keys).changes > 0) {
+      this.bumpVersion(threadId);
+    }
   }
 
-  private rewriteLedgerInTransaction(threadId: string, name: LedgerName, rows: readonly unknown[]): void {
-    const ledger = LEDGERS[name];
-    this.assertThreadRow(threadId);
-    const current = this.db
-      .query<{ id: string }, [string]>(`SELECT id FROM ${ledger.table} WHERE thread_id = ? ORDER BY seq`)
-      .all(threadId)
-      .map((row) => row.id);
-    this.db.query(`DELETE FROM ${ledger.table} WHERE thread_id = ?`).run(threadId);
-    for (const row of this.mergeLedgerRows(current, rows)) this.insertRow(threadId, name, row);
-    this.bumpVersion(threadId);
+  private moveMessages(threadId: string, fromTurnIds: ReadonlySet<string>, toTurnId: string): void {
+    checkThreadId(threadId);
+    if (fromTurnIds.size === 0) return;
+    if (this.db.query(WRITE_QUERIES.moveMessages)
+      .run(toTurnId, threadId, JSON.stringify([...fromTurnIds])).changes > 0) this.bumpVersion(threadId);
+  }
+
+  private deleteTurnHistory(threadId: string, turnIds: ReadonlySet<string>): void {
+    checkThreadId(threadId);
+    if (turnIds.size === 0) return;
+    const keys = JSON.stringify([...turnIds]);
+    let changes = 0;
+    for (const table of ["messages", "activities", "checkpoints", "turns"] as const) {
+      changes += this.db.query((table === "turns" ? WRITE_QUERIES.deleteById(table) : WRITE_QUERIES.deleteByTurn(table))).run(threadId, keys).changes;
+    }
+    if (changes > 0) this.bumpVersion(threadId);
+  }
+
+  private decodeLiveRow<R extends { id: string; seq?: number }, T>(table: LiveTable, row: R, decode: (row: R) => T, threadId?: string): T {
+    try {
+      return decode(row);
+    } catch (cause) {
+      // An unknown codec may belong to a newer build; it is not proof of corruption.
+      if (cause instanceof CliError && cause.code === "UNKNOWN_PAYLOAD_ENCODING") throw cause;
+      const file = threadId === undefined ? this.databasePath : this.ledgerPath(threadId, table);
+      const key = row.seq ?? row.id;
+      const problem = this.noteProblem({
+        kind: table === "threads" ? "thread-record" : table === "delegations" ? "delegation-line" : "ledger-line",
+        file,
+        ...(threadId === undefined ? {} : { threadId }),
+        ...(row.seq === undefined ? {} : { line: row.seq }),
+        message: `SQLite could not decode a row in ${table}. Reads of that record fail until it is repaired or moved aside.`,
+      });
+      if (!this.badRows.has(problem.id)) this.badRows.set(problem.id, { table, key, snapshot: rawRowJson(row) });
+      throw new CliError("INVALID_STORE_ROW", problem.message, { cause, details: { id: problem.id } });
+    }
   }
 
   private turnsOf(threadId: string): StoredTurn[] {
-    return this.db.query<TurnRow, [string]>(READ_QUERIES.turns).all(threadId).map(decodeTurn);
+    return this.db.query<TurnRow & { seq: number }, [string]>(READ_QUERIES.turns).all(threadId)
+      .map((row) => this.decodeLiveRow("turns", row, decodeTurn, threadId));
   }
 
   private messagesOf(threadId: string): StoredMessage[] {
-    return this.db.query<Parameters<typeof decodeMessage>[0], [string]>(READ_QUERIES.messages).all(threadId).map(decodeMessage);
+    return this.db.query<Parameters<typeof decodeMessage>[0] & { seq: number }, [string]>(READ_QUERIES.messages).all(threadId)
+      .map((row) => this.decodeLiveRow("messages", row, decodeMessage, threadId));
   }
 
   private activitiesOf(threadId: string): StoredActivity[] {
-    return this.db.query<ActivityRow, [string]>(READ_QUERIES.activities).all(threadId).map(decodeActivity);
+    return this.db.query<ActivityRow & { seq: number }, [string]>(READ_QUERIES.activities).all(threadId)
+      .map((row) => this.decodeLiveRow("activities", row, decodeActivity, threadId));
   }
 
   private checkpointsOf(threadId: string): StoredCheckpoint[] {
-    return this.db.query<CheckpointRow, [string]>(READ_QUERIES.checkpoints).all(threadId).map(decodeCheckpoint);
+    return this.db.query<CheckpointRow & { seq: number }, [string]>(READ_QUERIES.checkpoints).all(threadId)
+      .map((row) => this.decodeLiveRow("checkpoints", row, decodeCheckpoint, threadId));
+  }
+
+  private delegationsOf(): StoredDelegation[] {
+    return this.db.query<DelegationRow & { seq: number }, []>(READ_QUERIES.delegations).all()
+      .map((row) => this.decodeLiveRow("delegations", row, decodeDelegation));
   }
 
   private readThreadSync(threadId: string): StoredThread | null {
     const row = this.db.query<ThreadRow, [string]>(READ_QUERIES.thread).get(threadId);
     if (row === null) return null;
-    const stored = decodeThread(row);
+    const stored = this.decodeLiveRow("threads", row, decodeThread, threadId);
     // A thread saved in a mode since removed (plan) reads as Build, as the JSONL reader reads it.
     const mode = storedInteractionMode(stored.interactionMode);
     return stored.interactionMode === mode ? stored : { ...stored, interactionMode: mode };
   }
 
-  /**
-   * The JSONL `mergeLedgerLines` over row ids: the last row supplied for an
-   * id is written onto every occurrence of that id, ids absent from the list
-   * drop their occurrences, and rows whose id the current rows do not hold
-   * are appended in list order. Rows without an id cannot match a current row
-   * (every stored row has one), so they are appended, as the JSONL rewrite
-   * appends the ones no file line consumed.
-   */
-  private mergeLedgerRows(current: readonly string[], rows: readonly unknown[]): unknown[] {
-    const wanted = new Map<string, unknown>();
-    const idless: unknown[] = [];
-    for (const row of rows) {
-      const id = (row as { id?: unknown } | null)?.id;
-      if (typeof id === "string") wanted.set(id, row);
-      else idless.push(row);
-    }
-    const seen = new Set<string>();
-    const next: unknown[] = [];
-    for (const id of current) {
-      if (!wanted.has(id)) continue;
-      seen.add(id);
-      next.push(wanted.get(id));
-    }
-    for (const [id, row] of wanted) if (!seen.has(id)) next.push(row);
-    for (const row of idless) next.push(row);
-    return next;
-  }
-
-  private ledgerPath(threadId: string): string {
-    return `${this.databasePath} (${threadId})`;
+  private ledgerPath(threadId: string, table: string): string {
+    return `${this.databasePath} (${table}, ${threadId})`;
   }
 
   private assertImported(): void {
