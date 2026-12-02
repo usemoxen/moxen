@@ -8647,8 +8647,14 @@ export async function queueDelegation(ctx: OperationContext, request: DelegateRe
   const queue = resolveQueueResetConditions(parseQueuePolicy({ conditions, sequential: ctx.config.usageRecovery === "sequential" }, { deferReset: true }), modelSelection);
   const scheduledFor = options.at === undefined ? undefined : parseScheduledTime(options.at, new Date(), "at");
   const title = delegateTitle(task, request.title);
-  const idempotencyKey = request.idempotencyKey?.trim() || undefined;
-  if (idempotencyKey !== undefined) {
+  const callerKey = request.idempotencyKey?.trim() || undefined;
+  const turnId = randomUUID();
+  // A launch is exactly-once only through an idempotency key: a crash between
+  // the child's start and the entry's settle re-admits the entry. A caller that
+  // gave no key gets one tied to the entry itself, so that re-admission meets
+  // the child it already started instead of starting a second.
+  const idempotencyKey = callerKey ?? `queued-delegation:${turnId}`;
+  if (callerKey !== undefined) {
     // A retry of this very call meets the entry it queued.
     const waiting = (await ctx.store.readTurns(parentThreadId)).find((turn) => turn.status === "queued" && turn.delegation?.idempotencyKey === idempotencyKey);
     if (waiting !== undefined && waiting.delegation !== undefined) {
@@ -8681,7 +8687,7 @@ export async function queueDelegation(ctx: OperationContext, request: DelegateRe
   // No message is written: the entry launches a child instead of running a
   // turn on this thread, so nothing of it reaches the transcript.
   const turn: StoredTurn = {
-    id: randomUUID(),
+    id: turnId,
     threadId: parentThreadId,
     status: "queued",
     delivery: "queued",
@@ -8700,7 +8706,7 @@ export async function queueDelegation(ctx: OperationContext, request: DelegateRe
       ...(request.interactionMode !== undefined ? { interactionMode: request.interactionMode } : {}),
       ...(request.notify !== undefined ? { notify: request.notify } : {}),
       ...(request.fork === true ? { fork: true } : {}),
-      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+      idempotencyKey,
     },
     messageId: randomUUID(),
     runtimeMode,

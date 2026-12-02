@@ -1382,6 +1382,24 @@ describe("queued delegations (MXN-370)", () => {
     expect(entry.delegation?.childThreadId).toBe(childThreadId);
   }, 30_000);
 
+  it("is exactly-once after a crash between launch and settle even when the caller gave no idempotency key", async () => {
+    const w = await world();
+    const { thread, queued } = await queueOne(w, {});
+    const stored = (await w.store.readTurns(thread.id)).find((turn) => turn.id === queued.turnId)!;
+    expect(stored.delegation?.idempotencyKey).toEqual(expect.any(String));
+    await runWorkQueue(w.ctx);
+    await settleRuns();
+    const childThreadId = (await w.store.readDelegations())[0]!.childThreadId;
+    // The crash window: the child exists, the entry is queued again.
+    const { childThreadId: _crashWindow, ...payload } = (await w.store.readTurns(thread.id)).find((turn) => turn.id === queued.turnId)!.delegation!;
+    await w.store.updateTurn(thread.id, queued.turnId!, { status: "queued", completedAt: null, delegation: payload });
+    await runWorkQueue(w.ctx);
+    await settleRuns();
+    const rows = await w.store.readDelegations();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.childThreadId).toBe(childThreadId);
+  }, 30_000);
+
   it("fails visibly when the request is invalid at admission, instead of launching or retrying", async () => {
     const w = await world();
     const { thread, queued } = await queueOne(w, {});
