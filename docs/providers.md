@@ -143,16 +143,18 @@ negotiates any other protocol version is refused loudly
   sends best-effort `session/close` on session teardown, adopts provider titles
   from `session_info_update` (`sessionTitle`), and refreshes cached agent
   profiles live when `providers.acp.agents` changes. For Antigravity, Moxen
-  wires mid-turn steering (`steerTurn` via concurrent `session/prompt`; the
-  main prompt's terminal outcome — success or error, with its usage and
-  carried instructions — is held while a sibling steer is pending and
-  reconciled by the last sibling to exit, whatever the order. A steer refused
+  wires mid-turn steering (`steerTurn` via concurrent `session/prompt`; all
+  prompt outcomes — main and sibling steers, with their usage and carried
+  instructions — reconcile once the last prompt exits independently of exit
+  order, so a successful steer never hides a refused or cancelled main prompt
+  and steer usage never depends on which prompt exits last. A steer refused
   before its acknowledgement window is handed back to the caller and the turn
   keeps running on the main prompt, while any failure after acknowledgment
   fails the turn and sends `session/cancel` exactly like a main prompt failure,
-  abandoning the surviving prompts so the next send drains them — bounded, so
-  a silent agent cannot hold the drain forever — and their trailing output
-  never leaks into the next turn) and
+  abandoning the surviving prompts so the next send drains them — and if the
+  bounded drain wait expires without the agent acknowledging `session/cancel`,
+  retiring the tainted session and opening a fresh peer before admitting
+  another turn so trailing output never leaks into the next turn) and
   `/compact` compaction (`session.notice: "compacted"`), merges local
   `.claude/skills` / `.agents/skills` with live `available_commands_update` in
   `skillInventory`, and computes estimated `contextBreakdown` from the live
@@ -178,18 +180,22 @@ negotiates any other protocol version is refused loudly
   turn open raises it (and establishes an unknown one — a fresh session's
   origin is zero, a resumed session's stays unknown until such a reading,
   with post-resume prompt-result costs never establishing it; the first idle
-  reading initialises it to at least the result costs booked in the meantime,
-  never their sum, since the reading may already include those charges), and a
-  settled turn advances it to the counter reading it actually used, or by the
-  cost it booked when the counter was silent or lagging — so spend already
-  booked is never rebooked when the counter catches up, and unattributed
+  reading initialises it to at least the spend booked in the meantime (both
+  explicit result costs and token-estimated turns), never their sum, since the
+  reading may already include those charges), and a settled turn advances it to
+  the exact observed counter reading when the counter won (never rounding below
+  it via `anchor + delta`), or by the explicit result cost or token estimate it
+  booked when the counter was silent or lagging — so spend already booked or
+  estimated is never rebooked when the counter catches up, and unattributed
   out-of-turn growth is never charged to an arbitrary turn. At settle, the turn's cost is
   the in-turn counter delta above the baseline — the spec-defined cumulative
   counter wins over the prompt result's vendor-specific cost field — or the
   result cost when the counter did not move in-turn; a snapshot that never
-  moved leaves the cost undefined so token-based estimation applies, never a
-  reported $0 or an invented negative delta. The booked turn ledger totals
-  the counter's movement) and
+  moved leaves the turn's stored cost undefined so token-based estimation applies,
+  never a reported $0 or an invented negative delta. Recorded ACP context
+  readings always publish the thread's real total (settled ledger plus open-turn
+  delta) and omit `costUsd` when no turn can be priced, never publishing the raw
+  cumulative session counter as the thread total) and
   per-turn `session/prompt` `usage` metrics for token/cost stats. For Antigravity,
   Moxen also probes `agy --print /usage --output-format json` and
   `agy --print /credits --output-format json` (zero-turn local slash commands,
