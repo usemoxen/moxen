@@ -47,6 +47,7 @@ import type {
   DelegateRequest,
   Delegation,
   DescribedTask,
+  QueuedDelegation,
   EnsuredProject,
   EnsureProjectRequest,
   Handover,
@@ -278,6 +279,33 @@ export type CommandBody =
   | { readonly type: "app.update.rollback" }
   /** A task run in a child thread of the same project. The task id is the child thread id. */
   | ({ readonly type: "thread.delegate" } & DelegateRequest)
+  /**
+   * Queue a delegation for later (`delegate` with `queue`, MXN-370): a Work
+   * queue entry on the parent thread carrying the whole `delegate` request,
+   * admitted once by the queue's own conditions — the `thread.message.queue`
+   * condition shapes, judged by the same admission pass — or a time, or
+   * both. The child starts through the ordinary delegation path when it is
+   * admitted; nothing is spent and no worktree is cut until then.
+   */
+  | {
+      readonly type: "thread.delegate.queue";
+      readonly parentThreadId: string;
+      readonly task: string;
+      readonly title?: string;
+      readonly provider?: string;
+      readonly model?: string;
+      readonly thinkingEffort?: string;
+      readonly isolation?: "shared" | "worktree";
+      readonly repository?: string;
+      readonly runtimeMode?: RuntimeMode;
+      readonly interactionMode?: InteractionMode;
+      readonly notify?: boolean;
+      readonly fork?: boolean;
+      readonly idempotencyKey?: string;
+      /** Hold the launch until this instant, read exactly like `thread.message.queue`'s `scheduledFor`. */
+      readonly at?: string;
+      readonly conditions?: QueuePolicy["conditions"];
+    }
   | { readonly type: "research.proposal.answer"; readonly proposalId: string; readonly choice: "start"; readonly plan: ResearchPlan }
   | { readonly type: "research.proposal.answer"; readonly proposalId: string; readonly choice: "single" }
   | ({ readonly type: "research.role.start" } & ResearchRoleRequest)
@@ -539,6 +567,7 @@ export interface CommandResults {
   "app.update.rollback": RollbackResult;
   "thread.handover": Omit<Handover, "started"> & { readonly started: StartedTurnSummary | null };
   "thread.delegate": Delegation;
+  "thread.delegate.queue": QueuedDelegation;
   "research.proposal.answer": Accepted;
   "research.role.start": Delegation;
   "research.message.submit": ResearchMessage;
@@ -1518,6 +1547,24 @@ export function decodeCommand(value: unknown): Command {
         ...(record.researchProposal === undefined ? {} : { researchProposal: decodeResearchPlan(record.researchProposal) }),
         // A delegated task runs in Build, Research or Review — never Orchestrate, which the operation refuses.
         ...(record.interactionMode !== undefined ? { interactionMode: requestedInteractionMode(record.interactionMode, type, INTERACTION_MODES) } : {}),
+      };
+    case "thread.delegate.queue":
+      return {
+        ...meta,
+        type,
+        parentThreadId: requireThreadId(record.parentThreadId),
+        task: typeof record.task === "string" ? record.task : "",
+        ...optionalString(record, "title"),
+        ...optionalString(record, "idempotencyKey"),
+        ...decodeModelRequest(record, type),
+        ...optionalEnum(record, "runtimeMode", RUNTIME_MODES, type),
+        ...optionalEnum(record, "isolation", ["shared", "worktree"] as const, type),
+        ...optionalString(record, "repository"),
+        ...optionalBoolean(record, "notify", type),
+        ...optionalBoolean(record, "fork", type),
+        ...(record.interactionMode !== undefined ? { interactionMode: requestedInteractionMode(record.interactionMode, type, INTERACTION_MODES) } : {}),
+        ...(asString(record.at) ? { at: asString(record.at) as string } : {}),
+        ...(record.conditions === undefined ? {} : { conditions: parseQueuePolicy({ conditions: record.conditions }, { deferReset: true }).conditions }),
       };
     case "thread.task.cancel":
       return {

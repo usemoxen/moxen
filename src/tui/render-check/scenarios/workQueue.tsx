@@ -6,7 +6,7 @@ import type { QueuePolicy } from "../../features/queue/useWorkQueue.js";
 import { applyLanguage } from "../../i18n/index.js";
 import { applyTheme } from "../../theme.js";
 import { App, client, harnessTheme } from "../fixtures.js";
-import { ENTRY_LONG, ENTRY_NEXT, ENTRY_STOPPED, QUEUE_THREADS, RECOVERY_ENTRY, queueFixture } from "../queueFixture.js";
+import { ENTRY_DELEGATION, ENTRY_LONG, ENTRY_NEXT, ENTRY_STOPPED, QUEUE_THREADS, RECOVERY_ENTRY, queueFixture } from "../queueFixture.js";
 import { frameSink, testRender } from "../testrender.js";
 import { fail } from "../helpers.js";
 import { registerSyntaxParsers } from "../../../core/syntax/register.js";
@@ -116,11 +116,14 @@ export async function runWorkQueueModal(): Promise<void> {
     const second = frame(setup);
     mustNot(second, ["· After Codex's next session reset"], "second entry");
     must(second, ["h hold", "ctrl+↑ earlier", "Sends your queued message", "Ready: it starts as soon as the thread is free."], "second entry");
+    // The queued delegation sits between the ready entry and the held one.
+    await press(setup, "down");
+    await visible(setup, "Starts a new task on codex/test-model.");
     await press(setup, "down");
     await visible(setup, "h release");
     must(frame(setup), ["On hold until you release it"], "held entry");
     mustNot(frame(setup), ["ctrl+↓ later"], "held entry is last in its group");
-    await press(setup, "up"); await press(setup, "up"); await press(setup, "up");
+    await press(setup, "up"); await press(setup, "up"); await press(setup, "up"); await press(setup, "up");
     await visible(setup, "Fix the Windows test");
     const running = frame(setup);
     mustNot(running, ["h hold", "x remove", "Sends your queued message"], "a running entry");
@@ -198,7 +201,7 @@ export async function runWorkQueueModal(): Promise<void> {
     await until(setup, () => fixture.read().filter((entry) => entry.status === "queued" && !entry.policy.removed).length === 0, "removing the selection left entries behind");
     await visible(setup, "Running now: Fix the Windows test");
     await label(setup, "work queue: everything waiting removed");
-    must(frame(setup), ["Removed or stopped (4) ‹", "RUNNING NOW"], "emptied queue");
+    must(frame(setup), ["Removed or stopped (5) ‹", "RUNNING NOW"], "emptied queue");
     mustNot(frame(setup), ["UP NEXT", "ON HOLD"], "emptied queue");
     await press(setup, "escape");
     await until(setup, () => closes(state) === 1, "esc did not close the list");
@@ -393,6 +396,14 @@ export async function runWorkQueueModal(): Promise<void> {
   }
 
   // ── One entry, an empty queue, a running recovery, long titles, narrow ────────────────
+  {
+    const { setup } = await open([ENTRY_DELEGATION], { width: 116, height: 26 });
+    await visible(setup, "Plan the migration");
+    await label(setup, "work queue: queued delegation focused");
+    const delegation = frame(setup);
+    must(delegation, ["UP NEXT", "Plan the migration", "Starts a new task on codex/test-model.", "New task: Migration plan", "Draft the data migration plan and report each step", "After the thread Plan the next release finishes", "h hold", "c conditions", "x remove"], "queued delegation");
+    mustNot(delegation, ["Sends your queued message", "This work is running now."], "queued delegation");
+  }
   {
     const { setup } = await open([ENTRY_NEXT, ENTRY_STOPPED], { width: 116, height: 30 });
     await visible(setup, "Finish keyboard navigation");

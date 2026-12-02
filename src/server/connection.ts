@@ -180,6 +180,7 @@ import {
   revertThread,
   runDueScheduledTurn,
   queueAgentMessage,
+  queueDelegation,
   listAgentQueuedMessages,
   editAgentQueuedMessage,
   removeAgentQueuedMessage,
@@ -2566,6 +2567,13 @@ export class DirectConnection implements ClientApi {
           ? await this.chooseResearch(request.parentThreadId, request.task, "delegation", { suggested: request.researchProposal, modelRequest: request }) : null);
         if (this.closed) throw new CliError("CONNECTION_CLOSED", "The server closed before research could start.");
         return await delegate(await this.context(), { ...request, ...(research ? { research } : {}) });
+      }
+      case "thread.delegate.queue": {
+        const { type: _type, commandId: _id, at, conditions, ...request } = command;
+        return await queueDelegation(await this.context(), request, {
+          ...(at !== undefined ? { at } : {}),
+          ...(conditions !== undefined ? { conditions } : {}),
+        });
       }
       case "research.proposal.answer": {
         this.expireResearchProposals();

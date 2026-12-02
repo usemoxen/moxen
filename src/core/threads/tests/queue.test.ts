@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import * as Effect from "effect/Effect";
 import { writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -16,7 +18,7 @@ import { settleRuns } from "../../testing/turns.js";
 import { automaticUsageBlock, parseQueuePolicy, queueAdmission, type QueuePolicy } from "../queue.js";
 import type { StoredThread, StoredTurn } from "../types.js";
 import { DEFAULT_CONFIG } from "../../config.js";
-import { editWorkQueue, prepareQueuedHandoff, queueAgentMessage, editAgentQueuedMessage, listAgentQueuedMessages, removeAgentQueuedMessage, readWorkQueue, recoverOrphanedTurn, runDueScheduledTurn, runWorkQueue, pendingHandoff, startTurn, submitHandoff, scheduleUsageContinue, wakeDueSnoozes, type OperationContext } from "../operations.js";
+import { editWorkQueue, flushTaskNotifications, prepareQueuedHandoff, queueAgentMessage, queueDelegation, editAgentQueuedMessage, listAgentQueuedMessages, removeAgentQueuedMessage, readWorkQueue, recoverOrphanedTurn, runDueScheduledTurn, runWorkQueue, pendingHandoff, startTurn, submitHandoff, scheduleUsageContinue, wakeDueSnoozes, type OperationContext } from "../operations.js";
 import { toThreadEnvelope } from "../project.js";
 import { USAGE_CONTINUE_PROMPT } from "../views.js";
 
@@ -1243,4 +1245,214 @@ describe("Antigravity quota-pool scoping", () => {
       guard.close();
     }
   });
+});
+
+describe("queued delegations (MXN-370)", () => {
+  /** Queue a delegation from an idle orchestrator thread; the entry and its result, ready to admit. */
+  async function queueOne(w: Awaited<ReturnType<typeof world>>, options: { at?: string; conditions?: readonly unknown[] } & Record<string, unknown> = {}) {
+    const thread = await w.make();
+    const { at, conditions, ...request } = options;
+    const queued = await queueDelegation(w.ctx, {
+      parentThreadId: thread.id,
+      task: "Do the queued work",
+      title: "queued task",
+      isolation: "shared",
+      ...(Object.keys(request).length > 0 ? request as Record<string, never> : {}),
+    }, {
+      ...(at !== undefined ? { at } : {}),
+      ...(conditions !== undefined ? { conditions: parseQueuePolicy({ conditions }).conditions } : {}),
+    });
+    return { thread, queued };
+  }
+
+  it("launches once at the scheduled time through the ordinary delegate path, never before and never twice", async () => {
+    const w = await world();
+    const at = new Date(Date.now() + 3_600_000).toISOString();
+    const { thread, queued } = await queueOne(w, { at });
+    expect(queued).toMatchObject({ threadId: thread.id, status: "queued", turnId: expect.any(String), scheduledFor: at });
+    expect(queued.waitingFor).toEqual([expect.stringContaining("Scheduled for")]);
+    // Nothing is spent while it waits: no child, no delegation row, no send.
+    expect(await w.store.readDelegations()).toEqual([]);
+    await runWorkQueue(w.ctx, Date.parse(at) - 1000);
+    await settleRuns();
+    expect(w.sent).toEqual([]);
+    expect(await w.store.readDelegations()).toEqual([]);
+    await runWorkQueue(w.ctx, Date.parse(at) + 1000);
+    await settleRuns();
+    const rows = await w.store.readDelegations();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ parentThreadId: thread.id, prompt: "Do the queued work" });
+    const child = await w.store.readThreadRecord(rows[0]!.childThreadId);
+    expect(child).toMatchObject({ title: "queued task" });
+    expect(w.sent.map((turn) => turn.threadId)).toEqual([rows[0]!.childThreadId]);
+    // The entry settled with the child it created, and a repeated pass launches nothing more.
+    const entry = (await w.store.readTurns(thread.id)).find((turn) => turn.id === queued.turnId)!;
+    expect(entry).toMatchObject({ status: "completed" });
+    expect(entry.delegation?.childThreadId).toBe(rows[0]!.childThreadId);
+    await runWorkQueue(w.ctx, Date.parse(at) + 2000);
+    await settleRuns();
+    expect(await w.store.readDelegations()).toHaveLength(1);
+    expect(w.sent).toHaveLength(1);
+  }, 30_000);
+
+  it("holds the launch behind a thread condition until that thread has nothing left, ignoring the parent's own running turn", async () => {
+    const w = await world();
+    const dependency = await w.make();
+    const dependencyTurn = await sendTurn(w.store, dependency.id, { prompt: "prerequisite" });
+    // The parent keeps its own turn running: a queued delegation is not held by the parent's state.
+    const parentRunning = await sendTurn(w.store, (await w.make()).id, { prompt: "unrelated" });
+    const { thread, queued } = await queueOne(w, { conditions: [{ type: "thread", threadId: dependency.id }] });
+    void parentRunning;
+    expect(queued.waitingFor).toEqual([expect.stringContaining("Waiting for")]);
+    await runWorkQueue(w.ctx);
+    await settleRuns();
+    expect(await w.store.readDelegations()).toEqual([]);
+    await completeTurn(w.store, dependency.id, dependencyTurn.turn.id, { text: "done" });
+    await runWorkQueue(w.ctx);
+    await settleRuns();
+    const rows = await w.store.readDelegations();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ parentThreadId: thread.id });
+    expect(w.sent.map((turn) => turn.threadId)).toEqual([rows[0]!.childThreadId]);
+  }, 30_000);
+
+  it("launches once the reset it names has passed, like any other queue condition", async () => {
+    const w = await world();
+    const now = Date.now();
+    recordUsageWindows("codex", [{ id: "session", label: "Session", usedPercent: 100, exhausted: true, resetsAt: new Date(now + 60_000).toISOString() }], now);
+    const { queued } = await queueOne(w, { conditions: [{ type: "reset", provider: "codex", window: "session" }] });
+    expect(queued.waitingFor).toEqual([expect.stringContaining("waiting for session reset")]);
+    await runWorkQueue(w.ctx, now);
+    await settleRuns();
+    expect(await w.store.readDelegations()).toEqual([]);
+    await runWorkQueue(w.ctx, now + 66_000);
+    await settleRuns();
+    expect(await w.store.readDelegations()).toHaveLength(1);
+  }, 30_000);
+
+  it("does not launch a held entry, and launches it once released", async () => {
+    const w = await world();
+    const { thread, queued } = await queueOne(w, {});
+    await editWorkQueue(w.ctx, thread.id, queued.turnId!, "hold");
+    await runWorkQueue(w.ctx);
+    await settleRuns();
+    expect(await w.store.readDelegations()).toEqual([]);
+    await editWorkQueue(w.ctx, thread.id, queued.turnId!, "release");
+    await runWorkQueue(w.ctx);
+    await settleRuns();
+    expect(await w.store.readDelegations()).toHaveLength(1);
+  }, 30_000);
+
+  it("cancels before the launch: a removed entry never starts a child", async () => {
+    const w = await world();
+    const { thread, queued } = await queueOne(w, {});
+    await editWorkQueue(w.ctx, thread.id, queued.turnId!, "remove");
+    const entry = (await w.store.readTurns(thread.id)).find((turn) => turn.id === queued.turnId)!;
+    expect(entry.status).toBe("interrupted");
+    await runWorkQueue(w.ctx);
+    await settleRuns();
+    expect(await w.store.readDelegations()).toEqual([]);
+    expect(w.sent).toEqual([]);
+  }, 30_000);
+
+  it("is exactly-once across duplicate delivery and a crash between launch and settle", async () => {
+    const w = await world();
+    const { thread, queued } = await queueOne(w, { idempotencyKey: "key-370" });
+    // A repeated delivery of the same call meets the entry it queued.
+    const retried = await queueDelegation(w.ctx, {
+      parentThreadId: thread.id, task: "Do the queued work", title: "queued task", isolation: "shared", idempotencyKey: "key-370",
+    }, {});
+    expect(retried.turnId).toBe(queued.turnId);
+    expect((await w.store.readTurns(thread.id)).filter((turn) => turn.delegation !== undefined)).toHaveLength(1);
+    await runWorkQueue(w.ctx);
+    await settleRuns();
+    const childThreadId = (await w.store.readDelegations())[0]!.childThreadId;
+    // A crash between the launch and the entry's settle leaves the turn queued
+    // again; re-admission returns the original child through the idempotency
+    // key instead of starting a second one.
+    const { childThreadId: _crashWindow, ...payload } = (await w.store.readTurns(thread.id)).find((turn) => turn.id === queued.turnId)!.delegation!;
+    await w.store.updateTurn(thread.id, queued.turnId!, { status: "queued", completedAt: null, delegation: payload });
+    await runWorkQueue(w.ctx);
+    await settleRuns();
+    const rows = await w.store.readDelegations();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.childThreadId).toBe(childThreadId);
+    expect(w.sent.map((turn) => turn.threadId)).toEqual([childThreadId]);
+    const entry = (await w.store.readTurns(thread.id)).find((turn) => turn.id === queued.turnId)!;
+    expect(entry.delegation?.childThreadId).toBe(childThreadId);
+  }, 30_000);
+
+  it("fails visibly when the request is invalid at admission, instead of launching or retrying", async () => {
+    const w = await world();
+    const { thread, queued } = await queueOne(w, {});
+    await w.store.writeThreadRecord({ ...(await w.store.readThreadRecord(thread.id))!, archivedAt: w.store.nowIso() });
+    await runWorkQueue(w.ctx);
+    await settleRuns();
+    expect(await w.store.readDelegations()).toEqual([]);
+    const entry = (await w.store.readTurns(thread.id)).find((turn) => turn.id === queued.turnId)!;
+    expect(entry.status).toBe("failed");
+    expect(entry.error).toContain("THREAD_ARCHIVED");
+    const shown = (await readWorkQueue(w.ctx)).find((candidate) => candidate.turnId === queued.turnId)!;
+    expect(shown.policy.removed).toBe(true);
+    expect(shown.blocked[0]).toContain("THREAD_ARCHIVED");
+    // No retry: a later pass leaves the failed entry alone.
+    await runWorkQueue(w.ctx);
+    await settleRuns();
+    expect((await w.store.readTurns(thread.id)).find((turn) => turn.id === queued.turnId)!.status).toBe("failed");
+    expect(await w.store.readDelegations()).toEqual([]);
+  }, 30_000);
+
+  it("tells the parent when the launched task settles, through the delegation's own notification rule", async () => {
+    const w = await world();
+    const { thread, queued } = await queueOne(w, {});
+    await runWorkQueue(w.ctx);
+    await settleRuns();
+    const childThreadId = (await w.store.readDelegations())[0]!.childThreadId;
+    // The launch armed the delegation's own settle notice; it is delivered
+    // within the batching window, like a directly started task's.
+    await vi.waitFor(async () => {
+      await flushTaskNotifications(w.ctx, thread.id).catch(() => undefined);
+      expect((await w.store.readMessages(thread.id)).some((message) => message.origin === "task-notification")).toBe(true);
+    }, { timeout: 10_000 });
+    const notices = (await w.store.readMessages(thread.id)).filter((message) => message.origin === "task-notification");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.text).toContain(childThreadId);
+    void queued;
+  }, 30_000);
+
+  it("refuses a runtime mode above the parent's own at queue time, like a direct delegation", async () => {
+    const w = await world();
+    const thread = await w.make();
+    const parent = (await w.store.readThreadRecord(thread.id))!;
+    await w.store.writeThreadRecord({ ...parent, runtimeMode: "approval-required" });
+    await expect(queueDelegation(w.ctx, {
+      parentThreadId: thread.id, task: "Do the queued work", title: "queued task", isolation: "shared", runtimeMode: "full-access",
+    }, {})).rejects.toMatchObject({ code: "RUNTIME_MODE_ESCALATION" });
+    expect((await w.store.readTurns(thread.id)).some((turn) => turn.delegation !== undefined)).toBe(false);
+  });
+
+  it("cuts the worktree only at admission, from the repository the request names", async () => {
+    const w = await world();
+    const repo = path.join(w.root, `repo-${randomUUID()}`);
+    mkdirSync(repo, { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" });
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "t@t");
+    git("config", "user.name", "t");
+    writeFileSync(path.join(repo, "a.txt"), "a");
+    git("add", ".");
+    git("commit", "-qm", "init");
+    const thread = await w.make();
+    const queued = await queueDelegation(w.ctx, {
+      parentThreadId: thread.id, task: "Do the isolated work", title: "isolated task", isolation: "worktree", repository: repo,
+    }, { conditions: [{ type: "at", at: new Date(Date.now() + 3_600_000).toISOString() }] });
+    expect(git("branch", "--list").toString().split("\n").filter((branch) => branch.includes("moxen/")).length).toBe(0);
+    await runWorkQueue(w.ctx, Date.now() + 2 * 3_600_000);
+    await settleRuns();
+    const childThreadId = (await w.store.readDelegations())[0]!.childThreadId;
+    const child = await w.store.readThreadRecord(childThreadId);
+    expect(child?.env.mode).toBe("worktree");
+    expect(git("branch", "--list").toString()).toContain((child as unknown as { branch: string | null }).branch ?? "");
+    void queued;
+  }, 30_000);
 });

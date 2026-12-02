@@ -146,6 +146,13 @@ export interface WorkQueueEntry {
   readonly blocked: readonly string[]; readonly scheduledFor: string | null;
   /** The agent thread that queued this entry with `message_queue`; only it may list or change it (MXN-401). */
   readonly agentThreadId?: string;
+  /**
+   * A queued delegation this entry launches instead of a turn (MXN-370): the
+   * task it will start, the child's intended title and model, and once
+   * launched, the child itself. The entry's own thread is the intended
+   * parent.
+   */
+  readonly delegation?: { readonly task: string; readonly title: string; readonly model: string; readonly childThreadId: string | null };
   /** Whether the turn reached the provider. A restored retry keeps this true even while queued. */
   readonly started?: boolean;
 }
@@ -293,6 +300,35 @@ export function queueAdmission(row: QueueRow, turn: StoredTurn, rows: readonly Q
   blocked.push(...pass.blocked);
   if (rows.some((r) => r.thread.id === row.thread.id && r.turns.some((t) => t.status === "running" && t.id !== turn.id))) blocked.push("Thread is running");
   if (rows.some((r) => r.turns.some((t) => t.status === "running" && t.queue && (policy?.sequential || t.queue.sequential) && t.id !== turn.id && usageKeyForInstance((t.modelSelection ?? r.thread.modelSelection).instanceId) === provider))) blocked.push(`${provider}: preceding queue entry is running`);
+  return { blocked, latched: pass.latched, conditions: pass.conditions };
+}
+
+/**
+ * What a queued delegation entry waits for (MXN-370): its own hold, its
+ * schedule and its conditions — never the parent thread's own state. A
+ * delegation launch is not a turn on the parent: the parent running,
+ * protected or snoozed holds its own turns, not a child the orchestrator
+ * chose a provider and model for, so `queueAdmission`'s thread-level blocks
+ * are deliberately absent here. Whether the parent may still delegate at
+ * all (archived, continued, permission ceiling, repository) is judged by
+ * `delegate` itself at launch, and a refusal there fails the entry visibly.
+ */
+export function queueDelegationAdmission(row: QueueRow, turn: StoredTurn, rows: readonly QueueRow[], now = Date.now()): { blocked: string[]; latched: number[]; conditions: QueueCondition[] } {
+  const policy = turn.queue;
+  const blocked: string[] = [];
+  if (policy?.held || policy?.removed) blocked.push(policy?.removed ? "Removed from queue" : "Held by you");
+  if (turn.scheduledFor && Date.parse(turn.scheduledFor) > now) blocked.push(`Scheduled for ${turn.scheduledFor}`);
+  const selection = turn.modelSelection ?? row.thread.modelSelection;
+  const pass = conditionBlockers({
+    conditions: policy?.conditions ?? [],
+    since: policy?.eventAfter ?? turn.createdAt,
+    provider: usageKeyForInstance(selection.instanceId),
+    model: selection.model,
+    rows,
+    now,
+    latched: policy?.latched,
+  });
+  blocked.push(...pass.blocked);
   return { blocked, latched: pass.latched, conditions: pass.conditions };
 }
 

@@ -484,3 +484,108 @@ describe("message_queue: whose thread it is", () => {
     }
   }, 20_000);
 });
+
+describe("delegate with queue (MXN-370)", () => {
+  const future = () => new Date(Date.now() + 3_600_000).toISOString();
+
+  it("queues one task with at and conditions, lists it as a delegation, and refuses a batch", async () => {
+    const t = await setup({ leaveTurnsRunning: true });
+    try {
+      const at = future();
+      const queued = await callMoxenTool(t.connection, t.orchestrator, "delegate", {
+        task: "Review the migration notes", title: "migration review",
+        queue: { at, conditions: [{ type: "reset", provider: "claude", window: "session" }] },
+      });
+      expect(queued.isError).toBe(false);
+      const json = JSON.parse(queued.text);
+      expect(json).toMatchObject({ threadId: t.orchestrator, status: "queued", scheduledFor: at });
+      expect(json.turnId).toEqual(expect.any(String));
+      expect(json.waitingFor).toEqual(expect.arrayContaining([expect.stringContaining("waiting for session reset")]));
+      expect(json.note).toContain("Work queue");
+
+      // It is the Work queue's entry, carrying the delegation the list reads.
+      const entry = (await t.connection.query({ type: "queue.read" })).entries.find((row) => row.turnId === json.turnId)!;
+      expect(entry.delegation).toMatchObject({ task: "Review the migration notes", title: "migration review", childThreadId: null });
+      expect(entry.threadId).toBe(t.orchestrator);
+      const listed = JSON.parse((await callMoxenTool(t.connection, t.orchestrator, "message_queue_list", {})).text).messages as Array<Record<string, unknown>>;
+      expect(listed).toHaveLength(1);
+      expect(listed[0]).toMatchObject({
+        kind: "delegation", turnId: json.turnId, threadId: t.orchestrator,
+        message: "Review the migration notes",
+        delegation: { title: "migration review", model: expect.stringContaining("/") },
+      });
+
+      // One task only: a batch and a research proposal are refused with nothing queued.
+      for (const bad of [{ task: "x", title: "y", tasks: [{ task: "a", title: "b" }] }, { task: "x", title: "y", researchProposal: { size: { researchers: 2, critics: 1 } } }]) {
+        const refused = await callMoxenTool(t.connection, t.orchestrator, "delegate", { ...bad, queue: { at: future() } });
+        expect(refused.isError).toBe(true);
+      }
+      expect((await t.connection.query({ type: "queue.read" })).entries.filter((row) => row.delegation)).toHaveLength(1);
+    } finally {
+      await t.connection.close();
+    }
+  }, 30_000);
+
+  it("edits what a queued delegation waits for, takes it back before the launch, and allows waiting for its own thread", async () => {
+    const t = await setup();
+    try {
+      const queued = await callMoxenTool(t.connection, t.orchestrator, "delegate", {
+        task: "Do the work later", title: "later task", isolation: "shared",
+        queue: { at: future() },
+      });
+      const turnId = JSON.parse(queued.text).turnId as string;
+      // Unlike a queued message, a delegation may wait for its own thread to go idle.
+      const selfThread = await callMoxenTool(t.connection, t.orchestrator, "message_queue_edit", {
+        turnId, conditions: [{ type: "thread", threadId: t.orchestrator }],
+      });
+      expect(selfThread.isError).toBe(false);
+      const edited = await callMoxenTool(t.connection, t.orchestrator, "message_queue_edit", {
+        turnId, conditions: [],
+      });
+      expect(edited.isError).toBe(false);
+      const removed = await callMoxenTool(t.connection, t.orchestrator, "message_queue_remove", { turnId });
+      expect(removed.isError).toBe(false);
+      // Taken back before the launch: no child thread was ever created.
+      const served = await t.served();
+      expect((await served.readDelegations()).filter((row) => row.parentThreadId === t.orchestrator)).toEqual([]);
+      expect((await served.readTurns(t.orchestrator)).find((turn) => turn.id === turnId)).toMatchObject({ status: "interrupted" });
+      expect(JSON.parse((await callMoxenTool(t.connection, t.orchestrator, "message_queue_list", {})).text).messages).toEqual([]);
+      await settleRuns();
+    } finally {
+      await t.connection.close();
+    }
+  }, 30_000);
+
+  it("launches through the delegate path when the queue admits it, and notifies the parent when the task settles", async () => {
+    const t = await setup();
+    try {
+      const queued = await callMoxenTool(t.connection, t.orchestrator, "delegate", {
+        task: "Do the queued work", title: "queued task", isolation: "shared",
+        queue: { conditions: [{ type: "at", at: new Date(Date.now() + 60_000).toISOString() }] },
+      });
+      const turnId = JSON.parse(queued.text).turnId as string;
+      const served = await t.served();
+      // The agent can change what it waits for; with nothing left to wait for,
+      // the server's own scheduling pass (the one the live server runs)
+      // admits the entry and launches the child.
+      const edited = await callMoxenTool(t.connection, t.orchestrator, "message_queue_edit", { turnId, conditions: [] });
+      expect(edited.isError).toBe(false);
+      t.connection.startScheduling();
+      await vi.waitFor(async () => {
+        expect((await served.readDelegations()).some((row) => row.parentThreadId === t.orchestrator)).toBe(true);
+      }, { timeout: 15_000 });
+      const childThreadId = (await served.readDelegations()).find((row) => row.parentThreadId === t.orchestrator)!.childThreadId;
+      await vi.waitFor(async () => {
+        expect((await served.readTurns(t.orchestrator)).find((turn) => turn.id === turnId)).toMatchObject({ status: "completed" });
+      }, { timeout: 10_000 });
+      expect((await served.readTurns(t.orchestrator)).find((turn) => turn.id === turnId)!.delegation).toMatchObject({ childThreadId });
+      // The settle report reaches the parent, as a directly started task's does.
+      await vi.waitFor(async () => {
+        expect((await served.readMessages(t.orchestrator)).some((message) => message.origin === "task-notification")).toBe(true);
+      }, { timeout: 12_000 });
+      await settleRuns();
+    } finally {
+      await t.connection.close();
+    }
+  }, 40_000);
+});

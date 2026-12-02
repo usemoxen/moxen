@@ -165,7 +165,8 @@ export const MOXEN_TOOLS: readonly McpTool[] = [
       "The child runs in your own permission mode unless runtimeMode names one at most your own (approval-required, auto-accept-edits, auto, full-access; auto and full-access count as equal for the ceiling, so an Auto parent may delegate a child that runs with real Full access, without the checks Auto would apply — that is intended): asking for more than your own is refused, never quietly lowered. " +
       "Each task starts on its own: one that fails to start is reported as that entry's error while the rest still start. " +
       "The result lists every task's taskId and isolation, with one warning when any task shares your checkout. " +
-      "A proposal waits at most 45 seconds for the user; otherwise returns at once with a taskId. Do not poll: the subagent's result arrives as a task notification when it settles, so keep working on something else or end your turn and wait.",
+      "A proposal waits at most 45 seconds for the user; otherwise returns at once with a taskId. Do not poll: the subagent's result arrives as a task notification when it settles, so keep working on something else or end your turn and wait. " +
+      "With queue, the task starts later instead: it becomes a Work queue entry that waits for the at time or conditions you name, launches once when they are met, and can be edited or taken back there like any queued work.",
     inputSchema: {
       type: "object",
       properties: {
@@ -242,6 +243,20 @@ export const MOXEN_TOOLS: readonly McpTool[] = [
             "review: the subagent reviews a PR or branch (named in the task) in a scratch worktree, changes nothing in it, proves each finding and ends with VERDICT: MERGE or VERDICT: FIX FIRST. " +
             "With tasks, the shared mode applies to every entry; entries take no mode of their own. " +
             "A subagent cannot delegate, and Orchestrate is not available to one.",
+        },
+        queue: {
+          type: "object",
+          description:
+            "Queue the task instead of starting it now: a Work queue entry on your thread that starts the child once, when it is admitted. " +
+            "at holds the launch until a time, read exactly like message_queue's at; conditions are message_queue's conditions, all of which must be met; with both, it waits for both. " +
+            "Nothing is spent and no worktree is cut until the launch, and the launch needs none of your turns: the child starts on its own and its task notification arrives when it settles. " +
+            "The result carries the entry's turnId, what it waits for and when it is expected to run; message_queue_list shows it while it waits, and message_queue_edit or message_queue_remove take that turnId before the launch. " +
+            "One task only (task and title, never tasks or researchProposal). If the request is invalid when admitted (the model is gone, the checkout moved), the entry fails visibly in Work queue instead of launching or retrying.",
+          properties: {
+            at: { type: "string", description: AT_DESCRIPTION },
+            conditions: conditionsSchema("Hold the launch until all of these are met."),
+          },
+          additionalProperties: false,
         },
       },
       required: [],
@@ -466,7 +481,7 @@ export const MOXEN_TOOLS: readonly McpTool[] = [
   {
     name: "message_queue_list",
     description:
-      "List the messages you queued with message_queue that are still waiting, on your own thread and on tasks you delegated. " +
+      "List the entries you queued that are still waiting: your messages (message_queue) and the tasks you queued with delegate's queue (kind \"delegation\", with the child's intended title and model), on your own thread and on tasks you delegated. " +
       "Each entry has its turnId, its thread, what you wrote and what it waits for. " +
       "Use message_queue_edit or message_queue_remove with that turnId before it runs. " +
       "It never lists the user's own queue entries, and a message that has started has left the queue. " +
@@ -478,12 +493,12 @@ export const MOXEN_TOOLS: readonly McpTool[] = [
   {
     name: "message_queue_edit",
     description:
-      "Change what a message you queued with message_queue waits for, before it runs. " +
+      "Change what an entry you queued waits for, before it runs. " +
       "Pass its turnId and the new conditions: they replace the old ones whole. " +
       "Only an entry you queued can be changed (never the user's), and not one that has started running. " +
       "It stays on the thread and task it was queued for; a continuation that took the task over inherits it. " +
       "MCP-only through the authenticated session for your thread. " +
-      "A condition cannot wait for the thread the message is queued on: 'after this turn' is already implied.",
+      "A message cannot wait for the thread it is queued on: 'after this turn' is already implied. A queued delegation can: it launches a child rather than running there, so waiting for your thread to go idle is a real condition for it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -497,12 +512,12 @@ export const MOXEN_TOOLS: readonly McpTool[] = [
   {
     name: "message_queue_remove",
     description:
-      "Take back a message you queued with message_queue before it runs, so it never reaches the thread. " +
+      "Take back an entry you queued before it runs, so it never reaches the thread — a message is never sent, a queued delegation never starts its task. " +
       "Pass its turnId from message_queue or message_queue_list. " +
       "Only an entry you queued can be removed (never the user's), and not one that has started running. " +
       "A continuation that took a task over inherits its earlier entries. " +
       "MCP-only through the authenticated session for your thread. " +
-      "The message stays stored: the user can add it back from Work queue.",
+      "The entry stays stored: the user can add it back from Work queue.",
     inputSchema: { type: "object", properties: { turnId: { type: "string" } }, required: ["turnId"], additionalProperties: false },
   },
   {
@@ -1692,6 +1707,33 @@ async function delegateTool(api: ClientApi, parentThreadId: string, args: Record
   }
   const idempotencyKey = argString(args, "idempotencyKey");
   const rules = argString(args, "rules");
+  // A queued delegation is one task, never a batch or a research proposal.
+  const queueOption = args.queue;
+  if (queueOption !== undefined) {
+    if (args.tasks !== undefined) throw new CliError("INVALID_TOOL_INPUT", "queue takes one task: pass task and title, not tasks.");
+    if (args.researchProposal !== undefined) throw new CliError("INVALID_TOOL_INPUT", "A queued delegation is a plain task: researchProposal cannot be combined with queue.");
+    if (queueOption === null || typeof queueOption !== "object" || Array.isArray(queueOption)) throw new CliError("INVALID_TOOL_INPUT", "queue must be an object with at and/or conditions.");
+    const queued = queueOption as Record<string, unknown>;
+    const at = argString(queued, "at");
+    if (queued.conditions !== undefined && !Array.isArray(queued.conditions)) throw new CliError("INVALID_TOOL_INPUT", "conditions must be an array of queue conditions.");
+    return await startDelegation(api, parentThreadId, {
+      task: argString(args, "task", true)!,
+      title: argString(args, "title", true)!,
+      isolation: isolationArg ?? (fork ? "shared" : "worktree"),
+      ...(repository ? { repository } : {}),
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(runtimeMode ? { runtimeMode: runtimeMode as "approval-required" | "auto-accept-edits" | "auto" | "full-access" } : {}),
+      ...(fork ? { fork: true } : {}),
+      ...(modeArg === "research" ? { mode: "research" as const } : {}),
+      ...(modeArg === "review" ? { mode: "review" as const } : {}),
+    }, {
+      ...(at !== undefined ? { at } : {}),
+      ...(Array.isArray(queued.conditions) ? { conditions: parseQueuePolicy({ conditions: queued.conditions }, { deferReset: true }).conditions } : {}),
+    });
+  }
   if (args.tasks !== undefined) return await delegateManyTool(api, parentThreadId, args, { isolationArg: isolationArg === "worktree" || isolationArg === "shared" ? isolationArg : undefined, fork, modeArg, provider, model, effort, runtimeMode, idempotencyKey, repository, rules });
   if (rules !== undefined) throw new CliError("INVALID_TOOL_INPUT", "rules needs tasks: it is shared instructions for several tasks.");
   const task = argString(args, "task", true)!;
@@ -1892,7 +1934,40 @@ async function startDelegation(
   api: ClientApi,
   parentThreadId: string,
   request: { task: string; title: string; isolation: "worktree" | "shared"; repository?: string; provider?: string; model?: string; effort?: string; runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access"; idempotencyKey?: string; fork?: boolean; mode?: "research" | "review"; researchProposal?: unknown },
+  queue?: { at?: string; conditions?: readonly QueueCondition[] },
 ) {
+  if (queue !== undefined) {
+    const delegated = await api.dispatch({
+      type: "thread.delegate.queue",
+      parentThreadId,
+      task: request.task,
+      title: request.title,
+      isolation: request.isolation,
+      ...(request.repository ? { repository: request.repository } : {}),
+      ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
+      ...(request.provider ? { provider: request.provider } : {}),
+      ...(request.model ? { model: request.model } : {}),
+      ...(request.effort ? { thinkingEffort: request.effort } : {}),
+      ...(request.runtimeMode ? { runtimeMode: request.runtimeMode } : {}),
+      ...(request.fork === true ? { fork: true } : {}),
+      ...(request.mode === "research" ? { interactionMode: "research" as const } : {}),
+      ...(request.mode === "review" ? { interactionMode: "review" as const } : {}),
+      ...(queue.at !== undefined ? { at: queue.at } : {}),
+      ...(queue.conditions !== undefined ? { conditions: queue.conditions } : {}),
+    });
+    return {
+      threadId: delegated.threadId,
+      ...(delegated.turnId !== null ? { turnId: delegated.turnId } : {}),
+      ...(delegated.taskId !== null ? { taskId: delegated.taskId } : {}),
+      title: delegated.title,
+      status: delegated.status,
+      scheduledFor: delegated.scheduledFor,
+      waitingFor: delegated.waitingFor,
+      expectedRun: delegated.expectedRun,
+      note: delegated.note,
+      next: "Queued, not started. Do not poll: the launch happens on its own, and the task notification arrives when the started task settles. message_queue_list shows the entry while it waits; message_queue_edit and message_queue_remove take its turnId before the launch.",
+    };
+  }
   const delegated = await api.dispatch({
     type: "thread.delegate",
     parentThreadId,

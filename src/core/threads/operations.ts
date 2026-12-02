@@ -123,7 +123,7 @@ import {
 import { armScheduledTurn, disarmScheduledTurn } from "./schedule.js";
 import { isDraining, RESTART_HELD_SUMMARY, serverDrainingError } from "./drain.js";
 import { parseScheduledTime } from "./scheduledtime.js";
-import { GATED_REQUEST_PREFIX, QUEUE_ADMISSION_LOCK, conditionBlockers, hasSnoozeConditions, isTransferDestinationRequestId, isTransferLanded, isTransferredTurn, queueAdmission, parseQueuePolicy, providerExhausted, resolveQueueResetConditions, snoozeActive, transferDestinationRequestId, transferRequestId, type QueueCondition, type QueuePolicy, type QueueRow, type WorkQueueEntry } from "./queue.js";
+import { GATED_REQUEST_PREFIX, QUEUE_ADMISSION_LOCK, conditionBlockers, hasSnoozeConditions, isTransferDestinationRequestId, isTransferLanded, isTransferredTurn, queueAdmission, queueDelegationAdmission, parseQueuePolicy, providerExhausted, resolveQueueResetConditions, snoozeActive, transferDestinationRequestId, transferRequestId, type QueueCondition, type QueuePolicy, type QueueRow, type WorkQueueEntry } from "./queue.js";
 import { prepareHandoff, continuedTitle } from "./handoff.js";
 import { isMaintenanceTurn } from "./maintenance.js";
 import { COMPACTED_CONTINUE_PROMPT, COMPACT_PROMPT, planLongThreadAction, type LongThreadAction, type LongThreadSnapshot } from "./longthreads.js";
@@ -133,7 +133,7 @@ import { delegationSettleGeneration, markDelegationNoticeReported } from "./dele
 import { CHECKPOINT_REF_NAMESPACE, diffCheckpointStat, restoreWorktreeTo } from "../checkpoints/git.js";
 import { readStatus } from "../git/history.js";
 import { RESEARCH_LENSES, RESEARCH_SIZE_MESSAGE, isValidResearchSize, type ResearchLens } from "./researchvocab.js";
-import type { ContinueThreadRequest, HandoffPendingRequest, ResearchMessage, ResearchPlan, ResearchModels, ResearchSize, ResearchRole, StoredMessage, StoredResearchRun, SendTurnInput, StoredActivity, StoredDelegation, StoredThread, StoredTurn, UsagePause } from "./types.js";
+import type { ContinueThreadRequest, HandoffPendingRequest, ResearchMessage, ResearchPlan, ResearchModels, ResearchSize, ResearchRole, StoredDelegationRequest, StoredMessage, StoredResearchRun, SendTurnInput, StoredActivity, StoredDelegation, StoredThread, StoredTurn, UsagePause } from "./types.js";
 import {
   delegatedStatusOf,
   delegatedWorkStateOf,
@@ -691,6 +691,15 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
   try {
     const thread = await store.readThreadRecord(threadId);
     if (!thread) { store.untrackRunning(turn.id); return; }
+    // A queued delegation never runs a provider turn: it launches a child
+    // instead (MXN-370). No admission path hands it to this runner, but an
+    // orphan recovery that promoted before the queue branch could is
+    // launched here rather than failed for its missing message.
+    if (turn.delegation !== undefined) {
+      store.untrackRunning(turn.id);
+      await launchQueuedDelegation(ctx, threadId, turn).catch(() => undefined);
+      return;
+    }
     // A drain that started while this recovery was preparing the run: the
     // turn goes back to the queue, held for the next server's admission,
     // rather than dispatched on a server that is going away.
@@ -937,6 +946,21 @@ async function admitQueuedTurn(ctx: OperationContext, threadId: string, rows: Qu
       const own = messages.filter((message) => message.turnId === candidate.id && message.role === "user");
       if (!messages.some((message) => message.id === candidate.messageId) || own.length < (candidate.queue!.transferMessages ?? 1)) continue;
     }
+    // A queued delegation launches a child instead of running a turn here
+    // (MXN-370): judged on its own hold, schedule and conditions, never on
+    // the parent thread's state, and admitted once under this same lock.
+    if (candidate.delegation !== undefined) {
+      const delegationAdmission = queueDelegationAdmission(row, candidate, rows, now);
+      if (candidate.queue && (JSON.stringify(delegationAdmission.latched) !== JSON.stringify(candidate.queue.latched ?? []) || JSON.stringify(delegationAdmission.conditions) !== JSON.stringify(candidate.queue.conditions))) {
+        await ctx.store.withThreadLock(threadId, () => ctx.store.updateTurn(threadId, candidate.id, { queue: { ...candidate.queue!, latched: delegationAdmission.latched, conditions: delegationAdmission.conditions } }));
+      }
+      if (delegationAdmission.blocked.length) continue;
+      if (await launchQueuedDelegation(ctx, threadId, candidate)) {
+        rows[index] = { thread: (await ctx.store.readThreadRecord(threadId))!, turns: await ctx.store.readTurns(threadId) };
+        return true;
+      }
+      continue;
+    }
     const admission = queueAdmission(row, candidate, rows, ctx.config, now);
     if (candidate.queue && (JSON.stringify(admission.latched) !== JSON.stringify(candidate.queue.latched ?? []) || JSON.stringify(admission.conditions) !== JSON.stringify(candidate.queue.conditions))) await ctx.store.withThreadLock(threadId, () => ctx.store.updateTurn(threadId, candidate.id, { queue: { ...candidate.queue!, latched: admission.latched, conditions: admission.conditions } }));
     if (admission.blocked.length) continue;
@@ -1054,7 +1078,12 @@ export async function readWorkQueue(ctx: OperationContext, snapshot?: readonly Q
           policy = { ...policy, conditions: policy.conditions.slice(0, -1) };
         }
       }
-      const blocked = queueAdmission(row, turn, rows, ctx.config).blocked;
+      // A queued delegation is judged on its own hold, schedule and
+      // conditions only: the parent thread's state holds its turns, not a
+      // child launch (MXN-370).
+      const blocked = turn.delegation !== undefined
+        ? queueDelegationAdmission(row, turn, rows).blocked
+        : queueAdmission(row, turn, rows, ctx.config).blocked;
       if (stopped && !turn.queue?.removed) blocked.unshift(turn.error ?? "Stopped before completion; add back held to retry");
       if (policy.continuation !== "same-thread") blocked.unshift(turn.handoff?.fallback ? "Using stored handoff: model summary unavailable" : turn.handoff?.summary ? "Model handoff received" : policy.continuation === "model" ? "Preparing model handoff" : "Preparing stored handoff");
       if (row.thread.usagePause && row.thread.usagePause.phase !== "resuming") blocked.unshift("Waiting for usage protection");
@@ -1066,7 +1095,14 @@ export async function readWorkQueue(ctx: OperationContext, snapshot?: readonly Q
       }
       // A moved entry may carry a batch: show what its turn sends, not only
       // its first message.
-      entries.push({ threadId: row.thread.id, turnId: turn.id, title: row.thread.title, prompt: turnPrompt(messages, turn)?.text ?? "", provider: driverKindOfInstance((turn.modelSelection ?? row.thread.modelSelection).instanceId) ?? "unknown", status: turn.status, policy, blocked, scheduledFor: turn.scheduledFor ?? null, started: startedTurn(turn), ...(turn.agentThreadId ? { agentThreadId: turn.agentThreadId } : {}) });
+      entries.push({
+        threadId: row.thread.id, turnId: turn.id, title: row.thread.title,
+        prompt: turn.delegation !== undefined ? turn.delegation.task : turnPrompt(messages, turn)?.text ?? "",
+        provider: driverKindOfInstance((turn.modelSelection ?? row.thread.modelSelection).instanceId) ?? "unknown",
+        status: turn.status, policy, blocked, scheduledFor: turn.scheduledFor ?? null, started: startedTurn(turn),
+        ...(turn.agentThreadId ? { agentThreadId: turn.agentThreadId } : {}),
+        ...(turn.delegation !== undefined ? { delegation: { task: turn.delegation.task, title: turn.delegation.title ?? turn.delegation.task, model: `${(turn.modelSelection ?? row.thread.modelSelection).instanceId}/${(turn.modelSelection ?? row.thread.modelSelection).model}`, childThreadId: turn.delegation.childThreadId ?? null } } : {}),
+      });
     }
   }
   return entries.sort((a, b) => a.policy.order - b.policy.order || a.turnId.localeCompare(b.turnId));
@@ -1233,7 +1269,10 @@ export async function editWorkQueue(ctx: OperationContext, threadId: string, tur
           };
         }
         if (internalWait) next = { ...next, conditions: [...stripWait(next.conditions), internalWait] };
-        if (next.conditions.some((c) => c.type === "thread" && c.threadId === threadId || c.type === "entry" && c.threadId === threadId && c.turnId === turnId)) throw new CliError("QUEUE_DEPENDENCY_CYCLE", "An entry cannot wait for itself or its own thread.");
+        // A delegation does not run on this thread (it launches a child), so
+        // waiting for the thread to go idle is a real condition for it, never
+        // a cycle; every other entry cannot wait for itself or its own thread.
+        if (turn.delegation === undefined && next.conditions.some((c) => c.type === "thread" && c.threadId === threadId || c.type === "entry" && c.threadId === threadId && c.turnId === turnId)) throw new CliError("QUEUE_DEPENDENCY_CYCLE", "An entry cannot wait for itself or its own thread.");
         if (action === "first" || action === "last") next = { ...next, order: action === "first" ? Math.min(...entries.map((e) => e.policy.order)) - 1 : Math.max(...entries.map((e) => e.policy.order)) + 1 };
         if (movedOrder !== undefined) next = { ...next, order: movedOrder };
         if (action === "hold" || action === "release") next = { ...next, held: action === "hold" };
@@ -1316,11 +1355,15 @@ export async function editWorkQueue(ctx: OperationContext, threadId: string, tur
 
 /** One waiting entry an agent queued, as `message_queue_list` reads it. */
 export interface AgentQueuedMessage {
+  /** A message the thread will read (`message_queue`), or a task this entry will start as a new child (`delegate` with queue). */
+  readonly kind: "message" | "delegation";
   readonly turnId: string;
   readonly threadId: string;
   readonly threadTitle: string;
-  /** What the agent wrote, without the header that marks it as the agent's. */
+  /** What the agent wrote, without the header that marks it as the agent's; for a delegation, the task text. */
   readonly message: string;
+  /** A delegation entry only: the child's intended title and the model it will run on. */
+  readonly delegation?: { readonly title: string; readonly model: string };
   readonly status: "queued";
   readonly scheduledFor: string | null;
   readonly waitingFor: readonly string[];
@@ -1346,10 +1389,12 @@ export async function listAgentQueuedMessages(ctx: OperationContext, rawCallerTh
   return (await readWorkQueue(ctx))
     .filter((entry) => !entry.started && entry.status === "queued" && !entry.policy.removed && canManageAgentEntry(scope, callerThreadId, entry.agentThreadId, entry.threadId))
     .map((entry) => ({
+      kind: entry.delegation !== undefined ? "delegation" as const : "message" as const,
       turnId: entry.turnId,
       threadId: entry.threadId,
       threadTitle: entry.title,
-      message: agentMessageBody(entry.prompt),
+      message: entry.delegation?.task ?? agentMessageBody(entry.prompt),
+      ...(entry.delegation !== undefined ? { delegation: { title: entry.delegation.title, model: entry.delegation.model } } : {}),
       status: "queued" as const,
       scheduledFor: entry.scheduledFor,
       waitingFor: entry.blocked,
@@ -1361,7 +1406,11 @@ export async function listAgentQueuedMessages(ctx: OperationContext, rawCallerTh
 export async function editAgentQueuedMessage(ctx: OperationContext, rawCallerThreadId: string, turnId: string, conditions: readonly QueueCondition[]): Promise<{ readonly threadId: string; readonly turnId: string }> {
   const callerThreadId = requireThreadId(rawCallerThreadId);
   const entry = await agentQueueEntry(ctx, callerThreadId, turnId);
-  if (conditions.some((condition) => condition.type === "thread" && condition.threadId === entry.threadId)) {
+  // A message runs on its thread, so a thread condition naming that thread
+  // can never clear. A delegation does not run there: launching a child while
+  // the parent has work of its own is a real choice (start it once I am
+  // idle), not an implied one, so the condition is allowed for it alone.
+  if (entry.delegation === undefined && conditions.some((condition) => condition.type === "thread" && condition.threadId === entry.threadId)) {
     throw new CliError(
       "QUEUE_THREAD_SELF",
       "A thread condition cannot name the thread the message is queued on: it already waits for that thread's turn, and 'after this turn' is already implied.",
@@ -8496,6 +8545,258 @@ export interface QueuedAgentMessage {
   /** What it still waits for. */
   readonly waitingFor: readonly string[];
   readonly note: string;
+}
+
+// -- queued delegations -----------------------------------------------------------
+
+/** A queued delegation as the tool that queued it reads the result (MXN-370). */
+export interface QueuedDelegation {
+  /** The thread that queued the delegation — the child's intended parent. */
+  readonly threadId: string;
+  /** The Work queue entry's id (`message_queue_edit` / `message_queue_remove` take it). Null when the key met a task that already started. */
+  readonly turnId: string | null;
+  /** The child thread, when an idempotency key met an existing delegation instead of queueing a new launch. */
+  readonly taskId: string | null;
+  readonly title: string;
+  readonly status: "queued" | "started";
+  readonly scheduledFor: string | null;
+  readonly waitingFor: readonly string[];
+  readonly expectedRun: string;
+  readonly note: string;
+}
+
+/** Rebuild the `delegate` request a queued delegation entry carries, with the launch-only choices fixed. */
+function delegationRequestOf(parentThreadId: string, payload: StoredDelegationRequest): DelegateRequest {
+  return {
+    parentThreadId,
+    task: payload.task,
+    ...(payload.title !== undefined ? { title: payload.title } : {}),
+    ...(payload.provider !== undefined ? { provider: payload.provider } : {}),
+    ...(payload.model !== undefined ? { model: payload.model } : {}),
+    ...(payload.thinkingEffort !== undefined ? { thinkingEffort: payload.thinkingEffort } : {}),
+    ...(payload.isolation !== undefined ? { isolation: payload.isolation } : {}),
+    ...(payload.repository !== undefined ? { repository: payload.repository } : {}),
+    ...(payload.runtimeMode !== undefined ? { runtimeMode: payload.runtimeMode } : {}),
+    ...(payload.interactionMode !== undefined ? { interactionMode: payload.interactionMode } : {}),
+    ...(payload.notify !== undefined ? { notify: payload.notify } : {}),
+    ...(payload.fork === true ? { fork: true } : {}),
+    ...(payload.idempotencyKey !== undefined ? { idempotencyKey: payload.idempotencyKey } : {}),
+    // Nobody waits inside the queue pass: the parent hears the settle through
+    // the delegation's own notification rule (`notify`).
+    wait: false,
+  };
+}
+
+/**
+ * Queue a new delegation for later (MXN-370): a Work queue entry on the caller's
+ * own thread whose payload is a `delegate` request, admitted once by the same
+ * queue conditions `message_queue` uses — a time, a quota reset, a usage
+ * threshold, a provider state, another thread's or entry's completion — with
+ * nothing spent and no worktree cut until admission launches the child.
+ *
+ * The entry stores the caller's request, not a frozen decision: `delegate`
+ * re-resolves the model, the permission ceiling and the checkout when it
+ * launches, and a refusal there fails the entry visibly (never a silent drop,
+ * never an endless retry). Only the idempotency key is load-bearing across
+ * the launch: repeating the same key returns the waiting entry, and a key
+ * that already started returns the original task instead of queueing a second
+ * launch.
+ */
+export async function queueDelegation(ctx: OperationContext, request: DelegateRequest, options: { readonly at?: string; readonly conditions?: readonly QueueCondition[] }): Promise<QueuedDelegation> {
+  const parentThreadId = requireThreadId(request.parentThreadId);
+  const task = request.task.trim();
+  if (!task) throw new CliError("PROMPT_REQUIRED", "A non-empty delegated task is required.", { exitCode: 2 });
+  // The caller must be an orchestrator in its own right, exactly as a direct
+  // delegate: a delegated task, a research lead or a role queues nothing.
+  await syncResearchRun(ctx, parentThreadId);
+  const parent = await ctx.store.readThreadRecord(parentThreadId);
+  if (parent === null) throw new CliError("THREAD_NOT_FOUND", `No thread exists with id ${parentThreadId}.`, { exitCode: 3 });
+  if (request.research || request.researchProposal) {
+    throw new CliError("INVALID_THREAD_OPTION", "A queued delegation starts a plain task; propose a research run without queue instead.", { exitCode: 2 });
+  }
+  if (isResearchRunActive(parent?.researchRun) || parent?.researchRole || await delegationOf(ctx.store, parentThreadId) !== null) {
+    throw new CliError("DELEGATION_REFUSED", "A delegated task or research lead cannot delegate again. Use role tools inside a full run.");
+  }
+  if (parent.archivedAt != null) {
+    throw new CliError("THREAD_ARCHIVED", `Thread ${parentThreadId} is archived and cannot delegate work.`, { exitCode: 4, details: { threadId: parentThreadId, archivedAt: parent.archivedAt } });
+  }
+  const live = await continuedLiveThread(ctx.store, parentThreadId);
+  if (live !== null) {
+    throw new CliError("THREAD_CONTINUED", `Thread ${parentThreadId} was continued in ${live}; delegate from ${live} instead.`, { exitCode: 4, details: { threadId: parentThreadId, continuedIn: live } });
+  }
+  if (request.interactionMode === "orchestrate") {
+    throw new CliError("INVALID_THREAD_OPTION", "A delegated task runs in Build, Research or Review, never Orchestrate: only the thread that delegates orchestrates.", { exitCode: 2, details: { interactionMode: request.interactionMode } });
+  }
+  if (request.fork === true && request.isolation === "worktree") {
+    throw new CliError("FORK_NEEDS_SHARED", "A forked task runs in its parent's checkout: delegate it with isolation \"shared\".", { exitCode: 2, details: { threadId: parentThreadId } });
+  }
+  // The ceiling is checked at queue time for the caller's own mode now, and
+  // again by `delegate` at launch against the parent as it stands then.
+  const { runtimeMode: parentRuntimeMode } = requireParentModes(await threadWithLedger(ctx.store, parentThreadId));
+  const runtimeMode = resolveDelegatedRuntimeMode(parentRuntimeMode, request.runtimeMode);
+  // Resolved now so an unknown provider or model is refused before anything
+  // is queued, and stored on the entry: the Work queue names the child's
+  // provider, and the queue's own conditions judge the windows of the model
+  // the child will run on.
+  const project = await projectById(ctx.storeRoot, parent.projectId);
+  const base = parent.modelSelection ?? project?.defaultModelSelection ?? defaultModelSelection();
+  const modelSelection = followUpSelection(base, ctx.config, request, task) ?? base;
+  const conditions = options.conditions ?? [];
+  const queue = resolveQueueResetConditions(parseQueuePolicy({ conditions, sequential: ctx.config.usageRecovery === "sequential" }, { deferReset: true }), modelSelection);
+  const scheduledFor = options.at === undefined ? undefined : parseScheduledTime(options.at, new Date(), "at");
+  const title = delegateTitle(task, request.title);
+  const idempotencyKey = request.idempotencyKey?.trim() || undefined;
+  if (idempotencyKey !== undefined) {
+    // A retry of this very call meets the entry it queued.
+    const waiting = (await ctx.store.readTurns(parentThreadId)).find((turn) => turn.status === "queued" && turn.delegation?.idempotencyKey === idempotencyKey);
+    if (waiting !== undefined && waiting.delegation !== undefined) {
+      return await describeQueuedDelegation(ctx, parentThreadId, waiting, "That idempotency key is already queued as this Work queue entry; it was not queued twice.");
+    }
+    // A key that already started meets the task it launched, exactly as a
+    // direct delegate retry does, instead of queueing a second launch.
+    const rows = await ctx.store.readDelegations();
+    const lineage = await threadLineage(ctx, parentThreadId);
+    const initial = [...rows].reverse().find((row) => lineage.has(row.parentThreadId) && row.idempotencyKey === idempotencyKey);
+    if (initial) {
+      const liveChild = liveSuccessor(successorIndex(rows), initial, (row) => lineage.has(row.parentThreadId));
+      if (liveChild !== null && (await ctx.store.readThreadRecord(liveChild.childThreadId))) {
+        const child = await threadWithLedger(ctx.store, liveChild.childThreadId);
+        return {
+          threadId: parentThreadId,
+          turnId: null,
+          taskId: child.id,
+          title: child.title,
+          status: "started",
+          scheduledFor: null,
+          waitingFor: [],
+          expectedRun: "Already started: this idempotency key launched its task earlier.",
+          note: "That idempotency key already started a task, so nothing was queued. Use task_status with the taskId to read it.",
+        };
+      }
+    }
+  }
+  const now = ctx.store.nowIso();
+  // No message is written: the entry launches a child instead of running a
+  // turn on this thread, so nothing of it reaches the transcript.
+  const turn: StoredTurn = {
+    id: randomUUID(),
+    threadId: parentThreadId,
+    status: "queued",
+    delivery: "queued",
+    queue,
+    agentThreadId: parentThreadId,
+    ...(scheduledFor !== undefined ? { scheduledFor } : {}),
+    delegation: {
+      task,
+      ...(request.title?.trim() ? { title: request.title.trim() } : {}),
+      ...(request.provider !== undefined ? { provider: request.provider } : {}),
+      ...(request.model !== undefined ? { model: request.model } : {}),
+      ...(request.thinkingEffort !== undefined ? { thinkingEffort: request.thinkingEffort } : {}),
+      ...(request.isolation !== undefined ? { isolation: request.isolation } : {}),
+      ...(request.repository !== undefined ? { repository: request.repository } : {}),
+      ...(request.runtimeMode !== undefined ? { runtimeMode: request.runtimeMode } : {}),
+      ...(request.interactionMode !== undefined ? { interactionMode: request.interactionMode } : {}),
+      ...(request.notify !== undefined ? { notify: request.notify } : {}),
+      ...(request.fork === true ? { fork: true } : {}),
+      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+    },
+    messageId: randomUUID(),
+    runtimeMode,
+    interactionMode: request.interactionMode ?? "default",
+    modelSelection,
+    parentTurnId: null,
+    error: null,
+    usage: null,
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  };
+  await ctx.store.withThreadLock(parentThreadId, () => ctx.store.appendLedger(parentThreadId, "turns", turn));
+  if (scheduledFor !== undefined) armScheduledTurn(parentThreadId, turn.id, scheduledFor);
+  ctx.store.emit(parentThreadId, "queue-changed");
+  return await describeQueuedDelegation(ctx, parentThreadId, turn, "The task is queued in the Work queue; it launches once, when it is admitted. The user can edit, hold or remove it there, and you can change what it waits for with message_queue_edit.");
+}
+
+/** One queued delegation as its result reads: what it waits for, in the queue's own words. */
+async function describeQueuedDelegation(ctx: OperationContext, parentThreadId: string, turn: StoredTurn, note: string): Promise<QueuedDelegation> {
+  const payload = turn.delegation!;
+  const scheduledFor = typeof turn.scheduledFor === "string" && Date.parse(turn.scheduledFor) > Date.now() ? turn.scheduledFor : null;
+  const rows = await queueRows(ctx);
+  const row = rows.find((candidate) => candidate.thread.id === parentThreadId) ?? { thread: (await ctx.store.readThreadRecord(parentThreadId))!, turns: await ctx.store.readTurns(parentThreadId) };
+  const waitingFor = queueDelegationAdmission(row, turn, rows).blocked;
+  const expectedRun = `when it is admitted: ${waitingFor.length ? waitingFor.join("; ") : "its conditions are met"}${scheduledFor ? `, no earlier than ${scheduledFor}` : ""}`;
+  return {
+    threadId: parentThreadId,
+    turnId: turn.id,
+    taskId: null,
+    title: payload.title ?? payload.task,
+    status: "queued",
+    scheduledFor,
+    waitingFor,
+    expectedRun,
+    note,
+  };
+}
+
+/**
+ * Launch one queued delegation, once: claims the entry under the thread lock,
+ * calls the ordinary `delegate` path — which re-resolves the model, the
+ * permission ceiling and the checkout, and is idempotent through the
+ * entry's key across restarts — then settles the entry. A refusal fails the
+ * entry visibly with its reason, never a silent drop and never a retry loop;
+ * the Work queue's restore adds it back held, by a person's choice.
+ *
+ * The caller holds the queue's admission lock (or owns the claim another
+ * path handed it). Returns whether this call launched (or settled) the entry.
+ */
+async function launchQueuedDelegation(ctx: OperationContext, threadId: string, turn: StoredTurn): Promise<boolean> {
+  const payload = turn.delegation;
+  if (payload === undefined) return false;
+  let claimed = false;
+  await ctx.store.withThreadLock(threadId, async () => {
+    const fresh = (await ctx.store.readTurns(threadId)).find((candidate) => candidate.id === turn.id);
+    if (fresh === undefined || fresh.delegation === undefined) return;
+    // Still waiting: claim and mark running so no second pass admits it. A
+    // turn already running and untracked was handed over by a promotion that
+    // could not know better; claim it the same way.
+    if (fresh.status !== "queued" && !(fresh.status === "running" && !ctx.store.isTracked(fresh.id))) return;
+    if (!ctx.store.claimRun(fresh.id)) return;
+    claimed = true;
+    if (fresh.status === "queued") await ctx.store.updateTurn(threadId, fresh.id, { status: "running", updatedAt: ctx.store.nowIso() });
+  });
+  if (!claimed) return false;
+  try {
+    const delegation = await delegate(ctx, delegationRequestOf(threadId, payload));
+    const now = ctx.store.nowIso();
+    await ctx.store.withThreadLock(threadId, async () => {
+      await ctx.store.updateTurn(threadId, turn.id, { status: "completed", completedAt: now, updatedAt: now, delegation: { ...payload, childThreadId: delegation.child.id } });
+      await ctx.store.appendLedger(threadId, "activity", {
+        id: ctx.store.newId(), threadId, turnId: turn.id, kind: "delegation.launched",
+        summary: `Started task "${delegation.child.title}"`,
+        payload: { taskId: delegation.child.id, title: delegation.child.title, taskType: "delegation", model: `${delegation.modelSelection.instanceId}/${delegation.modelSelection.model}` },
+        createdAt: now,
+      });
+    });
+    ctx.store.emit(threadId, "turn-completed");
+    ctx.store.emit(threadId, "queue-changed");
+    return true;
+  } catch (cause) {
+    const message = `${cause instanceof CliError ? `${cause.code}: ` : ""}${cause instanceof Error ? cause.message : String(cause)}`.slice(0, 500);
+    const now = ctx.store.nowIso();
+    await ctx.store.withThreadLock(threadId, async () => {
+      if ((await ctx.store.readTurns(threadId)).some((candidate) => candidate.id === turn.id)) {
+        await ctx.store.updateTurn(threadId, turn.id, { status: "failed", error: message, completedAt: now, updatedAt: now });
+        await ctx.store.appendLedger(threadId, "activity", {
+          id: ctx.store.newId(), threadId, turnId: turn.id, kind: "delegation.failed", summary: message, createdAt: now,
+        });
+      }
+    });
+    ctx.store.emit(threadId, "turn-failed");
+    ctx.store.emit(threadId, "queue-changed");
+    return true;
+  } finally {
+    ctx.store.untrackRunning(turn.id);
+  }
 }
 
 /**
