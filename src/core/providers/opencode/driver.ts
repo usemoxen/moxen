@@ -3516,6 +3516,21 @@ export class OpenCodeDriver implements ProviderAdapter<CliError> {
       this.settleOpenTurn(session, "failed", opencodeSignedOutMessage({ cwd: session.workingDirectory }));
       return;
     }
+    // A failure naming the native session of a never-confirmed interrupt, arriving while the
+    // successor turn has not dispatched anything to that session yet: the only execution that
+    // can have failed on it is the stopped run (LOCAL-040). Consumed like a late interrupt
+    // acknowledgment (MXN-417) rather than failing the preparing send. A fault with no session
+    // id of its own (the server-wide `onServerError` strand) cannot be attributed to the old
+    // run, so it falls through and still fails the turn.
+    const preparing = this.openTurn(session);
+    if (
+      preparing && !preparing.promptDispatched
+      && this.unackedInterrupts.has(session.nativeSessionId)
+      && asString(event.properties.sessionID) === session.nativeSessionId
+    ) {
+      this.unackedInterrupts.delete(session.nativeSessionId);
+      return;
+    }
     const rescuing = this.openTurn(session)?.rescuing === true;
     if (!rescuing && this.rescueOverflow(session, message)) return;
     if (rescuing) {
