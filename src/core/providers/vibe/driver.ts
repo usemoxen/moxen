@@ -334,6 +334,19 @@ const GATEWAY_VIBE_VERSIONS: ReadonlySet<string> = new Set(["3.1.4", "3.1.5"]);
 /** A deny-everything `disabledTools` entry: pins a zero-tool session even against Vibe's own native MCP servers. */
 const DENY_ALL_TOOLS_PATTERN = "re:.*";
 
+/**
+ * What a `/btw` reply is told when Vibe gave it no copy of the thread: its own
+ * conversation is all it has, so it must not read the thread as new. Vibe keeps
+ * a session's saved history in step with its turns, and refuses a fork of a
+ * session whose turn is still running (`fork_active_turn`, answered as
+ * CONFLICT), which is the ordinary state of a `/btw` asked mid-turn (LOCAL-053).
+ */
+const SIDE_QUESTION_NO_CONTEXT = [
+  "This is a side question, but the thread's conversation could not be copied for it: there is nothing of the thread here to read.",
+  "Never say the thread has no task in progress, that it is empty, or that this is the first message of the conversation. Its own agent is working without you; you simply cannot see it.",
+  "Answer what the question alone allows, say plainly that you cannot see the thread, and do not offer to run commands or read files: you have no tools for this reply.",
+].join(" ");
+
 /** Fresh random gateway identities tried before failing closed on an unavoidable collision. */
 const GATEWAY_NAME_ATTEMPTS = 16;
 
@@ -423,6 +436,16 @@ function isSessionNotFoundError(cause: unknown): boolean {
     if (details?.["code"] === "not_found") return true;
   }
   return false;
+}
+
+/**
+ * How many entries a `session/fork` response says the copy holds, or null when
+ * it says nothing. A fork carries only what Vibe has saved, so one made while a
+ * turn is still running can come back with an empty history.
+ */
+function vibeForkedHistoryCount(forked: Record<string, unknown> | null): number | null {
+  const history = asRecord(forked?.["state"])?.["history"];
+  return Array.isArray(history) ? history.length : null;
 }
 
 function vibeClientInfo(): Record<string, unknown> {
@@ -2850,37 +2873,60 @@ export class VibeDriver implements ProviderAdapter<CliError> {
     });
   };
 
-  /** Disposable tool-free `/btw` side question via `session/fork` (with `enabledTools: []`). */
+  /**
+   * Disposable tool-free `/btw` side question via `session/fork` (with `enabledTools: []`).
+   *
+   * The copy is made from the thread's live session when this driver holds one
+   * (compaction, rewind and handoff all replace that id, so the live one is the
+   * newest), else from the caller's cursor. A copy that Vibe refuses — a turn
+   * still running is the usual reason — is not retried blindly: the next handle
+   * is tried, and with none left the reply is told plainly that it has no
+   * thread to read (LOCAL-053).
+   */
   sideQuestion = async (input: SideQuestionInput): Promise<SideAnswer> => {
     return await this.withPeer(input.workingDirectory, async (peer) => {
-      let vibeSessionId: string | null = null;
-      let withContext = false;
-      const sideAgentConfig: Record<string, unknown> = {
+      const live = input.threadId === undefined ? undefined : this.sessions.get(input.threadId);
+      const liveId = live !== undefined && !live.closed && live.vibeSessionId !== "" ? live.vibeSessionId : null;
+      const sources: string[] = [];
+      for (const source of [liveId, input.cursor]) {
+        if (source !== null && !sources.includes(source)) sources.push(source);
+      }
+      const sideAgentConfig = (instructions: string): Record<string, unknown> => ({
         cwd: input.workingDirectory,
         trustWorkspace: true,
         approvalPolicy: "ask",
         enabledTools: [],
         disabledTools: [...VIBE_ALWAYS_DISABLED_TOOLS, DENY_ALL_TOOLS_PATTERN],
-        instructions: SIDE_QUESTION_RULES,
-      };
+        instructions,
+      });
       const model = resolveVibeModel(input.model);
+      let vibeSessionId: string | null = null;
+      let withContext = false;
+      /** The copy came back with nothing to read: its instructions cannot say so, its turn must. */
+      let noteInTurn = false;
 
-      if (input.cursor) {
+      for (const source of sources) {
         try {
           const forked = asRecord(
             await peer.request(
               VIBE_METHODS.sessionFork,
               {
-                sourceSessionId: input.cursor,
-                agentConfig: sideAgentConfig,
+                sourceSessionId: source,
+                agentConfig: sideAgentConfig(SIDE_QUESTION_RULES),
                 attach: true,
               },
               this.requestTimeoutMs,
             ),
           );
           vibeSessionId = asNonEmptyString(asRecord(asRecord(forked?.["state"])?.["session"])?.["id"]);
-          withContext = vibeSessionId !== null;
+          if (vibeSessionId === null) continue;
+          withContext = vibeForkedHistoryCount(forked) !== 0;
+          noteInTurn = !withContext;
+          break;
         } catch {
+          // This handle gave no copy (Vibe answers `fork_active_turn` with a
+          // CONFLICT while the thread's turn runs). Try the next one, then
+          // answer with no context instead of pretending to have it.
           vibeSessionId = null;
         }
       }
@@ -2890,7 +2936,7 @@ export class VibeDriver implements ProviderAdapter<CliError> {
           await peer.request(
             VIBE_METHODS.sessionStart,
             {
-              agentConfig: sideAgentConfig,
+              agentConfig: sideAgentConfig(SIDE_QUESTION_NO_CONTEXT),
               sessionOnly: true,
               ...(model ? { model } : {}),
             },
@@ -2899,6 +2945,8 @@ export class VibeDriver implements ProviderAdapter<CliError> {
         );
         vibeSessionId = asNonEmptyString(asRecord(asRecord(started?.["state"])?.["session"])?.["id"]);
       }
+
+      const question = noteInTurn ? `${SIDE_QUESTION_NO_CONTEXT}\n\n${input.question}` : input.question;
 
       if (!vibeSessionId) {
         throw new CliError("VIBE_SIDE_QUESTION_FAILED", "Could not open disposable Mistral Vibe session for /btw.");
@@ -2947,7 +2995,7 @@ export class VibeDriver implements ProviderAdapter<CliError> {
           VIBE_METHODS.turnStart,
           {
             sessionId: vibeSessionId,
-            message: buildVibeMessageBlocks(input.question),
+            message: buildVibeMessageBlocks(question),
           },
           this.requestTimeoutMs,
         );

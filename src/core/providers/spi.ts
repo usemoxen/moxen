@@ -825,6 +825,11 @@ export interface ProviderAdapter<TError = unknown> extends ProviderSessionTitles
 export interface SideQuestionInput {
   /** The thread's native session (`resumeCursor`); null answers without its context. */
   readonly cursor: string | null;
+  /**
+   * The thread the question is about, so a driver holding its live session can
+   * copy that instead of a cursor that may be stale or null.
+   */
+  readonly threadId?: string;
   readonly workingDirectory: string;
   readonly question: string;
   /** The thread's model, so the side answer comes from the same one. */
