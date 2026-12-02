@@ -202,8 +202,12 @@ export function rawInputViolation(isolation: WorktreeIsolation, rawInput: unknow
 /** The standing instruction every provider gets alongside its enforcement. */
 export function isolationInstructions(isolation: WorktreeIsolation): string {
   return (
-    `You are isolated in the git worktree ${isolation.worktreeRoot}. Read, edit and run commands only inside it. ` +
-    `Never write to, or run git or other commands in, ${isolation.protectedRoots.join(", ")}: it is another checkout of the same repository, ` +
-    "and the session will refuse tool calls that reach it. If a path you were given points there, use the same path under your worktree."
+    `You are isolated in the git worktree ${isolation.worktreeRoot}: make your changes there. ` +
+    `You may read and use things outside it when the task needs them, but do not change or delete anything outside it ` +
+    `unless you created it for this task or the task asks you to; this includes other worktrees — do not clean them up. ` +
+    `In your report, list anything you changed outside your worktree. ` +
+    `The original checkout, ${isolation.protectedRoots.join(", ")}, stays off limits: it is another checkout of the same repository, ` +
+    `never write to it or run git or other commands in it, and the session will refuse tool calls that reach it. ` +
+    `If a path you were given points there, use the same path under your worktree.`
   );
 }

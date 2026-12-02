@@ -308,10 +308,14 @@ describe("runtime instructions", () => {
     expect(buildRuntimeInstructions({ instanceId: CLAUDE, shell: LINUX, env: LOCAL })).not.toContain(NO_REDELEGATION_GUIDANCE);
   });
 
-  it("warns a delegated task that shares the checkout", () => {
+  it("warns a delegated task that shares the checkout, and to change only what it created", () => {
     const text = buildRuntimeInstructions({ instanceId: CLAUDE, shell: LINUX, env: LOCAL, delegation: { parentTitle: "P", baseBranch: null } });
     expect(text).toContain("share the other agent's checkout");
+    expect(text).toContain("Do not change or delete anything you did not create for this task — this includes other worktrees: do not clean them up.");
     expect(text).not.toContain("Commit your work");
+    // The rule is the shared checkout's: a task with its own worktree does not repeat it.
+    const isolated = buildRuntimeInstructions({ instanceId: CLAUDE, shell: LINUX, env: WORKTREE, delegation: { parentTitle: "P", baseBranch: "main" } });
+    expect(isolated).not.toContain("You share the other agent's checkout");
   });
 
   it("appends the user's instructions, config first then project", () => {
