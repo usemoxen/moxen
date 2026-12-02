@@ -73,10 +73,21 @@ export const VIBE_METHODS = {
 } as const;
 
 /**
- * Vibe's built-in subagent tool (`task`) is always disabled so delegation runs
- * through Moxen's tracked `delegate` threads instead of hidden native subagents.
+ * Vibe's own subagent tools are always disabled so delegation runs through
+ * Moxen's tracked `delegate` threads instead of hidden native subagents.
+ *
+ * Two mechanisms, so a rename in one does not silently re-enable them.
+ * `enable_subagents: false` (`VIBE_SUBAGENTS_OFF_ENV`, set in the child
+ * environment of every `vibe-app-server` Moxen spawns) is what actually turns
+ * Vibe 3.1.4+ off: it builds the `agents.*` runtime tools (`list`,
+ * `list_configs`, `spawn`, `send_message`, `interrupt` on the installed build)
+ * from that one setting, and no tool-name filter reaches them. These names ride
+ * `agentConfig.disabledTools` as the second lock, for whatever a build does
+ * filter there: Vibe matches them case-insensitively as fnmatch globs, `agents.*`
+ * covers tools added to that namespace later, and `task` is the older builtin
+ * subagent tool some builds still offer.
  */
-export const VIBE_ALWAYS_DISABLED_TOOLS: readonly string[] = ["task"];
+export const VIBE_ALWAYS_DISABLED_TOOLS: readonly string[] = ["task", "agents.*"];
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
