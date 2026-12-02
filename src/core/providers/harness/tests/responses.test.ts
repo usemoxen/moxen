@@ -1191,3 +1191,160 @@ describe("ResponsesWsSession stream ownership round 5 (LOCAL-009)", () => {
     wsSession.close();
   });
 });
+
+describe("ResponsesWsSession unified cancellation (LOCAL-013)", () => {
+  const wsQuirks = () => quirks({ chatgptOAuth: true, sendReasoning: true });
+  const transcript: TranscriptMessage[] = [{ role: "user", content: "one" }];
+  const req = (
+    wsSession: ResponsesWsSession,
+    overrides: Partial<ChatRequest> = {},
+  ) =>
+    request(() => { throw new Error("HTTP fallback should not run"); }, {
+      model: "gpt-6.2-sol",
+      transcript,
+      quirks: wsQuirks(),
+      responsesSession: wsSession,
+      ...overrides,
+    });
+  const outcomeOf = (run: Promise<unknown>, ms = 300) =>
+    Promise.race([
+      run.then(
+        (value) => ({ status: "resolved" as const, value }),
+        (error: unknown) => ({ status: "rejected" as const, name: (error as Error).name ?? String(error) }),
+      ),
+      new Promise<{ status: "pending" }>((resolve) => setTimeout(() => resolve({ status: "pending" }), ms)),
+    ]);
+
+  it("never delivers a final finish event after an abort between usage and finish (LOCAL-013)", async () => {
+    const controller = new AbortController();
+    const wsSession = new ResponsesWsSession({
+      webSocketFactory: () => {
+        const socket = new FakeResponsesSocket((_payload, self) => {
+          queueMicrotask(() => {
+            self.sendEvent({
+              type: "response.completed",
+              response: { id: "resp_1", usage: { input_tokens: 10, output_tokens: 5 } },
+            });
+          });
+        });
+        queueMicrotask(() => socket.open());
+        return socket;
+      },
+    });
+
+    const it = streamResponses(req(wsSession, { signal: controller.signal }))[Symbol.asyncIterator]();
+    const first = await it.next();
+    expect(first.value).toEqual({
+      type: "usage",
+      usage: { inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, reasoningTokens: 0 },
+    });
+    // Abort after consuming `usage`, before calling next() for `finish`.
+    controller.abort();
+    const second = await outcomeOf(it.next());
+    expect(second).toEqual({ status: "rejected", name: "AbortError" });
+    wsSession.close();
+  });
+
+  it("never delivers a buffered frame when the request aborts before the consumer's next() settles (LOCAL-013)", async () => {
+    const controller = new AbortController();
+    const sockets: FakeResponsesSocket[] = [];
+    const wsSession = new ResponsesWsSession({
+      webSocketFactory: () => {
+        const socket = new FakeResponsesSocket(() => {});
+        sockets.push(socket);
+        queueMicrotask(() => socket.open());
+        return socket;
+      },
+    });
+
+    const it = streamResponses(req(wsSession, { signal: controller.signal }))[Symbol.asyncIterator]();
+    const pending = it.next();
+    await vi.waitFor(() => expect(sockets[0]?.sent.length ?? 0).toBe(1));
+    // Emit a frame and advance microtasks so the inner generator yields across
+    // the yield* chain, then abort before the caller's next() resolves.
+    sockets[0]!.sendEvent({ type: "response.output_text.delta", delta: "buffered" });
+    await Promise.resolve();
+    await Promise.resolve();
+    controller.abort();
+    const settled = await outcomeOf(pending);
+    expect(settled).toEqual({ status: "rejected", name: "AbortError" });
+    wsSession.close();
+  });
+
+  it("frees a queued stream when return() is called without waiting on the active owner (LOCAL-013)", async () => {
+    const sockets: FakeResponsesSocket[] = [];
+    const wsSession = new ResponsesWsSession({
+      webSocketFactory: () => {
+        const socket = new FakeResponsesSocket(() => {});
+        sockets.push(socket);
+        queueMicrotask(() => socket.open());
+        return socket;
+      },
+    });
+
+    const owner = streamResponses(req(wsSession))[Symbol.asyncIterator]();
+    const ownerNext = owner.next();
+    await vi.waitFor(() => expect(sockets[0]?.sent.length ?? 0).toBe(1));
+
+    // Second stream queues behind the silent owner.
+    const queued = streamResponses(req(wsSession))[Symbol.asyncIterator]();
+    const queuedNext = queued.next();
+    await Promise.resolve();
+
+    const returned = await outcomeOf(queued.return!());
+    expect(returned).toMatchObject({ status: "resolved", value: { done: true } });
+    expect(await outcomeOf(queuedNext)).toEqual({ status: "rejected", name: "AbortError" });
+
+    // Owner was untouched until explicitly closed.
+    wsSession.close();
+    await ownerNext.catch(() => undefined);
+  });
+
+  it("unblocks return() while waiting for the first frame through public streamResponses() (LOCAL-013)", async () => {
+    const sockets: FakeResponsesSocket[] = [];
+    const wsSession = new ResponsesWsSession({
+      webSocketFactory: () => {
+        const socket = new FakeResponsesSocket(() => {});
+        sockets.push(socket);
+        queueMicrotask(() => socket.open());
+        return socket;
+      },
+    });
+
+    const it = streamResponses(req(wsSession))[Symbol.asyncIterator]();
+    const first = it.next();
+    await vi.waitFor(() => expect(sockets[0]?.sent.length ?? 0).toBe(1));
+
+    const returned = await outcomeOf(it.return!());
+    expect(returned).toMatchObject({ status: "resolved", value: { done: true } });
+    expect(await outcomeOf(first)).toEqual({ status: "rejected", name: "AbortError" });
+    expect(wsSession.isDisabled).toBe(false);
+
+    // Ownership was released so a replacement stream opens a fresh socket at once.
+    const nextRun = (async () => {
+      const out: ModelEvent[] = [];
+      for await (const event of streamResponses(req(wsSession))) out.push(event);
+      return out;
+    })();
+    await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(1));
+    await vi.waitFor(() => expect(sockets[1]!.sent.length).toBe(1));
+    wsSession.close();
+    await nextRun.catch(() => undefined);
+  });
+
+  it("keeps WebSockets enabled when a custom socket factory calls return() and then throws (LOCAL-013)", async () => {
+    let it!: AsyncIterableIterator<ModelEvent>;
+    const wsSession = new ResponsesWsSession({
+      webSocketFactory: () => {
+        void it.return!();
+        throw new Error("factory aborted by return");
+      },
+    });
+
+    it = streamResponses(req(wsSession))[Symbol.asyncIterator]();
+    const first = await outcomeOf(it.next());
+    expect(first).toEqual({ status: "rejected", name: "AbortError" });
+    expect(wsSession.isDisabled).toBe(false);
+    wsSession.close();
+  });
+});

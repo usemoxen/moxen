@@ -86,8 +86,18 @@ async function* onceHttp(request: ChatRequest, replayReasoning: boolean): AsyncG
     throw new ChatHttpError(`The model endpoint dropped the connection: ${(error as Error).message}`, null, false, true);
   }
   if (reducer.finish === null) throw new ChatHttpError("The model endpoint ended the stream before the reply was complete.", null, false, true);
-  if (reducer.usage) yield { type: "usage", usage: reducer.usage };
+  if (request.signal?.aborted) throw responsesAbortError();
+  if (reducer.usage) {
+    yield { type: "usage", usage: reducer.usage };
+    if (request.signal?.aborted) throw responsesAbortError();
+  }
   yield { type: "finish", reason: reducer.finish };
+}
+
+function responsesAbortError(): Error {
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
 }
 
 async function* once(request: ChatRequest, replayReasoning: boolean): AsyncGenerator<ModelEvent> {
@@ -111,7 +121,7 @@ async function* once(request: ChatRequest, replayReasoning: boolean): AsyncGener
 
 const REASONING_REJECTED = /reasoning|encrypted|item.*not found|not persisted/i;
 
-export async function* streamResponses(request: ChatRequest): AsyncGenerator<ModelEvent> {
+async function* runStreamResponses(request: ChatRequest): AsyncGenerator<ModelEvent> {
   const sentReasoning = (request.transcript ?? []).some((message) => message.role === "assistant" && (message.reasoningItems?.length ?? 0) > 0);
   if (!sentReasoning) {
     yield* once(request, true);
@@ -131,4 +141,72 @@ export async function* streamResponses(request: ChatRequest): AsyncGenerator<Mod
     }
     throw error;
   }
+}
+
+/**
+ * Stream OpenAI Responses API events over WebSocket or HTTP SSE.
+ * Returns an iterator backed by a per-stream AbortController linked to
+ * `request.signal` so `return()` interrupts any pending owner wait, handshake,
+ * or frame read immediately instead of queueing behind an unresolved `next()`,
+ * and `next()` never delivers a buffered frame after cancellation (LOCAL-013).
+ */
+export function streamResponses(request: ChatRequest): AsyncIterableIterator<ModelEvent> {
+  const streamAbort = new AbortController();
+  const signal = streamAbort.signal;
+  const onParentAbort = (): void => {
+    if (!signal.aborted) streamAbort.abort();
+  };
+  const cleanup = (): void => {
+    request.signal?.removeEventListener("abort", onParentAbort);
+  };
+  if (request.signal?.aborted) {
+    streamAbort.abort();
+  } else {
+    request.signal?.addEventListener("abort", onParentAbort, { once: true });
+  }
+  const inner = runStreamResponses({ ...request, signal });
+
+  return {
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    async next(...args: [] | [undefined]): Promise<IteratorResult<ModelEvent, unknown>> {
+      if (signal.aborted) {
+        cleanup();
+        void inner.return(undefined).catch(() => undefined);
+        throw responsesAbortError();
+      }
+      try {
+        const result = await inner.next(...args);
+        if (result.done) {
+          cleanup();
+          return result;
+        }
+        if (signal.aborted) {
+          cleanup();
+          void inner.return(undefined).catch(() => undefined);
+          throw responsesAbortError();
+        }
+        return result;
+      } catch (error) {
+        cleanup();
+        throw error;
+      }
+    },
+    async throw(error?: unknown): Promise<IteratorResult<ModelEvent, unknown>> {
+      try {
+        return await inner.throw(error);
+      } finally {
+        cleanup();
+      }
+    },
+    async return(value?: unknown): Promise<IteratorResult<ModelEvent, unknown>> {
+      if (!signal.aborted) streamAbort.abort();
+      try {
+        return await inner.return(value);
+      } finally {
+        cleanup();
+      }
+    },
+  };
 }
