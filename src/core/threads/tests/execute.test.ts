@@ -1756,4 +1756,126 @@ describe("driver event pump", () => {
     expect(stored?.status).toBe("interrupted");
     expect(stored?.usage?.costUsd).toBeCloseTo(0.42, 9);
   });
+
+  it("records the thread's real total on ACP context readings instead of the raw cumulative session cost (LOCAL-013)", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "moxen-acp-ctx-total-"));
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const store = await openThreadStore(root);
+    const claudeSel = { instanceId: "claude/default", model: "claude-opus-5-5" };
+    const agySel = { instanceId: "antigravity/default", model: "gemini-4-neon" };
+    const thread = await createThread(store, {
+      projectId: "project-1",
+      title: "ACP context total",
+      modelSelection: claudeSel,
+      env: { mode: "local", path: root, branch: null },
+    });
+    // Turn 1 settled on Claude for $2.00.
+    const { sendTurn: sendStoreTurn, completeTurn } = await import("../threads.js");
+    const first = await sendStoreTurn(store, thread.id, { prompt: "one", modelSelection: claudeSel });
+    await completeTurn(store, thread.id, first.turn.id, {
+      text: "done",
+      usage: { input: 100, cacheRead: 0, cacheCreate: 0, output: 50, thinking: 0, costUsd: 2.0 },
+    });
+
+    // Turn 2 switches to Antigravity: ACP's contextUsage carries its raw session
+    // counter ($0.30), while the thread's real total is $2.00 + $0.30 = $2.30.
+    const second = await sendStoreTurn(store, thread.id, { prompt: "two", modelSelection: agySel });
+    const observedReadings: Array<{ usedTokens: number; costUsd?: number }> = [];
+    const queue = Effect.runSync(Queue.unbounded<ProviderRuntimeEvent>());
+    let finishTurn!: () => void;
+    const driver: TurnDriver = {
+      hasSession: () => Effect.succeed(true),
+      startSession: () => Effect.succeed({}),
+      sendTurn: (input) => Effect.succeed({ threadId: input.threadId, turnId: "acp-2" }),
+      interruptTurn: () => Effect.void,
+      awaitTurn: () =>
+        new Promise((resolve) => {
+          finishTurn = () =>
+            resolve({
+              status: "completed",
+              text: "ok",
+              usage: { input: 500, cacheRead: 0, cacheCreate: 0, output: 50, thinking: 0, costUsd: 0.3 },
+              error: null,
+            });
+          Effect.runSync(
+            Queue.offer(queue, {
+              type: "token-usage.updated",
+              provider: "antigravity",
+              threadId: thread.id,
+              usage: { input: 500, cacheRead: 0, cacheCreate: 0, output: 50, thinking: 0, costUsd: 0.3 },
+            }),
+          );
+        }),
+      contextUsage: async () => ({ usedTokens: 12_000, maxTokens: 100_000, costUsd: 0.3 }),
+      liveTurnUsage: () => ({ input: 500, cacheRead: 0, cacheCreate: 0, output: 50, thinking: 0, costUsd: 0.3 }),
+      streamEvents: Stream.fromQueue(queue),
+    };
+
+    const run = executeTurn({
+      store,
+      driver,
+      threadId: thread.id,
+      storeTurnId: second.turn.id,
+      prompt: "two",
+      modelSelection: agySel,
+      onContextReading: (reading) => observedReadings.push(reading),
+    });
+    await vi.waitFor(() => expect(observedReadings).toHaveLength(1));
+    expect(observedReadings[0]?.costUsd).toBeCloseTo(2.3, 9);
+    finishTurn();
+    await run;
+
+    const activities = await store.readActivities(thread.id);
+    const contextRows = activities.filter((a) => a.kind === "context-window.updated" && a.turnId === second.turn.id);
+    expect(contextRows.length).toBeGreaterThanOrEqual(1);
+    for (const row of contextRows) {
+      expect(row.payload?.["costUsd"]).toBeCloseTo(2.3, 9);
+    }
+  });
+
+  it("omits costUsd on recorded ACP context when no turn cost is known instead of leaking raw cumulative session cost (LOCAL-013)", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "moxen-acp-ctx-unknown-"));
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const store = await openThreadStore(root);
+    const unpricedSel = { instanceId: "antigravity/default", model: "gpt-oss-120b-medium" };
+    const thread = await createThread(store, {
+      projectId: "project-1",
+      title: "ACP resumed unknown",
+      modelSelection: unpricedSel,
+      env: { mode: "local", path: root, branch: null },
+    });
+    const { sendTurn: sendStoreTurn } = await import("../threads.js");
+    const { turn } = await sendStoreTurn(store, thread.id, { prompt: "one", modelSelection: unpricedSel });
+    const driver: TurnDriver = {
+      hasSession: () => Effect.succeed(true),
+      startSession: () => Effect.succeed({}),
+      sendTurn: (input) => Effect.succeed({ threadId: input.threadId, turnId: "acp-1" }),
+      interruptTurn: () => Effect.void,
+      awaitTurn: async () => ({
+        status: "completed",
+        text: "ok",
+        usage: { input: 500, cacheRead: 0, cacheCreate: 0, output: 50, thinking: 0 },
+        error: null,
+      }),
+      // Raw cumulative pre-resume counter ($5.00), while the driver left
+      // live/outcome costUsd undefined because the resumed origin is unknown.
+      contextUsage: async () => ({ usedTokens: 12_000, maxTokens: 100_000, costUsd: 5.0 }),
+      liveTurnUsage: () => ({ input: 500, cacheRead: 0, cacheCreate: 0, output: 50, thinking: 0 }),
+      streamEvents: Stream.never,
+    };
+
+    await executeTurn({
+      store,
+      driver,
+      threadId: thread.id,
+      storeTurnId: turn.id,
+      prompt: "one",
+      modelSelection: unpricedSel,
+    });
+
+    const activities = await store.readActivities(thread.id);
+    const contextRow = activities.find((a) => a.kind === "context-window.updated" && a.turnId === turn.id);
+    expect(contextRow).toBeDefined();
+    expect(contextRow?.payload?.["costUsd"]).toBeUndefined();
+  });
 });

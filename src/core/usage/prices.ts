@@ -434,14 +434,13 @@ export function resolveContextCostUsd(
       return computed === null ? reportedCostUsd : Math.max(computed, reportedCostUsd);
     }
     if (kind === "acp" || kind === "antigravity") {
-      // ACP's reading is the session's cumulative cost, but the driver carries
-      // only the unaccounted delta as the open turn's live cost, so combining
-      // settled turns with the in-flight turn counts it exactly once. A turn
-      // that already settled keeps its stored usage (never both), and with no
-      // open turn a stale reading is not attached to a new turn — the settled
-      // ledger is the answer.
-      const computed = threadCostUsd(thread, turns, config, inFlight);
-      return computed === null ? reportedCostUsd : computed;
+      // ACP's reading is the session's cumulative cost, never the thread total:
+      // prior turns on another provider/session may not be in it, and a resumed
+      // session's counter includes pre-resume history. Always compute from the
+      // settled ledger plus the open turn's attributable live delta; when
+      // nothing can be priced, return null rather than publishing the raw
+      // session counter (LOCAL-009, LOCAL-013).
+      return threadCostUsd(thread, turns, config, inFlight);
     }
     return reportedCostUsd;
   }

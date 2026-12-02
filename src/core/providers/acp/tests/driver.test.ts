@@ -3572,3 +3572,62 @@ describe("LOCAL-013: ACP drain session retirement and order-independent steering
     }
   });
 });
+
+describe("LOCAL-013: ACP cost model estimates and counter-only rounding", () => {
+  it("advances the baseline by an estimated turn's token price so a later counter catch-up never overlaps it (LOCAL-013)", async () => {
+    const transport = new FakeAcpTransport();
+    const driver = new AcpDriver({ provider: "antigravity", transport });
+    const modelSelection = { instanceId: "antigravity", model: "gemini-4-neon" };
+    await Effect.runPromise(driver.startSession({ ...START, modelSelection }));
+    const server = transport.sessions[0]!.server;
+
+    // Turn 1: no counter reading and no result cost — priced by Moxen's token
+    // estimate for gemini-4-neon ($3/M input, $15/M output):
+    // 100k * $3/M + 10k * $15/M = $0.30 + $0.15 = $0.45.
+    const t1 = await Effect.runPromise(driver.sendTurn({ threadId: "thread-1", prompt: "one", modelSelection }));
+    server.finishPrompt("end_turn", { usage: { inputTokens: 100_000, outputTokens: 10_000 } });
+    const o1 = await driver.awaitTurn("thread-1", t1.turnId);
+    expect(o1.usage?.costUsd).toBeUndefined();
+
+    // Turn 2: cumulative counter catches up to $0.65 (Turn 1's $0.45 + Turn 2's $0.20).
+    // Only the $0.20 beyond Turn 1's estimate may be booked on Turn 2.
+    const t2 = await Effect.runPromise(driver.sendTurn({ threadId: "thread-1", prompt: "two", modelSelection }));
+    server.notifyUpdate("acp-sess-1", { sessionUpdate: "usage_update", used: 120_000, size: 200_000, cost: 0.65 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(driver.liveTurnUsage("thread-1")?.costUsd).toBeCloseTo(0.2, 9);
+    server.finishPrompt("end_turn");
+    const o2 = await driver.awaitTurn("thread-1", t2.turnId);
+    expect(o2.usage?.costUsd).toBeCloseTo(0.2, 9);
+    await Effect.runPromise(driver.stopAll());
+  });
+
+  it("never rounds a counter-only settlement baseline below the observed reading (LOCAL-013)", async () => {
+    const transport = new FakeAcpTransport();
+    const driver = new AcpDriver({ provider: "antigravity", transport });
+    await Effect.runPromise(driver.startSession(START));
+    const server = transport.sessions[0]!.server;
+
+    // In IEEE 754: 0.05 + (0.21 - 0.05) = 0.20999999999999996 < 0.21.
+    server.notifyUpdate("acp-sess-1", { sessionUpdate: "usage_update", used: 100, size: 100_000, cost: 0.05 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Turn 1: counter-only settlement at 0.21 (no prompt-result cost).
+    const t1 = await Effect.runPromise(driver.sendTurn({ threadId: "thread-1", prompt: "one" }));
+    server.notifyUpdate("acp-sess-1", { sessionUpdate: "usage_update", used: 1_000, size: 100_000, cost: 0.21 });
+    await new Promise((r) => setTimeout(r, 10));
+    server.finishPrompt("end_turn");
+    const o1 = await driver.awaitTurn("thread-1", t1.turnId);
+    expect(o1.usage?.costUsd).toBeCloseTo(0.16, 9);
+
+    // Turn 2: agent repeats the exact same 0.21 reading with tokens only.
+    // The baseline must be >= 0.21 (exact 0.21), never 0.20999999999999996.
+    const t2 = await Effect.runPromise(driver.sendTurn({ threadId: "thread-1", prompt: "two" }));
+    server.notifyUpdate("acp-sess-1", { sessionUpdate: "usage_update", used: 1_500, size: 100_000, cost: 0.21 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(driver.liveTurnUsage("thread-1")?.costUsd).toBeUndefined();
+    server.finishPrompt("end_turn", { usage: { inputTokens: 500, outputTokens: 50 } });
+    const o2 = await driver.awaitTurn("thread-1", t2.turnId);
+    expect(o2.usage?.costUsd).toBeUndefined();
+    await Effect.runPromise(driver.stopAll());
+  });
+});

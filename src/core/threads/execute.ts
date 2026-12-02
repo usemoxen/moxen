@@ -320,6 +320,7 @@ export function driverForInstance(
   if (existing) {
     if (existing instanceof CodexDriver) existing.setSecretEnv(secretEnv);
     if (existing instanceof AcpDriver && providers !== undefined) {
+      existing.setPricesConfig({ providers });
       if (existing.provider === "antigravity") {
         const resolved = resolveAntigravityAccount(providers.antigravity, instanceId);
         existing.setAgents({ [resolved.instanceId]: resolved.spec, antigravity: resolved.spec });
@@ -359,7 +360,10 @@ export function driverForInstance(
   } else if (kind === "harness") {
     driver = factories.harness?.() ?? new HarnessDriver({ config: providers?.harness });
   } else if (kind === "acp") {
-    driver = factories.acp?.() ?? new AcpDriver({ agents: resolveAcpAgentsMap(providers?.acp) });
+    driver = factories.acp?.() ?? new AcpDriver({
+      agents: resolveAcpAgentsMap(providers?.acp),
+      ...(providers ? { pricesConfig: { providers } } : {}),
+    });
   } else if (kind === "antigravity") {
     const resolved = resolveAntigravityAccount(providers?.antigravity, instanceId);
     driver = factories.antigravity?.() ?? new AcpDriver({
@@ -367,6 +371,7 @@ export function driverForInstance(
       ...(resolved.accountId ? { instanceId: resolved.instanceId } : {}),
       env: resolved.env,
       agents: { [resolved.instanceId]: resolved.spec, antigravity: resolved.spec },
+      ...(providers ? { pricesConfig: { providers } } : {}),
     });
   } else if (kind === "vibe") {
     driver = factories.vibe?.() ?? new VibeDriver({
@@ -2258,13 +2263,21 @@ async function recordContextUsage(
   ]).finally(() => clearTimeout(timer));
   if (raw === null) return;
   let usage: ContextWindowUsage = raw;
-  const isClaude = options.modelSelection !== undefined && driverKindOfInstance(options.modelSelection.instanceId) === "claude";
-  if (usage.costUsd === undefined || isClaude) {
+  const optionKind =
+    options.modelSelection !== undefined ? driverKindOfInstance(options.modelSelection.instanceId) : null;
+  const needsCostResolve =
+    usage.costUsd === undefined ||
+    optionKind === null ||
+    optionKind === "claude" ||
+    optionKind === "acp" ||
+    optionKind === "antigravity";
+  if (needsCostResolve) {
     const [thread, turns] = await Promise.all([
       store.readThreadRecord(threadId).catch(() => null),
       store.readTurns(threadId).catch(() => []),
     ]);
     if (thread) {
+      const effectiveKind = driverKindOfInstance((options.modelSelection ?? thread.modelSelection).instanceId);
       const liveUsage = options.inFlightUsage ?? driver.liveTurnUsage?.(threadId) ?? null;
       const costUsd = resolveContextCostUsd(
         thread,
@@ -2273,7 +2286,15 @@ async function recordContextUsage(
         usage.costUsd,
         liveUsage ? { turnId, modelSelection: options.modelSelection ?? null, usage: liveUsage } : null,
       );
-      if (costUsd !== null) usage = { ...usage, costUsd };
+      if (costUsd !== null) {
+        usage = { ...usage, costUsd };
+      } else if (effectiveKind === "acp" || effectiveKind === "antigravity") {
+        // ACP's `contextUsage().costUsd` is the raw cumulative session counter,
+        // never a thread total: omit it when no thread cost can be computed
+        // rather than publishing pre-resume or partial session spend (LOCAL-013).
+        const { costUsd: _raw, ...withoutCost } = usage;
+        usage = withoutCost;
+      }
     }
   }
   if (options.shouldRecord && !options.shouldRecord(usage)) return;

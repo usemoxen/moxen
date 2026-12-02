@@ -287,6 +287,19 @@ describe("threadCostUsd and resolveContextCostUsd (MXN-412)", () => {
       resolveContextCostUsd({ modelSelection: agy }, [t1, t2Done], { providers: {} }, 0.5, { turnId: "a2", modelSelection: agy, usage: live }),
     ).toBeCloseTo(0.5, 9);
   });
+
+  it("never falls back to raw cumulative ACP session cost when no thread turns can be priced (LOCAL-013)", () => {
+    const unknownAgy = { instanceId: "antigravity/default", model: "gpt-oss-120b-medium" };
+    const t1 = storedTurn("u1", unknownAgy, null, "running");
+    const live = { input: 500, cacheRead: 0, cacheCreate: 0, output: 50, thinking: 0 };
+    expect(
+      resolveContextCostUsd({ modelSelection: unknownAgy }, [t1], { providers: {} }, 5.0, {
+        turnId: "u1",
+        modelSelection: unknownAgy,
+        usage: live,
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("threadCostSplit (MXN-412)", () => {

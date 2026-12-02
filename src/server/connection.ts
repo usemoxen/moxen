@@ -2326,11 +2326,18 @@ export class DirectConnection implements ClientApi {
       ? { turnId: open.id, modelSelection: open.modelSelection ?? thread.modelSelection, usage: liveUsage }
       : null;
     const activeSelection = inFlight?.modelSelection ?? open?.modelSelection ?? thread.modelSelection;
+    const kind = driverKindOfInstance(activeSelection.instanceId);
+    const isAcp = kind === "acp" || kind === "antigravity";
     const costUsd =
-      fromStoredActivity && driverKindOfInstance(activeSelection.instanceId) !== "claude"
+      fromStoredActivity && kind !== "claude" && !isAcp
         ? (threadCostUsd(thread, turns, config, inFlight) ?? reading.costUsd ?? null)
         : resolveContextCostUsd(thread, turns, config, reading.costUsd, inFlight);
-    return costUsd === null ? reading : { ...reading, costUsd };
+    if (costUsd !== null) return { ...reading, costUsd };
+    if (isAcp && reading.costUsd !== undefined) {
+      const { costUsd: _raw, ...withoutCost } = reading;
+      return withoutCost as T;
+    }
+    return reading;
   }
 
   /**

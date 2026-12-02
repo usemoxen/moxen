@@ -20,7 +20,15 @@ import * as Stream from "effect/Stream";
 import { plainSkill, type ModelSummary, type SkillInventory, type SkillSummary } from "../../catalog/summary.js";
 import { CliError } from "../../errors.js";
 import { escapes, isolationViolation, rawInputViolation, type WorktreeIsolation } from "../../threads/isolation.js";
-import type { ModelSelection, RuntimeMode } from "../../types.js";
+import type { CliConfig, ModelSelection, RuntimeMode } from "../../types.js";
+import { isFastSelection, modelPriceFor, priceUsage } from "../../usage/prices.js";
+import {
+  createAcpSessionCost,
+  liveAcpCounterDelta,
+  observeAcpIdleCost,
+  settleAcpTurnCost,
+  type AcpSessionCostState,
+} from "./cost.js";
 import { APP_VERSION } from "../../version.js";
 import { conversationContextBreakdown } from "../context.js";
 import { assessCommandLine, classifyPath } from "../harness/commandsafety.js";
@@ -148,6 +156,8 @@ export interface AcpDriverOptions {
   readonly connectMcp?: ConnectMcp;
   /** Override home directory for local skill discovery (test seam). */
   readonly skillHome?: string;
+  /** Provider pricing config used to estimate unreported turns against the cumulative cost baseline. */
+  readonly pricesConfig?: Pick<CliConfig, "providers">;
 }
 
 export interface AcpTurnOutcome {
@@ -261,6 +271,9 @@ interface AcpTranscriptTurn {
   /** Settled non-abandoned sibling steer results indexed by submission order (LOCAL-013). */
   readonly steerOutcomes: unknown[];
   nextSteerIndex: number;
+  /** Model slug and fast-lane flag active for this turn, used to price unreported token turns against the cumulative counter baseline (LOCAL-013). */
+  readonly model: string | null;
+  readonly fast: boolean;
   /**
    * High-water mark of `usage_update.cost` readings observed while THIS turn is
    * open (null when none arrived): a cached reading from a previous turn is
@@ -337,27 +350,8 @@ interface AcpSession {
   availableCommands: AcpAvailableCommand[];
   title: string | null;
   context: ContextWindowUsage | null;
-  /**
-   * The effective cost baseline, expressed in CUMULATIVE `usage_update.cost`
-   * counter units (LOCAL-009): every in-turn reading strictly above it is the
-   * open turn's spend. Distinct from the spend the turn ledger has BOOKED —
-   * the two track different things: settled turns move the baseline to the
-   * counter reading they actually used (or by the cost they booked when the
-   * counter was silent or lagging), so spend the ledger already booked is
-   * never rebooked when the counter catches up. An out-of-turn (idle) reading
-   * raises it, never lowers it. Null only while the counter's origin is
-   * unknown — a resumed session with no idle reading yet; post-resume
-   * prompt-result costs never establish it — in which case no delta is
-   * reported at all.
-   */
-  costBaselineUsd: number | null;
-  /**
-   * Sum of explicit prompt-result costs booked while the baseline was still
-   * unknown (a resumed session before its first idle reading). The first idle
-   * reading initialises the baseline to at least this sum: it may already
-   * include those charges, so the two are never added (LOCAL-009).
-   */
-  bookedWhileUnknownUsd: number;
+  /** Cumulative-counter cost accounting state (see `cost.ts`, LOCAL-013). */
+  costState: AcpSessionCostState;
   tier: string | null;
   readonly sessionAllowKeys: Set<string>;
   readonly transcript: AcpTranscriptTurn[];
@@ -787,6 +781,7 @@ export class AcpDriver implements ProviderAdapter<CliError> {
   private readonly lazyMcpEnabled: boolean;
   private readonly connectMcp: ConnectMcp | undefined;
   private readonly skillHome: string;
+  private pricesConfig: Pick<CliConfig, "providers">;
   private readonly probeUsageFn: (command: string, env: NodeJS.ProcessEnv, options?: { readonly force?: boolean }) => Promise<AntigravityUsageSnapshot | null>;
   private readonly sessions = new Map<ThreadId, AcpSession>();
   /** Incremented on explicit stopSession/stopAll so an in-flight drain-timeout restart never resurrects a stopped thread. */
@@ -825,6 +820,7 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     this.lazyMcpEnabled = options.lazyMcp ?? this.provider === "antigravity";
     this.connectMcp = options.connectMcp;
     this.skillHome = options.skillHome ?? os.homedir();
+    this.pricesConfig = options.pricesConfig ?? { providers: {} };
     if (this.provider === "antigravity") {
       this.compaction = { type: "slash-command", command: "/compact" };
     }
@@ -853,6 +849,11 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     for (const [id, spec] of Object.entries(agents)) {
       this.agents.set(id.trim().toLowerCase(), spec);
     }
+  }
+
+  /** Refresh provider pricing overrides used to price unreported turns against the cumulative baseline. */
+  setPricesConfig(config: Pick<CliConfig, "providers">): void {
+    this.pricesConfig = config;
   }
 
   readonly sessionTitle = async (cursor: string, _workingDirectory: string): Promise<string | null> => {
@@ -1451,13 +1452,7 @@ export class AcpDriver implements ProviderAdapter<CliError> {
           availableCommands: [],
           title: initialTitle,
           context: null,
-          // The effective baseline starts at zero for a new session's
-          // cumulative counter; a resumed session's counter origin stays
-          // UNKNOWN until an idle reading establishes it (post-resume
-          // prompt-result costs never do), because nothing else can say where
-          // the provider's counter started.
-          costBaselineUsd: resumed ? null : 0,
-          bookedWhileUnknownUsd: 0,
+          costState: createAcpSessionCost(resumed),
           tier,
           sessionAllowKeys: new Set(),
           transcript: [],
@@ -1595,6 +1590,8 @@ export class AcpDriver implements ProviderAdapter<CliError> {
           mainOutcome: null,
           steerOutcomes: [],
           nextSteerIndex: 0,
+          model: session.currentModel,
+          fast: isFastSelection(input.modelSelection),
           counterHighUsd: null,
           sawUsageUpdate: false,
           hasAssistantTextSinceLastTool: false,
@@ -2451,19 +2448,8 @@ export class AcpDriver implements ProviderAdapter<CliError> {
           }
         }
         const prev = session.context;
-        // ACP `usage_update.cost` is the session's CUMULATIVE cost (ACP v1):
-        // an out-of-turn reading is never booked to a turn. It names the
-        // counter's position directly: it establishes an unknown baseline (a
-        // resumed session's origin) and raises a known one, but never lowers
-        // it (the counter never resets). The excess above what the ledger
-        // booked is unattributed spend that cannot be pinned on any turn — the
-        // next in-turn delta anchors on it instead. Establishing an unknown
-        // origin uses at least the result costs booked while it was unknown:
-        // the reading may already include those charges, so the two are never
-        // added — a lagging first reading would otherwise re-anchor the
-        // baseline below spend the ledger already booked.
         if (parsed.costUsd !== undefined && !activeTurn) {
-          session.costBaselineUsd = Math.max(session.costBaselineUsd ?? session.bookedWhileUnknownUsd, parsed.costUsd);
+          session.costState = observeAcpIdleCost(session.costState, parsed.costUsd);
         }
         session.context = {
           usedTokens: parsed.used,
@@ -2478,7 +2464,7 @@ export class AcpDriver implements ProviderAdapter<CliError> {
               : {}),
         };
         const prevLive = activeTurn?.liveUsage ?? null;
-        const anchor = this.counterDeltaAnchor(session);
+        const liveDelta = activeTurn !== null ? liveAcpCounterDelta(session.costState, activeTurn.counterHighUsd) : undefined;
         // Live cost delta from the per-turn high-water: only a reading
         // STRICTLY above the anchor counts — an unchanged snapshot is not
         // evidence of zero spend, the counter can lag the turn's own final
@@ -2489,8 +2475,8 @@ export class AcpDriver implements ProviderAdapter<CliError> {
           cacheCreate: 0,
           output: 0,
           thinking: 0,
-          ...(anchor !== null && activeTurn !== null && activeTurn.counterHighUsd !== null && activeTurn.counterHighUsd > anchor
-            ? { costUsd: activeTurn.counterHighUsd - anchor }
+          ...(liveDelta !== undefined
+            ? { costUsd: liveDelta }
             // Token-only update: retain the open turn's last known cost delta
             // and refresh the token fields independently.
             : prevLive?.costUsd !== undefined
@@ -2884,6 +2870,8 @@ export class AcpDriver implements ProviderAdapter<CliError> {
       mainOutcome: null,
       steerOutcomes: [],
       nextSteerIndex: 0,
+      model: session.currentModel,
+      fast: false,
       counterHighUsd: null,
       sawUsageUpdate: false,
       hasAssistantTextSinceLastTool: false,
@@ -3450,16 +3438,13 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     };
   }
 
-  /**
-   * The anchor a turn's cumulative-counter delta counts from: every reading
-   * strictly above it is that turn's spend — the effective baseline, in
-   * cumulative-counter units (LOCAL-009). Null only while the origin is
-   * unknown — a resumed session that has not seen an out-of-turn reading; no
-   * counter delta can be attributed then, because nothing can say where the
-   * provider's counter started.
-   */
-  private counterDeltaAnchor(session: AcpSession): number | null {
-    return session.costBaselineUsd;
+  private estimatedTurnCostUsd(session: AcpSession, turn: AcpTranscriptTurn): number | null {
+    if (turn.usage === null || turn.usage.costUsd !== undefined) return null;
+    const model = turn.model ?? session.currentModel;
+    if (!model) return null;
+    const price = modelPriceFor(this.pricesConfig, this.provider, model, this.usageInstanceId);
+    if (price === null) return null;
+    return priceUsage(price, turn.usage, turn.fast);
   }
 
   private settleTurn(
@@ -3487,68 +3472,14 @@ export class AcpDriver implements ProviderAdapter<CliError> {
     this.finishReasoning(session, turn);
     this.pauseGenerationTimer(turn);
     turn.activeSegment = null;
-    // Reconcile cost at settle (any status, including failed/interrupted turns
-    // where spend was observed). Cost accounting table (LOCAL-009):
-    //
-    // The effective baseline (`costBaselineUsd`, cumulative-counter units —
-    // NOT the booked-ledger sum) says where the session's counter stood when
-    // everything booked so far was accounted for. `turn.counterHighUsd` is
-    // the high-water of cost readings observed while THIS turn was open.
-    // The anchor (`counterDeltaAnchor`) is null while the counter's origin is
-    // unknown (a resumed session that never saw an out-of-turn reading), so
-    // no counter delta can be attributed then.
-    //
-    // | in-turn counter reading        | result cost? | stored turn costUsd                     | baseline after settle |
-    // | ----------------------------- | ------------ | ---------------------------------------- | ---------------------- |
-    // | none                          | yes          | result cost                              | += booked cost |
-    // | none                          | no           | none (undefined) — the estimate applies  | unchanged |
-    // | strictly above the anchor     | yes          | max(counter delta, result cost)          | to the reading used / += booked cost |
-    // | strictly above the anchor     | no           | counter delta                            | to the reading used |
-    // | equal to or below the anchor  | yes          | result cost (the snapshot is not proof of zero spend) | += booked cost |
-    // | equal to or below the anchor  | no           | none (undefined) — the estimate applies  | unchanged |
-    //
-    // Which source wins when both report? The session counter: ACP v1 defines
-    // `usage_update.cost` as the session's CUMULATIVE cost, while the prompt
-    // result carries no standard cost field (a vendor-specific per-turn figure)
-    // — so a strictly-grown counter wins over a lower result cost, and a result
-    // cost fills the gaps where the counter was silent or has not caught up
-    // (an unchanged snapshot is not proof of zero spend; it may just lag the
-    // turn's own final spend).
-    //
-    // The baseline must advance with the counter so spend is never rebooked:
-    // when the counter provided the delta, the baseline moves to that reading
-    // (the counter bookkeeping is already at that position the reading named);
-    // when a RESULT cost won (the counter was silent, lagging, or lower), the
-    // baseline moves by the booked amount only, anticipating the counter
-    // absorbing exactly that spend as it catches up. An unchanged or lower
-    // reading never forces an explicit $0 and never invents a negative delta.
-    // While the origin is UNKNOWN the baseline never advances; result costs
-    // booked then accumulate in `bookedWhileUnknownUsd`, and the first idle
-    // reading initialises the baseline to at least their sum — the two are
-    // never added, because the reading may already include those charges.
-    // Invariant: the booked turn ledger totals the counter's movement — the
-    // baseline advances ONLY past spend already accounted for, later growth
-    // reconciles against it instead of rebooking, and out-of-turn excess is
-    // never booked to any turn.
-    const anchor = this.counterDeltaAnchor(session);
-    const resultCost = turn.usage?.costUsd;
-    const counterHigh = turn.counterHighUsd;
-    const counterDelta = anchor !== null && counterHigh !== null && counterHigh > anchor ? counterHigh - anchor : undefined;
-    const fromCounter = counterDelta !== undefined && resultCost !== undefined && counterDelta >= resultCost;
-    const turnCost: number | undefined = counterDelta !== undefined
-      ? (resultCost !== undefined ? Math.max(counterDelta, resultCost) : counterDelta)
-      : resultCost;
-    if (turnCost !== undefined) {
-      if (anchor === null) {
-        // Result cost booked while the counter origin is unknown: the baseline
-        // stays unknown (result costs never establish it) and the sum is kept
-        // for the first idle reading to initialise against, so a lagging first
-        // reading cannot re-anchor below the spend already booked (LOCAL-009).
-        session.bookedWhileUnknownUsd += turnCost;
-      } else {
-        session.costBaselineUsd = fromCounter ? counterHigh : anchor + turnCost;
-      }
-    }
+    // Reconcile cost through the single ACP session cost model (`cost.ts`, LOCAL-013).
+    const settledCost = settleAcpTurnCost(session.costState, {
+      counterHighUsd: turn.counterHighUsd,
+      resultCostUsd: turn.usage?.costUsd,
+      estimatedCostUsd: this.estimatedTurnCostUsd(session, turn),
+    });
+    session.costState = settledCost.next;
+    const turnCost = settledCost.turnCostUsd;
     settleAndPublishTurn({
       open: turn,
       waiters: session.waiters,
