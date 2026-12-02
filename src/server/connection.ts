@@ -806,7 +806,7 @@ export class DirectConnection implements ClientApi {
     if (!thread || driverKindOfInstance(thread.modelSelection.instanceId) === "codex") return unavailable("Codex threads use their native image-generation tool.");
     const kind = driverKindOfInstance(thread.modelSelection.instanceId);
     if (!moxenToolsOf(resolveProfileProviderConfig(ctx.config, thread.modelSelection.instanceId)).orchestration ||
-        (await ctx.store.readDelegations()).some((row) => row.childThreadId === threadId)) return unavailable("Image generation is unavailable in delegated tasks or with orchestration switched off.");
+        (await ctx.store.delegationsByChild(threadId)).length > 0) return unavailable("Image generation is unavailable in delegated tasks or with orchestration switched off.");
     if (isNativeToolDisabled(ctx.config.providers?.codex?.disabledNativeTools, "image_generation", "codex")) return unavailable("Codex image generation is switched off.");
 
     // ChatGPT threads require a verified paired Codex companion for their account.
@@ -921,7 +921,7 @@ export class DirectConnection implements ClientApi {
   ): Promise<ResearchPlan | null> {
     if (this.closed || !this.researchResponders.get(threadId)) return null;
     const thread = await (await this.store()).readThreadRecord(threadId);
-    if (!thread || thread.researchRole || isResearchRunActive(thread.researchRun) || (await (await this.store()).readDelegations()).some((row) => row.childThreadId === threadId)) {
+    if (!thread || thread.researchRole || isResearchRunActive(thread.researchRun) || (await (await this.store()).delegationsByChild(threadId)).length > 0) {
       throw new CliError("DELEGATION_REFUSED", "Only a user's own thread may propose a research run.");
     }
     const config = await this.loadConfig();
@@ -2475,7 +2475,7 @@ export class DirectConnection implements ClientApi {
         const result = await interruptTurn(store, command.threadId, command.turnId);
         if (result.interrupted && target !== null && target.status === "queued" && target.scheduleReason === "usage-reset") {
           await noteAutoContinueCancelled(await this.context(), command.threadId, { notifyParent: command.notifyParent }).catch((cause) => {
-            store.noteDelegationWriteRefused(cause, command.threadId);
+            store.noteDelegationWriteFailed(cause, command.threadId);
           });
         }
         return accepted;
@@ -3528,7 +3528,7 @@ export class DirectConnection implements ClientApi {
     // listening for the question yet, the flag survives this send and the
     // result says the run size is still to choose.
     const askable = asksSize && mode === "research" && !isResearchRunActive(thread?.researchRun) && !thread?.researchRole &&
-      !(await (await this.store()).readDelegations()).some((row) => row.childThreadId === threadId);
+      (await (await this.store()).delegationsByChild(threadId)).length === 0;
     let researchSizePending = false;
     if (askable && !pending && await this.awaitResearchResponder(threadId)) {
       // The one-shot flag is claimed under the thread lock: a concurrent send

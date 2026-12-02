@@ -97,6 +97,7 @@ import {
   inspectThread,
   interruptTurn,
   listThreads,
+  newThreadRecord,
   liveTurn,
   openTurn,
   applySnoozeCheck,
@@ -134,7 +135,7 @@ import { delegationSettleGeneration, markDelegationNoticeReported } from "./dele
 import { CHECKPOINT_REF_NAMESPACE, diffCheckpointStat, restoreWorktreeTo } from "../checkpoints/git.js";
 import { readStatus } from "../git/history.js";
 import { RESEARCH_LENSES, RESEARCH_SIZE_MESSAGE, isValidResearchSize, type ResearchLens } from "./researchvocab.js";
-import type { ContinueThreadRequest, HandoffPendingRequest, ResearchMessage, ResearchPlan, ResearchModels, ResearchSize, ResearchRole, StoredDelegationRequest, StoredMessage, StoredResearchRun, SendTurnInput, StoredActivity, StoredDelegation, StoredThread, StoredTurn, UsagePause } from "./types.js";
+import type { ContinueThreadRequest, CreateThreadInput, HandoffPendingRequest, ResearchMessage, ResearchPlan, ResearchModels, ResearchSize, ResearchRole, StoredDelegationRequest, StoredMessage, StoredResearchRun, SendTurnInput, StoredActivity, StoredDelegation, StoredThread, StoredTurn, UsagePause } from "./types.js";
 import {
   delegatedStatusOf,
   delegatedWorkStateOf,
@@ -1362,11 +1363,11 @@ export async function editWorkQueue(ctx: OperationContext, threadId: string, tur
     });
     // A cancelled recovery on a delegated task marks it and tells its parent, unless asked not to.
     if (cancelProtection) await noteAutoContinueCancelled(ctx, threadId, { notifyParent }).catch((cause) => {
-      ctx.store.noteDelegationWriteRefused(cause, threadId);
+      ctx.store.noteDelegationWriteFailed(cause, threadId);
     });
     // Putting the entry back re-arms the resume: the task no longer reads cancelled.
     if (action === "restore") await reviveCancelledDelegation(ctx, threadId).catch((cause) => {
-      ctx.store.noteDelegationWriteRefused(cause, threadId);
+      ctx.store.noteDelegationWriteFailed(cause, threadId);
     });
   });
 }
@@ -1945,8 +1946,7 @@ async function pendingAutoContinue(
  * thread is not a live delegated task.
  */
 export async function noteAutoContinueCancelled(ctx: OperationContext, threadId: string, opts: CancelAutoContinueOptions = {}): Promise<boolean> {
-  const rows = await ctx.store.readDelegations().catch(() => [] as StoredDelegation[]);
-  const row = rows.find((candidate) => candidate.childThreadId === threadId && candidate.continuedIn === undefined);
+  const row = await ctx.store.findLiveDelegation(threadId).catch(() => null);
   if (!row) return false;
   const settled = await taskHasSettledForGood(ctx, threadId);
   if (settled) {
@@ -1959,7 +1959,7 @@ export async function noteAutoContinueCancelled(ctx: OperationContext, threadId:
       const generation = current.settleGeneration ?? 0;
       return generation > (current.reportedGeneration ?? 0) ? { reportedGeneration: generation } : null;
     }).catch((cause) => {
-      ctx.store.noteDelegationWriteRefused(cause, threadId);
+      ctx.store.noteDelegationWriteFailed(cause, threadId);
       return null;
     });
   }
@@ -1973,11 +1973,10 @@ export async function noteAutoContinueCancelled(ctx: OperationContext, threadId:
  * whether a mark was cleared.
  */
 async function reviveCancelledDelegation(ctx: OperationContext, threadId: string): Promise<boolean> {
-  const rows = await ctx.store.readDelegations().catch(() => [] as StoredDelegation[]);
-  const row = rows.find((candidate) => candidate.childThreadId === threadId && candidate.continuedIn === undefined);
+  const row = await ctx.store.findLiveDelegation(threadId).catch(() => null);
   if (!row || row.status !== "cancelled") return false;
   await ctx.store.updateDelegation(row.id, { status: "running" }).catch((cause) => {
-    ctx.store.noteDelegationWriteRefused(cause, threadId);
+    ctx.store.noteDelegationWriteFailed(cause, threadId);
     return null;
   });
   return true;
@@ -1995,19 +1994,17 @@ async function reviveCancelledDelegation(ctx: OperationContext, threadId: string
  * one.
  */
 async function onTaskTurnSettled(ctx: OperationContext, threadId: string, settledTurnId: string, settledSeq?: number): Promise<void> {
-  const rows = await ctx.store.readDelegations().catch(() => [] as StoredDelegation[]);
-  const row = rows.find((candidate) => candidate.childThreadId === threadId && candidate.continuedIn === undefined);
+  const row = await ctx.store.findLiveDelegation(threadId).catch(() => null);
   if (!row) return;
   const seq = settledSeq ?? (await ctx.store.readTurns(threadId).catch(() => [] as StoredTurn[])).find((candidate) => candidate.id === settledTurnId)?.executionSeq;
   await ctx.store.recordDelegationSettle(row.id, settledTurnId, seq).catch((cause) => {
-    ctx.store.noteDelegationWriteRefused(cause, threadId);
+    ctx.store.noteDelegationWriteFailed(cause, threadId);
   });
   await clearCancelledOnSettle(ctx, threadId, settledTurnId, seq);
 }
 
 async function clearCancelledOnSettle(ctx: OperationContext, threadId: string, settledTurnId: string, settledSeq?: number): Promise<void> {
-  const rows = await ctx.store.readDelegations().catch(() => [] as StoredDelegation[]);
-  const row = rows.find((candidate) => candidate.childThreadId === threadId && candidate.continuedIn === undefined);
+  const row = await ctx.store.findLiveDelegation(threadId).catch(() => null);
   if (!row || row.status !== "cancelled" || row.cancelledTurnId === settledTurnId) return;
   // The generation read here is what this settle may clear: a cancellation
   // written before the check below (a recovery cancel keeps the same turn id)
@@ -2041,7 +2038,7 @@ async function clearCancelledOnSettle(ctx: OperationContext, threadId: string, s
       return { status: "running" };
     });
   }).catch((cause) => {
-    ctx.store.noteDelegationWriteRefused(cause, threadId);
+    ctx.store.noteDelegationWriteFailed(cause, threadId);
     return null;
   });
 }
@@ -2132,7 +2129,7 @@ async function markCancelled(
       };
     });
   }).catch((cause) => {
-    ctx.store.noteDelegationWriteRefused(cause, threadId);
+    ctx.store.noteDelegationWriteFailed(cause, threadId);
     return null;
   });
   return superseded ? null : updated;
@@ -2450,7 +2447,7 @@ function isManualContinue(request: ContinueThreadRequest): boolean {
  * not mistaken for work still to do.
  */
 async function adoptionOutstanding(store: ThreadStore, sourceId: string): Promise<boolean> {
-  const rows = (await store.readDelegations().catch(() => [] as StoredDelegation[])).filter((row) => row.parentThreadId === sourceId);
+  const rows = await store.delegationsByParent(sourceId).catch(() => [] as StoredDelegation[]);
   for (const row of rows) {
     const child = await store.readThreadRecord(row.childThreadId).catch(() => null);
     if (child?.researchRole === undefined) return true;
@@ -2636,9 +2633,8 @@ async function reserveContinuation(ctx: OperationContext, source: StoredThread, 
  * the destination's row, or the source's superseded one.
  */
 async function reviewContinuation(store: ThreadStore, source: StoredThread, destinationId: string): Promise<boolean> {
-  const rows = await store.readDelegations().catch(() => [] as StoredDelegation[]);
-  const row = rows.find((candidate) => candidate.childThreadId === destinationId)
-    ?? rows.find((candidate) => candidate.childThreadId === source.id);
+  const destinationRows = await store.delegationsByChild(destinationId).catch(() => [] as StoredDelegation[]);
+  const row = destinationRows[0] ?? (await store.delegationsByChild(source.id).catch(() => [] as StoredDelegation[]))[0];
   if (row === undefined) return false;
   return row.reviewTask === true || row.review !== undefined || source.interactionMode === "review";
 }
@@ -4176,7 +4172,7 @@ export async function recoverPendingAdoptions(ctx: OperationContext): Promise<vo
       // open, the destination's first turn waits for it through the queue.
       ...(open ? { queue: parseQueuePolicy({ conditions: [{ type: "thread", threadId: from }], sequential: false }) } : {}),
     }).catch((cause) => {
-      ctx.store.noteDelegationWriteRefused(cause, from);
+      ctx.store.noteDelegationWriteFailed(cause, from);
     });
   }
 }
@@ -4372,8 +4368,8 @@ export async function continueOwnThread(ctx: OperationContext, request: Continue
 
 /** The tasks the new thread took over: every delegation row re-pointed at it, except history rows. Research roles are excluded, like the transfer itself. */
 async function adoptedTasksOf(ctx: OperationContext, destinationId: string): Promise<readonly { taskId: string; title: string }[]> {
-  const rows = (await ctx.store.readDelegations().catch(() => [] as StoredDelegation[])).filter(
-    (row) => row.parentThreadId === destinationId && row.continuedIn === undefined,
+  const rows = (await ctx.store.delegationsByParent(destinationId).catch(() => [] as StoredDelegation[])).filter(
+    (row) => row.continuedIn === undefined,
   );
   const children = await Promise.all(rows.map((row) => ctx.store.readThreadRecord(row.childThreadId).catch(() => null)));
   return rows.flatMap((row, index) => {
@@ -4479,7 +4475,7 @@ async function endContinuedSession(ctx: OperationContext, source: StoredThread):
  */
 async function carryDelegation(store: ThreadStore, sourceId: string, destinationId: string): Promise<string | null> {
   // An ordinary thread nobody delegated takes neither lock.
-  if (!(await store.readDelegations().catch(() => [] as StoredDelegation[])).some((row) => row.childThreadId === sourceId)) return null;
+  if ((await store.delegationsByChild(sourceId).catch(() => [] as StoredDelegation[])).length === 0) return null;
   const transferred = await store.transferDelegation(sourceId, async (row, rows) => {
     if (row.status !== "running") return null;
     // Reconcile a decision the row missed — a crash between the terminal turn
@@ -4554,9 +4550,7 @@ export async function adoptTasks(store: ThreadStore, sourceId: string, destinati
   // before the transfer or every row after it. No admission or thread lock is
   // taken while this one is held.
   await store.withThreadLock("!delegations", async () => {
-    const rows = (await store.readDelegations().catch(() => [] as StoredDelegation[])).filter(
-      (row) => row.parentThreadId === sourceId,
-    );
+    const rows = await store.delegationsByParent(sourceId).catch(() => [] as StoredDelegation[]);
     const patches: { id: string; patch: { parentThreadId: string } }[] = [];
     for (const row of rows) {
       // A research role's messages go through its run, never through the
@@ -4589,8 +4583,7 @@ async function delegationOf(
   store: ThreadStore,
   threadId: string,
 ): Promise<{ parentTitle: string; baseBranch: string | null } | null> {
-  const rows = await store.readDelegations().catch(() => []);
-  const row = [...rows].reverse().find((candidate) => candidate.childThreadId === threadId);
+  const row = (await store.delegationsByChild(threadId).catch(() => [])).at(-1);
   if (!row) return null;
   const parent = await store.readThreadRecord(row.parentThreadId).catch(() => null);
   return { parentTitle: parent?.title ?? row.parentThreadId, baseBranch: row.baseBranch ?? null };
@@ -5222,8 +5215,7 @@ export async function revertThread(
   // delegation-then-thread lock order used by markCancelled/clearCancelledOnSettle.
   // Always wait on `!delegations` before deciding, so an in-flight mark or
   // clear cannot commit right after an unlocked precheck skips reconciliation.
-  const delegations = await store.readDelegations().catch(() => [] as StoredDelegation[]);
-  const activeDelegation = delegations.find((candidate) => candidate.childThreadId === threadId && candidate.continuedIn === undefined);
+  const activeDelegation = await store.findLiveDelegation(threadId).catch(() => null);
   if (activeDelegation) {
     await store.updateDelegationWith(activeDelegation.id, async (current) => {
       if (current.continuedIn !== undefined || current.status !== "running" || current.cancelledTurnId === undefined) return null;
@@ -5252,7 +5244,7 @@ export async function revertThread(
         };
       });
     }).catch((cause) => {
-      store.noteDelegationWriteRefused(cause, threadId);
+      store.noteDelegationWriteFailed(cause, threadId);
       return null;
     });
   }
@@ -6582,10 +6574,9 @@ export async function queueTaskCancelNotification(ctx: OperationContext, childTh
   await enqueueTaskNotification(ctx, parentThreadId, await newTaskNotice(ctx, childThreadId, { cancelled: true }));
 }
 
-/** The live parent a task reports to: its notifying row's parent. Null when nobody should be told. */
+/** The live parent a task reports to: its notifying row's parent. Null when nobody should be told. A read failure propagates: the caller decides what a missing parent means. */
 async function notifyDelegationParent(ctx: OperationContext, childThreadId: string): Promise<string | null> {
-  const rows = await ctx.store.readDelegations().catch(() => [] as StoredDelegation[]);
-  const row = rows.find((candidate) => candidate.childThreadId === childThreadId && candidate.continuedIn === undefined);
+  const row = await ctx.store.findLiveDelegation(childThreadId);
   return row?.notify === true ? row.parentThreadId : null;
 }
 
@@ -6780,7 +6771,8 @@ async function moveTaskNotifications(ctx: OperationContext, sourceId: string): P
  * told and the task is not simply waiting for another resume.
  */
 async function notifyParentOfResumedTask(ctx: OperationContext, childThreadId: string): Promise<void> {
-  const delegation = (await ctx.store.readDelegations()).find((row) => row.childThreadId === childThreadId && row.notify === true && row.continuedIn === undefined);
+  const delegation = (await ctx.store.delegationsByChild(childThreadId))
+    .find((row) => row.notify === true && row.continuedIn === undefined);
   if (delegation) await queueTaskNotification(ctx, delegation.parentThreadId, childThreadId);
 }
 
@@ -7547,20 +7539,17 @@ export async function delegate(ctx: OperationContext, request: DelegateRequest, 
 
   const idempotencyKey = request.idempotencyKey?.trim() || undefined;
   if (idempotencyKey !== undefined) {
-    const rows = await ctx.store.readDelegations();
     // The caller's own lineage, as in `ownedDelegation`: a continuation
     // retries under its own name, but never into another home.
-    const lineage = await threadLineage(ctx, parentThreadId);
-    const initial = [...rows].reverse().find(
-      (row) => lineage.has(row.parentThreadId) && row.idempotencyKey === idempotencyKey,
-    );
+    const lineage = [...await threadLineage(ctx, parentThreadId)];
+    const initial = await ctx.store.delegationByIdempotencyKey(lineage, idempotencyKey);
     if (initial) {
       // A retry after the task handed off finds the original row (which now
       // carries `continuedIn`) and follows it to the current incarnation,
       // whose continuation row holds no key (MXN-290). A broken chain, a
       // cycle, or a gone child falls through to a fresh delegate rather than
       // returning a superseded row.
-      const live = liveSuccessor(successorIndex(rows), initial, (row) => lineage.has(row.parentThreadId));
+      const live = liveSuccessor(successorIndex(await ctx.store.readDelegations()), initial, (row) => lineage.includes(row.parentThreadId));
       if (live !== null && (await ctx.store.readThreadRecord(live.childThreadId))) {
         return await describeDelegation(live.childThreadId, live);
       }
@@ -7587,33 +7576,33 @@ export async function delegate(ctx: OperationContext, request: DelegateRequest, 
     : null;
   let created: StoredThread;
   const now = ctx.store.nowIso();
+  const modelOf = (selection: { instanceId: string; model: string } | undefined) =>
+    selection ? `${selection.instanceId}/${selection.model}` : null;
+  const parentModel = modelOf(parent.modelSelection);
+  const childModel = modelOf(modelSelection);
+  const buildDelegationRow = (): StoredDelegation => ({
+    id: randomUUID(), parentThreadId, childThreadId, prompt: task, status: "running",
+    ...(worktree ? { baseBranch: worktree.baseBranch } : {}),
+    ...(request.wait === false && request.notify !== false ? { notify: true } : {}),
+    ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+    // The row its parent reads review facts from, from this delegation on.
+    ...(request.interactionMode === "review" ? { reviewTask: true as const } : {}),
+    // Both sides' models as they stand now: the review same-model check
+    // reads this snapshot, never the live records.
+    ...(parentModel !== null && childModel !== null ? { modelSnapshot: { parent: parentModel, child: childModel } } : {}),
+    createdAt: now, updatedAt: now,
+  });
   const recordDelegation = async (ledgerLocked = false): Promise<void> => {
-    const modelOf = (selection: { instanceId: string; model: string } | undefined) =>
-      selection ? `${selection.instanceId}/${selection.model}` : null;
-    const parentModel = modelOf(parent.modelSelection);
-    const childModel = modelOf(modelSelection);
     const append = ledgerLocked ? ctx.store.appendDelegationLocked.bind(ctx.store) : ctx.store.appendDelegation.bind(ctx.store);
-    await append({
-      id: randomUUID(), parentThreadId, childThreadId, prompt: task, status: "running",
-      ...(worktree ? { baseBranch: worktree.baseBranch } : {}),
-      ...(request.wait === false && request.notify !== false ? { notify: true } : {}),
-      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-      // The row its parent reads review facts from, from this delegation on.
-      ...(request.interactionMode === "review" ? { reviewTask: true as const } : {}),
-      // Both sides' models as they stand now: the review same-model check
-      // reads this snapshot, never the live records.
-      ...(parentModel !== null && childModel !== null ? { modelSnapshot: { parent: parentModel, child: childModel } } : {}),
-      createdAt: now, updatedAt: now,
-    }).catch((cause: unknown) => {
+    await append(buildDelegationRow()).catch((cause: unknown) => {
       if (options.fullResearchRun || options.researchRole !== undefined) throw cause;
-      ctx.store.noteDelegationWriteRefused(cause, childThreadId);
+      ctx.store.noteDelegationWriteFailed(cause, childThreadId);
     });
   };
   const createChild = async (): Promise<StoredThread> => {
     const lead = options.researchRole === undefined ? null : await requireResearchLead(ctx, parentThreadId);
     if (lead) await checkResearchStart(lead.researchRun, options.researchRole!);
-    // In the record's first write: a shell poll can rewrite a new thread from what it read, so a second write could be lost.
-    const child = await createThread(ctx.store, {
+    const input: CreateThreadInput = {
       id: childThreadId,
       ...(options.hidden === true ? { hidden: true } : {}),
       projectId: parent.projectId,
@@ -7627,15 +7616,40 @@ export async function delegate(ctx: OperationContext, request: DelegateRequest, 
         leadThreadId: childThreadId, ...research, messages: [], roles: [], state: "running" as const, createdAt: now, updatedAt: now,
       } } : {}),
       ...(options.researchRole === undefined ? {} : { researchRole: { leadThreadId: parentThreadId, role: options.researchRole } }),
-    });
-    if (lead) {
+    };
+    const run = lead?.researchRun;
+    const leadNext = lead && run ? { ...lead, researchRun: { ...run,
+      roles: [...run.roles, { threadId: childThreadId, role: options.researchRole!, question: task }],
+      messages: [...(run.messages ?? []), { id: randomUUID(), threadId: childThreadId, kind: "handoff" as const, text: task, findings: findingsOf(run), createdAt: now }], updatedAt: now,
+    } } : null;
+    if (ctx.store.transaction) {
+      // One commit: the child's record, its delegation row and the run's
+      // membership land together, so a fault on any of them leaves no
+      // untracked child thread and no half-written run. The fork's session
+      // cursor is part of the record's first write, and the child is recorded
+      // before its session starts, as on the JSONL engine.
+      const child = ctx.store.transaction((tx) => {
+        if (tx.readThreadRecord(childThreadId) !== null) {
+          throw new CliError("THREAD_ALREADY_EXISTS", `A thread already exists with id ${childThreadId}.`, { exitCode: 4, details: { threadId: childThreadId } });
+        }
+        let record = newThreadRecord(ctx.store, input);
+        if (forked !== null) record = { ...record, providerSessions: { ...record.providerSessions, [forked.key]: forked.cursor } };
+        tx.writeThreadRecord(record);
+        tx.appendDelegation(buildDelegationRow());
+        if (leadNext) tx.writeThreadRecord(leadNext);
+        return record;
+      });
+      ctx.store.emit(child.id, "created");
+      if (leadNext) ctx.store.emit(parentThreadId, "research-role-started");
+      return child;
+    }
+    // JSONL engine: the record's first write is the whole story for a shell
+    // poll that could rewrite a new thread from what it read.
+    const child = await createThread(ctx.store, input);
+    if (leadNext) {
       // Publish membership only once clients can describe this delegated task.
       await recordDelegation(true);
-      const run = lead.researchRun;
-      await ctx.store.writeThreadRecord({ ...lead, researchRun: { ...run,
-        roles: [...run.roles, { threadId: child.id, role: options.researchRole!, question: task }],
-        messages: [...(run.messages ?? []), { id: randomUUID(), threadId: child.id, kind: "handoff", text: task, findings: findingsOf(run), createdAt: now }], updatedAt: now,
-      } });
+      await ctx.store.writeThreadRecord(leadNext);
       ctx.store.emit(parentThreadId, "research-role-started");
     }
     return child;
@@ -7652,14 +7666,15 @@ export async function delegate(ctx: OperationContext, request: DelegateRequest, 
     }
     throw cause;
   }
-  if (forked !== null) {
+  if (forked !== null && !ctx.store.transaction) {
     // The child's session resumes the copy instead of starting empty.
     created = { ...created, providerSessions: { ...created.providerSessions, [forked.key]: forked.cursor } };
     await ctx.store.writeThreadRecord(created);
   }
   // Recorded before the child's session starts: that start reads it to tell
-  // the child it is a delegated task (`core/threads/instructions.ts`).
-  if (options.researchRole === undefined) await recordDelegation();
+  // the child it is a delegated task (`core/threads/instructions.ts`). On the
+  // SQLite writer the row is already in the create's commit.
+  if (options.researchRole === undefined && !ctx.store.transaction) await recordDelegation();
   const reportsBack = request.wait === false && request.notify !== false;
   const started = await startTurn(ctx, { threadId: created.id, prompt: task, ...(reportsBack ? { parentNotice: true } : {}) }).catch((cause: unknown) => {
     throw new CliError(
@@ -7724,6 +7739,33 @@ export function resolveResearchPlan(base: ModelSelection, config: CliConfig, pla
 }
 
 /** The user's own conversation can lead a run without becoming a delegated task. */
+/**
+ * Read the record and write the builder's result in one commit on the SQLite
+ * writer, so a research run's state change lands as a single transaction and
+ * a fault leaves no half-written run. The JSONL engine keeps its
+ * read-then-write under the thread lock, as it always did.
+ */
+async function rewriteThreadRecord(store: ThreadStore, threadId: string, build: (current: StoredThread) => StoredThread | null): Promise<StoredThread | null> {
+  if (store.transaction) {
+    let result: StoredThread | null = null;
+    store.transaction((tx) => {
+      const current = tx.readThreadRecord(threadId);
+      if (current === null) return;
+      const next = build(current);
+      if (next === null) return;
+      tx.writeThreadRecord(next);
+      result = next;
+    });
+    return result;
+  }
+  const current = await store.readThreadRecord(threadId);
+  if (current === null) return null;
+  const next = build(current);
+  if (next === null) return null;
+  await store.writeThreadRecord(next);
+  return next;
+}
+
 export async function beginResearchRun(ctx: OperationContext, threadId: string, plan: ResearchPlan): Promise<void> {
   await ctx.store.withThreadLock(threadId, async () => {
     const thread = await ctx.store.readThreadRecord(requireThreadId(threadId));
@@ -7736,13 +7778,18 @@ export async function beginResearchRun(ctx: OperationContext, threadId: string, 
     }
     const approved = resolveResearchPlan(thread.modelSelection, ctx.config, plan);
     const now = ctx.store.nowIso();
-    await ctx.store.writeThreadRecord({ ...thread,
-      ...(thread.researchRun ? { pastResearchRuns: [...(thread.pastResearchRuns ?? []), thread.researchRun] } : {}),
+    const startedAfterTurnId = (await ctx.store.readTurns(threadId)).at(-1)?.id ?? null;
+    // The ended run moves to the history list and its replacement is written
+    // in the same commit, so no reader sees a thread with neither.
+    const written = await rewriteThreadRecord(ctx.store, threadId, (current) => ({
+      ...current,
+      ...(current.researchRun ? { pastResearchRuns: [...(current.pastResearchRuns ?? []), current.researchRun] } : {}),
       researchRun: {
-      leadThreadId: threadId, ...approved, messages: [], roles: [], state: "running", createdAt: now, updatedAt: now,
-      startedAfterTurnId: (await ctx.store.readTurns(threadId)).at(-1)?.id ?? null,
-    } });
-    ctx.store.emit(threadId, "research-run-started");
+        leadThreadId: threadId, ...approved, messages: [], roles: [], state: "running", createdAt: now, updatedAt: now,
+        startedAfterTurnId,
+      },
+    }));
+    if (written !== null) ctx.store.emit(threadId, "research-run-started");
   });
 }
 
@@ -7765,10 +7812,16 @@ async function syncResearchRun(ctx: OperationContext, threadId: string): Promise
     const state = settled ? (task.status === "cancelled" ? "interrupted" : task.status) : "running";
     if (state === thread.researchRun.state && !(own && settled)) return;
     const now = ctx.store.nowIso();
-    await ctx.store.writeThreadRecord({ ...thread, researchRun: { ...thread.researchRun, state, updatedAt: now,
-      ...(own && settled ? { endedAt: now, report: task.summary } : {}),
-    } });
-    ctx.store.emit(threadId, "research-run-changed");
+    // One commit on the SQLite writer: the state, and a finished run's end
+    // and report, land on the record the transaction read.
+    const written = await rewriteThreadRecord(ctx.store, threadId, (current) => (
+      !current.researchRun || !isResearchRunActive(current.researchRun) ? null : {
+        ...current,
+        researchRun: { ...current.researchRun, state, updatedAt: now,
+          ...(own && settled ? { endedAt: now, report: task.summary } : {}) },
+      }
+    ));
+    if (written !== null) ctx.store.emit(threadId, "research-run-changed");
   });
 }
 
@@ -7856,8 +7909,15 @@ export async function submitResearchMessage(ctx: OperationContext, threadId: str
     const round = kind === "verdict" ? (run.messages ?? []).filter((message) => message.kind === "verdict" && message.threadId === threadId).length + 1 : undefined;
     if (round !== undefined && round > 3) throw new CliError("RESEARCH_CAP", "Critic round cap is 3 per critic for the whole run.");
     const message: ResearchMessage = { id: randomUUID(), threadId, kind, text: text.trim(), findings, ...(round === undefined ? {} : { round }), createdAt: ctx.store.nowIso() };
-    await ctx.store.writeThreadRecord({ ...lead, researchRun: { ...run, messages: [...(run.messages ?? []), message], updatedAt: message.createdAt } });
-    ctx.store.emit(leadId, "research-message-submitted");
+    // The run's message list is one record write, committed with the read it
+    // was decided on (a transaction on the SQLite writer).
+    const written = await rewriteThreadRecord(ctx.store, leadId, (current) => (
+      !current.researchRun ? null : {
+        ...current,
+        researchRun: { ...current.researchRun, messages: [...(current.researchRun.messages ?? []), message], updatedAt: message.createdAt },
+      }
+    ));
+    if (written !== null) ctx.store.emit(leadId, "research-message-submitted");
     return message;
   });
 }
@@ -8278,7 +8338,7 @@ export async function cancelTask(ctx: OperationContext, rawParentThreadId: strin
   }
   const stoppedRecovery = continues.length > 0 || recoveryTurnId !== null;
   if (stoppedRecovery) await noteAutoContinueCancelled(ctx, child.id, opts).catch((cause) => {
-    ctx.store.noteDelegationWriteRefused(cause, child.id);
+    ctx.store.noteDelegationWriteFailed(cause, child.id);
   });
   // Nothing live was stopped and nothing pending was taken back: the task
   // ended on its own before this call reached it. Report its own outcome and

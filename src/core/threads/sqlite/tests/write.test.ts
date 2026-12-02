@@ -17,11 +17,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../../config.js";
 import type { BackendEvent } from "../../../events/bus.js";
 import { driverKey, executeTurn, runPromotedTurn, type TurnDriver } from "../../execute.js";
-import { continueThread, editWorkQueue, revertThread, runDueScheduledTurn, transferQueuedMessages } from "../../operations.js";
+import { beginResearchRun, continueThread, delegate, editWorkQueue, revertThread, runDueScheduledTurn, transferQueuedMessages, type OperationContext } from "../../operations.js";
 import { parseQueuePolicy, transferDestinationRequestId } from "../../queue.js";
 import { completeTurn, createThread, holdPromotedTurn, interruptTurn, redeliverUnconfirmedSteers, requeueHeldDispatch, sendTurn, settleThread, unsettleThread } from "../../threads.js";
 import { openThreadStore, type StoreTransaction, type ThreadStore } from "../../store.js";
-import type { StoredActivity, StoredCheckpoint, StoredMessage, StoredThread, StoredTurn } from "../../types.js";
+import type { StoredActivity, StoredCheckpoint, StoredDelegation, StoredMessage, StoredThread, StoredTurn } from "../../types.js";
 import { importJsonlStore } from "../import.js";
 import { SqliteThreadStore, WRITE_QUERIES } from "../store.js";
 import { storeDatabasePath } from "../connection.js";
@@ -353,6 +353,10 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
     for (const [sql, params, index] of [
       [WRITE_QUERIES.rawTurnIds, ["thread-1"], "turns_thread"],
       [WRITE_QUERIES.findLiveDelegation, ["thread-2"], "delegations_child"],
+      [WRITE_QUERIES.delegationById, ["d-1"], "delegations_id"],
+      [WRITE_QUERIES.delegationsByChild, ["thread-2"], "delegations_child"],
+      [WRITE_QUERIES.delegationsByParent, ["thread-1"], "delegations_parent"],
+      [WRITE_QUERIES.delegationByIdempotency, ["thread-1", "once"], "delegations_idempotency"],
       [WRITE_QUERIES.seedTurnSequence, [1, "thread-1", "t-1"], "turns_id"],
       [WRITE_QUERIES.clearNoticeIdentity, ["{}", "thread-1", "m-1"], "messages_id"],
       [WRITE_QUERIES.moveMessages, ["t-2", "thread-1", '["t-1"]'], "messages_turn"],
@@ -811,20 +815,162 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
     expect(await sqlite.shellVersion()).not.toBe(shell);
   });
 
-  it("fails closed where the step does not reach, writing no JSONL behind the database's back", async () => {
+  it("refuses the whole-ledger rewrite this engine does not have, writing no JSONL behind the database's back", async () => {
     const { sqlite } = await engines();
-    const refusal = { code: "SQLITE_WRITES_PENDING" };
-    const delegation = {
-      id: "d-1", parentThreadId: "thread-1", childThreadId: "thread-2", prompt: "do it",
-      status: "running", createdAt: AT, updatedAt: AT, notify: true,
-    } as const;
-    await expect(sqlite.appendDelegation(delegation)).rejects.toMatchObject(refusal);
-    await expect(sqlite.appendDelegationLocked(delegation)).rejects.toMatchObject(refusal);
-    await expect(sqlite.updateDelegation("d-1", { status: "completed" })).rejects.toMatchObject(refusal);
-    await expect(sqlite.updateDelegations([{ id: "d-1", patch: { status: "completed" } }])).rejects.toMatchObject(refusal);
     await expect(sqlite.quarantineProblem("missing")).rejects.toMatchObject({ code: "PROBLEM_NOT_FOUND" });
     await expect(sqlite.rewriteLedger("thread-1", "messages", [])).rejects.toMatchObject({ code: "SQLITE_REWRITE_UNSUPPORTED" });
+  });
+
+  it("answers the same delegation writes as the JSONL store", async () => {
+    const { jsonl, sqlite } = await engines();
+    const script = async (store: ThreadStore): Promise<StoredDelegation[]> => {
+      const now = store.nowIso();
+      const row = (id: string, child: string, key?: string): StoredDelegation => ({
+        id, parentThreadId: "thread-1", childThreadId: child, prompt: "do it", status: "running",
+        ...(key !== undefined ? { idempotencyKey: key } : {}), createdAt: now, updatedAt: now,
+      });
+      await store.appendDelegation(row("d-1", "thread-2", "replay"));
+      await store.appendDelegationLocked(row("d-2", "thread-2"));
+      expect(await store.updateDelegation("d-1", { status: "completed" })).toMatchObject({ id: "d-1", status: "completed" });
+      await store.updateDelegationWith("d-1", (current) => ({ baseBranch: `branched-from-${current.status}` }));
+      // Monotonic by execution sequence: an older settle never overwrites newer work.
+      await store.recordDelegationSettle("d-1", "t-9", 5);
+      await store.recordDelegationSettle("d-1", "t-4", 2);
+      await store.updateDelegations([
+        { id: "d-1", patch: { status: "running" } },
+        { id: "d-2", patch: { status: "cancelled" } },
+      ]);
+      expect(await store.updateDelegation("missing", { status: "completed" })).toBeNull();
+      await store.rewriteDelegationsLocked([{ id: "d-2", patch: { cancelledTurnId: "t-1" } }]);
+      return await store.readDelegations();
+    };
+    expect(await script(sqlite)).toEqual(await script(jsonl));
+    // The indexed lookups agree with the ledger scan on both engines.
+    expect(await sqlite.findLiveDelegation("thread-2")).toEqual((await sqlite.readDelegations())[0]);
+    expect(await sqlite.delegationsByChild("thread-2")).toEqual(await sqlite.readDelegations());
+    expect((await sqlite.delegationsByParent("thread-1")).length).toBe(2);
+    expect(await sqlite.delegationByIdempotencyKey(["thread-1"], "replay")).toMatchObject({ id: "d-1" });
+    expect(await sqlite.delegationByIdempotencyKey(["thread-1"], "absent")).toBeNull();
+    // A transfer moves the task to its continuation in one commit.
+    const transferred = await sqlite.transferDelegation("thread-2", async (source) => ({
+      destination: { ...source, id: "d-3", childThreadId: "thread-1", createdAt: sqlite.nowIso(), updatedAt: sqlite.nowIso() },
+      sourcePatch: { status: "completed" },
+    }));
+    expect(transferred).toMatchObject({ id: "d-1", continuedIn: "thread-1" });
+    const moved = await sqlite.readDelegations();
+    expect(moved.find((entry) => entry.id === "d-1")).toMatchObject({ continuedIn: "thread-1", status: "completed" });
+    expect(moved.find((entry) => entry.id === "d-3")).toMatchObject({ childThreadId: "thread-1", status: "running" });
+    // A retry of the transfer finds the source already moved: nothing new.
+    expect(await sqlite.transferDelegation("thread-2", async (source) => ({
+      destination: { ...source, id: "d-4", childThreadId: "thread-1", createdAt: sqlite.nowIso(), updatedAt: sqlite.nowIso() },
+      sourcePatch: {},
+    }))).toBeNull();
+  });
+
+  it.each([
+    ["the delegation write", "CREATE TRIGGER reject_delegation_settle BEFORE UPDATE ON delegations WHEN new.id = 'delegation' BEGIN SELECT RAISE(ABORT, 'delegation settle fault'); END"],
+    ["the terminal turn write", "CREATE TRIGGER reject_turn_settle BEFORE UPDATE ON turns WHEN new.status = 'completed' BEGIN SELECT RAISE(ABORT, 'turn settle fault'); END"],
+  ] as const)("leaves the whole settle unwritten when %s faults", async (_name, trigger) => {
+    const { sqlite, sqliteRoot } = await engines();
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.query("INSERT INTO delegations (id, parent_thread_id, child_thread_id, status, notify, prompt, created_at, updated_at, rest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("delegation", "thread-1", "thread-2", "running", 1, "do it", AT, AT, "{}");
+    const started = await sendTurn(sqlite, "thread-2", { prompt: "work", parentNotice: true });
+    db.exec(trigger);
+    const triggerName = trigger.split(" ")[2]!;
+    // The baseline is taken with the trigger in place, so the version token
+    // names the store as it is from here on: only this store's own writes
+    // can move it.
+    const before = await sqlite.readDelegations();
+    const version = await sqlite.threadVersion("thread-2");
+    try {
+      await expect(completeTurn(sqlite, "thread-2", started.turn.id, { text: "done" })).rejects.toThrow("fault");
+      // Nothing half-written: the turn is still running, its completion
+      // activity never landed, the delegation row is unmarked, and the
+      // thread's version never moved.
+      expect((await sqlite.readTurns("thread-2")).find((turn) => turn.id === started.turn.id)).toMatchObject({ status: "running" });
+      expect((await sqlite.readActivities("thread-2")).some((row) => row.kind === "turn.completed")).toBe(false);
+      expect(await sqlite.readDelegations()).toEqual(before);
+      expect(await sqlite.threadVersion("thread-2")).toBe(version);
+    } finally {
+      db.exec(`DROP TRIGGER ${triggerName}`);
+    }
+    // The store still works: the settle retries whole.
+    await completeTurn(sqlite, "thread-2", started.turn.id, { text: "done" });
+    expect((await sqlite.readTurns("thread-2")).find((turn) => turn.id === started.turn.id)).toMatchObject({ status: "completed" });
+    expect((await sqlite.readDelegations()).find((row) => row.id === "delegation")).toMatchObject({ settleGeneration: 1, status: "running" });
+  });
+
+  it("settles a turn even when its delegation row cannot be decoded, and reports the bad row", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.query("INSERT INTO delegations (id, parent_thread_id, child_thread_id, status, notify, prompt, created_at, updated_at, rest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("delegation", "thread-1", "thread-2", "running", 1, "do it", AT, AT, "not-json");
+    const started = await sendTurn(sqlite, "thread-2", { prompt: "work", parentNotice: true });
+    await expect(completeTurn(sqlite, "thread-2", started.turn.id, { text: "done" })).resolves.toMatchObject({ turn: { status: "completed" } });
+    expect(sqlite.storeProblems().some((problem) => problem.kind === "delegation-line")).toBe(true);
+    expect(sqlite.storeProblems().some((problem) => problem.kind === "delegation-write")).toBe(false);
+  });
+
+  it("keeps both of two connections' concurrent delegation updates", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const now = sqlite.nowIso();
+    await sqlite.appendDelegation({
+      id: "d-1", parentThreadId: "thread-1", childThreadId: "thread-2", prompt: "do it", status: "running",
+      createdAt: now, updatedAt: now, notify: true,
+    });
+    const other = await SqliteThreadStore.open(sqliteRoot, { clock, busyTimeoutMs: 5000 });
+    stores.push(other);
+    // Each patch lands on the row its own transaction reads, so neither
+    // update erases the other's field.
+    await Promise.all([
+      sqlite.updateDelegation("d-1", { status: "completed" }),
+      other.updateDelegation("d-1", { baseBranch: "feature/concurrent" }),
+    ]);
+    expect(await sqlite.findLiveDelegation("thread-2")).toMatchObject({ id: "d-1", status: "completed", baseBranch: "feature/concurrent" });
+    expect(await other.findLiveDelegation("thread-2")).toMatchObject({ id: "d-1", status: "completed", baseBranch: "feature/concurrent" });
+  });
+
+  it("creates the delegated child and its row in one commit, so a fault leaves nothing and a retry is exactly-once", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    const ctx: OperationContext = {
+      store: sqlite,
+      storeRoot: sqliteRoot,
+      config: DEFAULT_CONFIG,
+      driverFor: () => continueDriver(),
+    };
+    db.exec("CREATE TRIGGER reject_delegate_row BEFORE INSERT ON delegations BEGIN SELECT RAISE(ABORT, 'delegate create fault'); END");
+    const request = { parentThreadId: "thread-1", task: "Do the work.", title: "the task", isolation: "shared" } as const;
+    await expect(delegate(ctx, { ...request, idempotencyKey: "once" })).rejects.toThrow("delegate create fault");
+    // Nothing half-created: no delegation row, no untracked child thread.
     expect(await sqlite.readDelegations()).toEqual([]);
+    expect((await sqlite.listThreadIds()).sort()).toEqual(["thread-1", "thread-2"]);
+    db.exec("DROP TRIGGER reject_delegate_row");
+    const first = await delegate(ctx, { ...request, idempotencyKey: "once" });
+    expect(first.task).toMatchObject({ waitTimedOut: false });
+    // The idempotent retry replays the same task: no second row, no second child.
+    const retry = await delegate(ctx, { ...request, idempotencyKey: "once" });
+    expect(retry.child.id).toBe(first.child.id);
+    expect((await sqlite.readDelegations()).filter((row) => row.idempotencyKey === "once")).toHaveLength(1);
+    expect((await sqlite.listThreadIds()).filter((id) => !["thread-1", "thread-2", first.child.id].includes(id))).toEqual([]);
+  });
+
+  it("leaves no half-written research run when its record write faults", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    const ctx: OperationContext = { store: sqlite, storeRoot: sqliteRoot, config: DEFAULT_CONFIG, driverFor: () => continueDriver() };
+    db.exec("CREATE TRIGGER reject_research_run BEFORE UPDATE OF rest ON threads WHEN json_extract(new.rest, '$.researchRun') IS NOT NULL AND json_extract(old.rest, '$.researchRun') IS NULL BEGIN SELECT RAISE(ABORT, 'research fault'); END");
+    try {
+      await expect(beginResearchRun(ctx, "thread-1", { size: { researchers: 2, critics: 1 } })).rejects.toThrow("research fault");
+      // The thread keeps its record exactly as it was: no run, no history entry.
+      expect((await sqlite.readThreadRecord("thread-1"))?.researchRun).toBeUndefined();
+      expect((await sqlite.readThreadRecord("thread-1"))?.pastResearchRuns).toBeUndefined();
+    } finally {
+      db.exec("DROP TRIGGER reject_research_run");
+    }
+    await beginResearchRun(ctx, "thread-1", { size: { researchers: 2, critics: 1 } });
+    expect((await sqlite.readThreadRecord("thread-1"))?.researchRun).toMatchObject({ state: "running", leadThreadId: "thread-1" });
   });
 
   it("refuses to open without a finished import", async () => {
