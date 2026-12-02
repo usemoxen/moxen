@@ -385,25 +385,25 @@ essential tools to leave the work in progress safe, then stop using tools and
 wait. How the block reaches the model depends on what the provider actually
 offers:
 
-| Provider | Channel | What is verified |
-|---|---|---|
-| Claude Code | an in-process hook's `additionalContext` | Moxen injects it outside the conversation; the provider serializes it as user-role text, the same convention as Moxen's other tagged runtime blocks |
-| OpenCode | a `moxen-usage-notice` session instruction entry | an instruction entry outside the user's messages |
-| Codex | tagged text in the running turn or next prompt | Codex 0.169.0 exposes `thread/inject_items` developer-role items; Moxen does not use them yet, so the tagged block is prepended to the user input (moving to developer items is MXN-418) |
-| Moxen Harness | ordinary text in the running turn or next prompt | no runtime-context channel is used, so its tag is the marker |
+| Provider | Usage and context warnings |
+|---|---|
+| Claude Code | An in-process hook's `additionalContext`, which Claude Code serializes as tagged user-role text. Stamping SDK input with `origin: task-notification` or `auto-continuation` did not move that input out of the user role in the outgoing Messages request. |
+| OpenCode | A `moxen-usage-notice` session instruction entry, outside the user's messages. |
+| Codex | A developer-role item appended with `thread/inject_items` before a new turn. An older app-server gets the tagged block in the prompt instead. A running turn gets a tagged `turn/steer` pinned to that turn: appending a developer item cannot target an exact running turn. |
+| Other providers | Tagged text in the running turn or next prompt, wherever the provider supports delivery. |
 
-The notice has the same provenance as Moxen's other tagged runtime blocks: text
-of that shape in user content is not authenticated, and ending the wait is
-decided by Moxen's state, not by the block's text.
+Task reports, background notices and messages queued by agents carry text or
+output from other sources. On every provider that text stays in the user
+channel; Moxen does not promote it to a developer item or system instruction.
+A provider-native wake already sent to the model cannot be changed by Moxen.
+Tags in user content are not authenticated, and ending the wait is decided by
+Moxen's state, not by the channel or the block's text.
 
 The block never starts a provider turn of its own. On Claude it waits for the
-next prompt or tool batch and stays pending if the turn ends first; on OpenCode
-it is an instruction entry; on Codex it is text. The user's stored message is
-never rewritten — the text a person typed stays the transcript — but on a
-provider with no runtime channel the warning is prefixed to what that provider
-receives for the turn. Pressing stop or a provider that ends the turn before a
-Claude hook fires leaves the warning pending for the next input rather than
-sending a warning-only turn.
+next prompt or tool batch and stays pending if the turn ends first. The user's
+stored message is never rewritten. On a text fallback the warning is prefixed
+to the input the provider receives. Pressing stop or a provider ending the turn
+before a Claude hook fires leaves the warning pending for the next input.
 
 The warning is recorded on the thread per account (Claude, Codex, an OpenCode
 instance) and window reset, not once per thread: switching to another provider
@@ -453,13 +453,18 @@ the same way before anything is prompted, which changes the thread's native
 session id and so its resume cursor. A confirmation that arrives while the
 thread is idle, or while the replacement is still being made, keeps the
 original session. A steer is refused until the new prompt has gone out, and a
-send whose replacement cannot be made fails without prompting. A prepared warning is
-checked again just before the send: a mode change, another window, a reset that
-has passed or a wait that has ended drops it from the prompt or clears the
-provider's slot. On Codex it is part of the user input whether or not Moxen's
-developer items for the same turn are accepted, and the check comes after that
-request and any skill lookup, immediately before `turn/start`. A warning counts
-as delivered only when the prompt that went out carried it.
+send whose replacement cannot be made fails without prompting. A prepared
+warning is checked again just before the send: a mode change, another window,
+a reset that has passed or a wait that has ended drops it or clears the
+provider's slot. Codex writes the warning after other developer items and
+skill lookup. An appended warning applies only to the prompt with its matching
+marker; Moxen rechecks the warning before sending that marker. If Codex does
+not confirm the append, a retry of the same turn uses the tagged text without
+the marker, so a possibly appended warning is not activated as well. A
+Codex warning counts as delivered only when the prompt that carried or
+activated it is accepted. With `retain_client_developer_messages` off, Codex
+compaction removes these developer items. A still-waiting warning is sent
+again on the next eligible automatic input, including after a session resumes.
 
 Only an explicit message from the user ends the wait: a turn the user sent with
 no internal origin, not a usage-control, compaction, handoff or background

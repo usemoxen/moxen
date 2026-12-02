@@ -164,7 +164,8 @@ describe("the model-facing usage notice", () => {
     // Claude's hook is a real runtime channel; the instructions say where both warnings land.
     expect(text).toContain("Claude Code injects the <moxen-usage-notice> and <moxen-context-notice> warnings outside your user turns");
     const codex = buildRuntimeInstructions({ instanceId: "codex", env: { mode: "local", path: "/w", branch: null } });
-    expect(codex).toContain("Codex has no runtime-context channel");
+    expect(codex).toContain("Codex can append these warnings as developer items for a new turn");
+    expect(codex).toContain("An appended warning is historical unless the latest input starts with its matching dispatch marker");
     expect(codex.toLowerCase()).not.toContain("trusted");
   });
 });

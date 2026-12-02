@@ -1147,6 +1147,100 @@ describe("codex runtime notices", () => {
     expect(server.requestsTo("turn/start")).toHaveLength(2);
   });
 
+  it("scopes a context warning to its send and writes a still-current warning again after compaction and resume", async () => {
+    const transport = new FakeCodexTransport();
+    const driver = new CodexDriver({ transport });
+    const warning = "<moxen-context-notice>context is nearly full</moxen-context-notice>";
+    await Effect.runPromise(driver.startSession(START));
+    try {
+      const firstServer = transport.sessions[0]!.server;
+      const send = (storeTurnId: string, prompt: string, warningAtSend?: () => Promise<string | null>) =>
+        Effect.runPromise(driver.sendTurn({ threadId: START.threadId, storeTurnId, prompt, ...(warningAtSend ? { warningAtSend } : {}) }));
+      const markerFor = (server: FakeCodexServer, prompt: string): string => {
+        const write = server.requestsTo("thread/inject_items");
+        expect(write).toHaveLength(1);
+        const params = write[0]!.params as { items: Array<{ role: string; content: [{ text: string }] }> };
+        expect(params.items).toHaveLength(1);
+        expect(params.items[0]?.role).toBe("developer");
+        const text = params.items[0]!.content[0].text;
+        expect(text).toContain(warning);
+        const marker = /<moxen-warning-dispatch id="[^"]+"\/>/u.exec(text)?.[0];
+        expect(marker).toBeDefined();
+        expect(userInputs(server).at(-1)).toBe(`${marker}\n\n${prompt}`);
+        return marker!;
+      };
+      const first = await send("t1", "task completed", async () => warning);
+      await settleTurn(driver, firstServer, first);
+      const firstMarker = markerFor(firstServer, "task completed");
+
+      const compact = await send("t2", "/compact", async () => warning);
+      await settleTurn(driver, firstServer, compact);
+      expect(firstServer.requestsTo("thread/compact/start")).toHaveLength(1);
+      expect(firstServer.requestsTo("thread/inject_items")).toHaveLength(1);
+      await Effect.runPromise(driver.stopSession(START.threadId));
+      await Effect.runPromise(driver.startSession(START));
+      const resumed = transport.sessions.at(-1)!.server;
+      expect(resumed.requestsTo("thread/resume")).toHaveLength(1);
+      // Even if core retries the same logical input, its new marker does not
+      // reactivate any item from the earlier session's history.
+      const reminder = await send("t1", "task completed", async () => warning);
+      await settleTurn(driver, resumed, reminder);
+      expect(markerFor(resumed, "task completed")).not.toBe(firstMarker);
+      const explicit = await send("t4", "continue my work", async () => null);
+      await settleTurn(driver, resumed, explicit);
+      expect(resumed.requestsTo("thread/inject_items")).toHaveLength(1);
+      expect(userInputs(resumed).at(-1)).toBe("continue my work");
+    } finally {
+      await Effect.runPromise(driver.stopAll());
+    }
+  });
+
+  it("does not activate a warning that expired while its developer item was in flight", async () => {
+    let warning: string | null = "<moxen-context-notice>context is nearly full</moxen-context-notice>";
+    const transport = new FakeCodexTransport({ beforeResponse: async (method) => {
+      if (method === "thread/inject_items") warning = null;
+    } });
+    const driver = new CodexDriver({ transport });
+    await Effect.runPromise(driver.startSession(START));
+    const server = transport.sessions[0]!.server;
+    try {
+      const sent = await Effect.runPromise(driver.sendTurn({ threadId: START.threadId, prompt: "automatic input", warningAtSend: async () => warning }));
+      await settleTurn(driver, server, sent);
+      expect(server.requestsTo("thread/inject_items")).toHaveLength(1);
+      expect(userInputs(server)).toEqual(["automatic input"]);
+      expect(sent.warningChannel).toBeUndefined();
+    } finally {
+      await Effect.runPromise(driver.stopAll());
+    }
+  });
+
+  it("retries an unconfirmed warning as text without activating a possibly appended warning", async () => {
+    const transport = new FakeCodexTransport();
+    const driver = new CodexDriver({ transport });
+    await Effect.runPromise(driver.startSession(START));
+    const { client, server } = transport.sessions[0]!;
+    const request = client.request.bind(client);
+    const spy = vi.spyOn(client, "request").mockImplementation(async (method, params, timeoutMs) => {
+      const result = await request(method, params, timeoutMs);
+      if (method === "thread/inject_items" && JSON.stringify(params).includes("<moxen-usage-notice>")) throw new Error("warning acknowledgment lost");
+      return result;
+    });
+    const warning = "<moxen-usage-notice>stop safely</moxen-usage-notice>";
+    const input = { threadId: START.threadId, storeTurnId: "retry", prompt: "automatic input", notices: [INSTRUCTIONS], warningAtSend: async () => warning };
+    try {
+      await expect(Effect.runPromise(driver.sendTurn(input))).rejects.toThrow(/warning acknowledgment lost/u);
+      expect(userInputs(server)).toEqual([]);
+      const retried = await Effect.runPromise(driver.sendTurn(input));
+      await settleTurn(driver, server, retried);
+      expect(server.requestsTo("thread/inject_items")).toHaveLength(2); // One batch of each kind; neither replayed.
+      expect(userInputs(server)).toEqual([`${warning}\n\nautomatic input`]);
+      expect(retried.warningChannel).toBe("text");
+    } finally {
+      spy.mockRestore();
+      await Effect.runPromise(driver.stopAll());
+    }
+  });
+
   it("reads a method-not-found reply as an older runtime, not as a failed turn", async () => {
     const transport = new FakeCodexTransport();
     const driver = new CodexDriver({ transport });

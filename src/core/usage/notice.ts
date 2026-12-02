@@ -4,8 +4,9 @@
  *
  * The warning follows the same convention as Moxen's other tagged runtime
  * blocks. Claude takes it through an in-process hook's `additionalContext`,
- * OpenCode through a session instruction entry outside the user's messages,
- * and Codex and the Moxen Harness as ordinary text. Only Moxen's dispatch
+ * and OpenCode through a session instruction entry outside the user's messages.
+ * Codex appends a developer item for a new prompt when supported, but steers
+ * a running turn with text. Other providers use text. Only Moxen's dispatch
  * state ends the wait, never the text of a block.
  *
  * The durable per-account record is history: the window key, its facts,

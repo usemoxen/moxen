@@ -252,6 +252,7 @@ const CONTEXT_NOTICE_LINE =
 function usageNoticeChannelLine(harness: string): string {
   if (harness === "Claude Code") return "Claude Code injects the <moxen-usage-notice> and <moxen-context-notice> warnings outside your user turns through its runtime hook context.";
   if (harness === "OpenCode") return "OpenCode injects the <moxen-usage-notice> and <moxen-context-notice> warnings as session instruction entries, outside your user turns.";
+  if (harness === "Codex") return "Codex can append these warnings as developer items for a new turn. An appended warning is historical unless the latest input starts with its matching dispatch marker. A running turn or an older runtime receives the tagged warning as ordinary text.";
   return `${harness} has no runtime-context channel: the warnings arrive as ordinary text in the conversation, so their tags are the only marker.`;
 }
 

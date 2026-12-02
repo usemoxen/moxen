@@ -201,13 +201,11 @@ export interface ProviderSendTurnInput {
   /** Logical delivery identity for retrying notice injection, independent of the provider turn ID. */
   readonly storeTurnId?: string;
   /**
-   * Moxen's text warning for this turn, for a driver with
-   * `capabilities.warningAtSend`; `prompt` and `fallbackPrompt` then carry
-   * none. Ask once everything else the driver awaits to build the request is
-   * done (developer items included), immediately before the request that
-   * carries the prompt, with nothing awaited in between. Put a non-null answer
-   * ahead of whichever prompt goes out, never in a developer item. Moxen counts
-   * the warning as delivered only if it was asked for and the send succeeded.
+   * Moxen's warning for this turn, for a driver with `capabilities.warningAtSend`.
+   * Neither prompt carries it. Ask after preparing the input and immediately
+   * before sending it. If the driver appends a warning separately, ask again
+   * before the prompt so an out-of-date warning isn't used. Moxen counts it as
+   * delivered only when the prompt that carried or activated it is accepted.
    */
   readonly warningAtSend?: () => Promise<string | null>;
   /**
@@ -238,6 +236,8 @@ export function promptWithNotices(prompt: string, notices: readonly string[] | u
 export interface ProviderTurnStartResult {
   readonly threadId: ThreadId;
   readonly turnId: TurnId;
+  /** Delivery of the warning from `warningAtSend`, when it rode this prompt. */
+  readonly warningChannel?: "runtime" | "text";
 }
 
 export type ProviderApprovalDecision =
@@ -758,8 +758,8 @@ export interface ProviderAdapter<TError = unknown> extends ProviderSessionTitles
    * `moxen-usage-notice` instruction entry via `setInstructions`), or clear
    * it with null. Called after a cold session is attached and before its
    * first send, and at each dispatch. The return says what the provider
-   * accepted, never that the model read it. Omitted by Codex and the
-   * Harness: their warning is ordinary text.
+   * accepted, never that the model read it. Providers without a slot attach
+   * warnings to the turn input, or append a turn-scoped developer item.
    */
   readonly reconcileNotice?: (
     threadId: ThreadId,

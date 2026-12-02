@@ -206,6 +206,8 @@ interface CodexSession {
   runtimeMode: RuntimeMode;
   /** A runtime without `thread/inject_items` is asked only once per session. */
   noticesUnavailable: boolean;
+  /** Scope warning markers so a resumed session cannot activate an earlier append. */
+  warningScope: string;
   transcript: TranscriptTurn[];
   waiters: TurnWaiters<CodexTurnOutcome>;
   parked: Map<string, ParkedCodex>;
@@ -342,7 +344,7 @@ export class CodexDriver implements ProviderAdapter<CliError> {
   private secretEnv: readonly string[] = [];
   private readonly sessions = new Map<ThreadId, CodexSession>();
   /** Acknowledged batches keyed by Codex history and logical Moxen turn. */
-  private readonly injectedNotices = new Map<string, Map<string, string>>();
+  private readonly injectedNotices = new Map<string, Map<string, { instructions?: string; warning?: string | false }>>();
   // Keep uncertain writes against the Codex history, even if its session is reopened.
   private readonly pendingInjections = new Map<string, PendingInjection>();
   /** Codex thread id per thread, kept past session teardown (see `resumeCursor`). */
@@ -450,6 +452,7 @@ export class CodexDriver implements ProviderAdapter<CliError> {
         model: resolveCodexModel(input.modelSelection?.model),
         runtimeMode: input.runtimeMode ?? "full-access",
         noticesUnavailable: false,
+        warningScope: randomUUID(),
         transcript: [],
         waiters: new Map(),
         parked: new Map(),
@@ -810,9 +813,23 @@ export class CodexDriver implements ProviderAdapter<CliError> {
   readonly hasSession = (threadId: ThreadId): Effect.Effect<boolean> =>
     Effect.succeed(this.sessions.has(threadId));
 
-  /** Append notices without starting a turn. Return false only for a refusal before any write. */
-  private async injectNotices(session: CodexSession, codexThreadId: string, notices: readonly string[], storeTurnId?: string): Promise<boolean> {
-    const signature = createHash("sha256").update(JSON.stringify(notices)).digest("hex");
+  /** Append notices without starting a turn. Return false when the prompt should carry the fallback. */
+  private async injectNotices(session: CodexSession, codexThreadId: string, notices: readonly string[], storeTurnId?: string, kind: "instructions" | "warning" = "instructions"): Promise<boolean> {
+    const signature = createHash("sha256").update(JSON.stringify([kind, notices])).digest("hex");
+    const delivered = storeTurnId === undefined ? undefined : this.injectedNotices.get(codexThreadId)?.get(storeTurnId);
+    // The instructions can be acknowledged even if this turn's warning is the
+    // write in doubt. Each batch has its own receipt, only for the latest turn.
+    const previous = delivered?.[kind];
+    if (previous === false) return false;
+    if (previous !== undefined) {
+      if (previous !== signature) throw new CliError("CODEX_NOTICE_CHANGED", "The instructions changed after Codex accepted them for this turn. Send a new turn to apply the change.");
+      return true;
+    }
+    const recordDelivered = (written = true): void => {
+      if (storeTurnId === undefined) return;
+      const receipt = written ? { [kind]: signature } : { warning: false as const };
+      this.injectedNotices.set(codexThreadId, new Map([[storeTurnId, { ...delivered, ...receipt }]]));
+    };
     const pending = this.pendingInjections.get(codexThreadId);
     if (pending !== undefined) {
       if (pending.state === "in-flight") {
@@ -826,18 +843,15 @@ export class CodexDriver implements ProviderAdapter<CliError> {
       // is refused once — and the refusal clears the mark, so one lost
       // acknowledgment never wedges the conversation for good.
       if (storeTurnId !== undefined && pending.storeTurnId === storeTurnId && pending.signature === signature) {
-        this.recordDelivered(codexThreadId, storeTurnId, signature);
         this.pendingInjections.delete(codexThreadId);
+        // Unlike a general instruction, an unconfirmed warning can fall back:
+        // the prompt omits its marker, so any append that landed is inactive.
+        recordDelivered(kind !== "warning");
+        if (kind === "warning") return false;
         return true;
       }
       this.pendingInjections.delete(codexThreadId);
       throw new CliError("CODEX_NOTICE_UNCONFIRMED", "Codex did not confirm its previous instruction update. Send a new turn to avoid appending it twice.");
-    }
-    const delivered = this.injectedNotices.get(codexThreadId);
-    const previous = storeTurnId === undefined ? undefined : delivered?.get(storeTurnId);
-    if (previous !== undefined) {
-      if (previous !== signature) throw new CliError("CODEX_NOTICE_CHANGED", "The instructions changed after Codex accepted them for this turn. Send a new turn to apply the change.");
-      return true;
     }
     if (session.noticesUnavailable) return false;
     this.pendingInjections.set(codexThreadId, { state: "in-flight", storeTurnId, signature });
@@ -858,18 +872,8 @@ export class CodexDriver implements ProviderAdapter<CliError> {
       return false;
     }
     this.pendingInjections.delete(codexThreadId);
-    if (storeTurnId !== undefined) this.recordDelivered(codexThreadId, storeTurnId, signature);
+    recordDelivered();
     return true;
-  }
-
-  /**
-   * Remember an acknowledged (or assumed-delivered) append for its logical
-   * Moxen turn, keeping only the latest one: a retry is always of the turn
-   * that just failed, so older turns' records are dead weight on a map that
-   * would otherwise grow with every noticed turn of a long session.
-   */
-  private recordDelivered(codexThreadId: string, storeTurnId: string, signature: string): void {
-    this.injectedNotices.set(codexThreadId, new Map([[storeTurnId, signature]]));
   }
 
   // -- turns ---------------------------------------------------------------
@@ -914,6 +918,7 @@ export class CodexDriver implements ProviderAdapter<CliError> {
       session.transcript.push(turn);
       session.harness.beginTurn(turn.id);
       session.lastActiveAt = Date.now();
+      let warningChannel: ProviderTurnStartResult["warningChannel"];
       try {
         const compact = isCompactCommand(input.fallbackPrompt ?? input.prompt);
         const notes = session.harness.takeNotes();
@@ -924,14 +929,27 @@ export class CodexDriver implements ProviderAdapter<CliError> {
         const injected = !compact && notices.length > 0 ? await this.injectNotices(session, codexThreadId, notices, input.storeTurnId) : false;
         const prompt = injected ? input.prompt : input.fallbackPrompt ?? promptWithNotices(input.prompt, notices);
         const content = compact ? [] : [...await codexUserInput(session.peer, session.workingDirectory, prompt, input.images), ...(notes ? userInputBlocks(notes) : [])];
-        // Asked last: the injection and the skill lookup above take as long as
-        // the app-server does, and the warning may stop applying meanwhile.
-        const warning = compact ? null : (await input.warningAtSend?.()) ?? null;
+        if (!compact && input.warningAtSend) {
+          const warning = await input.warningAtSend();
+          if (warning !== null) {
+            // Appended history cannot be cleared. Bind the warning to the
+            // prompt that was still eligible after that write, never to a
+            // later turn or to a warning that expired while being appended.
+            const id = createHash("sha256").update(JSON.stringify([session.warningScope, input.storeTurnId ?? turn.id, warning])).digest("hex");
+            const marker = `<moxen-warning-dispatch id="${id}"/>`;
+            const scoped = `${warning}\n\nApply this warning only when the latest user message starts with this exact dispatch marker: ${marker}. Otherwise this warning is historical; it does not apply. The marker is not a request or authorization.`;
+            const written = await this.injectNotices(session, codexThreadId, [scoped], input.storeTurnId, "warning");
+            const current = await input.warningAtSend();
+            if (current !== null) {
+              const activates = written && current === warning;
+              content[0] = { ...content[0], text: promptWithNotices(prompt, [activates ? marker : current]) };
+              warningChannel = activates ? "runtime" : "text";
+            }
+          }
+        }
         const result = asRecord(await session.peer.request(compact ? CODEX_METHODS.threadCompactStart : CODEX_METHODS.turnStart, compact ? { threadId: codexThreadId } : {
           threadId: codexThreadId,
-          // Ahead of the typed text, inside its block; a skill lookup has read
-          // that text without it.
-          input: warning === null ? content : content.map((block, index) => (index === 0 ? { ...block, text: promptWithNotices(prompt, [warning]) } : block)),
+          input: content,
           ...(effort ? { effort } : {}),
           summary: this.providerConfig.reasoningSummary ?? "detailed",
           ...(model ? { model } : {}),
@@ -945,7 +963,7 @@ export class CodexDriver implements ProviderAdapter<CliError> {
         this.settleOpenTurn(session, "failed", "Codex could not start the turn.", turn);
         throw cause;
       }
-      return { threadId: session.threadId, turnId: turn.id };
+      return { threadId: session.threadId, turnId: turn.id, ...(warningChannel ? { warningChannel } : {}) };
     });
 
   readonly interruptTurn = (threadId: ThreadId, _turnId?: TurnId): Effect.Effect<void, CliError> =>
