@@ -3372,7 +3372,8 @@ export class DirectConnection implements ClientApi {
     const cursor = driver.resumeCursor?.(thread.id) ?? thread.providerSessions?.[provider] ?? null;
     // Moxen's own record of the thread, for a driver whose provider refuses
     // the copy; never sent anywhere but the thread's own provider session.
-    const transcript = await store.readTranscript(thread.id);
+    // A record that cannot be read costs the digest, never the side question.
+    const transcript = await store.readTranscript(thread.id).catch(() => null);
     const digest = transcript === null ? null : sideQuestionDigest({ title: thread.title, turns: transcript.turns, messages: transcript.messages });
     const answer = await driver.sideQuestion({
       cursor,
