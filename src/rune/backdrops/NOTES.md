@@ -39,4 +39,10 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 
 ## Scene Notes & Benchmarks
 
-*(Populated per scene as each scene is implemented, inspected in dark + light themes at multiple timestamps, revised, and benchmarked.)*
+### 1. Opus (`opus`) — Spiral Galaxy
+- **Identity**: Grand two-arm logarithmic spiral galaxy in the upper right, domain-warped plum/indigo/clay nebula, differential-rotation dark dust lanes, 8-spike Claude diffraction nucleus, twinkling multi-temperature starfield + 4-point hero stars, periodic twin-tail comet (`--variant comet`), subtle pointer gravitational lens + star brightening.
+- **Techniques**: `Rgba16Float` HDR sky pass sampling the procedural mipmapped noise texture + instanced Gaussian/Airy star pass (3,200 High / 2,000 Standard / 700 Low) + 4-level Dual-Kawase bloom + ACES Filmic tonemap + blue-noise TPDF dithering + reading-column legibility scrim.
+- **Visual revision**: v1 suffered `pow(negative, 2.8)` NaN black dots along the spiral trough and an over-exposed core from stars piling at `r ≈ 0` + heavy marble warping. v2 clamped all `pow` bases, hollowed the inner star radius (`r >= 0.065`), softened nebula mip sampling (`lod 1.6..2.2`), and tuned bloom threshold `0.85` / strength `0.28` so the 8-spike spark and spiral dust lanes read cleanly in both dark and light themes.
+- **Measured perf** (Apple M5, 1440×900@2x Standard): CPU p50 ~0.31 ms / p99 ~0.42 ms; GPU ~1.0–2.2 ms.
+- **Planned upgrade**: Compute-driven star & dust-cloud simulation with higher particle count and pointer gravitational velocity kick.
+

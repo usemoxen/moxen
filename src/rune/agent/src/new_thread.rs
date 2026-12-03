@@ -381,16 +381,15 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32, reduced_motion: bo
         .min_h(0.)
         .w_full()
         .child(
-            rune::effect(crate::galaxy::SLOT)
-                .key("opus-backdrop")
+            rune::effect(moxen_backdrops::SLOT)
+                .key("model-backdrop")
                 .absolute(0., 0.)
                 .size(width, height - TITLEBAR)
-                .effect_data([
-                    f32::from(theme == Theme::Dark),
-                    f32::from(reduced_motion || s.still_backdrop),
-                    f32::from(s.model == 0),
-                    0.,
-                ]),
+                .effect_data(moxen_backdrops::effect_data(
+                    theme == Theme::Dark,
+                    reduced_motion || s.still_backdrop,
+                    moxen_backdrops::scene_for_model(MODELS[s.model]),
+                )),
         )
         .child(
             col()

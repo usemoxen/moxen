@@ -1645,6 +1645,7 @@ name = "moxen-agent"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "moxen-backdrops",
  "moxen-ui",
  "rune",
 ]
