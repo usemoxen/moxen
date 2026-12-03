@@ -101,6 +101,12 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 - **Visual revision**: v1 had contour-line marbling across the entire screen; v2 replaced contour lines with directional backlit UV ionization rims and tightened the nebula to the upper-right leaving the reading column calm; v3 fixed cell-boundary clipping on the 4-point diffraction hero stars by placing 5 unclipped nursery hero O-stars.
 - **Measured perf** (Apple M5, 1440×900@2x Standard): GPU 2.6–3.0 ms.
 
+### 11. Neon (`neon`) — Noble-Gas Plasma Discharge & Obsidian Reflections
+- **Identity**: High-voltage noble-gas discharge (585–640 nm) in a midnight-cobalt obsidian darkroom: three interlocking 3D-projected precessing neon orbital rings (640 nm vermilion, electric crimson-magenta, 585 nm amber) with counter-rotating plasma striations around a pulsing cathode core, braided plasma filaments on the left flank, liquid-glass rippled obsidian floor reflections across the bottom, and forked capacitive high-voltage plasma arcs leaping from the cathode to the pointer.
+- **Techniques**: Gradient-normalized ellipse SDFs with 3D front/back depth weighting, moving discharge beads & orbiting packets, mirrored noise-rippled floor evaluation (`eval_neon_scene`), HDR Dual-Kawase bloom on incandescent plasma cores, and vivid scarlet/magenta graphic ink mode in light theme.
+- **Visual revision**: v1 ambient darkroom haze spread slightly wide across the center column, the mirrored floor reflection barely caught the bottom of the 3 rings, and light-theme plasma cores washed slightly pale. v2 tightened the cobalt/magenta ambient envelope, increased floor vertical reflection reach (`3.35x`) so all three interlocking rings shimmer cleanly across the obsidian floor, and gave light-theme cores crisp crimson ink contrast.
+- **Measured perf** (Apple M5, 1440×900@2x Standard): GPU 2.52–2.88 ms.
+
 
 
 

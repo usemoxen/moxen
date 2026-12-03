@@ -187,6 +187,7 @@ pub struct SceneRegistry {
     terra: Option<FullscreenScene>,
     luna: Option<luna::LunaPipeline>,
     hydrogen: Option<FullscreenScene>,
+    neon: Option<FullscreenScene>,
 }
 
 impl SceneRegistry {
@@ -270,6 +271,7 @@ impl SceneRegistry {
             terra: None,
             luna: None,
             hydrogen: None,
+            neon: None,
         }
     }
 
@@ -388,6 +390,17 @@ impl SceneRegistry {
                         &self.bgl,
                         "backdrop-hydrogen",
                         include_str!("../shaders/hydrogen.wgsl"),
+                    )
+                });
+                pipe.draw(encoder, target, bg, ts);
+            }
+            SceneId::Neon => {
+                let pipe = self.neon.get_or_insert_with(|| {
+                    FullscreenScene::new(
+                        device,
+                        &self.bgl,
+                        "backdrop-neon",
+                        include_str!("../shaders/neon.wgsl"),
                     )
                 });
                 pipe.draw(encoder, target, bg, ts);
