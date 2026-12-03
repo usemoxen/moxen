@@ -89,6 +89,13 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 - **Visual revision**: v1 had high-frequency perspective moiré on the lunar surface, an overly crimson terminator band, and busy small continents. v2 introduced distance-scaled mip LOD (`1.2..4.8`) plus analytical lunar craters, broadened continental/cloud scales, and softened twilight scattering (`0.028`).
 - **Measured perf** (Apple M5, 1440×900@2x Standard): GPU 1.19–1.31 ms.
 
+### 9. Luna (`luna`) — Moon Over Night Earth & Aurora Ribbons
+- **Identity**: Terra turned around: a curving night-side Earth horizon along the bottom glittering with golden cities under a thin blue Rayleigh atmosphere and green 557.7 nm airglow; 5 layered 3D-folded aurora curtain ribbons dancing above the horizon in emerald-green -> teal -> violet emission; above in the upper right hangs the 3D Moon with 11 authentic near-side maria (Procellarum, Imbrium, Serenitatis, Tranquillitatis, Crisium…), Tycho & Copernicus ejecta rays, cool blue-silver earthshine (`--variant crescent` / `--variant aurora`), and pointer-driven phases.
+- **Techniques**: Raycast 3D Moon + night-Earth sky pass + real instanced triangle-strip aurora curtain ribbon meshes (`scenes/luna.rs`, 96 segments × up to 5 layers) with viewing-angle fold thickening (`18 / (dx + 6)`) and Dual-Kawase HDR bloom.
+- **Visual revision**: v1 light-theme aurora ribbons were too pale and the night Earth horizon was slightly heavy-navy. v2 lifted light-theme Earth to a calm twilight slate-blue and raised light-theme watercolor aurora opacity so both themes balance cleanly.
+- **Measured perf** (Apple M5, 1440×900@2x Standard): GPU ~1.56 ms.
+
+
 
 
 

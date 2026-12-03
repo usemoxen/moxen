@@ -3,6 +3,7 @@
 
 pub mod astra;
 pub mod lepidoptera;
+pub mod luna;
 pub mod opus;
 
 use rune::wgpu;
@@ -184,6 +185,7 @@ pub struct SceneRegistry {
     mythos: Option<lepidoptera::LepidopteraPipeline>,
     astra: Option<astra::AstraPipeline>,
     terra: Option<FullscreenScene>,
+    luna: Option<luna::LunaPipeline>,
 }
 
 impl SceneRegistry {
@@ -265,6 +267,7 @@ impl SceneRegistry {
             mythos: None,
             astra: None,
             terra: None,
+            luna: None,
         }
     }
 
@@ -369,6 +372,12 @@ impl SceneRegistry {
                     )
                 });
                 pipe.draw(encoder, target, bg, ts);
+            }
+            SceneId::Luna => {
+                let pipe = self
+                    .luna
+                    .get_or_insert_with(|| luna::LunaPipeline::new(device, &self.bgl));
+                pipe.draw(encoder, target, bg, dark, quality, ts);
             }
             // Unfinished scenes gracefully fall back to Opus until their commit lands.
             _ => {
