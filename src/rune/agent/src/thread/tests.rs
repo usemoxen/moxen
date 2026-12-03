@@ -227,3 +227,191 @@ fn a_compaction_is_one_boundary_block_with_its_counts() {
     );
     assert!(summary.contains("only retries 429s"));
 }
+
+/// A source whose transcript a script advances: deltas on the open reply, then
+/// a tool call starting and finishing.
+struct Stream {
+    rows: std::sync::Arc<Vec<Message>>,
+    queued: Vec<moxen_agent_data::model::Queued>,
+    running: bool,
+}
+
+impl Stream {
+    fn new() -> Self {
+        Self {
+            rows: std::sync::Arc::new(vec![Message::User {
+                text: "retry the failing upload".into(),
+                images: vec![],
+            }]),
+            queued: vec![],
+            running: false,
+        }
+    }
+
+    /// The reply being written grows by one word.
+    fn delta(&mut self, words: &str) {
+        let rows = std::sync::Arc::make_mut(&mut self.rows);
+        match rows.last_mut() {
+            Some(Message::Assistant { text, .. }) if self.running => {
+                text.push_str(words);
+                text.push(' ');
+            }
+            _ => rows.push(Message::Assistant {
+                text: format!("{words} "),
+                at: "Thu 09:38".into(),
+            }),
+        }
+        self.running = true;
+    }
+
+    fn push(&mut self, message: Message) {
+        std::sync::Arc::make_mut(&mut self.rows).push(message);
+    }
+}
+
+impl ThreadSource for Stream {
+    fn list_threads(&self) -> Vec<moxen_agent_data::model::Thread> {
+        vec![moxen_agent_data::model::Thread {
+            id: 0,
+            title: "Streamed".into(),
+            model: "Opus 5.5".into(),
+            status: if self.running {
+                moxen_agent_data::model::Status::Running
+            } else {
+                moxen_agent_data::model::Status::Idle
+            },
+            activity: String::new(),
+            project: "harbor-api".into(),
+            depth: 0,
+            settled: false,
+            started_at: None,
+            runtime_mode: "approval-required".into(),
+            interaction_mode: "default".into(),
+        }]
+    }
+
+    fn messages(&self, _: usize) -> std::sync::Arc<Vec<Message>> {
+        self.rows.clone()
+    }
+
+    fn stream_word(&mut self, _: usize, message: usize, word: &str, finished: bool) {
+        let rows = std::sync::Arc::make_mut(&mut self.rows);
+        if let Some(Message::Assistant { text, .. }) = rows.get_mut(message) {
+            text.push_str(word);
+        }
+        if finished {
+            self.running = false;
+        }
+    }
+
+    fn queued(&self, _: usize) -> Vec<moxen_agent_data::model::Queued> {
+        self.queued.clone()
+    }
+
+    fn take_queued(&mut self, _: usize, _: &str) -> Option<moxen_agent_data::attachments::Prompt> {
+        None
+    }
+
+    fn edit_queued(&mut self, _: usize, _: &str, _: moxen_agent_data::model::QueueEdit) {}
+
+    fn send_queued_now(&mut self, _: usize, _: &str) -> Option<moxen_agent_data::model::Reply> {
+        None
+    }
+
+    fn send_message(
+        &mut self,
+        _: usize,
+        _: moxen_agent_data::attachments::Prompt,
+        _: moxen_agent_data::model::Delivery,
+    ) -> Option<moxen_agent_data::model::Reply> {
+        None
+    }
+
+    fn stop(&mut self, _: usize) {
+        self.running = false;
+    }
+}
+
+/// A live transcript is appended to, never rebuilt from scratch: the reply
+/// grows in place and streams, a tool call settles, and the group the reader
+/// unrolled and the viewport's place at the bottom survive every frame of it.
+#[test]
+fn a_streamed_transcript_is_appended_to_and_keeps_what_the_reader_opened() {
+    let mut source = Stream::new();
+    let mut thread = Thread::from_source(&source, 0);
+    assert_eq!(thread.origin, Origin::Source);
+    assert_eq!(thread.source_id, 0);
+    // One prompt, nothing else yet: the screen is ready, not empty.
+    assert_eq!(thread.stage, Stage::Ready);
+    assert_eq!(thread.blocks.len(), 1);
+
+    // The reply starts, one word per frame.
+    source.delta("I'll");
+    assert!(thread.sync(&source), "a delta redraws");
+    source.delta("retry");
+    assert!(thread.sync(&source));
+    let text = match thread.blocks.last().expect("a block") {
+        Block::Assistant {
+            text, streaming, ..
+        } => {
+            assert!(*streaming);
+            text.clone()
+        }
+        other => panic!("not the reply: {other:?}"),
+    };
+    assert_eq!(text, "I'll retry ");
+    // The unchanged frame is not a redraw.
+    assert!(!thread.sync(&source), "nothing arrived, nothing to draw");
+
+    // A tool call starts, and the group it opens is unrolled by the reader.
+    source.push(Message::Tool {
+        name: "command".into(),
+        summary: "bun test src/uploads".into(),
+        output: String::new(),
+        meta: String::new(),
+        failed: false,
+        running: true,
+    });
+    assert!(thread.sync(&source));
+    let group_key = thread
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Tools { key, .. } => Some(key.clone()),
+            _ => None,
+        })
+        .expect("a group");
+    thread.toggle(&group_key);
+    assert!(thread.is_open(&group_key));
+
+    // It finishes: the same row, settled, and the reader's group is still open.
+    let rows = std::sync::Arc::make_mut(&mut source.rows);
+    if let Some(Message::Tool {
+        meta,
+        output,
+        running,
+        ..
+    }) = rows.last_mut()
+    {
+        *meta = "1.0s".into();
+        *output = "14 pass".into();
+        *running = false;
+    }
+    assert!(thread.sync(&source));
+    assert!(
+        thread.is_open(&group_key),
+        "an appended row never renumbers the ones before it"
+    );
+    match thread.blocks.iter().find(|block| block.key() == group_key) {
+        Some(Block::Tools { steps, .. }) => {
+            assert_eq!(steps[0].meta, "1.0s");
+            assert!(!steps[0].running);
+        }
+        other => panic!("not the same group: {other:?}"),
+    }
+    // Following the newest row is the viewport's own state, and syncing rows
+    // says nothing about it.
+    assert!(thread.at_bottom);
+    assert!(!thread.far);
+    assert_eq!(thread.rows.len(), 3);
+}
