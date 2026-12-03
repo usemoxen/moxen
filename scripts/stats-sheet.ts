@@ -19,7 +19,8 @@ import { Canvas, encodePng, rgb } from "../src/core/usage/png.js";
 import type { StatsRange } from "../src/core/usage/stats.js";
 import { readUsageStats } from "../src/core/usage/statsstore.js";
 import { loadConfig } from "../src/core/config.js";
-import { openThreadStore, resolveStoreRoot } from "../src/core/threads/store.js";
+import { openThreadStore, readStoreVersion, resolveStoreRoot, SQLITE_STORE_FORMAT_VERSION, type ThreadReads } from "../src/core/threads/store.js";
+import { SqliteThreadReader } from "../src/core/threads/sqlite/read.js";
 import { cardPalette } from "../src/tui/model/cardtheme.js";
 import { applyTheme } from "../src/tui/theme.js";
 import { THEME_NAMES } from "../src/tui/themes.js";
@@ -48,12 +49,28 @@ const HEAD_H = 90;
 const SHEET_TEXT = rgb("#f2f2f5");
 const SHEET_DIM = rgb("#8a8a98");
 
-const store = await openThreadStore(resolveStoreRoot());
+// The store the sheet reads: format 2 is `store.db`, read through the SQLite
+// reader (the JSONL engine refuses a cut-over store) and closed before the
+// drawing starts — Windows keeps a held store.db locked; format 1 is the
+// JSONL engine, as before.
+const root = resolveStoreRoot();
 const now = new Date();
 // The sheet prices what the stats screen prices: the machine's own config, so unreported turns estimate the same.
 const { config } = await loadConfig().catch(() => ({ config: undefined }));
 const stats = new Map<StatsRange, Awaited<ReturnType<typeof readUsageStats>>>();
-for (const range of RANGES) stats.set(range, await readUsageStats(store, range, now, config));
+const readThrough = async (store: ThreadReads): Promise<void> => {
+  for (const range of RANGES) stats.set(range, await readUsageStats(store, range, now, config));
+};
+if ((await readStoreVersion(root)) === SQLITE_STORE_FORMAT_VERSION) {
+  const reader = SqliteThreadReader.open(root);
+  try {
+    await readThrough(reader);
+  } finally {
+    reader.close();
+  }
+} else {
+  await readThrough(await openThreadStore(root));
+}
 const all = stats.get("all")!;
 console.log(`${all.sessions} sessions, ${all.totalTokens} tokens, ${all.activeDays} active days`);
 

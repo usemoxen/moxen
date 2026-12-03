@@ -5,7 +5,7 @@
  * Claude's turns store the thread's running total, so its instances are
  * passed as such (see `StatsOptions`).
  */
-import type { ThreadStore } from "../threads/store.js";
+import type { ThreadReads } from "../threads/store.js";
 import { driverKindOfInstance, type CliConfig } from "../types.js";
 import { modelPriceFor } from "./prices.js";
 import { type CardPalette, renderStatsCard } from "./card.js";
@@ -13,7 +13,7 @@ import { type StatsOptions, type StatsRange, type StatsThreadInput, type UsageSt
 
 const READ_AT_ONCE = 16;
 
-async function readThread(store: ThreadStore, threadId: string): Promise<StatsThreadInput | null> {
+async function readThread(store: ThreadReads, threadId: string): Promise<StatsThreadInput | null> {
   try {
     const thread = await store.readThreadRecord(threadId);
     if (!thread || thread.deletedAt) return null;
@@ -24,7 +24,7 @@ async function readThread(store: ThreadStore, threadId: string): Promise<StatsTh
   }
 }
 
-async function readInputs(store: ThreadStore, config?: Pick<CliConfig, "providers">): Promise<{ inputs: StatsThreadInput[]; options: StatsOptions }> {  const ids = await store.listThreadIds().catch(() => [] as string[]);
+async function readInputs(store: ThreadReads, config?: Pick<CliConfig, "providers">): Promise<{ inputs: StatsThreadInput[]; options: StatsOptions }> {  const ids = await store.listThreadIds().catch(() => [] as string[]);
   const inputs: StatsThreadInput[] = [];
   for (let start = 0; start < ids.length; start += READ_AT_ONCE) {
     const batch = await Promise.all(ids.slice(start, start + READ_AT_ONCE).map((id) => readThread(store, id)));
@@ -42,7 +42,7 @@ async function readInputs(store: ThreadStore, config?: Pick<CliConfig, "provider
   return { inputs, options: { runningTotals, ...(priceFor === undefined ? {} : { priceFor }) } };
 }
 
-export async function readUsageStats(store: ThreadStore, range: StatsRange, now: Date = new Date(), config?: Pick<CliConfig, "providers">): Promise<UsageStats> {
+export async function readUsageStats(store: ThreadReads, range: StatsRange, now: Date = new Date(), config?: Pick<CliConfig, "providers">): Promise<UsageStats> {
   const { inputs, options } = await readInputs(store, config);
   return computeUsageStats(inputs, range, now, options);
 }
@@ -54,7 +54,7 @@ export interface UsageCard {
 }
 
 /** The shareable stats card for a range, in the client's colours when it sends them: all time is read too, so the heatmap keeps earlier days in grey. */
-export async function readUsageCard(store: ThreadStore, range: StatsRange, now: Date = new Date(), palette?: CardPalette, config?: Pick<CliConfig, "providers">): Promise<UsageCard> {
+export async function readUsageCard(store: ThreadReads, range: StatsRange, now: Date = new Date(), palette?: CardPalette, config?: Pick<CliConfig, "providers">): Promise<UsageCard> {
   const { inputs, options } = await readInputs(store, config);
   const stats = computeUsageStats(inputs, range, now, options);
   const all = range === "all" ? stats : computeUsageStats(inputs, "all", now, options);
