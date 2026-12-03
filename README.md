@@ -1,153 +1,106 @@
-# moxen
+<div align="center">
 
-`moxen` drives provider CLIs directly from your terminal: a full interactive TUI for working with threads, plus a scriptable CLI for handovers, thread inspection, messaging, and automation. Threads, projects, and orchestration live in a local store (`~/.moxen`), and turns run against `claude`, `codex app-server` or `opencode serve` through their own logins.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/banner-dark.svg">
+  <img alt="Moxen: Moxen Agent, Board, Chat, Music, Dispatch, Studio, Notes and Finance" src="docs/assets/brand/banner-light.svg" width="100%">
+</picture>
 
-## Requirements
+<p>A terminal UI and CLI for coding-agent threads.</p>
 
-Bun (to build from a checkout; a release runs with nothing else installed) and at least one provider CLI: `claude` (`claude auth login`), `codex` 0.164.0 or newer (`codex login`), or `opencode` v2 or newer (`opencode auth login`, including `openai` for ChatGPT and `xai` for SuperGrok, or provider API keys).
+<p>
+  <a href="docs/README.md">Documentation</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#get-started">Install</a>
+  &nbsp;&middot;&nbsp;
+  <a href="docs/providers.md">Providers</a>
+  &nbsp;&middot;&nbsp;
+  <a href="docs/changelog/">Changelog</a>
+  &nbsp;&middot;&nbsp;
+  <a href="docs/contributing.md">Contributing</a>
+</p>
 
-## Install
+<p>
+  <a href="https://github.com/usemoxen/moxen/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/usemoxen/moxen/ci.yml?branch=main&style=flat&label=CI&labelColor=202227" alt="CI"></a>
+  <a href="https://github.com/usemoxen/moxen/releases/latest"><img src="https://img.shields.io/github/v/release/usemoxen/moxen?style=flat&label=release&labelColor=202227&color=4d74a8" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/usemoxen/moxen?style=flat&label=license&labelColor=202227&color=4d74a8" alt="License"></a>
+</p>
 
-### From a release
+</div>
 
-One line on macOS (Apple silicon):
+## Every coding agent. One terminal.
 
-```bash
+Moxen is a terminal app for working with coding agents. Claude Code, Codex, OpenCode, Antigravity, Mistral Vibe and any agent that speaks ACP live in one list of threads, share your memory, skills and tools, and keep working after you close the window.
+
+Moxen Agent, the terminal UI and CLI described below, is the first app of the Moxen family.
+
+## Get started
+
+macOS (Apple silicon):
+
+```sh
 curl -fsSL https://github.com/usemoxen/moxen/releases/latest/download/install.sh | sh
 ```
 
-One line on Windows (x64, PowerShell):
+Windows (x64, PowerShell):
 
 ```powershell
 irm https://github.com/usemoxen/moxen/releases/latest/download/install.ps1 | iex
 ```
 
-Either script fetches the latest release's archive, checks it against its
-`.sha256` and refuses a mismatch, then runs `self-update --install` and puts
-Moxen on your PATH: a marker-guarded `export PATH` snippet on macOS, the user
-Path on Windows. Nothing else needs installing: each release
-holds a standalone `moxen` executable (`moxen.exe` on Windows) and its support
-files, and needs no Bun. Linux and Intel Macs have no build yet. The one-liners download the scripts
-from the release itself, so they work from the next release on; until then,
-follow the by-hand steps below.
+The script checks the download, installs Moxen and puts it on your PATH. Then run `moxen`. The builds are not signed or notarized, and Linux and Intel Macs have no build. Installing by hand or from source is in [the install guide](docs/install.md).
 
-Each tagged release on [GitHub Releases](https://github.com/usemoxen/moxen/releases)
-carries the same steps in its notes, and holds an archive per
-platform, `moxen-<version>-macos-arm64.tar.gz` or `moxen-<version>-windows-x64.zip`, and a `.sha256` file
-beside it.
+## Why Moxen
 
-```bash
-tar -xzf moxen-<version>-macos-arm64.tar.gz     # Windows: tar -xf moxen-<version>-windows-x64.zip
-./moxen-<version>-macos-arm64/moxen self-update --install
-```
+### All your agents, one list
+Pick the provider and model for each thread. Start on Claude Code and continue on Codex, and the new thread keeps your project, your checkout and a handoff of the conversation. Every thread shows what changed, turn by turn, as a diff.
 
-Check the download against its `.sha256` first (`shasum -a 256 -c <file>.sha256` on macOS; on Windows compare
-`Get-FileHash` with the file's contents). A macOS download is quarantined: clear it from the executable
-(`xattr -d com.apple.quarantine moxen-<version>-macos-arm64/moxen`) or the first run is killed on launch.
-`self-update --install` copies the release to
-`~/.moxen/app/versions/<version>/`, records it in `~/.moxen/app/current`, writes a `moxen` launcher (`moxen.cmd` on
-Windows) in `~/.moxen/app/bin`, and prints how to put that folder on your PATH. It edits no shell profile (the
-one-line installers above do that step for you). Run
-it again any time: an installed version is left as it is. After that you can delete the unpacked folder, and `moxen`
-starts the version `current` names. The builds are not signed or notarized.
+### Work that keeps going
+Agents run in a local server, not in your terminal window. Close the TUI, come back tomorrow, and the work is still there. Hit a usage limit and Moxen can continue the turn right after the plan resets, or hold work until an allowance is back.
 
-To update an installed Moxen, run `moxen self-update`: it downloads the latest release, verifies its checksum, starts
-it once to be sure it works, and only then switches to it. `moxen self-update --rollback` goes back to the version
-before. Running threads keep their version until the moxen server restarts; the update restarts nothing.
-`moxen self-update --check` only looks. The same is in the TUI: **Update Moxen** in the command palette.
+### Delegate and orchestrate
+Switch a thread into Orchestrate and it splits the job into tasks, sends each to the model that suits it, and by default gives every task its own git worktree and branch, so nothing collides. You review the results. Research and Review modes bring the same approach to questions and code review.
 
-### From a checkout
+### Never run dry mid-task
+Moxen follows your Claude Code and Codex subscription allowances. Turn on usage protection and it warns you before one runs out, can wrap up running work safely, and carries on after the reset.
 
-```bash
-git clone https://github.com/usemoxen/moxen.git
-cd moxen
-bun install
-```
+### Remembers what matters
+Global and per-project memory follows you across threads and across providers. Your skills live in one place and are managed from Moxen, and MCP tools are set up once and offered to the agents you choose.
 
-Build the bundle once, and again after pulling changes (it takes a second or two):
+### Scriptable from day one
+Everything you can do in the TUI is a command with a stable JSON output.
 
-```bash
-bun run build
-```
-
-Then point a `moxen` command at `dist/`, from any working directory, with nothing to put on PATH.
-
-macOS/Linux (bash/zsh) — add to your shell profile (`~/.bashrc`, `~/.zshrc`, ...):
-
-```bash
-moxen() { bun "/absolute/path/to/moxen/dist/cli/index.js" "$@"; }
-```
-
-Windows (PowerShell) — add to your `$PROFILE`:
-
-```powershell
-function moxen { bun "C:\absolute\path\to\moxen\dist\cli\index.js" @args }
-```
-
-Reload the shell, then verify:
-
-```bash
-moxen --json doctor
-```
-
-Every example below assumes `moxen` resolves that way. This package is not published
-(`private: true`), so install it by cloning.
-
-## Terminal UI
-
-```bash
-moxen tui
-```
-
-Bare `moxen` opens the TUI too; `moxen --help` opens help, and anything else
-after `moxen` is a CLI command with args (see below). Without an interactive
-terminal, bare `moxen` prints help plus a hint instead of launching.
-
-Opens the interactive client: sidebar with your threads, the live transcript with per-turn diffs,
-and a composer with model/effort pickers, image attachments, and an external-editor shortcut.
-The first-run guide covers appearance, models, memory and MCP tools. Reopen **Getting started**
-or browse **What's new** from the command palette; see [the guide](docs/getting-started.md).
-Clicking a user prompt opens message actions (copy, revert); clicking a diff-turn header jumps
-the transcript to that turn; the command palette covers copy/thread/jump actions.
-
-| Keys | Action |
-| --- | --- |
-| `enter` | Send (composer) / confirm (close menu) |
-| `shift+enter`, `ctrl+j` | Newline in the composer |
-| `esc` | Unfocus composer / close diff / cancel menus |
-| `ctrl+c` | Clear prompt → close menu → quit (empty prompt jumps straight to the menu) |
-| `ctrl+t` | Toggle tasks panel |
-| `ctrl+p` | Command palette |
-| `ctrl+o`, `alt+e` | Edit the draft in `$VISUAL` / `$EDITOR` |
-| `ctrl+v`, `cmd+v` | Paste an image from the clipboard |
-| `i` | Focus the composer |
-| `s`, `[`, `]` | Sidebar mode / cycle project |
-| `arrows`, `pgup/pgdn` | Scroll the focused pane |
-
-The UI needs at least a 180×47 terminal (btop-style): below that it shows a
-resize notice instead of a broken layout, and resumes live when you grow it
-back. Resizes are followed over SSH too.
-
-## CLI
-
-The same binary scripts everything the TUI does, with stable `--json` envelopes for automation:
-
-```bash
-moxen handover --prompt "Continue the implementation from this handover."
-moxen threads list --status active --cwd .
+```sh
+moxen threads list --status active
 moxen threads send --thread <thread-id> --prompt "Run the morning check."
 ```
 
-Full reference: [`docs/cli.md`](docs/cli.md). How it runs under the hood:
-[`docs/overview.md`](docs/overview.md), [`docs/threads.md`](docs/threads.md),
-[`docs/providers.md`](docs/providers.md).
+### Yours
+Moxen runs on your machine. Your threads and settings stay local, the keys Moxen itself keeps are stored in your OS keychain, and every provider keeps its own login. Pair a second machine with your server over your network or tailnet when you want to reach your work from elsewhere.
 
-## Security
+## Works with
 
-There are no bearer tokens anywhere in this stack: provider CLIs own their own logins, and this CLI never reads their secrets — it only observes credential *presence* for status display. Threads live as local JSONL under `~/.moxen` (override with `MOXEN_STORE_ROOT`).
+| Provider | How Moxen connects |
+| --- | --- |
+| Claude Code | Anthropic's official `claude` CLI, through the Agent SDK |
+| Codex | OpenAI's `codex app-server` |
+| OpenCode | `opencode serve` (v2) |
+| Antigravity | Google's `agy` CLI |
+| Mistral Vibe | Mistral's `vibe-app-server` (opt-in) |
+| Any ACP agent | Agent Client Protocol v1 |
+| Moxen Harness | Moxen's own agent loop on an OpenAI- or Anthropic-compatible endpoint you choose |
+
+You sign in the way you already do. Moxen uses each provider's official tool and never handles its login. Details and requirements are in [Providers](docs/providers.md).
+
+## Learn more
+
+- [Install, requirements and first run](docs/install.md)
+- [Overview](docs/overview.md) and [Threads and turns](docs/threads.md)
+- [Providers](docs/providers.md)
+- [CLI reference](docs/cli.md)
+- [Skills](docs/skills.md)
+- [Changelog](docs/changelog/)
+- [Contributing](docs/contributing.md)
 
 ## License
 
-AGPL-3.0-only. See [LICENSE](LICENSE). The tree-sitter grammars under
-`src/core/syntax/` are attributed in
-[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+AGPL-3.0-only. See [`LICENSE`](LICENSE). The tree-sitter grammars under `src/core/syntax/` are attributed in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).

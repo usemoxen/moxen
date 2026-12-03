@@ -1,6 +1,7 @@
 # Moxen documentation
 
 - [Overview](overview.md) — what Moxen is, its concepts, and how it runs.
+- [Install, requirements and first run](install.md) — installing a release or a checkout, what Moxen needs, the first launch, and where data lives.
 - [Getting started and release notes](getting-started.md) — onboarding, memory choices, connecting MCP tools, and what's new.
 - [Threads and turns](threads.md) — the turn lifecycle, the activity ledger, steering, background work, revert.
 - [Providers](providers.md) — the four providers (Claude Code, Codex, OpenCode, Moxen Harness), how they authenticate, defaults, and per-provider gaps.
