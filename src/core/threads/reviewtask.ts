@@ -171,8 +171,9 @@ function* readForReview<T>(read: () => T[] | Promise<T[]>): StoreSteps<T[]> {
 /**
  * Bring the delegation row up to the terminal turns, inside the caller's
  * store steps. On the SQLite engine the caller is the settle's transaction,
- * so the decision rides the same commit as the terminal turn row; a fault on
- * the row write rolls the settle back with it.
+ * in a savepoint: the decision rides the same commit as the terminal turn
+ * row, and a fault on the row write rolls back only itself — recorded as a
+ * store problem — so the settle is never left unwritten.
  */
 export function* commitReviewDecisionSteps(io: MutationStore, rowId: string, threadId: string): StoreSteps<void> {
   const outcome = outcomeFromTurns(yield* storeStep(io.readTurns(threadId)), threadId);

@@ -55,13 +55,14 @@ export async function runServer(options: RunServerOptions = {}): Promise<ServerH
     restartRequired: connection.serverRestartRequired,
     draining: connection.draining,
   });
-  let handle: ServerHandle;
+  let handle: ServerHandle | undefined;
   try {
     // The store has one owner: a second server on it is refused before it
     // listens, not on the first client request. A lock from a crashed
     // server is taken over. A stopping server still holds a live lock just
     // after it acknowledged shutdown, so on STORE_OWNED wait for it to
-    // clear and try once more before surfacing the error.
+    // clear and try once more before surfacing the error. The claim opens
+    // nothing: it is the guard around opening, which happens below.
     try {
       await connection.claimStore();
     } catch (cause) {
@@ -74,6 +75,11 @@ export async function runServer(options: RunServerOptions = {}): Promise<ServerH
       }
       await connection.claimStore();
     }
+    // The endpoint is bound before the store opens: a first open that
+    // imports a large JSONL store takes longer than a client's autostart
+    // wait, so the client would see a failed start and a second daemon.
+    // Bound first, the client connects and its first store request waits on
+    // the same store promise (a slow first call, never a second server).
     handle = await serve({
       endpoint: options.endpoint ?? defaultEndpoint(),
       api: connection,
@@ -84,6 +90,10 @@ export async function runServer(options: RunServerOptions = {}): Promise<ServerH
       drain: (force) => connection.drainForRestart(force ? { force: true } : {}),
       greeting,
     });
+    // The cut-over import, once the endpoint answers: a failure closes the
+    // server and releases the claim rather than leaving a listener up with
+    // no store behind it.
+    await connection.openStore();
     // The server owns every session, so it runs scheduled turns too — with
     // or without a client attached.
     connection.startScheduling();
@@ -91,6 +101,7 @@ export async function runServer(options: RunServerOptions = {}): Promise<ServerH
     await connection.attachRemoteAccess(new RemoteAccess({ api: connection }));
     return handle;
   } catch (cause) {
+    await handle?.close().catch(() => undefined);
     await connection.close();
     throw cause;
   }

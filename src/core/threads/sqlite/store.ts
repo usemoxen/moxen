@@ -197,8 +197,15 @@ export class SqliteThreadStore extends ThreadStore {
     // a newer or invalid `store.json` fails closed without touching the root.
     await readStoreVersion(root);
     const database = storeDatabasePath(root);
-    const probeOptions = options.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: options.busyTimeoutMs };
-    // The read-only probe also refuses an outdated schema or a missing WAL
+    const probeOptions = {
+      ...(options.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: options.busyTimeoutMs }),
+      // An outdated-but-readable schema passes the preflight so the writable
+      // open below migrates it: the probe exists to refuse a store this build
+      // must not touch (no import yet, a newer schema, a foreign database),
+      // not to block the one migration path (meta exists since schema v1).
+      allowOutdatedSchema: true,
+    };
+    // The read-only probe also refuses an unfinished import or a missing WAL
     // sidecar with the connection module's own codes, before anything is created.
     const probe = openStoreDatabaseReadOnly(root, probeOptions);
     if (probe === null) throw notImported(database);
@@ -348,6 +355,7 @@ export class SqliteThreadStore extends ThreadStore {
     readStoreVersionSync(this.root);
     const effects: Array<() => unknown> = [];
     let active = true;
+    let savepoints = 0;
     // SQLite itself can end a transaction on a statement error. A caller that
     // catches that error must not be able to write in autocommit mode.
     const checked = <A extends unknown[], R>(run: (...args: A) => R) => (...args: A): R => {
@@ -404,6 +412,32 @@ export class SqliteThreadStore extends ThreadStore {
       deleteLedgerRows: checked((id, name, ids) => this.deleteRows(id, name, ids)),
       moveMessages: checked((id, from, to) => this.moveMessages(id, from, to)),
       deleteTurnHistory: checked((id, turnIds) => this.deleteTurnHistory(id, turnIds)),
+      // A savepoint: a fault inside `fn` rolls back only `fn`, and the fault
+      // is rethrown for the caller to record — the transaction around it
+      // still commits. The names are this handle's own counter, never a
+      // caller's; the statements interpolate nothing else.
+      attempt: checked((run) => {
+        const name = `moxen_attempt_${(savepoints += 1)}`;
+        this.db.exec(`SAVEPOINT ${name}`);
+        let fault: unknown;
+        let failed = false;
+        try {
+          run();
+          this.db.exec(`RELEASE SAVEPOINT ${name}`);
+        } catch (error) {
+          fault = error;
+          failed = true;
+          try {
+            this.db.exec(`ROLLBACK TO SAVEPOINT ${name}`);
+            this.db.exec(`RELEASE SAVEPOINT ${name}`);
+          } catch {
+            // The fault ended the transaction itself (a disk error SQLite
+            // auto-rolls back): the outer commit reports it, so the original
+            // fault is the one worth rethrowing.
+          }
+        }
+        if (failed) throw fault;
+      }),
       defer: checked((effect) => { effects.push(effect); }),
     };
     const result = this.write(() => {

@@ -25,6 +25,7 @@ import {
   STORE_SQL_DEFAULT_LIMIT,
 } from "../inspect.js";
 import { assertBackupTarget, backupStore, checkStore, verifyImported } from "../maintenance.js";
+import { SqliteThreadStore } from "../store.js";
 import { fullDelegation, sparseThread } from "./fixtures.js";
 import { openForTest, rawForTest, temporaryRoot, underBun } from "./support.js";
 
@@ -286,16 +287,43 @@ describe.skipIf(!underBun)("store inspect", () => {
     }
   });
 
-  it("re-runs the importer's verification, and refuses once the rows drift", async () => {
+  it("verifies a cut-over store after its rows drift, because the gate is not the counts", async () => {
     const { root } = await importedStore("verify");
     expect(() => verifyImported(root)).not.toThrow();
+    await writeStoreFormatVersion(root, 2);
+    // Post-cut-over writes change every count: a gate that compared the live
+    // rows against the import's recorded counts would refuse every prunable
+    // store (Neon review, MXN-399). The gate is the finished import and a
+    // database that still checks out — not count equality.
     const writer = openForTest(root);
     try {
       writer.query("DELETE FROM delegations").run();
     } finally {
       writer.close();
     }
-    expect(() => verifyImported(root)).toThrowError(/no longer match/u);
+    expect(() => verifyImported(root)).not.toThrow();
+    const plan = await pruneLegacyPlan(root);
+    expect(plan.verified).toBe(true);
+    expect(plan.reason).toBe(null);
+  });
+
+  it("refuses the prune when the finished import's own record is damaged, removing nothing", async () => {
+    const { root } = await importedStore("prune-damaged");
+    await writeStoreFormatVersion(root, 2);
+    const before = await scanLegacyLedgers(root);
+    const writer = openForTest(root);
+    try {
+      writer.query("UPDATE meta SET value = 'not the counts' WHERE key = 'source_rows'").run();
+    } finally {
+      writer.close();
+    }
+    const plan = await pruneLegacyPlan(root);
+    expect(plan.verified).toBe(false);
+    expect(plan.reason).toMatch(/no verified source counts/u);
+    await expect(pruneLegacyStore(root)).rejects.toMatchObject({ code: "STORE_PRUNE_REFUSED" });
+    // Nothing was removed: the ledgers still stand, byte for byte.
+    expect((await scanLegacyLedgers(root)).files).toEqual(before.files);
+    expect(existsSync(path.join(root, "threads", "thread-1", "thread.json"))).toBe(true);
   });
 
   it("plans a prune without removing anything, and the real run refuses", async () => {
@@ -337,6 +365,20 @@ describe.skipIf(!underBun)("store inspect", () => {
     writeFileSync(path.join(root, "quarantine", "kept-line.jsonl"), "{}");
     // The cut-over: the marker says store.db is the store.
     await writeStoreFormatVersion(root, 2);
+    // One ordinary post-cut-over write through the database — the shape every
+    // store is in by the time its user prunes: tables already grew past the
+    // import's counts, and the prune must still verify and run.
+    const live = await SqliteThreadStore.open(root);
+    try {
+      await live.appendLedger("thread-1", "turns", {
+        id: "turn-post", threadId: "thread-1", messageId: "msg-post", status: "completed", delivery: "started",
+        runtimeMode: "full-access", interactionMode: "default", modelSelection: null, parentTurnId: null,
+        error: null, usage: null,
+        createdAt: "2026-11-20T10:20:30.000Z", updatedAt: "2026-11-20T10:20:30.000Z", completedAt: "2026-11-20T10:20:30.000Z",
+      });
+    } finally {
+      live.close();
+    }
 
     const plan = await pruneLegacyPlan(root);
     expect(plan.formatVersion).toBe(2);
@@ -366,20 +408,24 @@ describe.skipIf(!underBun)("store inspect", () => {
     }
   });
 
-  it("refuses the real prune when the import's verification no longer holds, removing nothing", async () => {
-    const { root } = await importedStore("prune-drift");
+  it("excludes a directory in a ledger's place, removing only the files that are files", async () => {
+    const { root } = await importedStore("prune-dir");
     await writeStoreFormatVersion(root, 2);
-    const before = await scanLegacyLedgers(root);
-    const writer = openForTest(root);
-    try {
-      writer.query("DELETE FROM delegations").run();
-    } finally {
-      writer.close();
-    }
-
-    await expect(pruneLegacyStore(root)).rejects.toMatchObject({ code: "STORE_PRUNE_REFUSED" });
-    // Nothing was removed: the ledgers still stand, byte for byte.
-    expect((await scanLegacyLedgers(root)).files).toEqual(before.files);
-    expect(existsSync(path.join(root, "threads", "thread-1", "thread.json"))).toBe(true);
+    // A folder named like a ledger is not a ledger: `lstat` says so, the plan
+    // must not list it, and the prune must neither unlink it nor fail between
+    // removals leaving the delegations ledger gone (Neon review, MXN-399).
+    mkdirSync(path.join(root, "threads", "thread-1", "activity.jsonl"));
+    const plan = await pruneLegacyPlan(root);
+    expect(plan.files.map((file) => file.path)).toEqual([
+      "delegations.jsonl",
+      "threads/thread-1/thread.json",
+      "threads/thread-1/turns.jsonl",
+      "threads/thread-2/thread.json",
+    ]);
+    expect(plan.reason).toBe(null);
+    const removed = await pruneLegacyStore(root);
+    for (const file of removed.files) expect(existsSync(path.join(root, ...file.path.split("/")))).toBe(false);
+    expect(existsSync(path.join(root, "threads", "thread-1", "activity.jsonl"))).toBe(true);
+    expect((await scanLegacyLedgers(root)).files).toEqual([]);
   });
 });

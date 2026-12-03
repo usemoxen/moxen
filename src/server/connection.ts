@@ -18,7 +18,7 @@
  *   effort picker) works unmodified.
  */
 import path from "node:path";
-import { appendFile, open, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { importManagedSkill, listManagedSkills, readManagedSkill, removeManagedSkill, saveManagedSkill, setManagedSkillEnabled, setManagedSkillProviders, type SkillRoots } from "../core/skills/management.js";
 import { excludedSkills } from "../core/skills/discovery.js";
@@ -197,8 +197,9 @@ import {
 import { ranTurns, toThreadEnvelope } from "../core/threads/project.js";
 import { backfillNativeSubagents, subagentTranscript } from "../core/threads/subagents.js";
 import { readStoreVersion, resolveStoreRoot, SQLITE_STORE_FORMAT_VERSION, writeStoreFormatVersion, type ThreadReads, type ThreadStore } from "../core/threads/store.js";
-import { SqliteThreadReader } from "../core/threads/sqlite/read.js";
+import { SqliteThreadReader, READ_QUERIES } from "../core/threads/sqlite/read.js";
 import { SqliteThreadStore } from "../core/threads/sqlite/store.js";
+import { openStoreDatabaseReadOnly, storeDatabasePath } from "../core/threads/sqlite/connection.js";
 import type { StoreImportReport } from "../core/threads/sqlite/import.js";
 import { startImportJob, type ImportJob } from "../core/threads/sqlite/import-job.js";
 import { inspectStore, pruneLegacyPlan, pruneLegacyStore, runStoreSql, storePaths } from "../core/threads/sqlite/inspect.js";
@@ -337,6 +338,14 @@ interface StoreLock {
  */
 const claimedStores = new Map<string, { token: string; display: string; pid: number }>();
 
+/**
+ * Claims in this process queue per root: the lock file's pid check cannot
+ * tell two of this process's connections apart, so a racing second claim
+ * must find the first already registered in `claimedStores` — which it
+ * only does once the two never run concurrently.
+ */
+const claimChains = new Map<string, Promise<unknown>>();
+
 /** Whether a pid names a live process. Portable: no shell, no `ps`, no signal sent. */
 function processAlive(pid: number): boolean {
   try {
@@ -347,6 +356,11 @@ function processAlive(pid: number): boolean {
     // missing process (`ESRCH`) is gone. Matches `core/selfupdate/update.ts`.
     return (error as NodeJS.ErrnoException).code === "EPERM";
   }
+}
+
+/** The one refusal a closed connection gives, in the one shape callers match. */
+function connectionClosed(): CliError {
+  return new CliError("CONNECTION_CLOSED", "The direct connection is closed.");
 }
 
 /** The store's lock as it stands: null when no claim is recorded, or it cannot be read. */
@@ -1116,8 +1130,23 @@ export class DirectConnection implements ClientApi {
 
   private async store(): Promise<ThreadStore> {
     if (this.injectedStore !== undefined) return this.injectedStore;
-    if (!this.storePromise) this.storePromise = this.openStore();
+    if (!this.storePromise) this.storePromise = this.openSqliteStore();
     return await this.storePromise;
+  }
+
+  /**
+   * Open the daemon's store — the cut-over import, when the store's marker
+   * still names the JSONL engine — so a failure surfaces while the claim is
+   * still held and `close()` releases it. Public because `runServer` binds
+   * the endpoint first and awaits this after: a first open that imports a
+   * large store outlives a client's autostart wait, and a client that
+   * connects while the import runs sees its first store request wait on
+   * this same promise instead of a failed start. A test's injected store is
+   * answered as-is: the harness owns its engine, and the cut-over path is
+   * pinned by the SQLite suites.
+   */
+  async openStore(): Promise<ThreadStore> {
+    return await this.store();
   }
 
   /**
@@ -1125,20 +1154,54 @@ export class DirectConnection implements ClientApi {
    * (MXN-399). A format-2 marker opens `store.db` directly; a format-1 store
    * (or one with no marker yet) is imported first — in the worker, like every
    * JSONL import, verification included — and its marker is stamped format 2
-   * only once that import verified. A crash at any point therefore leaves
-   * either the JSONL store intact at format 1, where a re-import is
-   * idempotent, or a verified format-2 store; the JSONL ledgers are never
-   * written or removed. A marker newer than this build refuses with
-   * `FORMAT_TOO_NEW` before anything is created or imported.
+   * only once that import verified and its `import_state` says `complete`, so
+   * no half-finished import can ever sit under a format-2 marker. A crash at
+   * any point therefore leaves either the JSONL store intact at format 1,
+   * where a re-import is idempotent, or a verified format-2 store; the JSONL
+   * ledgers are never written or removed. A marker newer than this build
+   * refuses with `FORMAT_TOO_NEW` before anything is created or imported.
    */
-  private async openStore(): Promise<SqliteThreadStore> {
+  private async openSqliteStore(): Promise<SqliteThreadStore> {
     const version = await readStoreVersion(this.storeRoot);
     if (version !== SQLITE_STORE_FORMAT_VERSION) {
       await this.importJsonlLedgers();
+      // The stamp is the last write, and only for a complete import: the
+      // marker must never name this engine over a database another pass
+      // (or this one, crashed and re-run) is still writing.
+      this.assertImportComplete();
+      if (this.closed) throw connectionClosed();
       await writeStoreFormatVersion(this.storeRoot, SQLITE_STORE_FORMAT_VERSION);
     }
     if (!this.sqliteStore) this.sqliteStore = await SqliteThreadStore.open(this.storeRoot);
+    // `close()` may have run while the import resolved: the handle it never
+    // saw must not stay open (Windows keeps a held store.db locked).
+    if (this.closed) {
+      this.sqliteStore.close();
+      this.sqliteStore = null;
+      throw connectionClosed();
+    }
     return this.sqliteStore;
+  }
+
+  /** The cut-over never stamps a marker over an import that is not complete. */
+  private assertImportComplete(): void {
+    const database = storeDatabasePath(this.storeRoot);
+    const db = openStoreDatabaseReadOnly(this.storeRoot);
+    let state: string | null = null;
+    if (db !== null) {
+      try {
+        state = db.query<{ value: string }, []>(READ_QUERIES.importState).get()?.value ?? null;
+      } finally {
+        db.close();
+      }
+    }
+    if (state !== "complete") {
+      throw new CliError(
+        "STORE_NOT_IMPORTED",
+        `The import of the JSONL ledgers into ${database} did not finish (import_state ${state ?? "unrecorded"}), so the store is not stamped and stays on its JSONL ledgers. Nothing was changed.`,
+        { details: { database, importState: state } },
+      );
+    }
   }
 
   /**
@@ -1579,10 +1642,31 @@ export class DirectConnection implements ClientApi {
    * in-process locks protect nothing — so the store has one owning build,
    * recorded beside it. A live owner is refused, naming its build and pid;
    * a lock from a dead process is taken over. `close()` releases the claim.
+   *
+   * The lock is taken before anything else touches the store — the claim is
+   * what makes importing and stamping safe — so a refused second server
+   * imports nothing and stamps nothing. Opening the store (the cut-over
+   * import, on a format-1 store) is the caller's next step, never inside
+   * this one: `runServer` binds the endpoint in between, so a client never
+   * times out on a slow first import.
    */
-  async claimStore(): Promise<ThreadStore> {
-    const store = await this.store();
+  async claimStore(): Promise<void> {
+    const prior = claimChains.get(this.storeRoot) ?? Promise.resolve();
+    const next = prior.catch(() => undefined).then(() => this.claimStoreAlone());
+    claimChains.set(this.storeRoot, next);
+    try {
+      await next;
+    } finally {
+      if (claimChains.get(this.storeRoot) === next) claimChains.delete(this.storeRoot);
+    }
+  }
+
+  private async claimStoreAlone(): Promise<void> {
     const file = path.join(this.storeRoot, STORE_LOCK_FILE);
+    // The lock lives in the store root, which nothing has created on a
+    // brand-new store — opening the store used to be what made it. The claim
+    // is first now, so it makes the folder the store's own open expects.
+    await mkdir(this.storeRoot, { recursive: true });
     const own = buildIdentity();
     // Another connection in this process already owns it: refused without
     // touching the file, which stays that owner's to release.
@@ -1601,7 +1685,7 @@ export class DirectConnection implements ClientApi {
         await handle.writeFile(contents);
         await handle.close();
         claimedStores.set(this.storeRoot, { token: this.claimToken, display: own.display, pid: process.pid });
-        return store;
+        return;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }

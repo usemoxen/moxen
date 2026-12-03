@@ -5,7 +5,7 @@
  * retried a few times before the error is allowed through.
  */
 import fs from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 /** Finish a same-directory temporary file before replacing the original. */
@@ -64,6 +64,24 @@ async function retryingRead<T>(read: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await read();
+    } catch (error) {
+      if (!retryable(error, attempt)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 15 * attempt));
+    }
+  }
+}
+
+/**
+ * Remove a file (or an empty folder), retrying Windows transient sharing
+ * errors (EPERM/EBUSY/EACCES): a handle still open on Windows fails the
+ * unlink until its holder closes it. `force` keeps a missing file from
+ * failing a cleanup.
+ */
+export async function removeRetrying(target: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await rm(target, { force: true });
+      return;
     } catch (error) {
       if (!retryable(error, attempt)) throw error;
       await new Promise((resolve) => setTimeout(resolve, 15 * attempt));

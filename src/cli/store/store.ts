@@ -35,7 +35,7 @@ export async function storePath(config: CliConfig): Promise<StorePathResult> {
 
 export function describeStorePath(paths: StorePathResult): string {
   const lines = [paths.root, paths.database];
-  if (!paths.exists) lines.push(`No store.db yet; run "moxen store import" to create one from the JSONL ledgers.`);
+  if (!paths.exists) lines.push(`No store.db yet; the server imports the JSONL ledgers into it when it opens the store.`);
   return lines.join("\n");
 }
 

@@ -36,11 +36,13 @@ async function heldCutover() {
     });
   }
   const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config, storeImportWorker: HELD });
-  // The daemon claims the store at startup, and claiming opens it: the
-  // cut-over import is what this await sits inside.
-  const opening = connection.claimStore();
+  // The daemon claims the store at startup — the lock, before anything else
+  // touches it — and the first store use is the cut-over import, which is
+  // what this await sits inside.
+  await connection.claimStore();
+  const importing = connection.query({ type: "threads.list" });
   const outcome: { code?: string; done?: boolean } = {};
-  void opening.then(
+  void importing.then(
     () => (outcome.done = true),
     (error: { code?: string }) => (outcome.code = error.code ?? "unknown"),
   );
@@ -53,12 +55,12 @@ async function heldCutover() {
       state: db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'import_state'").get()?.value,
     };
   };
-  return { harness, connection, opening, outcome, release, imported };
+  return { harness, connection, importing, outcome, release, imported };
 }
 
 describe.skipIf(!underBun)("the cut-over import on the server", () => {
   it("serves nothing from a half-cut-over store: store reads wait for the import, then answer", async () => {
-    const { harness, connection, opening, outcome, release } = await heldCutover();
+    const { harness, connection, importing, outcome, release } = await heldCutover();
 
     // A store read while the import holds: it waits — neither refused nor
     // answered from half of the store — because every query goes through the
@@ -70,13 +72,15 @@ describe.skipIf(!underBun)("the cut-over import on the server", () => {
     ]);
     expect(raced).toBe("waiting");
     expect(outcome).toEqual({});
-    // The marker is not stamped while the import still runs.
+    // The marker is not stamped while the import still runs, and the claim's
+    // lock exists before it: a second server is refused during the import.
     expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 1 });
+    expect(existsSync(path.join(harness.root, "server.lock"))).toBe(true);
 
     release();
     const list = await pending;
     expect(list.threads).toHaveLength(4);
-    await opening;
+    await importing;
     expect(outcome).toEqual({ done: true });
     expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 2 });
     await connection.close();
@@ -104,13 +108,13 @@ describe.skipIf(!underBun)("the cut-over import on the server", () => {
 
   it("does not finish closing while the import's worker is still alive", async () => {
     const { harness, connection, outcome, release } = await heldCutover();
-    // The claim is still pending — the lock is written once the store is open —
-    // and close() has started but cannot finish: it awaits the worker's exit.
+    // The claim's lock exists (claiming is what guards the import), and
+    // close() has started but cannot finish: it awaits the worker's exit.
     let closed = false;
     const closing = connection.close().then(() => (closed = true));
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(closed).toBe(false);
-    expect(existsSync(path.join(harness.root, "server.lock"))).toBe(false);
+    expect(existsSync(path.join(harness.root, "server.lock"))).toBe(true);
     expect(outcome).toEqual({});
     release();
     await closing;

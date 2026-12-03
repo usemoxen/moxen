@@ -426,15 +426,31 @@ function assertQuickCheck(db: Database): void {
 }
 
 /**
- * The importer's verification, re-run against what it recorded: the live and
- * quarantine counts must still match `meta.source_rows`, and the file must
- * check out. This is what tells `prune-legacy` an import is complete *and*
- * still holds — the same checks, not a parallel set.
+ * What tells `prune-legacy` a cut-over store may lose its legacy ledgers:
+ * the import finished — `import_state` complete, a real timestamp, the
+ * source counts it was verified against once, at import time — and the file
+ * still checks out (`quick_check`, `foreign_key_check`). Live row counts are
+ * compared to nothing here: every table grows after the cut-over, so
+ * equality with the recorded counts would refuse every prunable store; the
+ * import's own `verify` is where the counts are checked.
  */
-export function verifyImportedStore(db: Database): void {
-  const recorded = db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'source_rows'").get()?.value;
+export function verifyCompletedImport(db: Database): void {
+  const meta = (key: string): string | null => db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(key)?.value ?? null;
+  const refuse = (message: string): CliError =>
+    new CliError("STORE_IMPORT_MISMATCH", `${message} The legacy ledgers were kept.`, {
+      details: { importState: meta("import_state") },
+    });
+  const state = meta("import_state");
+  if (state !== "complete") {
+    throw refuse(`The database's import is ${state ?? "unrecorded"}, not complete, so this store was never verified as cut over.`);
+  }
+  const importedAt = meta("imported_at");
+  if (importedAt === null || Number.isNaN(Date.parse(importedAt))) {
+    throw refuse("The database records no import timestamp, so this store was never verified as cut over.");
+  }
+  const recorded = meta("source_rows");
   let parsed: unknown = null;
-  if (recorded !== undefined) {
+  if (recorded !== null) {
     try {
       parsed = JSON.parse(recorded);
     } catch {
@@ -442,19 +458,23 @@ export function verifyImportedStore(db: Database): void {
     }
   }
   const counts = parsed as Tally | null;
-  const known = counts !== null && IMPORT_TABLES.every((table) => counts[table] !== undefined);
-  if (counts === null || !known) {
-    throw new CliError("STORE_IMPORT_MISMATCH", "The database records no verified source counts, so its import cannot be re-verified. Run `moxen store import`, then `moxen store check`.", {
-      details: { sourceRows: recorded ?? null },
-    });
-  }
-  const mismatches = countMismatches(db, counts);
-  if (mismatches.length > 0) {
-    throw new CliError("STORE_IMPORT_MISMATCH", `The imported row counts no longer match what the import recorded (${mismatches.join("; ")}). Re-run \`moxen store import\`, then \`moxen store check\`.`, {
-      details: { mismatches },
-    });
+  if (counts === null || !IMPORT_TABLES.every((table) => counts[table] !== undefined)) {
+    throw refuse("The database records no verified source counts, so this store was never verified as cut over.");
   }
   assertQuickCheck(db);
+  assertForeignKeys(db);
+}
+
+/** `PRAGMA foreign_key_check` must answer nothing. */
+function assertForeignKeys(db: Database): void {
+  const violations = db.query<{ table: string }, []>("PRAGMA foreign_key_check").all();
+  if (violations.length > 0) {
+    throw new CliError(
+      "STORE_IMPORT_MISMATCH",
+      `The database fails its foreign key check (${violations.length} violation${violations.length === 1 ? "" : "s"}, first in ${violations[0]!.table}). The legacy ledgers were kept.`,
+      { details: { violations: violations.slice(0, 20) } },
+    );
+  }
 }
 
 function checkInterrupted(signal: ImportOptions["signal"]): void {

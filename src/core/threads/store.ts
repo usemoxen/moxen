@@ -298,6 +298,15 @@ export interface StoreTransaction {
   deleteLedgerRows(threadId: string, name: LedgerName, ids: ReadonlySet<string>): void;
   moveMessages(threadId: string, fromTurnIds: ReadonlySet<string>, toTurnId: string): void;
   deleteTurnHistory(threadId: string, turnIds: ReadonlySet<string>): void;
+  /**
+   * Run a nested step that must never be able to fail the transaction around
+   * it: on the SQLite engine a fault inside `fn` rolls back to the savepoint
+   * around `fn` alone — the rest of the transaction still commits — and the
+   * fault is rethrown for the caller to record. Nothing about the JSONL
+   * engine's writes needs it (best-effort steps queue after the lock), so
+   * only the transaction handle has it.
+   */
+  attempt(fn: () => void): void;
   defer(fn: () => unknown): void;
 }
 

@@ -29,7 +29,7 @@ import type { Database } from "bun:sqlite";
 
 import { CliError } from "../../errors.js";
 import { openStoreDatabaseReadOnly, storeDatabasePath } from "./connection.js";
-import { verifyImportedStore } from "./import.js";
+import { verifyCompletedImport } from "./import.js";
 import { READ_QUERIES } from "./read.js";
 import {
   decodeActivity,
@@ -202,11 +202,16 @@ export function assertBackupTarget(root: string, target: string): string {
   return file;
 }
 
-/** Re-run the importer's verification against what it recorded (`prune-legacy`'s gate). */
+/**
+ * The cut-over gate `prune-legacy` re-runs: the import finished (state,
+ * timestamp, recorded source counts) and the file still checks out. Live row
+ * counts are not compared — every table grows after the cut-over; the counts
+ * were verified once, at import time.
+ */
 export function verifyImported(root: string): void {
   const db = openMaintenanceDatabase(root, { completeImport: true });
   try {
-    verifyImportedStore(db);
+    verifyCompletedImport(db);
   } finally {
     db.close();
   }
@@ -221,16 +226,16 @@ export function verifyImported(root: string): void {
 function openMaintenanceDatabase(root: string, options: { completeImport: boolean }): Database {
   const database = storeDatabasePath(root);
   const db = openStoreDatabaseReadOnly(root);
-  if (db === null) {
-    throw new CliError("STORE_NOT_IMPORTED", `${database} holds no finished import of this store. Run \`moxen store import\` first.`, {
-      details: { database },
-    });
-  }
+  const unfinished = (): CliError =>
+    new CliError(
+      "STORE_NOT_IMPORTED",
+      `${database} holds no finished import of this store. The server imports the JSONL ledgers when it opens the store, so start it (or wait for a running import to finish) and try again.`,
+      { details: { database } },
+    );
+  if (db === null) throw unfinished();
   if (options.completeImport && db.query<{ value: string }, []>(READ_QUERIES.importState).get()?.value !== "complete") {
     db.close();
-    throw new CliError("STORE_NOT_IMPORTED", `${database} holds no finished import of this store. Run \`moxen store import\` first.`, {
-      details: { database },
-    });
+    throw unfinished();
   }
   return db;
 }

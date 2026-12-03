@@ -12,8 +12,10 @@
  * On the JSONL engine these writes take `!delegations`, which is only ever
  * taken outside a thread lock: never call the store methods while holding a
  * thread's lock. On the SQLite engine the settle's transaction carries the
- * row write instead (`markDelegationSettleSteps` inside the mutation), so
- * the terminal turn and its notice marker commit together.
+ * row write instead (`markDelegationSettleSteps` inside the mutation, in a
+ * savepoint), so the terminal turn and its notice marker commit together —
+ * and a fault on the row write rolls back only the marker, leaving the
+ * settle written and the fault recorded as a store problem.
  */
 import { isMaintenanceTurn } from "./maintenance.js";
 import { storeStep, type MutationStore, type StoreSteps } from "./mutation.js";
@@ -66,7 +68,10 @@ export async function markDelegationSettle(store: ThreadStore, threadId: string,
     // A compaction written before the turn marker existed is known by its prompt.
     const messages = await store.readMessages(threadId).catch(() => [] as StoredMessage[]);
     if (isMaintenanceTurn(turn, messages)) return;
-    await store.updateDelegation(row.id, { settleGeneration: (row.settleGeneration ?? 0) + 1 });
+    // Read-modify-write under the ledger lock, like every patch here: two
+    // settles at once must both count, instead of the unlocked pre-read
+    // writing the generation the row had before either of them.
+    await store.updateDelegationWith(row.id, (current) => ({ settleGeneration: (current.settleGeneration ?? 0) + 1 }));
   } catch (cause) {
     store.noteDelegationWriteFailed(cause, threadId);
   }

@@ -105,8 +105,10 @@ async function seeded(mode: "direct" | "remote") {
       await server.close();
     });
   }
-  // The daemon claims the store at startup, and claiming is what cuts it over.
+  // The daemon claims the store at startup (the lock, before anything else
+  // touches it), and opening the store is what cuts it over.
   await api.claimStore();
+  await api.openStore();
   expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 2 });
   return { harness, api };
 }
@@ -323,16 +325,34 @@ describe.skipIf(!underBun)("moxen store inspect and maintenance", () => {
     expect(JSON.parse(after.stdout).data).toMatchObject({ files: [], totalBytes: 0, live: true, verified: true, reason: null });
   });
 
-  it("refuses prune-legacy when the import's verification no longer holds, removing nothing", async () => {
+  it("prunes after ordinary post-cut-over writes, which drift every count", async () => {
     const { harness } = await seeded("direct");
-    // The recorded counts drift: a row leaves the database.
+    // Rows drift after the cut-over — every store's do — and the prune still
+    // runs: the gate is the finished import and a database that checks out,
+    // not count equality with the import's recording (Neon review, MXN-399).
     const writer = openForTest(harness.root);
     try {
       writer.query("DELETE FROM delegations").run();
     } finally {
       writer.close();
     }
+    const pruned = await run(["store", "prune-legacy", "--yes"]);
+    expect(pruned.exitCode).toBe(0);
+    expect(pruned.stdout).toContain("Removed 3 legacy ledger files");
+    expect(existsSync(path.join(harness.root, "threads", "thread-existing", "thread.json"))).toBe(false);
+    expect(existsSync(path.join(harness.root, "delegations.jsonl"))).toBe(false);
+  });
 
+  it("refuses prune-legacy when the import's own record is damaged, removing nothing", async () => {
+    const { harness } = await seeded("direct");
+    // Without the counts the import was verified against, the store was
+    // never verified at all: the prune refuses, and the ledgers stand.
+    const writer = openForTest(harness.root);
+    try {
+      writer.query("UPDATE meta SET value = 'not the counts' WHERE key = 'source_rows'").run();
+    } finally {
+      writer.close();
+    }
     const refused = await run(["--json", "store", "prune-legacy", "--yes"]);
     expect(JSON.parse(refused.stderr)).toMatchObject({ ok: false, error: { code: "STORE_PRUNE_REFUSED" } });
     expect(refused.exitCode).not.toBe(0);
