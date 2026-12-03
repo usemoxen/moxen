@@ -8,6 +8,7 @@ mod new_thread;
 mod palette;
 mod pickers;
 mod queue;
+mod research_view;
 mod settings;
 mod sidebar;
 mod slash;
@@ -44,6 +45,10 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.settings.open {
             s.settings.close();
+            return true;
+        }
+        if s.research.open {
+            s.research.open = false;
             return true;
         }
         if s.stats.open {
@@ -122,6 +127,21 @@ fn initial() -> State {
     }
     if screen.as_deref() == Some("stats") {
         stats_view::open(&mut s, range.as_deref());
+    }
+    if screen.as_deref() == Some("research") {
+        research_view::open(&mut s);
+        // The stills cannot click: the first transcript stands open.
+        let thread = s
+            .research
+            .source
+            .run_summary(4)
+            .and_then(|summary| {
+                summary.agents[0]
+                    .iter()
+                    .find_map(|agent| agent.thread_id.clone())
+            })
+            .unwrap_or_default();
+        s.research.transcripts_open.insert(thread);
     }
     if screen.as_deref() == Some("queue") {
         queue::open(&mut s);
@@ -216,6 +236,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let bar_title = if s.stats.open {
         language::desktop("Stats", "Estadísticas").to_string()
+    } else if s.research.open {
+        language::message("run.title").to_string()
     } else {
         title.map_or("New thread".to_string(), |t| t.title.clone())
     };
@@ -239,7 +261,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .on_press(|s: &mut State| s.inspector.toggle()),
         );
     }
-    let content = if s.stats.open {
+    let content = if s.research.open {
+        research_view::view(s, theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
+    } else if s.stats.open {
         stats_view::view(s, theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
     } else if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
         s.pickers
