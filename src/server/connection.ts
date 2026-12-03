@@ -18,7 +18,7 @@
  *   effort picker) works unmodified.
  */
 import path from "node:path";
-import { appendFile, open, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { importManagedSkill, listManagedSkills, readManagedSkill, removeManagedSkill, saveManagedSkill, setManagedSkillEnabled, setManagedSkillProviders, type SkillRoots } from "../core/skills/management.js";
 import { excludedSkills } from "../core/skills/discovery.js";
@@ -1663,6 +1663,10 @@ export class DirectConnection implements ClientApi {
 
   private async claimStoreAlone(): Promise<void> {
     const file = path.join(this.storeRoot, STORE_LOCK_FILE);
+    // The lock lives in the store root, which nothing has created on a
+    // brand-new store — opening the store used to be what made it. The claim
+    // is first now, so it makes the folder the store's own open expects.
+    await mkdir(this.storeRoot, { recursive: true });
     const own = buildIdentity();
     // Another connection in this process already owns it: refused without
     // touching the file, which stays that owner's to release.

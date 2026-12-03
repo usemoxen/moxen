@@ -389,10 +389,10 @@ describe.skipIf(!underBun)("the store cut-over", () => {
     expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 2 });
 
     // One table of the daemon's database, read back through `store sql`.
-    const sql = async (statement: string): Promise<unknown[][]> =>
+    const sql = async (statement: string): Promise<readonly unknown[][]> =>
       (await connection.query({ type: "store.sql", statement })).rows;
     // Wait on a condition over that database, not a fixed sleep.
-    const waitForRows = async (statement: string, what: string): Promise<unknown[][]> => {
+    const waitForRows = async (statement: string, what: string): Promise<readonly unknown[][]> => {
       for (let waited = 0; waited < 200; waited += 1) {
         const rows = await sql(statement);
         if (rows.length > 0 && rows.every((row) => row.every((value) => value !== null))) return rows;
