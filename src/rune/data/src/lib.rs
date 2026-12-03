@@ -13,6 +13,7 @@ pub mod catalog;
 pub mod client;
 pub mod composer_menu;
 pub mod experience;
+pub mod export;
 pub mod git;
 pub mod language;
 pub mod live;
