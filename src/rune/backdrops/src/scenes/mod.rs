@@ -1,6 +1,7 @@
 //! Scene uniform layout and lazy pipeline registry for all 13 model scenes.
 //! Unfinished scenes fall back cleanly to Opus until implemented.
 
+pub mod astra;
 pub mod lepidoptera;
 pub mod opus;
 
@@ -181,6 +182,7 @@ pub struct SceneRegistry {
     haiku: Option<FullscreenScene>,
     fable: Option<lepidoptera::LepidopteraPipeline>,
     mythos: Option<lepidoptera::LepidopteraPipeline>,
+    astra: Option<astra::AstraPipeline>,
 }
 
 impl SceneRegistry {
@@ -260,6 +262,7 @@ impl SceneRegistry {
             haiku: None,
             fable: None,
             mythos: None,
+            astra: None,
         }
     }
 
@@ -346,6 +349,12 @@ impl SceneRegistry {
                         true,
                     )
                 });
+                pipe.draw(encoder, target, bg, dark, quality, ts);
+            }
+            SceneId::Astra => {
+                let pipe = self
+                    .astra
+                    .get_or_insert_with(|| astra::AstraPipeline::new(device, &self.bgl));
                 pipe.draw(encoder, target, bg, dark, quality, ts);
             }
             // Unfinished scenes gracefully fall back to Opus until their commit lands.

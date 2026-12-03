@@ -77,6 +77,13 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 - **Techniques**: Background mist + constellation-thread SDF pass + additive HDR instanced moth pass (`scenes/lepidoptera.rs`) feeding Dual-Kawase bloom; pastel-ink specimens in light theme.
 - **Visual revision**: v1 pointer lantern had a visible radial cutoff at 220 pt and slightly heavy constellation lines. v2 added smoothstep radial falloff (`240 -> 28 pt`), thinned constellation threads, and added edge-feathered bioluminescent scale-dust.
 
+### 7. Astra (`astra`) — Interstellar Warp Voyage
+- **Identity**: "Per aspera ad astra" 36 s voyage loop (`--variant cruise|jump|arrive` or live loop): 3D perspective starfield flying toward the camera, turning sapphire hyperspace tunnel, Doppler blue-shifted streaking stars during jump, azure drop-out flash, and destination star / sweeping twin-beam pulsar with horizontal cool cyan anamorphic cinema flare; pointer steers the vanishing point and banks the flight.
+- **Techniques**: Log-polar hyperspace tunnel + anamorphic flare/pulsar sky pass + instanced 3D perspective warp-streak pass (`scenes/astra.rs`, 1,800 High / 1,200 Standard / 450 Low quads aligned dynamically along each star's 3D radial velocity segment).
+- **Visual revision**: v1 hyperspace tunnel looked slightly cloud-like/dense around the vortex. v2 stretched the log-polar radial coordinates (`log_r * 0.22`), softened mip LOD (`1.9`), lowered tunnel opacity (`0.28`), and boosted light-theme cobalt streak visibility.
+- **Measured perf** (Apple M5, 1440×900@2x Standard): GPU 0.83–0.92 ms.
+
+
 
 
 
