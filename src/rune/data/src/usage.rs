@@ -10,10 +10,6 @@
 //! reset, and anything the server did not report reads as "no data", never
 //! as 0% or unlimited.
 
-// The JSON constructors and the breakdown estimate are read by the live
-// source, ported after this; the allowance goes when it lands.
-#![allow(dead_code)]
-
 use crate::{catalog::Catalog, live::text};
 use serde_json::Value;
 use std::collections::HashMap;

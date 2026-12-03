@@ -39,8 +39,6 @@ impl WireError {
             message: message.into(),
         }
     }
-    // Used by the live source; allowed until it lands.
-    #[allow(dead_code)]
     pub(crate) fn failed(code: &str, message: impl Into<String>) -> Self {
         Self::local(code, message)
     }

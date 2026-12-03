@@ -7,10 +7,6 @@
 //! words, each model's share, the activity heatmap grid, and the stacked daily
 //! bars whose parts add up to their column exactly.
 
-// The JSON constructors are read by the live source, ported after this;
-// the allowance goes when it lands.
-#![allow(dead_code)]
-
 use crate::usage::number;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
