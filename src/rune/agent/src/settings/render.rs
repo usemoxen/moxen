@@ -185,7 +185,20 @@ pub fn setting_row(
         description.push(' ');
         description.push_str(in_force);
     }
-    let (control, stack) = control(ui, snapshot, view, theme, width);
+    let (control, stack) = if let Some(reason) = &view.unavailable {
+        // The server says this setting can do nothing right now: the row
+        // says why instead of showing a control, as the TUI's card does.
+        (
+            text(reason)
+                .font(type_::SMALL)
+                .color(t.ink_disabled)
+                .w_full()
+                .wrap(),
+            false,
+        )
+    } else {
+        control(ui, snapshot, view, theme, width)
+    };
     let mut rows = vec![field::set_row(
         &row_key(&view.key),
         &view.label,
