@@ -105,8 +105,10 @@ async function seeded(mode: "direct" | "remote") {
       await server.close();
     });
   }
-  // The daemon claims the store at startup, and claiming is what cuts it over.
+  // The daemon claims the store at startup (the lock, before anything else
+  // touches it), and opening the store is what cuts it over.
   await api.claimStore();
+  await api.openStore();
   expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 2 });
   return { harness, api };
 }
