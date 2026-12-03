@@ -823,7 +823,14 @@ fn updates_group(s: &State, theme: Theme) -> El {
             .py(10.)
             .border_sides([1., 0., 0., 0.], t.line_1)
             .fill(t.surface_sunk)
-            .child(text(line).font(type_::SMALL).color(t.ink_3).w_full().wrap())
+            .child(
+                text(line)
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+                    .grow(1.)
+                    .min_w(0.)
+                    .wrap(),
+            )
             .children(
                 updates
                     .as_ref()
