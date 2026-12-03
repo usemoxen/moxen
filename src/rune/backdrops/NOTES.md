@@ -113,6 +113,12 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 - **Visual revision**: v1 had a faint outer halo cutoff at `rn=1.18`, a round dot catchlight, and a slightly heavy uniform glass rim. v2 widened the outer halo fade cleanly to `rn=1.45` (keeping the 10-tendril loop strictly guarded inside `rn<1.04` for fast GPU time), sculpted a realistic curved upper-left glass specular crescent + lower-right bounce glint, flattened the orchid corona kisses along the inner glass circumference, and modulated the thin glass rim by light direction and corona proximity.
 - **Measured perf** (Apple M5, 1440×900@2x Standard): GPU ~2.3–2.9 ms.
 
+### 13. Carbon (`carbon`) — Graphene Honeycomb Lattice & Ray-Traced Diamond
+- **Identity**: Architectural sp² graphene honeycomb lattice spanning the canvas in quiet gunmetal-graphite (silver-slate in light) with slow sweeping diagonal caustic beams and a pointer pinpoint inspection light catching bond edges and carbon vertices in silver-white and spectral diamond dispersion. In the upper-right floats a slowly rotating 3D brilliant-cut diamond crystal with knife-sharp bevels, transparent refracted interior facets, vivid sapphire/emerald/topaz/ruby internal Cauchy fire, and razor-sleek external prismatic dispersion rays.
+- **Techniques**: Analytic hexagonal graphene SDF (edges + atom vertices + calm reading-column vignette) + exact 3D ray-convex-polyhedron intersection against a 17-facet brilliant-cut diamond (flat table, 8 crown bezels, 8 offset pavilion facets), Schlick diamond Fresnel (`F0=0.172`), separate R/G/B refracted internal pavilion bounces, dual front/back 3D facet-edge detection for transparent internal bevel geometry, and HDR Dual-Kawase bloom.
+- **Visual revision**: v1's diamond looked slightly milky-silver in dark and matte-gray in light because tight R/G/B IOR spacing muted internal fire, and external rays were slightly thick. v2 added refracted exit-face internal bevel lines, widened artistic Cauchy dispersion (`2.16 / 2.42 / 2.74`) for vivid sapphire/topaz/ruby/emerald facet flashes, tightened external prism rays (`28x`), and softened center reading-column graphene caustics.
+- **Measured perf** (Apple M5, 1440×900@2x Standard): GPU ~4.3–4.4 ms.
+
 
 
 

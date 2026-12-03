@@ -1,5 +1,4 @@
 //! Scene uniform layout and lazy pipeline registry for all 13 model scenes.
-//! Unfinished scenes fall back cleanly to Opus until implemented.
 
 pub mod astra;
 pub mod lepidoptera;
@@ -189,6 +188,7 @@ pub struct SceneRegistry {
     hydrogen: Option<FullscreenScene>,
     neon: Option<FullscreenScene>,
     argon: Option<FullscreenScene>,
+    carbon: Option<FullscreenScene>,
 }
 
 impl SceneRegistry {
@@ -274,6 +274,7 @@ impl SceneRegistry {
             hydrogen: None,
             neon: None,
             argon: None,
+            carbon: None,
         }
     }
 
@@ -418,8 +419,18 @@ impl SceneRegistry {
                 });
                 pipe.draw(encoder, target, bg, ts);
             }
-            // Unfinished scenes gracefully fall back to Opus until their commit lands.
-            _ => {
+            SceneId::Carbon => {
+                let pipe = self.carbon.get_or_insert_with(|| {
+                    FullscreenScene::new(
+                        device,
+                        &self.bgl,
+                        "backdrop-carbon",
+                        include_str!("../shaders/carbon.wgsl"),
+                    )
+                });
+                pipe.draw(encoder, target, bg, ts);
+            }
+            SceneId::Opus => {
                 let pipe = self
                     .opus
                     .get_or_insert_with(|| opus::OpusPipeline::new(device, &self.bgl));
