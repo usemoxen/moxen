@@ -180,6 +180,7 @@ pub struct SceneRegistry {
     sol: Option<FullscreenScene>,
     haiku: Option<FullscreenScene>,
     fable: Option<lepidoptera::LepidopteraPipeline>,
+    mythos: Option<lepidoptera::LepidopteraPipeline>,
 }
 
 impl SceneRegistry {
@@ -258,6 +259,7 @@ impl SceneRegistry {
             sol: None,
             haiku: None,
             fable: None,
+            mythos: None,
         }
     }
 
@@ -329,6 +331,19 @@ impl SceneRegistry {
                         include_str!("../shaders/fable.wgsl"),
                         22,
                         false,
+                    )
+                });
+                pipe.draw(encoder, target, bg, dark, quality, ts);
+            }
+            SceneId::Mythos => {
+                let pipe = self.mythos.get_or_insert_with(|| {
+                    lepidoptera::LepidopteraPipeline::new(
+                        device,
+                        &self.bgl,
+                        "backdrop-mythos",
+                        include_str!("../shaders/mythos.wgsl"),
+                        20,
+                        true,
                     )
                 });
                 pipe.draw(encoder, target, bg, dark, quality, ts);

@@ -72,6 +72,12 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 - **Visual revision**: v1 wings looked slightly round and small. v2 sculpted sharper upward-swept forewings, scalloped hindwings, delicate curved antennae, boosted specimen scale ~1.35×, and enriched the warm gallery spotlight.
 - **Measured perf** (Apple M5, 1440×900@2x Standard): GPU 0.54 ms (dark) / 0.58 ms (light).
 
+### 6. Mythos (`mythos`) — Bioluminescent Nocturnal Moths
+- **Identity**: Fable's unpinned nocturnal twin: midnight indigo-violet mist, shimmering constellation threads connecting neighbouring moths on the right flank, all 6 mythic nocturnal species (Luna with long tails, Atlas with pale windows, Death's-head with thorax skull mark, Emperor with staring eyespots, Rosy Maple, Ghost) wrapped in HDR bioluminescent halos, subtle drifting scale-dust, and a warm golden pointer lantern drawing every moth toward the light.
+- **Techniques**: Background mist + constellation-thread SDF pass + additive HDR instanced moth pass (`scenes/lepidoptera.rs`) feeding Dual-Kawase bloom; pastel-ink specimens in light theme.
+- **Visual revision**: v1 pointer lantern had a visible radial cutoff at 220 pt and slightly heavy constellation lines. v2 added smoothstep radial falloff (`240 -> 28 pt`), thinned constellation threads, and added edge-feathered bioluminescent scale-dust.
+
+
 
 
 
