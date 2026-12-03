@@ -53,6 +53,7 @@ fn eval_ring(
     striation_freq: f32,
     striation_speed: f32,
     t: f32,
+    s_px: f32,
 ) -> vec3f {
     let rel = pt - center;
     let cr = cos(roll);
@@ -63,7 +64,7 @@ fn eval_ring(
 
     // Distance to ellipse (rad, rad * squash) via accurate gradient normalization
     let rx = rad;
-    let ry = max(rad * squash, 8.0);
+    let ry = max(rad * squash, 8.0 * s_px);
     let nx = ex / rx;
     let ny = ey / ry;
     let ell = sqrt(nx * nx + ny * ny);
@@ -79,9 +80,9 @@ fn eval_ring(
     let packet = pow(max(0.5 + 0.5 * cos(ang - t * striation_speed * 0.25), 0.0), 10.0) * 0.95;
     let mod_val = (stria + packet) * depth;
 
-    let core_w = 1.65 * depth;
+    let core_w = 1.65 * max(s_px, 0.55) * depth;
     let core = exp(-(dist * dist) / (core_w * core_w)) * mod_val;
-    let halo = (exp(-dist / (11.0 * depth)) * 0.42 + exp(-dist / 36.0) * 0.14) * mod_val;
+    let halo = (exp(-dist / (11.0 * s_px * depth)) * 0.40 + exp(-dist / (32.0 * s_px)) * 0.11) * mod_val;
     return vec3f(core, halo, depth);
 }
 
@@ -89,6 +90,7 @@ fn eval_ring(
 // at any point `p` — called both directly above floor and mirrored for glossy floor reflections!
 fn eval_neon_scene(p: vec2f, w: f32, h: f32, t: f32, dark: bool) -> vec3f {
     let min_dim = min(w, h);
+    let s_px = clamp(min_dim / 900.0, 0.32, 1.5);
     let c = vec2f(w * 0.80, h * 0.35);
     let r_main = min_dim * 0.255;
 
@@ -111,7 +113,7 @@ fn eval_neon_scene(p: vec2f, w: f32, h: f32, t: f32, dark: bool) -> vec3f {
         p, c, r_main,
         -0.44 + 0.09 * sin(t * 0.17),
         0.38 + 0.06 * sin(t * 0.23),
-        8.0, 3.8, t,
+        8.0, 3.8, t, s_px,
     );
     acc += vermilion * (r1.x * 1.45 + r1.y * 0.55) + magenta * (r1.y * 0.52) + hot_core * pow(max(r1.x, 0.0), 2.4) * 0.85;
 
@@ -120,7 +122,7 @@ fn eval_neon_scene(p: vec2f, w: f32, h: f32, t: f32, dark: bool) -> vec3f {
         p, c, r_main * 0.94,
         0.54 + 0.09 * cos(t * 0.15),
         0.41 + 0.06 * cos(t * 0.21 + 1.1),
-        7.0, -4.2, t,
+        7.0, -4.2, t, s_px,
     );
     acc += magenta * (r2.x * 1.35 + r2.y * 0.62) + vermilion * (r2.y * 0.28) + hot_core * pow(max(r2.x, 0.0), 2.4) * 0.78;
 
@@ -129,15 +131,15 @@ fn eval_neon_scene(p: vec2f, w: f32, h: f32, t: f32, dark: bool) -> vec3f {
         p, c, r_main * 0.76,
         0.04 + 0.07 * sin(t * 0.19 + 2.0),
         0.24 + 0.05 * sin(t * 0.27),
-        6.0, 5.2, t,
+        6.0, 5.2, t, s_px,
     );
     acc += amber * (r3.x * 1.30 + r3.y * 0.45) + vermilion * (r3.y * 0.40) + hot_core * pow(max(r3.x, 0.0), 2.4) * 0.82;
 
     // Pulsing cathode nucleus at center of the interlocking rings
-    let dc = length(p - c);
-    if dc < r_main * 0.9 {
+    let dc = length(p - c) / s_px;
+    if dc < 240.0 {
         let pulse = 0.85 + 0.15 * sin(t * 2.2) + surge;
-        let core_orb = exp(-(dc * dc) / 55.0) * 1.6 + exp(-dc / 26.0) * 0.52;
+        let core_orb = exp(-(dc * dc) / 55.0) * 1.6 + exp(-dc / 24.0) * 0.46;
         acc += (hot_core * exp(-(dc * dc) / 28.0) * 1.45 + mix(vermilion, magenta, 0.42) * core_orb) * pulse;
     }
 
@@ -147,14 +149,14 @@ fn eval_neon_scene(p: vec2f, w: f32, h: f32, t: f32, dark: bool) -> vec3f {
         let base_x = w * (0.075 + 0.022 * sin(uy * 4.5 + t * 0.28));
         for (var k = 0; k < 2; k++) {
             let sgn = select(-1.0, 1.0, k == 0);
-            let fx = base_x + sgn * 14.0 * sin(uy * 10.5 - t * 0.85 + f32(k) * 0.6);
-            let dx = abs(p.x - fx);
+            let fx = base_x + sgn * (14.0 * s_px) * sin(uy * 10.5 - t * 0.85 + f32(k) * 0.6);
+            let dx = abs(p.x - fx) / s_px;
             let wave = 0.70 + 0.38 * sin(uy * 18.0 - t * 3.8 * sgn);
             let fade_ends = smoothstep(0.02, 0.16, uy) * smoothstep(0.84, 0.70, uy);
             let tube_core = exp(-(dx * dx) / 2.2) * wave * fade_ends;
-            let tube_halo = (exp(-dx / 11.0) * 0.34 + exp(-dx / 32.0) * 0.10) * wave * fade_ends;
+            let tube_halo = (exp(-dx / 10.5) * 0.32 + exp(-dx / 28.0) * 0.08) * wave * fade_ends;
             let tc = select(magenta, vermilion, k == 0);
-            acc += tc * (tube_core * 1.2 + tube_halo * 0.65) + hot_core * pow(max(tube_core, 0.0), 2.5) * 0.65;
+            acc += tc * (tube_core * 1.2 + tube_halo * 0.62) + hot_core * pow(max(tube_core, 0.0), 2.5) * 0.65;
         }
     }
 

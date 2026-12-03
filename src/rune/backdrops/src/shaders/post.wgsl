@@ -131,33 +131,39 @@ fn reading_scrim(uv: vec2f) -> f32 {
     let canvas_lin = srgb_to_linear(canvas_srgb);
 
     var hdr: vec3f;
+    var bloom_uv = v.uv;
+    var bloom_scale = 1.0;
     if post.has_prev > 0.5 {
-        // 1.1 s GPU camera move matching the prototype's Opus->Sonnet transition:
-        // outgoing zooms toward camera (1.0 -> 1.5), incoming settles from behind (0.82 -> 1.0).
+        // 1.1 s GPU camera move matching the prototype's camera transition:
+        // outgoing zooms forward toward camera (1.0 -> 1.42), incoming settles in
+        // smoothly (1.14 -> 1.0) so both UVs stay strictly within [0, 1] with zero
+        // rectangular border clipping, and bloom tracks the incoming scene cleanly.
         let p = post.transition_p;
-        let pivot = vec2f(0.70, 0.40);
-        let prev_scale = 1.0 + p * 0.50;
-        let curr_scale = 0.82 + p * 0.18;
-        let uv_prev = (v.uv - pivot) / prev_scale + pivot;
-        let uv_curr = (v.uv - pivot) / curr_scale + pivot;
-        let prev_in = all(uv_prev >= vec2f(0.0)) && all(uv_prev <= vec2f(1.0));
-        let curr_in = all(uv_curr >= vec2f(0.0)) && all(uv_curr <= vec2f(1.0));
-        let c_prev = select(canvas_lin, textureSample(prev_tex, smp_clamp, clamp(uv_prev, vec2f(0.0), vec2f(1.0))).rgb, prev_in);
-        let c_curr = select(canvas_lin, textureSample(src_tex, smp_clamp, clamp(uv_curr, vec2f(0.0), vec2f(1.0))).rgb, curr_in);
+        let pivot = vec2f(0.74, 0.38);
+        let prev_scale = 1.0 + p * 0.42;
+        let curr_scale = 1.14 - p * 0.14;
+        let uv_prev = clamp((v.uv - pivot) / prev_scale + pivot, vec2f(0.0), vec2f(1.0));
+        let uv_curr = clamp((v.uv - pivot) / curr_scale + pivot, vec2f(0.0), vec2f(1.0));
+        let c_prev = textureSample(prev_tex, smp_clamp, uv_prev).rgb;
+        let c_curr = textureSample(src_tex, smp_clamp, uv_curr).rgb;
         hdr = mix(c_prev, c_curr, p);
-        // Subtle midpoint luminance breath
-        let flash = sin(p * 3.14159265) * select(0.09, 0.06, dark);
-        hdr += select(vec3f(0.0), vec3f(0.78, 0.84, 1.0) * flash, dark);
-        if !dark {
-            hdr = mix(hdr, vec3f(1.0), flash);
+        bloom_uv = uv_curr;
+        bloom_scale = p;
+        // Subtle localized luminance breath centered on the focal pivot (never lifts dark floor)
+        let d_piv = length((v.uv - pivot) * vec2f(1.6, 1.0));
+        let breath = sin(p * 3.14159265) * exp(-d_piv * d_piv * 3.2);
+        if dark {
+            hdr += vec3f(0.62, 0.72, 0.96) * breath * 0.025;
+        } else {
+            hdr = mix(hdr, vec3f(1.0), breath * 0.12);
         }
     } else {
         hdr = textureSample(src_tex, smp_clamp, v.uv).rgb;
     }
 
     if post.bloom_strength > 0.001 {
-        let bloom = clamp(textureSample(bloom_tex, smp_clamp, v.uv).rgb, vec3f(0.0), vec3f(8.0));
-        hdr += bloom * post.bloom_strength;
+        let bloom = clamp(textureSample(bloom_tex, smp_clamp, bloom_uv).rgb, vec3f(0.0), vec3f(8.0));
+        hdr += bloom * (post.bloom_strength * bloom_scale);
     }
     hdr = clamp(hdr, vec3f(0.0), vec3f(24.0));
 
