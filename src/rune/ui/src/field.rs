@@ -13,6 +13,10 @@ use crate::{
     tokens::{Elevation, radius, type_},
 };
 
+/// How wide the control column of a settings row is, so every row's
+/// control aligns to the same edge.
+pub const CONTROL: f32 = 240.;
+
 /// A group card: a small title, one rounded card of rows, an optional note
 /// under it.
 pub fn group(
@@ -45,7 +49,15 @@ pub fn group(
     }
     out = out.child(card);
     if let Some(note) = note {
-        out = out.child(text(note).font(type_::SMALL).color(t.ink_3).pl(4.).pr(4.));
+        out = out.child(
+            text(note)
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .pl(4.)
+                .pr(4.)
+                .w_full()
+                .wrap(),
+        );
     }
     out
 }
@@ -62,11 +74,23 @@ pub fn set_row(
     highlight: bool,
     t: Palette,
 ) -> El {
-    let mut text_col = col()
-        .gap(2.)
-        .child(text(label).font(type_::UI_MEDIUM).color(t.ink_1));
+    // Long labels and descriptions wrap inside the row; the control keeps
+    // its own width on the right.
+    let mut text_col = col().gap(2.).w_full().child(
+        text(label)
+            .font(type_::UI_MEDIUM)
+            .color(t.ink_1)
+            .w_full()
+            .wrap(),
+    );
     if let Some(description) = description {
-        text_col = text_col.child(text(description).font(type_::SMALL).color(t.ink_3));
+        text_col = text_col.child(
+            text(description)
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .w_full()
+                .wrap(),
+        );
     }
     let mut row_el = if stack {
         row()
@@ -87,7 +111,7 @@ pub fn set_row(
             .px(16.)
             .gap(24.)
             .child(text_col.grow(1.).min_w(0.))
-            .child(control)
+            .child(row().w(CONTROL).justify_end().items_center().child(control))
     };
     if highlight {
         row_el = row_el.fill(t.accent_soft);
@@ -117,11 +141,17 @@ pub fn inline_notice(key: &str, message: &str, fail: bool, t: Palette) -> El {
                 t.state_wait
             }),
         )
-        .child(text(message).font(type_::SMALL).color(if fail {
-            t.state_fail_ink
-        } else {
-            t.state_wait_ink
-        }))
+        .child(
+            text(message)
+                .font(type_::SMALL)
+                .w_full()
+                .wrap()
+                .color(if fail {
+                    t.state_fail_ink
+                } else {
+                    t.state_wait_ink
+                }),
+        )
 }
 
 /// The small text button the prototype shows as a link (`Add variable`,
@@ -304,10 +334,16 @@ pub fn search_field(key: &str, label: &str, edit: &TextEdit, placeholder: &str, 
 /// A keycap row (`Esc`, `⌘,`) for hint lines.
 pub fn hint(keycap: &str, message: &str, t: Palette) -> El {
     row()
-        .items_center()
+        .items_start()
         .gap(6.)
         .child(controls::keycap(keycap, t))
-        .child(text(message).font(type_::SMALL).color(t.ink_3))
+        .child(
+            text(message)
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .w_full()
+                .wrap(),
+        )
 }
 
 /// A stepper: minus, the value, the unit, plus, as the prototype draws it.
