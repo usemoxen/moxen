@@ -83,6 +83,13 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 - **Visual revision**: v1 hyperspace tunnel looked slightly cloud-like/dense around the vortex. v2 stretched the log-polar radial coordinates (`log_r * 0.22`), softened mip LOD (`1.9`), lowered tunnel opacity (`0.28`), and boosted light-theme cobalt streak visibility.
 - **Measured perf** (Apple M5, 1440×900@2x Standard): GPU 0.83–0.92 ms.
 
+### 8. Terra (`terra`) — Apollo Earthrise
+- **Identity**: Earthrise seen from lunar orbit: a scrolling cratered grey lunar horizon along the bottom with a 3D raycast Earth hanging in the upper right featuring deep sapphire oceans with specular sun-glint, multi-biome continents (forests, desert belts, polar ice), drifting trade-wind clouds with soft shadows, Rayleigh atmospheric limb scatter, golden coastal city lights, and a subtle polar aurora on the night hemisphere; pointer acts as the Sun swinging daylight around both Earth and the lunar craters.
+- **Techniques**: Single-pass raycast 3D sphere + procedural mipmapped continent/cloud/city layers + distance-LOD perspective lunar regolith with analytical craters + HDR bloom on atmospheric limb and city lights.
+- **Visual revision**: v1 had high-frequency perspective moiré on the lunar surface, an overly crimson terminator band, and busy small continents. v2 introduced distance-scaled mip LOD (`1.2..4.8`) plus analytical lunar craters, broadened continental/cloud scales, and softened twilight scattering (`0.028`).
+- **Measured perf** (Apple M5, 1440×900@2x Standard): GPU 1.19–1.31 ms.
+
+
 
 
 

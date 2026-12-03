@@ -183,6 +183,7 @@ pub struct SceneRegistry {
     fable: Option<lepidoptera::LepidopteraPipeline>,
     mythos: Option<lepidoptera::LepidopteraPipeline>,
     astra: Option<astra::AstraPipeline>,
+    terra: Option<FullscreenScene>,
 }
 
 impl SceneRegistry {
@@ -263,6 +264,7 @@ impl SceneRegistry {
             fable: None,
             mythos: None,
             astra: None,
+            terra: None,
         }
     }
 
@@ -356,6 +358,17 @@ impl SceneRegistry {
                     .astra
                     .get_or_insert_with(|| astra::AstraPipeline::new(device, &self.bgl));
                 pipe.draw(encoder, target, bg, dark, quality, ts);
+            }
+            SceneId::Terra => {
+                let pipe = self.terra.get_or_insert_with(|| {
+                    FullscreenScene::new(
+                        device,
+                        &self.bgl,
+                        "backdrop-terra",
+                        include_str!("../shaders/terra.wgsl"),
+                    )
+                });
+                pipe.draw(encoder, target, bg, ts);
             }
             // Unfinished scenes gracefully fall back to Opus until their commit lands.
             _ => {
