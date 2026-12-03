@@ -1,6 +1,7 @@
 //! Scene uniform layout and lazy pipeline registry for all 13 model scenes.
 //! Unfinished scenes fall back cleanly to Opus until implemented.
 
+pub mod lepidoptera;
 pub mod opus;
 
 use rune::wgpu;
@@ -178,6 +179,7 @@ pub struct SceneRegistry {
     sonnet: Option<FullscreenScene>,
     sol: Option<FullscreenScene>,
     haiku: Option<FullscreenScene>,
+    fable: Option<lepidoptera::LepidopteraPipeline>,
 }
 
 impl SceneRegistry {
@@ -255,6 +257,7 @@ impl SceneRegistry {
             sonnet: None,
             sol: None,
             haiku: None,
+            fable: None,
         }
     }
 
@@ -316,6 +319,19 @@ impl SceneRegistry {
                     )
                 });
                 pipe.draw(encoder, target, bg, ts);
+            }
+            SceneId::Fable => {
+                let pipe = self.fable.get_or_insert_with(|| {
+                    lepidoptera::LepidopteraPipeline::new(
+                        device,
+                        &self.bgl,
+                        "backdrop-fable",
+                        include_str!("../shaders/fable.wgsl"),
+                        22,
+                        false,
+                    )
+                });
+                pipe.draw(encoder, target, bg, dark, quality, ts);
             }
             // Unfinished scenes gracefully fall back to Opus until their commit lands.
             _ => {

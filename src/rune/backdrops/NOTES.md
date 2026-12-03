@@ -66,6 +66,13 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 - **Measured perf** (Apple M5, 1440×900@2x Standard): CPU p50 ~0.34 ms / p99 ~0.48 ms; GPU 1.18 ms.
 - **Planned upgrade**: Compute-simulated 2D shallow-water heightfield (`Rgba16Float` ping-pong) for persistent interactive ripples and real refracted reflections.
 
+### 5. Fable (`fable`) — Illuminated Specimen Drawer
+- **Identity**: Warm museum entomological specimen drawer (dark velvet/wood in dark theme, archival cream botanical plate in light theme) with subtle grain, engraved right-margin rule, and 22 instanced 3D-flapping butterflies and hawk moths across all 7 species (Graphium teal panes, Red-banded scarlet, Sulphur, Small Blue, Checkered swallowtail, Peach Glasswing, Olive/Rose Hawk Moth) cycling between free flight and settled pinned display, with pointer repulsion for butterflies and lamp attraction for moths.
+- **Techniques**: Warm gallery background pass + instanced quad pass (`scenes/lepidoptera.rs`) evaluating tapered forewings, scalloped swallowtail hindwings, curved antennae, botanical venation, iridescence, and drop shadows.
+- **Visual revision**: v1 wings looked slightly round and small. v2 sculpted sharper upward-swept forewings, scalloped hindwings, delicate curved antennae, boosted specimen scale ~1.35×, and enriched the warm gallery spotlight.
+- **Measured perf** (Apple M5, 1440×900@2x Standard): GPU 0.54 ms (dark) / 0.58 ms (light).
+
+
 
 
 
