@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { DEFAULT_CONFIG } from "../../core/config.js";
 import type { UpdateCheck } from "../../core/selfupdate/vocabulary.js";
+import { openThreadStore } from "../../core/threads/store.js";
 import { DirectConnection } from "../../server/connection.js";
 import { RemoteConnection } from "../../server/transport/remote.js";
 import { serve } from "../../server/transport/serve.js";
@@ -48,7 +49,7 @@ afterEach(async () => {
 async function overTheWire(answer: UpdateCheck, extra: Partial<ConstructorParameters<typeof DirectConnection>[0]> = {}): Promise<void> {
   const root = mkdtempSync(path.join(os.tmpdir(), "moxen-selfupdate-"));
   const endpoint = testEndpoint();
-  const api = new DirectConnection({ storeRoot: root, checkAppUpdate: async () => answer, ...extra });
+  const api = new DirectConnection({ store: await openThreadStore(root), storeRoot: root, checkAppUpdate: async () => answer, ...extra });
   const server = await serve({ endpoint, api, onClose: () => api.close() });
   const connections: RemoteConnection[] = [];
   setClientFactory(async () => {

@@ -1,11 +1,14 @@
 /**
- * `store.import` on the server (MXN-393): requests are answered while the
- * import runs, and `close()` stops the import before the rest of its teardown
- * and hands the store on only once the worker is gone. It writes `store.db`,
- * so it needs `bun:sqlite`: under Node it skips, and `bun run test:sqlite`
- * runs it.
+ * The daemon's cut-over import on the server (MXN-399): requests are answered
+ * while the import runs, and `close()` stops it before the rest of its
+ * teardown and hands the store on only once the worker has exited. The
+ * held import is the cut-over's own — the daemon's first open of a format-1
+ * store — so a close that interrupts it also pins the crash-safety of the
+ * marker: the store stays at format 1 and the ledgers are untouched. It
+ * writes `store.db`, so it needs `bun:sqlite`: under Node it skips, and
+ * `bun run test:sqlite` runs it.
  */
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -18,8 +21,8 @@ import type { RemoteAccess } from "../transport/remoteaccess.js";
 
 const HELD = path.join(__dirname, "..", "..", "core", "threads", "sqlite", "tests", "fixtures", "held-import-worker.ts");
 
-/** A server on four threads whose import holds inside the second one until released. */
-async function heldImport() {
+/** A server on four threads whose cut-over import holds inside the second one until released. */
+async function heldCutover() {
   const harness = await testHarness();
   for (const id of ["thread-1", "thread-2", "thread-3", "thread-4"]) {
     await createThread(harness.store, {
@@ -33,39 +36,54 @@ async function heldImport() {
     });
   }
   const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config, storeImportWorker: HELD });
-  await connection.claimStore();
-  const importing = connection.dispatch({ type: "store.import" });
+  // The daemon claims the store at startup, and claiming opens it: the
+  // cut-over import is what this await sits inside.
+  const opening = connection.claimStore();
   const outcome: { code?: string; done?: boolean } = {};
-  void importing.then(
+  void opening.then(
     () => (outcome.done = true),
     (error: { code?: string }) => (outcome.code = error.code ?? "unknown"),
   );
-  await waitFor(() => existsSync(path.join(harness.root, "hold.reached")), "the import to reach its hold");
+  await waitFor(() => existsSync(path.join(harness.root, "hold.reached")), "the cut-over import to reach its hold");
   const release = (): void => writeFileSync(path.join(harness.root, "hold.release"), "");
   const imported = () => {
     const db = openForTest(harness.root);
     return {
       threads: db.query<{ n: number }, []>("SELECT count(*) AS n FROM threads").get()!.n,
-      state: db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'import_state'").get()!.value,
+      state: db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'import_state'").get()?.value,
     };
   };
-  return { harness, connection, importing, outcome, release, imported };
+  return { harness, connection, opening, outcome, release, imported };
 }
 
-describe.skipIf(!underBun)("store.import on the server", () => {
-  it("answers requests while the import's thread is blocked", async () => {
-    const { connection, importing, outcome, release } = await heldImport();
+describe.skipIf(!underBun)("the cut-over import on the server", () => {
+  it("serves nothing from a half-cut-over store: store reads wait for the import, then answer", async () => {
+    const { harness, connection, opening, outcome, release } = await heldCutover();
 
-    expect(await connection.query({ type: "projects.list" })).toEqual({ projects: [] });
+    // A store read while the import holds: it waits — neither refused nor
+    // answered from half of the store — because every query goes through the
+    // daemon's one store, and it is not open until the import verified.
+    const pending = connection.query({ type: "threads.list" });
+    const raced = await Promise.race([
+      pending.then(() => "answered" as const),
+      new Promise((resolve) => setTimeout(() => resolve("waiting" as const), 300)),
+    ]);
+    expect(raced).toBe("waiting");
     expect(outcome).toEqual({});
-    release();
+    // The marker is not stamped while the import still runs.
+    expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 1 });
 
-    expect((await importing).tables.threads.imported).toBe(4);
+    release();
+    const list = await pending;
+    expect(list.threads).toHaveLength(4);
+    await opening;
+    expect(outcome).toEqual({ done: true });
+    expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 2 });
     await connection.close();
   });
 
-  it("stops the import as close() begins, not after the rest of the teardown", async () => {
-    const { connection, outcome, release, imported } = await heldImport();
+  it("stops the import as close() begins, not after the rest of the teardown, leaving the store at format 1", async () => {
+    const { harness, connection, outcome, release, imported } = await heldCutover();
     let finishTeardown!: () => void;
     const teardown = new Promise<void>((resolve) => (finishTeardown = resolve));
     // A part of the teardown that takes its time, ahead of where the import is awaited.
@@ -79,21 +97,28 @@ describe.skipIf(!underBun)("store.import on the server", () => {
     finishTeardown();
     await closing;
     expect(imported()).toEqual({ threads: 2, state: "running" });
+    // The interrupted cut-over left the marker naming the JSONL engine: a
+    // re-import is idempotent, and nothing else about the store changed.
+    expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 1 });
   });
 
-  it("keeps the store claimed until the import's worker has exited", async () => {
-    const { harness, connection, outcome, release } = await heldImport();
-    const lock = path.join(harness.root, "server.lock");
+  it("does not finish closing while the import's worker is still alive", async () => {
+    const { harness, connection, outcome, release } = await heldCutover();
+    // The claim is still pending — the lock is written once the store is open —
+    // and close() has started but cannot finish: it awaits the worker's exit.
     let closed = false;
-
     const closing = connection.close().then(() => (closed = true));
-    // Long enough for every other part of the teardown: only the held worker is left.
     await new Promise((resolve) => setTimeout(resolve, 300));
-    expect({ closed, lock: existsSync(lock), outcome }).toEqual({ closed: false, lock: true, outcome: {} });
+    expect(closed).toBe(false);
+    expect(existsSync(path.join(harness.root, "server.lock"))).toBe(false);
+    expect(outcome).toEqual({});
     release();
     await closing;
 
-    expect(existsSync(lock)).toBe(false);
+    // The worker stopped at its next checkpoint and the store stayed at
+    // format 1: nothing of the import survived to be marked complete.
     expect(outcome).toEqual({ code: "STORE_IMPORT_INTERRUPTED" });
+    expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 1 });
+    expect(existsSync(path.join(harness.root, "server.lock"))).toBe(false);
   });
 });

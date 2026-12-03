@@ -36,7 +36,7 @@ describe("server queue dispatch over a moved entry at the condition cap", () => 
   it("projects the server wait out, decodes the echo, reattaches on edit, and preserves handoff ordering", async () => {
     const harness = await testHarness();
     const ctx = coreContext(harness);
-    const api = new DirectConnection({ storeRoot: harness.root, config: async () => harness.config, drivers: harness.drivers, builtinMcpServers: null });
+    const api = new DirectConnection({ store: harness.store, storeRoot: harness.root, config: async () => harness.config, drivers: harness.drivers, builtinMcpServers: null });
     try {
       const source = await createThread(harness.store, {
         projectId: "p",

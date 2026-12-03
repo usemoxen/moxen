@@ -5,15 +5,15 @@
  * pinned here twice: a refused statement changes nothing, and a second
  * writer connection held open (a daemon's) is neither blocked nor disturbed.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { openThreadStore, type ThreadStore } from "../../store.js";
+import { openThreadStore, writeStoreFormatVersion, type ThreadStore } from "../../store.js";
 import { importJsonlStore } from "../import.js";
 import { SCHEMA_VERSION } from "../migrations.js";
-import { storeDatabasePath, STORE_APPLICATION_ID } from "../connection.js";
+import { openStoreDatabaseReadOnly, storeDatabasePath, STORE_APPLICATION_ID } from "../connection.js";
 import {
   pruneLegacyPlan,
   pruneLegacyStore,
@@ -325,5 +325,61 @@ describe.skipIf(!underBun)("store inspect", () => {
     const store = await openThreadStore(root);
     await store.writeThreadRecord({ ...sparseThread(), id: "thread-1" });
     await expect(pruneLegacyPlan(root)).rejects.toMatchObject({ code: "STORE_NOT_IMPORTED" });
+  });
+
+  it("removes exactly the legacy ledgers on a verified format-2 store, keeping attachments and quarantine", async () => {
+    const { root } = await importedStore("prune-live");
+    // What a prune must never touch: an attachment messages point at, and a
+    // file in the JSONL quarantine folder.
+    mkdirSync(path.join(root, "attachments"), { recursive: true });
+    writeFileSync(path.join(root, "attachments", "kept.png"), "image bytes");
+    mkdirSync(path.join(root, "quarantine"), { recursive: true });
+    writeFileSync(path.join(root, "quarantine", "kept-line.jsonl"), "{}");
+    // The cut-over: the marker says store.db is the store.
+    await writeStoreFormatVersion(root, 2);
+
+    const plan = await pruneLegacyPlan(root);
+    expect(plan.formatVersion).toBe(2);
+    expect(plan.live).toBe(true);
+    expect(plan.verified).toBe(true);
+    expect(plan.reason).toBe(null);
+
+    const removed = await pruneLegacyStore(root);
+    expect(removed.files.map((file) => file.path)).toEqual([
+      "delegations.jsonl",
+      "threads/thread-1/thread.json",
+      "threads/thread-1/turns.jsonl",
+      "threads/thread-2/thread.json",
+    ]);
+    // Only the listed ledger files went: attachments, the quarantine folder
+    // and the thread folders themselves stay, and the database still answers.
+    for (const file of removed.files) expect(existsSync(path.join(root, ...file.path.split("/")))).toBe(false);
+    expect(existsSync(path.join(root, "attachments", "kept.png"))).toBe(true);
+    expect(existsSync(path.join(root, "quarantine", "kept-line.jsonl"))).toBe(true);
+    expect(existsSync(path.join(root, "threads", "thread-1"))).toBe(true);
+    expect((await scanLegacyLedgers(root)).files).toEqual([]);
+    const db = openStoreDatabaseReadOnly(root)!;
+    try {
+      expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM threads").get()).toEqual({ n: 2 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("refuses the real prune when the import's verification no longer holds, removing nothing", async () => {
+    const { root } = await importedStore("prune-drift");
+    await writeStoreFormatVersion(root, 2);
+    const before = await scanLegacyLedgers(root);
+    const writer = openForTest(root);
+    try {
+      writer.query("DELETE FROM delegations").run();
+    } finally {
+      writer.close();
+    }
+
+    await expect(pruneLegacyStore(root)).rejects.toMatchObject({ code: "STORE_PRUNE_REFUSED" });
+    // Nothing was removed: the ledgers still stand, byte for byte.
+    expect((await scanLegacyLedgers(root)).files).toEqual(before.files);
+    expect(existsSync(path.join(root, "threads", "thread-1", "thread.json"))).toBe(true);
   });
 });

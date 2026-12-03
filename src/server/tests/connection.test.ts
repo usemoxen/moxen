@@ -151,7 +151,7 @@ describe("DirectConnection parked questions", () => {
     const harness = await testHarness({
       drivers: { claude: () => driver, opencode: () => driver },
     });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     const workspaceRoot = await realpath(harness.work);
     const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot });
     await connection.dispatch({
@@ -228,7 +228,7 @@ describe("DirectConnection parked tool approvals", () => {
       raw: { toolName: "Bash", classification: "command-execution", input: { command: "bun run check", description: "Run the checks" } },
     }) as ProviderRuntimeEvent);
     const harness = await testHarness({ drivers: { claude: () => driver, opencode: () => driver } });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     const workspaceRoot = await realpath(harness.work);
     const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot });
     await connection.dispatch({
@@ -275,7 +275,7 @@ describe("DirectConnection parked tool approvals", () => {
 describe("DirectConnection scratch threads", () => {
   it("runs a project-less thread in its own folder and removes the folder with the thread", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const { threadId } = (await connection.dispatch({
         type: "thread.create",
@@ -303,7 +303,7 @@ describe("DirectConnection scratch threads", () => {
 describe("DirectConnection dispatch", () => {
   it("creates threads and runs turns to completion", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const workspaceRoot = await realpath(harness.work);
       const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot });
@@ -341,7 +341,7 @@ describe("DirectConnection dispatch", () => {
 
   it("rejects unknown threads and command types", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       await expect(
         connection.dispatch({
@@ -362,7 +362,7 @@ describe("DirectConnection dispatch", () => {
 
   it("applies lifecycle and meta dispatches", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const workspaceRoot = await realpath(harness.work);
       const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot });
@@ -443,6 +443,7 @@ describe("DirectConnection dispatch", () => {
   it("serves getConfig and null turn diffs", async () => {
     const harness = await testHarness();
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       catalog: async () => ({ providers: [], settings: {} }),
@@ -460,6 +461,7 @@ describe("DirectConnection subscriptions", () => {
   it("publishes shell snapshots and picks up new threads", async () => {
     const harness = await testHarness();
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       shellPollMs: 30,
@@ -526,6 +528,7 @@ describe("DirectConnection subscriptions", () => {
   it("sends a thread frame when something is written, and none while it sits idle", async () => {
     const harness = await testHarness();
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       shellPollMs: 20,
@@ -590,6 +593,7 @@ describe("DirectConnection subscriptions", () => {
       modelSelection: { instanceId: "opencode", model: "gpt-5.4" },
     });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root, drivers: harness.drivers, shellPollMs: 20, threadPollMs: 20,
     });
     const frames: unknown[] = [];
@@ -625,7 +629,7 @@ describe("DirectConnection subscriptions", () => {
 
   it("fails a thread subscription when the thread is missing, and still delivers one created just after", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     const frames: unknown[] = [];
     const errors: unknown[] = [];
     const stop = connection.subscribeThread("late-thread", {}, (frame) => frames.push(frame), (error) => errors.push(error));
@@ -654,7 +658,7 @@ describe("DirectConnection subscriptions", () => {
       modelSelection: { instanceId: "opencode", model: "gpt-5.4" },
     });
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, shellPollMs: 5, threadPollMs: 5 });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, shellPollMs: 5, threadPollMs: 5 });
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     let calls = 0;
@@ -695,7 +699,7 @@ describe("DirectConnection subscriptions", () => {
     const session = vi.spyOn(driver, "hasSession").mockImplementation(() => Effect.promise(() => gate));
     const stream = vi.spyOn(driver, "streamEvents", "get");
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, threadPollMs: 5 });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, threadPollMs: 5 });
     const stop = connection.subscribeThread("slow-bridge", {}, () => {}, () => {});
     try {
       await waitFor("delayed bridge", async () => session.mock.calls.length > 0);
@@ -720,6 +724,7 @@ describe("DirectConnection subscriptions", () => {
     const harness = await testHarness();
     const transport = new FakeOpencodeTransport();
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: { opencode: () => new OpenCodeDriver({ transport, env: { ANTHROPIC_API_KEY: "test-key" } }) },
       shellPollMs: 30,
@@ -779,6 +784,7 @@ describe("DirectConnection subscriptions", () => {
     const harness = await testHarness();
     const transport = new FakeOpencodeTransport();
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: { opencode: () => new OpenCodeDriver({ transport, env: { ANTHROPIC_API_KEY: "test-key" } }) },
       shellPollMs: 30,
@@ -823,6 +829,7 @@ describe("DirectConnection subscriptions", () => {
     const harness = await testHarness();
     const transport = new FakeOpencodeTransport();
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: { opencode: () => new OpenCodeDriver({ transport, env: { ANTHROPIC_API_KEY: "test-key" } }) },
       shellPollMs: 30,
@@ -870,6 +877,7 @@ describe("DirectConnection subscriptions", () => {
     const harness = await testHarness();
     const transport = new FakeOpencodeTransport();
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: { opencode: () => new OpenCodeDriver({ transport, env: { ANTHROPIC_API_KEY: "test-key" } }) },
       shellPollMs: 30,
@@ -995,7 +1003,7 @@ describe("DirectConnection model and session continuity", () => {
   it("runs each turn on the model selected when it was sent, even on a live session", async () => {
     const driver = new RecordingDriver("native-1");
     const { harness, projectId } = await recordingHarness(driver);
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       await connection.dispatch({
         type: "thread.create",
@@ -1036,7 +1044,7 @@ describe("DirectConnection model and session continuity", () => {
     const first = new HistoryDriver("ses_parent");
     const harness = await testHarness({ drivers: { opencode: () => first } });
     const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot: await realpath(harness.work) });
-    const before = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const before = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       await before.dispatch({
         type: "thread.create",
@@ -1056,7 +1064,7 @@ describe("DirectConnection model and session continuity", () => {
 
     // A restart: a new process, a driver with no live session.
     const second = new HistoryDriver("ses_parent");
-    const after = new DirectConnection({ storeRoot: harness.root, drivers: { ...harness.drivers, opencode: () => second } });
+    const after = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: { ...harness.drivers, opencode: () => second } });
     let detail: ThreadDetail | undefined;
     const unsubscribe = after.subscribeThread("thread-m", {}, (frame) => {
       if (frame.kind === "snapshot") detail = frame.snapshot.thread;
@@ -1097,7 +1105,7 @@ describe("DirectConnection model and session continuity", () => {
   it("hands the next process the provider session the last one ran", async () => {
     const first = new RecordingDriver("native-1");
     const { harness, projectId } = await recordingHarness(first);
-    const before = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const before = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       await before.dispatch({
         type: "thread.create",
@@ -1114,7 +1122,7 @@ describe("DirectConnection model and session continuity", () => {
 
     // A new connection with a new driver is what reopening the TUI gets.
     const second = new RecordingDriver("native-2");
-    const after = new DirectConnection({ storeRoot: harness.root, drivers: { ...harness.drivers, opencode: () => second } });
+    const after = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: { ...harness.drivers, opencode: () => second } });
     try {
       await runTurn(after, harness, "what was it?");
       expect(second.starts).toEqual([expect.objectContaining({ threadId: "thread-m", resumeCursor: "native-1" })]);
@@ -1142,7 +1150,7 @@ describe("DirectConnection model and session continuity", () => {
         dropped: { command: "global-dropped" },
       },
     });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => config });
     try {
       await connection.dispatch({
         type: "thread.create",
@@ -1244,6 +1252,7 @@ describe("DirectConnection capabilities (formerly CLI-only)", () => {
       driver ? { drivers: { claude: () => driver, opencode: () => driver } } : {},
     );
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       config: async () => ({ ...harness.config, ...options.config }),
@@ -1518,7 +1527,7 @@ describe("DirectConnection capabilities (formerly CLI-only)", () => {
 describe("DirectConnection steering", () => {
   async function running(driver: GateDriver) {
     const harness = await testHarness({ drivers: { claude: () => driver, opencode: () => driver } });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const first = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Long job" });
     await waitFor("the run to reach the driver", async () => driver.prompts.length === 1);
     return { harness, connection, threadId: first.threadId };
@@ -1565,6 +1574,7 @@ describe("DirectConnection steering", () => {
     // A second process: its own drivers, no session for this thread.
     const elsewhereDriver = new GateDriver({ steerable: true });
     const elsewhere = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: { claude: () => elsewhereDriver, opencode: () => elsewhereDriver },
       config: async () => harness.config,
@@ -1590,7 +1600,7 @@ describe("DirectConnection steering", () => {
 describe("DirectConnection revert", () => {
   async function threeTurns(driver: RecordingDriver, instanceId = "opencode") {
     const harness = await testHarness({ drivers: { opencode: () => driver, claude: () => driver } });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const project = await connection.dispatch({ type: "project.ensure", cwd: harness.work });
     const { threadId } = await connection.dispatch({
       type: "thread.create",
@@ -1663,7 +1673,7 @@ describe("DirectConnection revert", () => {
   it("refuses while a turn is in progress", async () => {
     const driver = new GateDriver();
     const harness = await testHarness({ drivers: { claude: () => driver, opencode: () => driver } });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       const first = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Long job" });
       await expect(
@@ -1684,7 +1694,7 @@ describe("DirectConnection revert", () => {
     const record = (await harness.store.readThreadRecord(threadId))!;
     await harness.store.writeThreadRecord({ ...record, providerSessions: {} });
     const fresh = new RecordingDriver("native-2");
-    const later = new DirectConnection({ storeRoot: harness.root, drivers: { opencode: () => fresh }, config: async () => harness.config });
+    const later = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: { opencode: () => fresh }, config: async () => harness.config });
     try {
       const reverted = await later.dispatch({ type: "thread.conversation.revert", threadId, turnCount: 2 });
       expect(reverted).toMatchObject({ removedTurns: 1, providers: [] });
@@ -1708,7 +1718,7 @@ describe("DirectConnection images", () => {
   it("saves them with the message and sends them to the provider — queued turns included", async () => {
     const driver = new GateDriver();
     const harness = await testHarness({ drivers: { claude: () => driver, opencode: () => driver } });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       const first = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Busy" });
       await waitFor("the first run", async () => driver.prompts.length === 1);
@@ -1744,7 +1754,7 @@ describe("DirectConnection images", () => {
   it("sends the image of a turn that starts right away", async () => {
     const driver = new GateDriver();
     const harness = await testHarness({ drivers: { claude: () => driver, opencode: () => driver } });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       const first = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Busy" });
       await waitFor("the first run", async () => driver.prompts.length === 1);
@@ -1768,6 +1778,7 @@ describe("DirectConnection plan usage", () => {
   it("serves the recorded usage windows and fills them into the provider list", async () => {
     const harness = await testHarness();
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       providers: async () => [
@@ -1812,6 +1823,7 @@ describe("DirectConnection plan usage", () => {
       skills: [],
     });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       providers: async () => [opencode("opencode/opencode-go"), opencode("opencode/anthropic")],
@@ -1848,7 +1860,7 @@ describe("DirectConnection plan usage", () => {
       },
     } as unknown as TurnDriver;
     const harness = await testHarness({ drivers: { claude: () => refreshing, codex: () => refusing } });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       // Any driver use takes ownership; skills.list needs nothing but the driver itself.
       await connection.query({ type: "skills.list", instanceId: "claudeAgent", cwd: harness.work });
@@ -1878,7 +1890,7 @@ describe("DirectConnection plan usage", () => {
       }),
     } as unknown as TurnDriver;
     const harness = await testHarness({ drivers: { claude: () => hanging, codex: () => fast } });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       // Any driver use takes ownership; skills.list needs nothing but the driver itself.
       await connection.query({ type: "skills.list", instanceId: "claudeAgent", cwd: harness.work });
@@ -1927,7 +1939,7 @@ describe("DirectConnection plan usage", () => {
     );
 
     const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(agyHome);
-    const connection = new DirectConnection({ storeRoot: harness.root, configPath, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, configPath, drivers: harness.drivers });
     try {
       const refreshed = await connection.query({ type: "usage.refresh" });
       expect(refreshed.providers["claude/default"]?.windows).toEqual([{ id: "session", kind: "session", label: "Session", usedPercent: 18, resetsAt }]);
@@ -1943,7 +1955,7 @@ describe("DirectConnection plan usage", () => {
 describe("DirectConnection settings", () => {
   it("reads every setting with its descriptor and current value", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const snapshot = await connection.query({ type: "settings.read" });
       // The descriptors ride along so a client talking to a newer server
@@ -1961,7 +1973,7 @@ describe("DirectConnection settings", () => {
 
   it("writes a nested key through and answers with the whole snapshot", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const result = await connection.dispatch({
         type: "settings.set",
@@ -1988,6 +2000,7 @@ describe("DirectConnection settings", () => {
     const harness = await testHarness();
     const asked: string[] = [];
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       updateProvider: async (provider) => {
@@ -2012,7 +2025,7 @@ describe("DirectConnection settings", () => {
       return { claude: { latest: "2.1.293", channel: "latest" }, opencode: { latest: "2.0.24", channel: null } };
     };
     let config = { ...harness.config, providers: { claude: { binaryPath: "/opt/claude" } } };
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, latestVersions: latest, config: async () => config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, latestVersions: latest, config: async () => config });
     try {
       expect(await connection.query({ type: "provider.latest" })).toEqual({
         enabled: true,
@@ -2039,7 +2052,7 @@ describe("DirectConnection settings", () => {
 
   it("refuses a bad value without writing anything", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       await expect(
         connection.dispatch({ type: "settings.set", key: "ui.backdrop", value: "sparkly" }),
@@ -2079,7 +2092,7 @@ describe("DirectConnection settings", () => {
 
   it("refuses a key it does not know", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       await expect(connection.dispatch({ type: "settings.set", key: "nope", value: "1" })).rejects.toThrow(
         "Unknown config key: nope",
@@ -2095,7 +2108,7 @@ describe("DirectConnection settings", () => {
     const harness = await testHarness();
     const configPath = path.join(harness.root, "concurrent-config.json");
     await writeFile(configPath, "{}\n", "utf8");
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, configPath });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, configPath });
     try {
       await Promise.all([
         connection.dispatch({ type: "settings.set", key: "ui.backdrop", value: "off" }),
@@ -2127,7 +2140,7 @@ describe("DirectConnection settings", () => {
       }),
       "utf8",
     );
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, configPath });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, configPath });
     try {
       await connection.dispatch({ type: "settings.set", key: "git.historyLimit", value: "120" });
       expect(JSON.parse(await readFile(configPath, "utf8"))).toMatchObject({
@@ -2148,7 +2161,7 @@ describe("DirectConnection harness profiles", () => {
   const openAt = async (name: string, fetchImpl?: typeof fetch) => {
     const harness = await testHarness();
     const configPath = path.join(harness.root, name);
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, configPath, ...(fetchImpl ? { harnessFetch: fetchImpl } : {}) });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, configPath, ...(fetchImpl ? { harnessFetch: fetchImpl } : {}) });
     return { connection, configPath };
   };
   const chat = (replies: (body: Record<string, any>) => Response) =>
@@ -2257,7 +2270,7 @@ describe("DirectConnection harness profiles", () => {
 describe("DirectConnection git and forge", () => {
   it("reads a thread's own checkout, not the process's", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const workspaceRoot = await realpath(harness.work);
       const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot });
@@ -2281,7 +2294,7 @@ describe("DirectConnection git and forge", () => {
 
   it("reports no forge for a checkout with no remote, rather than failing", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const workspaceRoot = await realpath(harness.work);
       const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot });
@@ -2306,7 +2319,7 @@ describe("DirectConnection git and forge", () => {
 
   it("refuses git and forge reads for a thread that does not exist", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       await expect(connection.query({ type: "git.overview", threadId: "ghost" })).rejects.toThrow("No thread ghost.");
     } finally {
@@ -2318,7 +2331,7 @@ describe("DirectConnection git and forge", () => {
 describe("DirectConnection continue in a new thread", () => {
   it("opens a thread on the same project, model and checkout, holding the handoff until asked", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const workspaceRoot = await realpath(harness.work);
       const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot });
@@ -2360,7 +2373,7 @@ describe("DirectConnection continue in a new thread", () => {
 
   it("refuses a thread that does not exist", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       await expect(connection.dispatch({ type: "thread.continue", threadId: "ghost" })).rejects.toThrow("No thread ghost.");
     } finally {
@@ -2396,7 +2409,7 @@ describe("DirectConnection continue in a new thread", () => {
 
   it("hands the new thread to the requested model, keeping the project and checkout", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const workspaceRoot = await realpath(harness.work);
       const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot });
@@ -2433,7 +2446,7 @@ describe("DirectConnection continue in a new thread", () => {
 describe("DirectConnection side questions", () => {
   it("refuses plainly for a provider that cannot copy a session, and never touches the thread", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const workspaceRoot = await realpath(harness.work);
       const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot });
@@ -2522,7 +2535,7 @@ describe("DirectConnection close", () => {
     const first = new CloseDriver("first", started, () => Effect.promise(() => secondStarted));
     const second = new CloseDriver("second", started, () => Effect.sync(() => releaseSecond()));
     const harness = await testHarness({ drivers: { claude: () => first, codex: () => second } });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const workspaceRoot = await realpath(harness.work);
       const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot });
@@ -2541,7 +2554,7 @@ describe("DirectConnection close", () => {
     const stuck = new CloseDriver("stuck", asked, () => Effect.never);
     const quick = new CloseDriver("quick", asked, () => Effect.void);
     const harness = await testHarness({ drivers: { claude: () => stuck, codex: () => quick } });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, closeDriverTimeoutMs: 50 });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, closeDriverTimeoutMs: 50 });
     try {
       const workspaceRoot = await realpath(harness.work);
       const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot });
@@ -2559,7 +2572,7 @@ describe("DirectConnection close", () => {
 
   it("clears the subscription poll timers, so a closed connection holds nothing open", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, shellPollMs: 5, threadPollMs: 5 });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, shellPollMs: 5, threadPollMs: 5 });
     // Every timer the subscriptions start must be handed back on close: the
     // poll intervals are the only ones `close()` did not already clear, and
     // without them a closed connection keeps the event loop alive.
@@ -2598,8 +2611,8 @@ describe("DirectConnection store ownership", () => {
 
   it("lets one server own a store and refuses a second", async () => {
     const harness = await testHarness();
-    const first = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
-    const second = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const first = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const second = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       await first.claimStore();
       const refused = await second.claimStore().catch((cause: unknown) => cause);
@@ -2624,7 +2637,7 @@ describe("DirectConnection store ownership", () => {
       lockFile(harness.root),
       JSON.stringify({ build: "release:9.9.9:macos-arm64", display: "release 9.9.9 (macos-arm64)", pid: foreignPid, startedAt: new Date().toISOString() }),
     );
-    const blocked = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const blocked = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       const refused = await blocked.claimStore().catch((cause: unknown) => cause);
       expect(refused).toBeInstanceOf(CliError);
@@ -2639,7 +2652,7 @@ describe("DirectConnection store ownership", () => {
       lockFile(harness.root),
       JSON.stringify({ build: "release:9.9.9:macos-arm64", display: "release 9.9.9 (macos-arm64)", pid: dead, startedAt: new Date().toISOString() }),
     );
-    const next = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const next = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       await next.claimStore();
       await expect(readFile(lockFile(harness.root), "utf8")).resolves.toContain(String(process.pid));
@@ -2650,7 +2663,7 @@ describe("DirectConnection store ownership", () => {
 
   it("releases the store on close", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     await connection.claimStore();
     await expect(readFile(lockFile(harness.root), "utf8")).resolves.toContain(String(process.pid));
     await connection.close();
@@ -2659,8 +2672,8 @@ describe("DirectConnection store ownership", () => {
 
   it("a refused second claimant closing does not release the owner's lock", async () => {
     const harness = await testHarness();
-    const first = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
-    const second = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const first = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const second = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       await first.claimStore();
       await expect(second.claimStore()).rejects.toMatchObject({ code: "STORE_OWNED" });
@@ -2669,7 +2682,7 @@ describe("DirectConnection store ownership", () => {
       await second.close();
       await expect(readFile(lockFile(harness.root), "utf8")).resolves.toContain(String(process.pid));
       // ...so a third claimant is still refused.
-      const third = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+      const third = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
       try {
         await expect(third.claimStore()).rejects.toMatchObject({ code: "STORE_OWNED" });
       } finally {
@@ -2694,7 +2707,7 @@ describe("DirectConnection store ownership", () => {
         lockFile(harness.root),
         JSON.stringify({ build: "test", display: "test", pid: owner.pid, startedAt: new Date().toISOString() }),
       );
-      const handle = await runServer({ endpoint: testEndpoint(), config: async () => harness.config });
+      const handle = await runServer({ endpoint: testEndpoint(), connection: new DirectConnection({ store: harness.store, storeRoot: harness.root, config: async () => harness.config }) });
       await handle.close();
     } finally {
       try {
@@ -2710,6 +2723,7 @@ describe("DirectConnection update broadcast", () => {
   it("tells every shell subscriber the server needs a restart after an update", async () => {
     const harness = await testHarness();
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       config: async () => harness.config,

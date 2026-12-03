@@ -11,7 +11,7 @@ import { createThread, settleThread } from "../../core/threads/threads.js";
 describe("thread search", () => {
   it("finds title, message and tool-call text across active and settled threads, active first", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const { project } = await ensureStoredProject(process.env.MOXEN_STORE_ROOT!, { workspaceRoot: await realpath(harness.work) });
       const make = (id: string, title: string) =>

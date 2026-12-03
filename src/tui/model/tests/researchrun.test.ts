@@ -31,7 +31,7 @@ describe("the research run as the shell carries it", () => {
   // a loaded runner does not fit in the twenty-second default.
   it("shows a real run: the lead's row stands for the run, its roles have none, and each slot has a state", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     try {
       const parent = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Parent", wait: true, threadEnvMode: "local" });
@@ -65,7 +65,7 @@ describe("the research run as the shell carries it", () => {
 
   it("shows a role that is still working as working, and a user's own thread as the lead of its run", async () => {
     const harness = await testHarness({ leaveTurnsRunning: true });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     let unsubscribe = () => {};
     try {

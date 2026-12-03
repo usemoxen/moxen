@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { tempDir } from "../../core/testing/tmp.js";
+import { openThreadStore } from "../../core/threads/store.js";
 import { DirectConnection } from "../connection.js";
 import { decodeQuery } from "../protocol.js";
 import { callMoxenTool, moxenToolsFor } from "../mcp/tools.js";
@@ -10,7 +11,8 @@ import { RemoteConnection } from "../transport/remote.js";
 import { testEndpoint } from "../transport/tests/endpoint.js";
 
 it("serves offline knowledge over the wire and both MCP transports without reading config or memory", async () => {
-  const api = new DirectConnection({ storeRoot: tempDir("moxen-knowledge-"), config: async () => { throw new Error("config must not be read"); } });
+  const knowledgeRoot = tempDir("moxen-knowledge-");
+  const api = new DirectConnection({ store: await openThreadStore(knowledgeRoot), storeRoot: knowledgeRoot, config: async () => { throw new Error("config must not be read"); } });
   const server = await serve({ endpoint: testEndpoint(), api });
   const remote = await RemoteConnection.connect(server.endpoint);
   const http = await startMcpHttpServer(remote, "test");

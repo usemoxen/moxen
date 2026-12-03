@@ -116,7 +116,7 @@ async function servedQuestion() {
   const driver = new AskingDriver();
   const harness = await testHarness({ drivers: { claude: () => driver, opencode: () => driver } });
   const endpoint = testEndpoint();
-  const api = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+  const api = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
   const server = await serve({ endpoint, api, onClose: () => api.close() });
   const connections: RemoteConnection[] = [];
   setClientFactory(async () => {
@@ -166,6 +166,7 @@ describe("parked questions from the CLI", () => {
     const stranger = new AskingDriver();
     setClientFactory(async () =>
       new DirectConnection({
+        store: harness.store,
         storeRoot: harness.root,
         drivers: { claude: () => stranger, opencode: () => stranger },
         config: async () => harness.config,

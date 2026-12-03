@@ -1,27 +1,20 @@
 # The SQLite thread store
 
-Moxen is moving the thread store from one JSONL ledger set per thread to one
-SQLite database at the store root. This page holds the approved design
-(MXN-378), trimmed to its decisions. The measurements stay because they are
-what the performance budget is checked against. Until the cut-over, the JSONL
-store is still the source of truth.
+Moxen's thread store is one SQLite database at the store root
+(`store.db`), cut over from the per-thread JSONL ledgers in MXN-399. This
+page holds the approved design (MXN-378), trimmed to its decisions. The
+measurements stay because they are what the performance budget is checked
+against. The legacy JSONL tree is kept untouched as the rollback copy.
 
-**Status:** step 1 (MXN-392) landed the connection, schema v1, the migration
-runner and the row mapping under `src/core/threads/sqlite/`; step 2 (MXN-393)
-landed the [importer](#importing-the-jsonl-store), run with
-`moxen store import`; step 3 (MXN-394) landed the
-[reader](#reading-from-the-database), which the server uses only behind a
-development flag; step 4 (MXN-395) landed the
-[write half](#writing-through-the-database), `SqliteThreadStore`, behind a
-second development flag; step 5 (MXN-396) groups lifecycle writes into
-transactions; step 6 (MXN-397) collapses the manual-continue queue transfer
-into one transaction; step 7 (MXN-398) writes delegations and research runs
-through the database, with indexed delegation lookups; step 9 (MXN-400) landed the
+**Status:** the cut-over (step 8, MXN-399) landed: the daemon's store is
+SQLite, always — a store whose marker names the JSONL engine (format 1) is
+imported into `store.db` on open, verified, and its marker stamped format 2
+before anything else runs; `store.db` is then the store and the JSONL tree is
+the kept rollback copy. Steps 1–7 built the connection, schema, importer,
+reader and writer; step 9 (MXN-400) added the
 [inspect and maintenance commands](#inspecting-and-maintaining-the-store),
-`moxen store path|info|sql|dump|check|backup|prune-legacy`. Production still
-reads and writes the JSONL store, and only the importer, the flagged paths and
-those read-only commands touch the database. The rollout
-is in [Rollout](#rollout).
+`moxen store path|info|sql|dump|check|backup|prune-legacy`. The rollout is
+in [Rollout](#rollout).
 
 ## Why
 
@@ -86,7 +79,10 @@ runs in a worker or at idle. A write transaction must not span an `await`.
 - `<store root>/store.json` stays the **engine** marker: format version 1 is
   the JSONL ledgers, 2 is `store.db`. That is what makes an older build refuse
   a cut-over store directly. `format.ts` still owns `config.json`, which is not
-  moving.
+  moving. Since the cut-over, a store's marker names version 2 once the
+  daemon's import of it verified; the JSONL engine refuses to open or write a
+  store whose marker names version 2, so the kept copy cannot fork from the
+  database beside it.
 
 Opening order: probe the runtime in memory; check an existing file read-only,
 **before the gate is created**; take the gate; check again in a read
@@ -325,8 +321,14 @@ move the version tokens from this connection and from another, and pin each
 read's query plan; the writer's tests run the same write scripts through both
 engines and compare (ordering, duplicate ids, patch semantics, delete, missing
 threads, optional fields), and pin the duplicate-id collapse, the post-commit
-events, the per-thread version and every fail-closed path; the server's drive
-both development flags on and off.
+events, the per-thread version and every fail-closed path; the server's tests
+pin the cut-over itself (import on open, the marker stamped only after
+verification, a faulted or interrupted import leaving format 1, the refusals,
+the untouched legacy tree) and the daemon's SQLite writes. The boundary suites
+(the server and CLI tests) inject the JSONL engine's store, exactly as they
+inject drivers and config — the operations they pin are engine-neutral, the
+JSONL engine remains the import source, and the daemon's own cutover path is
+the SQLite suites' to pin.
 
 ## Importing the JSONL store
 
@@ -336,12 +338,12 @@ ledgers into `store.db` (`src/core/threads/sqlite/import.ts`). The ledgers and
 
 **What it refuses.** `store.json` goes through the JSONL store's own gate before
 anything is created: a newer version is `FORMAT_TOO_NEW` and an unreadable or
-impossible one `INVALID_FORMAT_VERSION`. Once a later engine version means the
-database is the source of truth, the importer refuses it (`STORE_NOT_JSONL`),
-so the kept JSONL copy can never overwrite newer data. Data older than the
-2026-11-06 compatibility baseline gets no migration: a missing marker does not
-date a store, so old records are judged one by one and quarantined when they do
-not have today's shape.
+impossible one `INVALID_FORMAT_VERSION`. A store whose marker already names
+format 2 is refused (`STORE_NOT_JSONL`): `store.db` is the store there and the
+kept JSONL copy is the rollback, so importing it would replace newer data with
+the frozen ledgers. Data older than the 2026-11-06 compatibility baseline gets
+no migration: a missing marker does not date a store, so old records are
+judged one by one and quarantined when they do not have today's shape.
 
 **One transaction per thread.** Each deletes the thread's rows and the
 quarantine rows an earlier run made for it, then inserts every record in file
@@ -399,9 +401,52 @@ equal what the pass imported, its quarantine rows what it set aside
 together.
 
 The JSONL store keeps changing after an import, so `complete` describes the
-store as it was read, not as it is now. The cut-over imports again with nothing
-else writing. An import run beside live turns can quarantine a line caught half
-written; the next run replaces it.
+store as it was read, not as it is now. Since the cut-over (MXN-399) nothing
+else writes the ledgers — the daemon's open is the import — so what the
+cutover imported is what the rollback copy holds. On the pre-cut-over builds
+an import run beside live turns could quarantine a line caught half written;
+the next run replaced it.
+
+## The cut-over on open (MXN-399)
+
+The daemon's store is `store.db`, always: the two development flags are gone.
+Opening (`DirectConnection.store()`, which claiming the store at startup does)
+reads the marker first:
+
+- **Format 2** opens `store.db` directly (`SqliteThreadStore.open`).
+- **Format 1 — or a store with no marker at all** is imported in the worker
+  exactly as `moxen store import` always ran: per-thread transactions,
+  quarantine, verification. Only once the import verified is `store.json`
+  rewritten atomically (tmp file + rename) to `{"formatVersion":2}`, and only
+  then is the SQLite store opened. A brand-new store starts at format 2 the
+  same way: an empty import, verified, stamped.
+- **A marker newer than this build** refuses with `FORMAT_TOO_NEW` before
+  anything is created or imported; a database whose `user_version` is newer,
+  or whose `application_id` is not ours, refuses through the connection's own
+  gates with nothing written.
+
+**Crash safety.** The stamp is the last write, and it happens only after the
+import verified. A crash at any point therefore leaves either the JSONL store
+intact at format 1 — where the next open re-imports, idempotently — or a
+verified format-2 store; never a format-2 marker over an unverified or partial
+database. The JSONL ledgers are only ever read: the cutover does not write or
+remove them, and the JSONL engine refuses to write a store whose marker names
+format 2, so nothing else can either.
+
+`store.import` now always refuses with `STORE_IMPORT_REFUSED`: opening is the
+import, and re-importing the frozen ledgers would replace everything the
+daemon has written to `store.db` since. The command is kept so scripts that
+ran it get a named refusal instead of an unknown command.
+
+**Rolling back to the previous build.** A pre-cut-over build refuses a
+format-2 store with `FORMAT_TOO_NEW` — by design, that is the marker doing its
+job. To go back: stop the server; if anything ran on the cut-over store, keep
+the data written since (it lives **only in `store.db`**): `moxen store backup
+<file>` and/or `moxen store dump` from this build; then restore `store.json`
+to `{"formatVersion":1}` by hand and start the old build, which runs on the
+ledgers exactly as the cutover read them — everything after the cutover is
+absent from them. Do not run `moxen store prune-legacy` before deciding to
+stay: it removes the ledgers the rollback runs on.
 
 ## Reading from the database
 
@@ -431,22 +476,13 @@ here or in another process, but never for the connection's own writes, which
 change, but a write to one thread moves every thread's: schema v1 records
 nothing that says which thread changed. After such a move the sidebar poll
 rereads every thread's turns, about 17 ms on a synthetic 983-thread store with
-ten turns each, on top of 4 ms for the records. Only an import writes today,
-which is why the reads flag can live with it; the write half (step 4) added
-the per-thread counter that keeps the warm poll inside its budget while the
+ten turns each, on top of 4 ms for the records. The per-thread counter the
+write half (step 4) added keeps the warm poll inside its budget while the
 daemon writes (see [Writing through the database](#writing-through-the-database)).
 
-**The development flag.** `MOXEN_SQLITE_READS=1` in the server's environment
-(or `sqliteReads` on `DirectConnection`, for tests) serves these from
-`store.db`: both subscriptions' thread data, `threads.list`, `thread.inspect`,
-`thread.read` and the turn diff. Everything else, from every write to
-scheduling, orphan recovery, running-turn tracking and the other queries,
-stays on the JSONL store. So what those views show is the last import:
-**anything written since, including turns run with the flag on, is missing
-from them until the next `moxen store import`**, which they then pick up
-without a restart. The sidebar poll also notices due turns only in what it
-reads, so one that only the JSONL store holds is left to its timer. It is not
-a user setting, and not for daily use.
+**Who reads through it.** The `store dump` commands, opened per call and
+closed after, never the writer. Since the cut-over the daemon's own reads go
+through the writable store, so there is no flag and no mixed state.
 
 `ThreadReads` keeps writes apart: a JSONL write reads a ledger and replaces it
 with the rows it read, so rows from an older snapshot would delete the newer
@@ -454,21 +490,19 @@ ones. Write paths take a `ThreadStore`, which the reader is not.
 
 The reader opens its own connection read-only (`readonly: true`, `query_only` on)
 without creating a database, mutating a zero-byte file, taking a writer lock, or
-running migrations. It refuses a store with no finished import (`STORE_NOT_IMPORTED`)
-and re-verifies `import_state = 'complete'` inside every read snapshot so an open
-reader never serves an unfinished re-import; the next read tries again once an import
-finishes. Schema migrations run only through explicit setup or `moxen store import`.
+running migrations. It refuses a store with no finished import
+(`STORE_NOT_IMPORTED`) and re-verifies `import_state = 'complete'` inside every
+read snapshot. Schema migrations run only through the daemon's open or explicit
+setup.
 
 ## Writing through the database
 
 `SqliteThreadStore` (`sqlite/store.ts`) is the JSONL `ThreadStore` with its
 storage primitives replaced by `store.db` (MXN-395). It is the daemon's store
-behind the `MOXEN_SQLITE_WRITES=1` development flag (`sqliteWrites` on
-`DirectConnection`, for tests): one writable connection, migrated to this
-build's schema, and — unlike the reads flag — every read a decision or a view
-makes comes from the same connection, so the two engines are never mixed. A
-read-modify-write decides and writes on one engine or not at all, including
-under `withThreadLock`.
+since the cut-over (MXN-399): one writable connection, migrated to this
+build's schema, and every read a decision or a view makes comes from the same
+connection, so the two engines are never mixed. A read-modify-write decides
+and writes on one engine or not at all, including under `withThreadLock`.
 
 What `ThreadStore` does that is not storage is inherited as is: the per-thread
 promise-chain mutex, the event bus, the in-memory problem registry,
@@ -526,10 +560,11 @@ transaction (MXN-397): the destination's entry, message and activity rows and
 the source's moved marks commit together, so this engine runs no claim, stage,
 repair or reconcile protocol — a fault before the commit leaves both threads
 exactly as they were, and a retry moves every row exactly once. The staged
-protocol survives as the JSONL engine's crash machinery until the cut-over
-(MXN-399) and still completes claims the JSONL engine staged before an
-import; the queue pass keeps resuming those. A usage-driven stored handoff's
-follow-up move still stages through that protocol (it needs the queue pass's
+protocol survives as the JSONL engine's own crash machinery (kept with the
+engine as the import source) and still completes claims the JSONL engine
+staged before an import; the queue pass keeps resuming those. A usage-driven
+stored handoff's follow-up move still stages through that protocol (it needs
+the queue pass's
 every-pass resume), and moves to the transaction with MXN-388.
 
 `defer(fn)` starts callbacks in registration order after COMMIT, without
@@ -629,22 +664,17 @@ codec/storage error) rolls back its transaction cleanly with no partial row,
 but silently drops that activity row or streamed text chunk without failing the
 turn or recording a store problem.
 
-**What the mode means for the JSONL tree.** The daemon stops writing it: the
-ledgers stay exactly as the last import read them, and everything written
-afterwards lives only in `store.db`. The mode is development-only: leaving
-it loses the SQLite-only writes, and an import against them would (which is
-why it refuses). Opening the writer fails closed with `STORE_NOT_IMPORTED`
-until a finished import exists — probed read-only first, so the refusal
-creates nothing.
+**What the cut-over means for the JSONL tree.** The daemon does not write it:
+the ledgers stay exactly as the cut-over's import read them, and everything
+written afterwards lives only in `store.db`. The JSONL engine — kept as the
+import source and the store's own crash-machinery reference — refuses to open
+or write a format-2 store, so nothing writes the rollback copy. A pre-cut-over
+build fails closed on a format-2 store (`FORMAT_TOO_NEW`), and the SQLite
+writer fails closed with `STORE_NOT_IMPORTED` when a database the marker names
+is missing — probed read-only first, so the refusal creates nothing.
 
-The reads flag on its own still means what it meant (the last import): the
-one behaviour change from LOCAL-042 is that the sidebar poll's mid-list
-version re-check now applies to it, and the retry it exhausts reports
-`STORE_READ_CONTESTED` rather than naming the import. In writes mode the
-poll reads what the daemon wrote with no import in between — the first
-finding of LOCAL-042, resolved by construction — and a read-only open of a
-WAL database whose sidecars are missing names the real problem instead of a
-raw `SQLITE_CANTOPEN` (also LOCAL-042).
+A read-only open of a WAL database whose sidecars are missing names the real
+problem instead of a raw `SQLITE_CANTOPEN` (LOCAL-042).
 
 ## Inspecting and maintaining the store
 
@@ -669,8 +699,7 @@ statements are rejected rather than half-run. Every read but `path` and
 `check` refuses with `STORE_NOT_IMPORTED` until a finished import exists.
 
 **What runs where.** `path` opens nothing. `info`, `sql` and `dump` answer from
-one bounded query each on the server's own thread, like the reads flag's
-reads. `check` (an `integrity_check` plus a decode sweep of every live row)
+one bounded query each on the server's own thread. `check` (an `integrity_check` plus a decode sweep of every live row)
 and `backup` (a `VACUUM INTO` of the whole file) read everything, so they run
 in a worker thread (`maintenance-job.ts`, `maintenance-worker.ts`), exactly like
 the import — the same rule that keeps unbounded work off the daemon's
@@ -699,20 +728,21 @@ counts the copy's write as a write, so the backup lifts that one pragma on its
 read-only connection; the read-only mode itself still refuses any change to
 the live store.
 
-**`prune-legacy` refuses until the cut-over.** Its gates are the store's own
-marker (`store.json` format version 2 says `store.db` is the store; this build
-reads version 1 only, and `readStoreVersion` refuses anything newer) and a
-re-run of the importer's verification — the recorded counts must still match
-and `quick_check` must answer `ok` (`verifyImportedStore` in `import.ts`, the
-same checks, not a parallel set) — in the worker, like the import. Until the
-cut-over (MXN-399) makes the first gate passable, the real run refuses with
-`STORE_PRUNE_REFUSED` and removes nothing; `--dry-run` lists exactly what
-would go and why the real run would refuse. The real run also needs `--yes`
-(or a y/N answer in a terminal), like the other destructive commands. The
-files it names are only the ledgers: each thread's `thread.json` and four
-ledger files, plus the root `delegations.jsonl`. Attachments (which messages
-point at) and the JSONL `quarantine` folder (whose files the importer never
-reads) are never listed and never removed.
+**`prune-legacy` removes the kept legacy ledgers — on its gates.** Its gates
+are the store's own marker (`store.json` format version 2 says `store.db` is
+the store; `readStoreVersion` refuses anything newer) and a re-run of the
+importer's verification — the recorded counts must still match and
+`quick_check` must answer `ok` (`verifyImportedStore` in `import.ts`, the
+same checks, not a parallel set) — in the worker, like the import. A store that
+fails either gate is refused with `STORE_PRUNE_REFUSED` and removes nothing;
+`--dry-run` lists exactly what would go and why the real run would refuse.
+The real run needs `--yes` (or a y/N answer in a terminal), like the other
+destructive commands, and removes only the files it lists: each thread's
+`thread.json` and four ledger files, plus the root `delegations.jsonl`.
+Attachments (which messages point at), the JSONL `quarantine` folder (whose
+files the importer never reads) and the thread folders themselves are never
+listed and never removed. Running it also removes the rollback copy — see
+[The cut-over on open](#the-cut-over-on-open-mxn-399) before doing so.
 
 **`dump` streams.** `--thread` reads one transcript (the reader's own
 `readTranscript`, one snapshot); without it the CLI walks the imported ids one
@@ -802,7 +832,7 @@ resumability, and idempotence. Budget 30–60 s on a loaded Windows runner, once
 | 5 | `transaction(fn)` with synchronous callbacks and deferred effects |
 | 6 | collapse the manual-continue queue transfer into one transaction |
 | 7 | delegations and research runs in SQLite (**landed**, MXN-398) |
-| 8 | cut over, import on open, `FORMAT_TOO_NEW` for a newer schema, keep the legacy tree |
+| 8 | cut over, import on open, `FORMAT_TOO_NEW` for a newer schema, keep the legacy tree (**landed**, MXN-399) |
 | 9 | `moxen store path/info/sql/dump/check/backup/prune-legacy` (**landed**, MXN-400) |
 | 10 | later: FTS5 search and activity payload compression |
 

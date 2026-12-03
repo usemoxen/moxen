@@ -38,7 +38,7 @@ async function addTurn(store: ThreadStore, threadId: string, selection: typeof c
 
 async function world() {
   const harness = await testHarness();
-  const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+  const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
   const { project } = await ensureStoredProject(process.env.MOXEN_STORE_ROOT!, { workspaceRoot: await realpath(harness.work) });
   const make = (id: string, selection: typeof claude) => createThread(harness.store, { id, projectId: project.id, title: id, modelSelection: selection });
   return { harness, connection, store: harness.store, make };
@@ -162,6 +162,7 @@ describe("usage.stats", () => {
       liveTurnUsage: (threadId) => liveByThread.get(threadId) ?? null,
     });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: {
         ...harness.drivers,

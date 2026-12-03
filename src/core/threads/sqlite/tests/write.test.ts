@@ -20,7 +20,7 @@ import { driverKey, executeTurn, runPromotedTurn, type TurnDriver } from "../../
 import { beginResearchRun, continueThread, delegate, editWorkQueue, revertThread, runDueScheduledTurn, transferQueuedMessages, type OperationContext } from "../../operations.js";
 import { parseQueuePolicy, transferDestinationRequestId } from "../../queue.js";
 import { completeTurn, createThread, holdPromotedTurn, interruptTurn, redeliverUnconfirmedSteers, requeueHeldDispatch, sendTurn, settleThread, unsettleThread } from "../../threads.js";
-import { openThreadStore, type StoreTransaction, type ThreadStore } from "../../store.js";
+import { openThreadStore, writeStoreFormatVersion, type StoreTransaction, type ThreadStore } from "../../store.js";
 import type { StoredActivity, StoredCheckpoint, StoredDelegation, StoredMessage, StoredThread, StoredTurn } from "../../types.js";
 import { importJsonlStore } from "../import.js";
 import { SqliteThreadStore, WRITE_QUERIES } from "../store.js";
@@ -1006,15 +1006,18 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
     const root = temporaryRoot("format-gate-open");
     await buildStore(root);
     await importJsonlStore(root);
-    await writeFile(path.join(root, "store.json"), JSON.stringify({ formatVersion: 2 }), "utf8");
+    await writeFile(path.join(root, "store.json"), JSON.stringify({ formatVersion: 3 }), "utf8");
     await expect(SqliteThreadStore.open(root)).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
     await writeFile(path.join(root, "store.json"), "{not json", "utf8");
     await expect(SqliteThreadStore.open(root)).rejects.toMatchObject({ code: "INVALID_FORMAT_VERSION" });
+    // Format 2 is this engine's own marker, so it opens: the cut-over stamped it.
+    await writeStoreFormatVersion(root, 2);
+    await expect(SqliteThreadStore.open(root)).resolves.toBeInstanceOf(SqliteThreadStore);
 
     // A store that became newer under a running build refuses every mutation.
     const { sqlite, sqliteRoot } = await engines();
     const thread = (await sqlite.readThreadRecord("thread-1"))!;
-    await writeFile(path.join(sqliteRoot, "store.json"), JSON.stringify({ formatVersion: 2 }), "utf8");
+    await writeFile(path.join(sqliteRoot, "store.json"), JSON.stringify({ formatVersion: 3 }), "utf8");
     await expect(sqlite.writeThreadRecord({ ...thread, title: "Too new" })).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
     await expect(sqlite.appendLedger("thread-1", "messages", message("m-new", "thread-1", "blocked"))).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
     expect(() => sqlite.transaction((tx) => tx.deleteLedgerRows("thread-1", "messages", new Set(["m-1"]))))

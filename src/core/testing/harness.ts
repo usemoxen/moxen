@@ -350,12 +350,29 @@ export async function testHarness(options: TestHarnessOptions = {}) {
   await runProcess("git", ["-c", "user.email=test@example.com", "-c", "user.name=test", "-c", "commit.gpgsign=false", "commit", "-m", "init"], { cwd: work });
 
   const store: ThreadStore = await openThreadStore(root, options.clock ? { clock: options.clock } : {});
+  // Registered while the harness lives, so a test's in-process client (the
+  // CLI's default test client) can serve this harness's own store instead of
+  // opening the root's engine — which since the cut-over (MXN-399) would
+  // import the world into `store.db` and freeze the ledgers the test builds.
+  liveHarnessStores.set(root, store);
+  cleanup.push(async () => void liveHarnessStores.delete(root));
   const config: CliConfig = {
     ...DEFAULT_CONFIG,
     openMode: "none",
     threadEnvMode: "local",
   };
   return { root, work, config, store, drivers: harnessDrivers(options) };
+}
+
+const liveHarnessStores = new Map<string, ThreadStore>();
+
+/**
+ * The harness store living at `MOXEN_STORE_ROOT` (or the given root), if a
+ * test harness owns it: the store a test's in-process client should inject,
+ * so it serves the world the test builds rather than cutting the root over.
+ */
+export function liveTestStore(root: string | undefined = process.env.MOXEN_STORE_ROOT): ThreadStore | undefined {
+  return root === undefined ? undefined : liveHarnessStores.get(root);
 }
 
 export type TestHarness = Awaited<ReturnType<typeof testHarness>>;

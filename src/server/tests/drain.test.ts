@@ -14,7 +14,7 @@ import { CliError } from "../../core/errors.js";
 import { testHarness } from "../../core/testing/harness.js";
 import { RESTART_INTERRUPT_REASON, setDraining } from "../../core/threads/drain.js";
 import type { TurnDriver, TurnDriverFactories } from "../../core/threads/execute.js";
-import { ThreadStore } from "../../core/threads/store.js";
+import { openThreadStore, ThreadStore } from "../../core/threads/store.js";
 import { createThread, sendTurn } from "../../core/threads/threads.js";
 import { DirectConnection } from "../connection.js";
 import type { ShellFrame } from "../protocol.js";
@@ -87,6 +87,7 @@ async function drainingConnection(options: { readonly grace: string; readonly su
   const factories: TurnDriverFactories = { opencode: () => driver };
   const harness = await testHarness({ drivers: factories });
   const connection = new DirectConnection({
+    store: harness.store,
     storeRoot: harness.root,
     drivers: harness.drivers,
     drainPollMs: 10,
@@ -300,6 +301,7 @@ describe("the interrupt stage holds to its own bounds", () => {
     const { driver, prompts } = parkingDriver({ extra: { interruptTurn: () => Effect.never } });
     const harness = await testHarness({ drivers: { opencode: () => driver } as TurnDriverFactories });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       drainPollMs: 10,
@@ -342,6 +344,7 @@ describe("the interrupt stage holds to its own bounds", () => {
     } } });
     const harness = await testHarness({ drivers: { opencode: () => driver } as TurnDriverFactories });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       drainPollMs: 10,
@@ -374,6 +377,7 @@ describe("the real stop route drains", () => {
     const { driver, prompts, release } = parkingDriver();
     const harness = await testHarness({ drivers: { opencode: () => driver } as TurnDriverFactories });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       drainPollMs: 10,
@@ -444,6 +448,7 @@ describe("the drain waits on and stops only what this server runs", () => {
     const { driver, prompts, release } = parkingDriver();
     const harness = await testHarness({ drivers: { opencode: () => driver } as TurnDriverFactories });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       drainPollMs: 10,
@@ -513,6 +518,7 @@ describe("a forced drain keeps a steer its stopped turn never confirmed", () => 
     const driver = hungDriver(steer);
     const harness = await testHarness({ drivers: { opencode: () => driver } as TurnDriverFactories });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       drainPollMs: 10,
@@ -548,7 +554,7 @@ describe("the drain gate belongs to its own connection", () => {
     const { release, frames, harness, connection } = await drainingConnection({ grace: "2m" });
     // A second server in this process, with its own store, that never drains:
     // closing it must not take the first one's gate down with it.
-    const bystander = new DirectConnection({ storeRoot: `${harness.root}-bystander`, drivers: harness.drivers, config: async () => harness.config });
+    const bystander = new DirectConnection({ store: await openThreadStore(`${harness.root}-bystander`), storeRoot: `${harness.root}-bystander`, drivers: harness.drivers, config: async () => harness.config });
     try {
       const idle = await connection.dispatch({ type: "thread.create", scratch: true, title: "fresh" });
       const drain = connection.drainForRestart();

@@ -12,7 +12,7 @@ import { encode, PROTOCOL_VERSION } from "../transport/wire.js";
 
 it("keeps a paired name on stdio and forwards the same hello, query and subscription contract", async () => {
   const harness = await testHarness();
-  const direct = new DirectConnection({ storeRoot: harness.root, config: async () => harness.config, drivers: harness.drivers });
+  const direct = new DirectConnection({ store: harness.store, storeRoot: harness.root, config: async () => harness.config, drivers: harness.drivers });
   const input = new PassThrough();
   const output = new PassThrough();
   const connect = vi.fn(async () => Object.assign(direct, { pairedServer: {

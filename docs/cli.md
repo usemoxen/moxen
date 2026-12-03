@@ -172,7 +172,7 @@ moxen config set thinkingEffort xhigh
 
 **Unknown keys.** Keys this build does not know (a newer build's settings, at the top level, inside a section, inside a provider, inside a profile or model matched by id, or inside an MCP server) load without error and are carried through every save untouched: editing a known setting, duplicating a list entry, importing a profile or saving a probe never drops them. Clearing a setting or removing an entry still saves as intended — nothing is resurrected from the old file. Setting an unknown key is still refused (`INVALID_CONFIG_KEY`). `MOXEN_*` overrides never leak into the file: a value that matches an active override is not persisted. Setting a key to its active override value therefore leaves the file unchanged — the override still decides while set, so there is nothing for the file to record. Before each rewrite the current file is copied beside itself (`config.json.bak.1` … `config.json.bak.5`, most recent first); a save that changes nothing writes nothing and keeps no backup. A save never writes a secret value, only the keychain reference the file already holds.
 
-**Format version.** `config.json` carries `formatVersion`: today's shape is version 1, and a file that names none reads as version 1. The thread store carries its own in `store.json` at the store root. A build refuses data newer than it knows (`FORMAT_TOO_NEW`) — update moxen to read it — and every save stamps the version the build knows.
+**Format version.** `config.json` carries `formatVersion`: today's shape is version 1, and a file that names none reads as version 1. The thread store carries its own in `store.json` at the store root: version 2 says `store.db` is the store (the daemon imports a version-1 JSONL store into it on open and stamps the marker once the import verified), and version 1 is the JSONL ledgers, kept as the rollback copy. A build refuses data newer than it knows (`FORMAT_TOO_NEW`) — update moxen to read it — and every save stamps the version the build knows.
 
 **Bad entries.** One bad entry does not unload the whole file: it is skipped, reported with its location (`config show` and `moxen doctor` list it, and the TUI warns with a fix), and carried through saves until it is fixed or reset. A file that is not JSON at all still fails to load; the error names the previous save's backup (`config.json.bak.1`, kept beside the file on every save) and starting fresh.
 
@@ -404,23 +404,21 @@ moxen handover --stdin
 
 ## The thread store
 
-`moxen store import` copies the server's JSONL thread store into the SQLite
-`store.db` beside it. Moxen does not read that database yet
-([The SQLite thread store](sqlite-store.md)); the JSONL files are only read and
-stay what it runs on. The command is safe to run again, including after an
-interrupted run: it replaces what was imported. It reports, per table, how many
-records the JSONL store holds, how many were imported and how many were kept in
-the database's `quarantine` table because they could not be. `--json` carries
-the same as `data.tables.<table>.{source,imported,quarantined}`, with
-`data.storeRoot`, `data.database`, `data.importedAt`, `data.durationMs` and the
-total `data.quarantined`. With `--server <name>` it imports the paired
-machine's store.
+The server's store is SQLite (`store.db` at the store root) since the
+cut-over ([The SQLite thread store](sqlite-store.md)): the server imported the
+JSONL ledgers into it when it first opened the store, verified the counts,
+and stamped `store.json` format 2 — the JSONL ledgers stay beside it as the
+kept rollback copy, and everything written since lives only in `store.db`.
+
+`moxen store import` now always refuses (`STORE_IMPORT_REFUSED`): opening is
+the import, and re-importing the frozen ledgers would replace everything
+written to `store.db` since. The command is kept so scripts that ran it get a
+named refusal; its `--json` error names the store root.
 
 The rest of the `store` group reads that database back, so it replaces reading
 the ledgers with `jq`. All of them are answered by the server over a
 **read-only** connection, so they are safe to run while the server is writing
-turns, and every one but `path` and `check` refuses with `STORE_NOT_IMPORTED`
-until an import has finished:
+turns; `path` and `check` answer before any import exists (nothing else does):
 
 - `moxen store path` prints the store root and the `store.db` path (with
   `--json`: `data.{root,database,openLock,exists}`). Nothing is opened.
@@ -457,13 +455,16 @@ until an import has finished:
   store. The target must not exist and must live outside the store root. The
   result is a plain SQLite file (no `-wal`/`-shm` to carry) that keeps the
   store's `user_version` and `application_id`.
-- `moxen store prune-legacy` removes the legacy JSONL ledgers an import
-  copied — but only once `store.json` says `store.db` is the live store and
-  the importer's verification still holds, which no store is yet (the
-  cut-over). Until then the real run refuses with `STORE_PRUNE_REFUSED` and
-  removes nothing; `--dry-run` lists exactly what would go. The real run needs
-  `--yes` (or a y/N answer in a terminal). It never touches anything but the
-  ledger files: attachments and the JSONL quarantine folder stay.
+- `moxen store prune-legacy` removes the legacy JSONL ledgers the cut-over's
+  import copied — the kept rollback copy — but only once `store.json` says
+  `store.db` is the live store and the importer's verification still holds
+  (the recorded counts match, `quick_check` answers `ok`); a store that fails
+  either gate is refused with `STORE_PRUNE_REFUSED` and removes nothing.
+  `--dry-run` lists exactly what would go and why the real run would refuse.
+  The real run needs `--yes` (or a y/N answer in a terminal). It never touches
+  anything but the ledger files: attachments and the JSONL quarantine folder
+  stay. Running it removes the rollback copy a pre-cut-over build would need —
+  see the rollback steps in [The SQLite thread store](sqlite-store.md).
 
 ## Providers, models, and efforts
 

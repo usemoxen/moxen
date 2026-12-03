@@ -74,6 +74,7 @@ function liveDriver(breakdown: () => Record<string, unknown> | null) {
 async function world(options: { readonly breakdown?: () => Record<string, unknown> | null; readonly selection?: typeof CLAUDE } = {}) {
   const harness = await testHarness();
   const connection = new DirectConnection({
+    store: harness.store,
     storeRoot: harness.root,
     drivers: {
       ...harness.drivers,
@@ -310,7 +311,7 @@ describe("context_usage", () => {
 /** A world whose only thread runs on a model with no price. */
 async function worldNoPrice() {
   const harness = await testHarness();
-  const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+  const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
   const { project } = await ensureStoredProject(process.env.MOXEN_STORE_ROOT!, { workspaceRoot: await realpath(harness.work) });
   await createThread(harness.store, { id: "caller", projectId: project.id, title: "Caller", modelSelection: UNPRICED });
   const turn = (threadId: string, id: string, usage: Record<string, unknown>) =>
@@ -340,7 +341,7 @@ async function worldNoPrice() {
 describe("context_usage for a delegated task", () => {
   it("reads the task's own context, and refuses a thread that did not delegate it", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       const orchestrator = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Orchestrate", wait: true, threadEnvMode: "local" });
       const stranger = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Someone else", wait: true, threadEnvMode: "local" });
@@ -447,6 +448,7 @@ describe("context_usage for a delegated task follows the task's lifecycle", () =
         },
       }) as unknown as TurnDriver;
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: options.duringRead === undefined ? harness.drivers : { ...harness.drivers, claude: hookDriver },
       config: async () => harness.config,

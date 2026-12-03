@@ -22,7 +22,7 @@ const WAIT = { timeout: 12_000 };
 async function setup(options: TestHarnessOptions = {}) {
   const stoppedSessions: string[] = [];
   const harness = await testHarness({ ...options, onStopSession: (threadId) => stoppedSessions.push(threadId) });
-  const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+  const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
   const orchestrator = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Orchestrate", wait: options.leaveTurnsRunning !== true, threadEnvMode: "local" });
   const store = await openThreadStore(harness.root);
   const delegate = async (title = "task", isolation?: "shared") => {

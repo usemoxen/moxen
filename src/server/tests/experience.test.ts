@@ -4,14 +4,16 @@ import { describe, expect, it } from "vitest";
 
 import { DEFAULT_CONFIG, normalizeConfig, setConfigValue } from "../../core/config.js";
 import { tempDir } from "../../core/testing/tmp.js";
+import { openThreadStore } from "../../core/threads/store.js";
 import { DirectConnection } from "../connection.js";
 import { decodeCommand, decodeQuery } from "../protocol.js";
 
 describe("onboarding and release state through the server", () => {
   it("reads without creating state and merges acknowledgements from simultaneous clients", async () => {
     const storeRoot = tempDir("moxen-experience-");
-    const first = new DirectConnection({ storeRoot });
-    const second = new DirectConnection({ storeRoot });
+    const store = await openThreadStore(storeRoot);
+    const first = new DirectConnection({ store, storeRoot });
+    const second = new DirectConnection({ store, storeRoot });
     expect(decodeQuery({ type: "experience.read" })).toEqual({ type: "experience.read" });
     const initial = await first.query({ type: "experience.read" });
     expect(initial).toMatchObject({ onboardingCompleted: false, seenReleases: [] });
@@ -21,7 +23,7 @@ describe("onboarding and release state through the server", () => {
       first.dispatch(decodeCommand({ type: "experience.update", completeOnboarding: true })),
       second.dispatch(decodeCommand({ type: "experience.update", seenRelease: release })),
     ]);
-    const reopened = new DirectConnection({ storeRoot });
+    const reopened = new DirectConnection({ store, storeRoot });
     expect(await reopened.query({ type: "experience.read" })).toMatchObject({ onboardingCompleted: true, seenReleases: [release] });
     await reopened.dispatch({ type: "experience.update", completeOnboarding: false, seenRelease: release });
     expect(await second.query({ type: "experience.read" })).toMatchObject({ onboardingCompleted: true, seenReleases: [release] });
@@ -31,11 +33,12 @@ describe("onboarding and release state through the server", () => {
 
   it("recovers malformed state without reading another store", async () => {
     const storeRoot = tempDir("moxen-experience-corrupt-");
+    const store = await openThreadStore(storeRoot);
     await writeFile(path.join(storeRoot, "experience.json"), "{broken");
-    const connection = new DirectConnection({ storeRoot });
+    const connection = new DirectConnection({ store, storeRoot });
     expect(await connection.query({ type: "experience.read" })).toMatchObject({ onboardingCompleted: false, seenReleases: [] });
     await connection.dispatch({ type: "experience.update", completeOnboarding: true });
-    const other = new DirectConnection({ storeRoot: tempDir("moxen-experience-other-") });
+    const other = new DirectConnection({ store: await openThreadStore(tempDir("moxen-experience-other-")), storeRoot: tempDir("moxen-experience-other-") });
     expect(await other.query({ type: "experience.read" })).toMatchObject({ onboardingCompleted: false, seenReleases: [] });
     await Promise.all([connection.close(), other.close()]);
   });

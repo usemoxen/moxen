@@ -12,6 +12,7 @@ import { queueAdmission, type QueueRow } from "../../core/threads/queue.js";
 import type { StoredThread, StoredTurn } from "../../core/threads/types.js";
 import type { TurnDriver } from "../../core/threads/execute.js";
 import { recordUsageWindows, resetUsageLimitsForTests } from "../../core/usage/limits.js";
+import { openThreadStore } from "../../core/threads/store.js";
 import { DirectConnection } from "../connection.js";
 
 const tempDirs: string[] = [];
@@ -57,6 +58,7 @@ describe("DirectConnection account CRUD and update-all (MXN-458)", () => {
     );
 
     const conn = new DirectConnection({
+      store: await openThreadStore(path.join(dir, "store")),
       storeRoot: path.join(dir, "store"),
       configPath,
       builtinMcpServers: null,
@@ -150,6 +152,7 @@ describe("DirectConnection account CRUD and update-all (MXN-458)", () => {
   it("runs provider.update-all in parallel and isolates individual failures", async () => {
     const dir = makeTempDir("moxen-update-all-");
     const conn = new DirectConnection({
+      store: await openThreadStore(path.join(dir, "store")),
       storeRoot: path.join(dir, "store"),
       configPath: path.join(dir, "config.json"),
       builtinMcpServers: null,
@@ -276,7 +279,7 @@ describe("Antigravity single-account enforcement (LOCAL-037)", () => {
     const dir = makeTempDir("moxen-agy-gate-");
     const configPath = path.join(dir, "config.json");
     antigravityConfig(configPath);
-    const conn = new DirectConnection({ storeRoot: path.join(dir, "store"), configPath, builtinMcpServers: null });
+    const conn = new DirectConnection({ store: await openThreadStore(path.join(dir, "store")), storeRoot: path.join(dir, "store"), configPath, builtinMcpServers: null });
     try {
       const listed = await conn.query({ type: "providers.accounts" });
       const alt = listed.accounts.find((account) => account.instanceId === "antigravity/alt")!;
@@ -298,7 +301,7 @@ describe("Antigravity single-account enforcement (LOCAL-037)", () => {
     } } });
     fs.writeFileSync(configPath, raw);
     // The settings snapshot is what both clients render, including older clients.
-    const conn = new DirectConnection({ storeRoot: path.join(dir, "store"), configPath, builtinMcpServers: null });
+    const conn = new DirectConnection({ store: await openThreadStore(path.join(dir, "store")), storeRoot: path.join(dir, "store"), configPath, builtinMcpServers: null });
     try {
       const config = await conn.query({ type: "config.read" });
       expect(config.config.providers?.antigravity).toMatchObject({ accounts: [{ id: "default" }] });
@@ -322,6 +325,7 @@ describe("Antigravity single-account enforcement (LOCAL-037)", () => {
     antigravityConfig(configPath);
     const spawnChildCalls: string[] = [];
     const conn = new DirectConnection({
+      store: await openThreadStore(path.join(dir, "store")),
       storeRoot: path.join(dir, "store"),
       configPath,
       builtinMcpServers: null,
@@ -360,6 +364,7 @@ describe("Antigravity single-account enforcement (LOCAL-037)", () => {
     antigravityConfig(configPath, { defaultEnabled: false, altHome });
     let madeDrivers = 0;
     const conn = new DirectConnection({
+      store: await openThreadStore(path.join(dir, "store")),
       storeRoot: path.join(dir, "store"),
       configPath,
       builtinMcpServers: null,
@@ -388,6 +393,7 @@ describe("Antigravity single-account enforcement (LOCAL-037)", () => {
       } } }));
     };
     const conn = new DirectConnection({
+      store: await openThreadStore(path.join(dir, "store")),
       storeRoot: path.join(dir, "store"),
       configPath,
       builtinMcpServers: null,
@@ -432,6 +438,7 @@ describe("Antigravity single-account enforcement (LOCAL-037)", () => {
     };
     writeConfig();
     const conn = new DirectConnection({
+      store: await openThreadStore(path.join(dir, "store")),
       storeRoot: path.join(dir, "store"),
       configPath,
       builtinMcpServers: null,

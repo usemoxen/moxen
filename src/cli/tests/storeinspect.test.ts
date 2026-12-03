@@ -1,16 +1,17 @@
 /**
  * `moxen store path|info|sql|dump|check|backup|prune-legacy` (MXN-400), run
- * as the real command, in-process and over the wire. It writes and reads
- * `store.db`, so it needs `bun:sqlite`: under Node it skips, and
- * `bun run test:sqlite` runs it.
+ * as the real command, in-process and over the wire, against a store the
+ * daemon has cut over (MXN-399: claiming the store imports the JSONL ledgers
+ * into `store.db` and stamps the marker format 2). It needs `bun:sqlite`:
+ * under Node it skips, and `bun run test:sqlite` runs it.
  *
  * The goldens pin every `--json` envelope byte for byte, the way scripts read
  * them; the plain assertions pin the read-only guarantee (a refused statement
  * changes nothing, a held writer is not disturbed), the check's non-zero exit,
- * the backup's refusals and clean copy, and prune-legacy's refusal and no-op
- * dry run against the store this build supports today.
+ * the backup's refusals and clean copy, prune-legacy's dry run and its real
+ * removal of exactly the legacy ledger files.
  */
-import { appendFileSync, existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -58,9 +59,9 @@ async function run(args: readonly string[]): Promise<{ stdout: string; stderr: s
 }
 
 /**
- * A store with one thread, one turn and one delegation, imported. The import
- * runs as the real command does, so the database is exactly what a user's
- * `moxen store import` leaves.
+ * A store with one thread, one turn and one delegation, cut over the way the
+ * daemon does it: claiming the store opens it, which imports the ledgers,
+ * verifies and stamps the marker format 2.
  */
 async function seeded(mode: "direct" | "remote") {
   const harness = await testHarness();
@@ -104,8 +105,9 @@ async function seeded(mode: "direct" | "remote") {
       await server.close();
     });
   }
-  const imported = await run(["store", "import"]);
-  expect(imported.exitCode).toBe(0);
+  // The daemon claims the store at startup, and claiming is what cuts it over.
+  await api.claimStore();
+  expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 2 });
   return { harness, api };
 }
 
@@ -277,50 +279,104 @@ describe.skipIf(!underBun)("moxen store inspect and maintenance", () => {
     }
   });
 
-  it("refuses prune-legacy until the store is cut over, asking for --yes on the real run", async () => {
+  it("prunes exactly the legacy ledgers on a verified format-2 store, touching nothing else", async () => {
     const { harness } = await seeded("direct");
-
-    // Outside a terminal, the real run needs --yes before it even asks the server.
-    const unconfirmed = await run(["--json", "store", "prune-legacy"]);
-    expect(JSON.parse(unconfirmed.stderr)).toMatchObject({ ok: false, error: { code: "STORE_PRUNE_CONFIRMATION_REQUIRED" } });
-    expect(unconfirmed.exitCode).not.toBe(0);
-
-    // With it, the server refuses: this store still runs on the JSONL ledgers.
-    const refused = await run(["--json", "store", "prune-legacy", "--yes"]);
-    expect(JSON.parse(refused.stderr)).toMatchObject({ ok: false, error: { code: "STORE_PRUNE_REFUSED" } });
-    expect(refused.exitCode).not.toBe(0);
-    expect(existsSync(path.join(harness.root, "threads", "thread-existing", "thread.json"))).toBe(true);
+    // What a prune must never touch: an attachment messages point at, and a
+    // file in the JSONL quarantine folder.
+    const attachments = path.join(harness.root, "attachments");
+    mkdirSync(attachments, { recursive: true });
+    writeFileSync(path.join(attachments, "kept.png"), "image bytes");
+    const quarantine = path.join(harness.root, "quarantine");
+    mkdirSync(quarantine, { recursive: true });
+    writeFileSync(path.join(quarantine, "kept-line.jsonl"), "{}");
 
     // The dry run lists exactly the ledgers, and removes nothing.
     const before = statSync(path.join(harness.root, "threads", "thread-existing", "turns.jsonl")).size;
     const dry = await run(["store", "prune-legacy", "--dry-run"]);
     expect(dry.exitCode).toBe(0);
     expect(dry.stdout).toContain("threads/thread-existing/turns.jsonl");
+    expect(dry.stdout).toContain("threads/thread-existing/thread.json");
     expect(dry.stdout).toContain("delegations.jsonl");
-    expect(dry.stdout).toContain("still the JSONL store");
+    expect(dry.stdout).not.toContain("attachments");
+    expect(dry.stdout).not.toContain("quarantine");
     expect(statSync(path.join(harness.root, "threads", "thread-existing", "turns.jsonl")).size).toBe(before);
+
+    // Outside a terminal, the real run needs --yes before it even asks the server.
+    const unconfirmed = await run(["--json", "store", "prune-legacy"]);
+    expect(JSON.parse(unconfirmed.stderr)).toMatchObject({ ok: false, error: { code: "STORE_PRUNE_CONFIRMATION_REQUIRED" } });
+    expect(unconfirmed.exitCode).not.toBe(0);
+
+    // With it, exactly the listed ledger files go.
+    const prune = await run(["store", "prune-legacy", "--yes"]);
+    expect(prune.exitCode).toBe(0);
+    expect(prune.stdout).toContain("Removed 3 legacy ledger files");
+    expect(existsSync(path.join(harness.root, "threads", "thread-existing", "thread.json"))).toBe(false);
+    expect(existsSync(path.join(harness.root, "threads", "thread-existing", "turns.jsonl"))).toBe(false);
+    expect(existsSync(path.join(harness.root, "delegations.jsonl"))).toBe(false);
+    expect(existsSync(path.join(attachments, "kept.png"))).toBe(true);
+    expect(existsSync(path.join(quarantine, "kept-line.jsonl"))).toBe(true);
+
+    // The store answers from store.db exactly as before, and nothing is left to prune.
+    const sql = await run(["--json", "store", "sql", "SELECT count(*) AS n FROM turns"]);
+    expect(JSON.parse(sql.stdout).data.rows).toEqual([[1]]);
+    const after = await run(["--json", "store", "prune-legacy", "--dry-run"]);
+    expect(JSON.parse(after.stdout).data).toMatchObject({ files: [], totalBytes: 0, live: true, verified: true, reason: null });
   });
 
-  it("refuses every read command until an import exists", async () => {
+  it("refuses prune-legacy when the import's verification no longer holds, removing nothing", async () => {
+    const { harness } = await seeded("direct");
+    // The recorded counts drift: a row leaves the database.
+    const writer = openForTest(harness.root);
+    try {
+      writer.query("DELETE FROM delegations").run();
+    } finally {
+      writer.close();
+    }
+
+    const refused = await run(["--json", "store", "prune-legacy", "--yes"]);
+    expect(JSON.parse(refused.stderr)).toMatchObject({ ok: false, error: { code: "STORE_PRUNE_REFUSED" } });
+    expect(refused.exitCode).not.toBe(0);
+    expect(existsSync(path.join(harness.root, "threads", "thread-existing", "thread.json"))).toBe(true);
+    expect(existsSync(path.join(harness.root, "delegations.jsonl"))).toBe(true);
+  });
+
+  it("answers store path without opening anything, and the first store read is the cut-over", async () => {
     const harness = await testHarness();
     const api = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     setClientFactory(async () => api);
     teardown.push(() => api.close());
-    for (const args of [
-      ["store", "info"],
-      ["store", "sql", "SELECT 1"],
-      ["store", "dump", "--thread", "thread-existing"],
-      ["store", "check"],
-      ["store", "backup", backupTarget(harness)],
-      ["store", "prune-legacy", "--dry-run"],
-    ]) {
+
+    // `path` opens nothing — not even the daemon's own store: on a legacy
+    // store it answers that there is no database yet.
+    const paths = await run(["--json", "store", "path"]);
+    expect(JSON.parse(paths.stdout)).toMatchObject({ ok: true, data: { exists: false } });
+    expect(existsSync(storeDatabasePath(harness.root))).toBe(false);
+
+    // Every other query opens the daemon's store first, which is the
+    // cut-over: a format-1 store is imported, verified and stamped format 2.
+    const info = await run(["--json", "store", "info"]);
+    expect(JSON.parse(info.stdout).data).toMatchObject({
+      formatVersion: 2,
+      import: { state: "complete" },
+      daemon: { running: true, sqliteWrites: true, importRunning: false },
+    });
+    expect(existsSync(storeDatabasePath(harness.root))).toBe(true);
+
+    // A database the marker names but the disk no longer holds is refused,
+    // not rebuilt from nothing.
+    await api.close();
+    for (const suffix of ["", "-wal", "-shm"]) rmSync(`${storeDatabasePath(harness.root)}${suffix}`, { force: true });
+    const later = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    setClientFactory(async () => later);
+    teardown.push(() => later.close());
+    for (const args of [["store", "info"], ["store", "sql", "SELECT 1"], ["store", "prune-legacy", "--dry-run"]]) {
       const refused = await run(["--json", ...args]);
       expect(JSON.parse(refused.stderr)).toMatchObject({ ok: false, error: { code: "STORE_NOT_IMPORTED" } });
       expect(refused.exitCode).not.toBe(0);
     }
-    // `path` answers anyway: it is the command that says there is no database.
-    const paths = await run(["--json", "store", "path"]);
-    expect(JSON.parse(paths.stdout)).toMatchObject({ ok: true, data: { exists: false } });
+    // `path` still answers: it is the command that says the database is gone.
+    const gone = await run(["--json", "store", "path"]);
+    expect(JSON.parse(gone.stdout)).toMatchObject({ ok: true, data: { exists: false } });
   });
 
   it("dumps a thread as NDJSON in the ledger's own shape, and refuses a missing thread", async () => {

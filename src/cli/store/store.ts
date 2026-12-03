@@ -1,10 +1,12 @@
 /**
  * The `store` commands: inspecting and maintaining the server's thread store
- * (docs/sqlite-store.md). `import` copies the JSONL ledgers into `store.db`;
- * `path`, `info`, `sql`, `dump` and `check` read that database back — always
- * through the server, on a read-only connection, so a daemon writing through
- * `store.db` is never disturbed; `backup` writes a plain SQLite copy outside
- * the store; `prune-legacy` refuses until the store has been cut over.
+ * (docs/sqlite-store.md). The server's store is SQLite since the cut-over
+ * (MXN-399): it imported the JSONL ledgers into `store.db` when it opened
+ * them, so `import` refuses a re-import and `path`, `info`, `sql`, `dump`
+ * and `check` read that database back — always through the server, on a
+ * read-only connection, so a daemon writing through `store.db` is never
+ * disturbed; `backup` writes a plain SQLite copy outside the store;
+ * `prune-legacy` removes the kept legacy ledgers once the store verifies.
  */
 import { stdin as input, stderr as errorOutput } from "node:process";
 import { createInterface } from "node:readline/promises";
@@ -25,19 +27,6 @@ type StoreDumpTranscript = QueryResult<"store.dump">;
 
 export async function importStore(config: CliConfig): Promise<StoreImportResult> {
   return await (await cliClient(config)).dispatch({ type: "store.import" });
-}
-
-export function describeStoreImport(report: StoreImportResult): string {
-  const tables = Object.entries(report.tables);
-  const lines = [
-    `Imported the JSONL store into ${report.database} in ${(report.durationMs / 1000).toFixed(1)} s.`,
-    ...tables.map(([table, counts]) => `${table}\t${counts.imported} of ${counts.source}${counts.quarantined > 0 ? ` (${counts.quarantined} quarantined)` : ""}`),
-  ];
-  if (report.quarantined > 0) {
-    lines.push(`${report.quarantined} record${report.quarantined === 1 ? "" : "s"} could not be imported: the quarantine table in the database keeps each one with the reason.`);
-  }
-  lines.push("The JSONL store is unchanged, and Moxen still reads and writes it.");
-  return lines.join("\n");
 }
 
 export async function storePath(config: CliConfig): Promise<StorePathResult> {
@@ -189,9 +178,12 @@ export async function confirmPruneLegacy(): Promise<boolean> {
   }
 }
 
-export function describeStorePrunePlan(plan: StorePrunePlan): string {
+export function describeStorePrunePlan(plan: StorePrunePlan, options: { readonly dryRun?: boolean } = {}): string {
   const lines = plan.files.map((file) => `${file.path}\t${file.bytes}`);
   lines.push(`total\t${plan.totalBytes} bytes in ${plan.files.length} file${plan.files.length === 1 ? "" : "s"}`);
+  if (options.dryRun !== true && plan.reason === null) {
+    lines.push(`Removed ${plan.files.length} legacy ledger file${plan.files.length === 1 ? "" : "s"}. Attachments and the quarantine folder were not touched.`);
+  }
   if (plan.reason !== null) lines.push(plan.reason);
   return lines.join("\n");
 }

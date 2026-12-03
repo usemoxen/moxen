@@ -33,7 +33,7 @@ describe("bad records over the server", () => {
       const good = await createThread(store, { projectId: "project-1", title: "Good", modelSelection: MODEL });
       const bad = await createThread(store, { projectId: "project-1", title: "Bad", modelSelection: MODEL });
       await writeFile(path.join(harness.root, "threads", bad.id, "thread.json"), "{not json", "utf8");
-      const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+      const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
       try {
         const listed = await connection.query({ type: "threads.list" });
         expect(listed.threads.map((thread) => thread.id)).toContain(good.id);
@@ -52,7 +52,7 @@ describe("bad records over the server", () => {
       const thread = await createThread(store, { projectId: "project-1", title: "Ledger", modelSelection: MODEL });
       await store.appendLedger(thread.id, "messages", { id: "m1", threadId: thread.id, turnId: "t1", role: "user", text: "hi", createdAt: store.nowIso() });
       await appendFile(path.join(harness.root, "threads", thread.id, "messages.jsonl"), "{not json\n", "utf8");
-      const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+      const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
       try {
         // The server's store reports what it reads: opening the thread parses the ledger.
         await connection.query({ type: "thread.read", threadId: thread.id, view: "messages" });
@@ -74,7 +74,7 @@ describe("bad records over the server", () => {
       const { sendTurn } = await import("../../core/threads/threads.js");
       const sent = await sendTurn(store, thread.id, { prompt: "one" });
       await store.rewriteLedger(thread.id, "turns", (await store.readTurns(thread.id)).map((turn) => ({ ...turn, owner: undefined })));
-      const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config, shellPollMs: 25 });
+      const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config, shellPollMs: 25 });
       try {
         const stop = connection.subscribeShell({}, () => undefined, () => undefined);
         try {
@@ -95,7 +95,7 @@ describe("bad records over the server", () => {
     const harness = await testHarness();
       const file = path.join(harness.root, "bad-config.json");
       await writeFile(file, JSON.stringify({ provider: "mine", speedMode: "turbo" }), "utf8");
-      const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, configPath: file });
+      const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, configPath: file });
       try {
         const read = await connection.query({ type: "config.read" });
         expect(read.problems).toMatchObject([{ path: "speedMode" }]);
@@ -119,7 +119,7 @@ describe("bad records over the server", () => {
       JSON.stringify({ providers: { harness: { profiles: [{ id: "broken" }] } } }),
       "utf8",
     );
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, configPath: file });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, configPath: file });
     try {
       expect((await connection.query({ type: "config.read" })).problems).toMatchObject([{ path: "providers.harness.profiles[broken]" }]);
       await connection.dispatch({ type: "settings.set", key: "providers.harness.profiles[broken]", value: "" });
@@ -139,7 +139,7 @@ describe("bad records over the server", () => {
     const { sendTurn } = await import("../../core/threads/threads.js");
     const sent = await sendTurn(store, thread.id, { prompt: "one" });
     await store.rewriteLedger(thread.id, "turns", (await store.readTurns(thread.id)).map((turn) => ({ ...turn, status: "bogus" })));
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       const read = await connection.query({ type: "thread.read", threadId: thread.id, view: "messages" });
       expect(read.thread.latestTurn).toMatchObject({ turnId: sent.turn.id, state: "unknown" });
@@ -163,7 +163,7 @@ describe("bad records over the server", () => {
     for (const name of ["turns", "messages", "activity", "checkpoints"] as const) {
       await appendFile(path.join(dir, `${name}.jsonl`), bad, "utf8");
     }
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       await connection.query({ type: "thread.read", threadId: thread.id, view: "messages" });
       expect((await connection.query({ type: "store.problems" })).problems).toHaveLength(4);

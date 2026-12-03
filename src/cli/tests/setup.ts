@@ -22,8 +22,6 @@ const name = `moxen-test-${process.pid}-${Math.random().toString(36).slice(2, 8)
 const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path.join(os.tmpdir(), `${name}.sock`);
 process.env.MOXEN_SERVER_ENDPOINT = endpoint;
 delete process.env.MOXEN_SERVER;
-// A developer's own SQLite-reads flag would serve every test from a database it never imported.
-delete process.env.MOXEN_SQLITE_READS;
 
 afterAll(() => stopTestServer(endpoint));
 
@@ -31,5 +29,15 @@ afterAll(() => stopTestServer(endpoint));
 // server side is too heavy to load into each of them for nothing.
 setTestClientDefault(async (config, configPath, drivers) => {
   const { openClient } = await import("../../server/client.js");
-  return await openClient({ mode: "direct", ...(drivers ? { drivers } : {}), ...(configPath ? { configPath } : { config }) });
+  const { liveTestStore } = await import("../../core/testing/harness.js");
+  // A harness store is injected when one owns the root: the client serves
+  // the world the test builds. Without it the daemon would cut the root over
+  // (import into store.db, MXN-399), which the Node run has no SQLite for.
+  const store = liveTestStore();
+  return await openClient({
+    mode: "direct",
+    ...(drivers ? { drivers } : {}),
+    ...(configPath ? { configPath } : { config }),
+    ...(store ? { store } : {}),
+  });
 });

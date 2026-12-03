@@ -25,6 +25,7 @@ afterEach(async () => {
 
 async function served(harness: TestHarness, endpoint = testEndpoint()): Promise<ServerHandle> {
   const api = new DirectConnection({
+    store: harness.store,
     storeRoot: harness.root,
     drivers: harness.drivers,
     config: async () => harness.config,
@@ -218,7 +219,7 @@ describe("transport", () => {
   it("refuses a running server on another config than the one asked for", async () => {
     const harness = await testHarness();
     const endpoint = testEndpoint();
-    const api = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const api = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const handle = await serve({ endpoint, api, onClose: () => api.close(), greeting: { configPath: "/elsewhere/config.json" } });
     teardown.push(() => handle.close());
     // The harness sets MOXEN_CONFIG, as `--config` does.
@@ -235,7 +236,7 @@ describe("transport", () => {
     // `dir/./config.json`, and on Windows, where case does not matter, upper-cased too.
     const spelled = `${path.dirname(wanted)}${path.sep}.${path.sep}${path.basename(wanted)}`;
     const reported = process.platform === "win32" ? spelled.toUpperCase() : spelled;
-    const api = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const api = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const handle = await serve({ endpoint, api, onClose: () => api.close(), greeting: { configPath: reported } });
     teardown.push(() => handle.close());
     const client = await openClient({ endpoint });
@@ -343,7 +344,7 @@ describe("build identity", () => {
     await first.close();
 
     const other = otherBuild();
-    const api = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const api = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const second = await serve({
       endpoint,
       api,
@@ -362,7 +363,7 @@ describe("build identity", () => {
     const harness = await testHarness();
     const endpoint = testEndpoint();
     const other = otherBuild();
-    const api = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const api = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const handle = await serve({
       endpoint,
       api,
@@ -391,7 +392,7 @@ describe("store ownership across processes", () => {
       const lock = JSON.parse(await readFile(path.join(harness.root, "server.lock"), "utf8")) as { pid: number };
       expect(lock.pid).toBe(remote.helloResult?.pid);
       // The same store from this process is refused while that server lives.
-      const api = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+      const api = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
       try {
         const refused = await api.claimStore().catch((cause: unknown) => cause);
         expect(refused).toBeInstanceOf(CliError);
@@ -405,7 +406,7 @@ describe("store ownership across processes", () => {
       await waitFor("the server to stop", async () => !(await probe(endpoint)));
       // The shutdown reply goes out before the server releases its lock, so
       // the lock may briefly outlive the socket: wait for the takeover.
-      const next = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+      const next = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
       try {
         await waitFor("the store lock to release", async () =>
           next

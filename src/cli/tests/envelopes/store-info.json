@@ -3,7 +3,7 @@
   "data": {
     "storeRoot": "<root>",
     "database": "<root>/store.db",
-    "formatVersion": 1,
+    "formatVersion": 2,
     "schemaVersion": 4,
     "applicationId": 1297045582,
     "sqliteVersion": "<sqlite>",
@@ -27,7 +27,7 @@
     },
     "daemon": {
       "running": true,
-      "sqliteWrites": false,
+      "sqliteWrites": true,
       "importRunning": false
     },
     "legacy": {

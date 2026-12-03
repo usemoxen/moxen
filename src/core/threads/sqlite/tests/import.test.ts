@@ -423,7 +423,8 @@ describe.skipIf(!underBun)("importing the JSONL store", () => {
   });
 
   it.each([
-    ["a newer store, which is what a cut-over store will say", '{"formatVersion":2}', "FORMAT_TOO_NEW"],
+    ["a newer store, one a later build cut over", '{"formatVersion":3}', "FORMAT_TOO_NEW"],
+    ["a cut-over store, which is the SQLite engine's own marker", '{"formatVersion":2}', "STORE_NOT_JSONL"],
     ["a version older than any the store ever had", '{"formatVersion":0}', "INVALID_FORMAT_VERSION"],
     ["an unreadable marker", "not json", "INVALID_FORMAT_VERSION"],
   ])("refuses %s before creating or changing a database", async (_what, marker, code) => {

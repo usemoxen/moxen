@@ -1,9 +1,9 @@
 /**
- * The server's SQLite writes (MXN-395), behind the `MOXEN_SQLITE_WRITES`
- * development flag: the daemon's writes land in `store.db` only, the JSONL
- * ledgers stay exactly as the import left them, and the polls read what the
- * daemon wrote without waiting for the next import — which is what resolves
- * the sidebar-poll finding of LOCAL-042 in this mode. It writes `store.db`,
+ * The server's SQLite store (MXN-395, cut over by MXN-399): the daemon's
+ * writes land in `store.db` only, the JSONL ledgers stay exactly as the
+ * cut-over's import left them, `store.import` refuses a re-import, and the
+ * polls read what the daemon wrote — which is what resolves the
+ * sidebar-poll finding of LOCAL-042 by construction. It writes `store.db`,
  * so it needs `bun:sqlite`: under Node it skips, and `bun run test:sqlite`
  * runs it.
  */
@@ -11,24 +11,20 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { testHarness, type TestHarness } from "../../core/testing/harness.js";
 import { openStoreDatabaseReadOnly, storeDatabasePath } from "../../core/threads/sqlite/connection.js";
-import { importJsonlStore } from "../../core/threads/sqlite/import.js";
 import { rawForTest, underBun, waitFor } from "../../core/threads/sqlite/tests/support.js";
 import { createThread } from "../../core/threads/threads.js";
-import { DirectConnection, type DirectConnectionOptions } from "../connection.js";
+import { DirectConnection } from "../connection.js";
 import type { ShellFrame } from "../protocol.js";
 
 const AT = "2026-11-19T10:20:30.000Z";
 
 const connections: DirectConnection[] = [];
-const flag = process.env.MOXEN_SQLITE_WRITES;
 // Runs before the harness removes its store (hooks unwind in reverse), so no handle is open when it goes.
 afterEach(async () => {
   for (const connection of connections.splice(0)) await connection.close();
-  if (flag === undefined) delete process.env.MOXEN_SQLITE_WRITES;
-  else process.env.MOXEN_SQLITE_WRITES = flag;
 });
 
-function connect(harness: TestHarness, options: Pick<DirectConnectionOptions, "sqliteWrites"> = {}): DirectConnection {
+function connect(harness: TestHarness): DirectConnection {
   const connection = new DirectConnection({
     storeRoot: harness.root,
     drivers: harness.drivers,
@@ -36,7 +32,6 @@ function connect(harness: TestHarness, options: Pick<DirectConnectionOptions, "s
     builtinMcpServers: null,
     shellPollMs: 20,
     threadPollMs: 20,
-    ...options,
   });
   connections.push(connection);
   return connection;
@@ -54,7 +49,7 @@ async function addThread(harness: TestHarness, id: string, title: string): Promi
   });
 }
 
-/** One thread with a finished turn, ready to import. */
+/** One thread with a finished turn, ready for the daemon to import on open. */
 async function source(): Promise<TestHarness> {
   const harness = await testHarness();
   await addThread(harness, "thread-1", "title at import");
@@ -78,11 +73,10 @@ function storedThread(harness: TestHarness, threadId: string): { readonly settle
   }
 }
 
-describe.skipIf(!underBun)("the server's SQLite writes", () => {
-  it("writes through store.db with the flag on, and the JSONL ledgers stay as the import left them", async () => {
+describe.skipIf(!underBun)("the server's SQLite store", () => {
+  it("writes through store.db on open, and the JSONL ledgers stay as the cut-over's import left them", async () => {
     const harness = await source();
-    await importJsonlStore(harness.root);
-    const connection = connect(harness, { sqliteWrites: true });
+    const connection = connect(harness);
 
     await connection.dispatch({ type: "thread.settle", threadId: "thread-1" });
 
@@ -94,31 +88,19 @@ describe.skipIf(!underBun)("the server's SQLite writes", () => {
     expect(inspected.thread.settledAt).toEqual(expect.any(String));
   });
 
-  it("takes the flag from MOXEN_SQLITE_WRITES=1", async () => {
-    process.env.MOXEN_SQLITE_WRITES = "1";
+  it("refuses a re-import once the store is cut over, instead of replacing what the daemon wrote", async () => {
     const harness = await source();
-    await importJsonlStore(harness.root);
     const connection = connect(harness);
-
-    await connection.dispatch({ type: "thread.settle", threadId: "thread-1" });
-
-    expect(storedThread(harness, "thread-1").settled_at).toEqual(expect.any(String));
-    expect((await harness.store.readThreadRecord("thread-1"))!.settledAt).toBeNull();
-  });
-
-  it("refuses the import while writes are on, instead of replacing what the daemon wrote", async () => {
-    const harness = await source();
-    await importJsonlStore(harness.root);
-    const connection = connect(harness, { sqliteWrites: true });
     await connection.dispatch({ type: "thread.settle", threadId: "thread-1" });
 
     await expect(connection.dispatch({ type: "store.import" })).rejects.toMatchObject({ code: "STORE_IMPORT_REFUSED" });
+    // The refusal changed nothing: the write is still there, in the database.
+    expect(storedThread(harness, "thread-1").settled_at).toEqual(expect.any(String));
   });
 
-  it("shows the shell poll a turn the daemon scheduled after the import (LOCAL-042)", async () => {
+  it("shows the shell poll a turn the daemon scheduled after the cutover (LOCAL-042)", async () => {
     const harness = await source();
-    await importJsonlStore(harness.root);
-    const connection = connect(harness, { sqliteWrites: true });
+    const connection = connect(harness);
     const errors: unknown[] = [];
     const frames: ShellFrame[] = [];
     const stop = connection.subscribeShell({}, (frame) => {
@@ -127,9 +109,8 @@ describe.skipIf(!underBun)("the server's SQLite writes", () => {
 
     // A send held for an hour lands as a queued turn through store.db. The
     // poll's version tokens move per thread, so it rereads exactly this
-    // thread's turns and reports the queue entry — with no import in between,
-    // which is the finding's case: a scheduled turn the previous import
-    // could not have held.
+    // thread's turns and reports the queue entry — a scheduled turn written
+    // through the daemon's own connection, with no import in between.
     const scheduledFor = new Date(Date.now() + 3_600_000).toISOString();
     await connection.dispatch({ type: "thread.turn.start", threadId: "thread-1", message: { text: "held for an hour" }, scheduledFor });
 
@@ -155,8 +136,7 @@ describe.skipIf(!underBun)("the server's SQLite writes", () => {
       createdAt: AT,
       updatedAt: AT,
     });
-    await importJsonlStore(harness.root);
-    const connection = connect(harness, { sqliteWrites: true });
+    const connection = connect(harness);
 
     // Two turns settle with their delegation bookkeeping written through the
     // database: nothing is refused, so nothing is reported.
@@ -200,13 +180,5 @@ describe.skipIf(!underBun)("the server's SQLite writes", () => {
     await expect(connection.dispatch({ type: "store.quarantine", id: delegationProblems[0]!.id })).rejects.toMatchObject({
       code: "PROBLEM_NOT_QUARANTINED",
     });
-
-    // Default JSONL mode is unaffected and records no delegation-write problem.
-    const defaultConnection = connect(harness, { sqliteWrites: false });
-    const defaultStarted = await defaultConnection.dispatch({ type: "thread.turn.start", threadId: "child-1", message: { text: "default mode" } });
-    const defaultOutcome = await defaultConnection.query({ type: "thread.turn.await", threadId: "child-1", turnId: defaultStarted.turnId });
-    expect(defaultOutcome.status).toBe("completed");
-    const defaultProblems = await defaultConnection.query({ type: "store.problems" });
-    expect(defaultProblems.problems.filter((problem) => problem.kind === "delegation-write")).toEqual([]);
   });
 });

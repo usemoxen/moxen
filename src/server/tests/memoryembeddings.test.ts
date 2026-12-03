@@ -6,6 +6,7 @@ import { tempDir } from "../../core/testing/tmp.js";
 import { EmbeddingRuntime } from "../../core/memory/embedding-runtime.js";
 import { saveMemory } from "../../core/memory/memory.js";
 import { ensureStoredProject } from "../../core/projects/projects.js";
+import { openThreadStore } from "../../core/threads/store.js";
 import { DirectConnection } from "../connection.js";
 import { EMBEDDING_VERSION } from "../../core/memory/embedding-cache.js";
 
@@ -22,7 +23,7 @@ it("honors project semantic overrides and memory off, without provisioning durin
   await saveMemory(location, { name: "paths", description: "paths", body: "node:path", type: "project", scope: "project" });
   const encoder = encode();
   const setup = vi.spyOn(EmbeddingRuntime.prototype, "setup");
-  const connection = new DirectConnection({ storeRoot, config: async () => ({ ...DEFAULT_CONFIG, memoryEmbeddings: false }) });
+  const connection = new DirectConnection({ store: await openThreadStore(storeRoot), storeRoot, config: async () => ({ ...DEFAULT_CONFIG, memoryEmbeddings: false }) });
   try {
     const query = { type: "memory.search" as const, query: "paths", projectId: project.id };
     expect((await connection.query(query)).semantic).toBeUndefined();
@@ -46,7 +47,7 @@ it("shares setup while backfilling each caller's scope, and refreshes sidecars a
   const projectId = "first";
   for (const id of [projectId, "second"]) await saveMemory({ storeRoot, projectId: id }, { name: "paths", description: "paths", body: "original", type: "project", scope: "project" });
   let enabled = false;
-  const connection = new DirectConnection({ storeRoot, config: async () => ({ ...DEFAULT_CONFIG, memoryEmbeddings: enabled }) });
+  const connection = new DirectConnection({ store: await openThreadStore(storeRoot), storeRoot, config: async () => ({ ...DEFAULT_CONFIG, memoryEmbeddings: enabled }) });
   try {
     expect(await Promise.all([projectId, "second"].map((id) => connection.dispatch({ type: "memory.embeddings.setup", projectId: id })))).toEqual([{ indexed: 1 }, { indexed: 1 }]);
     expect(setup).toHaveBeenCalledTimes(1);
@@ -71,7 +72,7 @@ it("activates only after validation and backfill, preserves concurrent config ed
   const gate = new Promise<void>((resolve) => { release = resolve; });
   vi.spyOn(EmbeddingRuntime.prototype, "setup").mockImplementation(async () => { started(); await gate; });
   const validate = vi.spyOn(EmbeddingRuntime.prototype, "validate").mockResolvedValue(validation);
-  const connection = new DirectConnection({ storeRoot, configPath });
+  const connection = new DirectConnection({ store: await openThreadStore(storeRoot), storeRoot, configPath });
   try {
     const enabling = connection.dispatch({ type: "settings.set", key: "memoryEmbeddings", value: "true" });
     await entered;

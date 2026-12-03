@@ -40,7 +40,6 @@ import { writeError, writeSuccess } from "./output.js";
 import {
   confirmPruneLegacy,
   describeStoreCheck,
-  describeStoreImport,
   describeStoreInfo,
   describeStorePath,
   describeStorePrunePlan,
@@ -1068,12 +1067,11 @@ forge
 const store = program.command("store").description("The server's thread store.");
 store
   .command("import")
-  .description("Copy the JSONL thread store into the SQLite store.db, replacing an earlier import. The JSONL files are only read, and Moxen still runs on them. Records that cannot be imported are kept in the database's quarantine table. Safe to run again, including after an interrupted run.")
+  .description("Refuse with a clear error: since the cut-over the server imports the JSONL ledgers into store.db when it opens the store, and importing again would replace everything written to it since. Kept so scripts that ran it get a named refusal instead of an unknown command.")
   .action(() =>
     action(async () => {
       const context = await commandContext();
-      const result = await importStore(context.config);
-      writeSuccess(result, context, describeStoreImport(result));
+      await importStore(context.config);
     }),
   );
 store.command("path").description("Print the store root and the store.db path. Nothing is opened.").action(() =>
@@ -1134,7 +1132,7 @@ store
   );
 store
   .command("prune-legacy")
-  .description("Remove the legacy JSONL ledgers an import copied. Refuses until store.db is the live store and the import verifies, which no store is yet: --dry-run lists what would go and removes nothing. The real run needs --yes (or a y/N answer in a terminal).")
+  .description("Remove the legacy JSONL ledgers the cut-over's import copied — the kept rollback copy. Refuses unless store.json says store.db is the live store and the importer's verification still holds: --dry-run lists exactly what would go and why the real run would refuse. The real run needs --yes (or a y/N answer in a terminal), and never touches anything but the ledger files: attachments and the JSONL quarantine folder stay.")
   .option("--dry-run", "List what would be removed; remove nothing.")
   .option("--yes", "Remove without asking.")
   .action((options: { dryRun?: boolean; yes?: boolean }) =>
@@ -1144,7 +1142,7 @@ store
         ...(options.dryRun === true ? { dryRun: true } : {}),
         ...(options.yes === true ? {} : { confirm: confirmPruneLegacy }),
       });
-      writeSuccess(result, context, describeStorePrunePlan(result));
+      writeSuccess(result, context, describeStorePrunePlan(result, { dryRun: options.dryRun === true }));
     }),
   );
 
