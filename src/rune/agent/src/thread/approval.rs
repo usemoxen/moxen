@@ -22,8 +22,13 @@ use super::words;
 /// Lines of a long command the box shows before it offers the rest.
 const LINES: usize = 6;
 
-/// The dock, when a request waits or one was just answered here.
+/// The dock, when a request waits or one was just answered here. A question
+/// takes the slot first: it blocks the agent just as hard, and the TUI shows
+/// it in the same place.
 pub fn dock(s: &State, theme: Theme, column: f32) -> Option<El> {
+    if s.thread.asking() {
+        return super::question::dock(s, theme, column);
+    }
     let permission = s.thread.fixture.permissions.first()?;
     Some(match s.thread.decision {
         Some(decision) => answered(theme, decision, column),
@@ -91,7 +96,7 @@ fn request(s: &State, theme: Theme, permission: &Permission, column: f32) -> El 
                 .child(text(words::supervised()).font(type_::SMALL).color(t.ink_3))
                 .child(text("·").font(type_::SMALL).color(t.ink_3))
                 .child(
-                    text(words::asked_ago("2m"))
+                    text(words::asked_ago(&asked(permission)))
                         .font(type_::SMALL.features("'tnum' 1"))
                         .color(t.ink_3),
                 ),
@@ -167,7 +172,10 @@ fn request(s: &State, theme: Theme, permission: &Permission, column: f32) -> El 
                 .fill(t.surface_raised_2)
                 .border(1., t.line_2)
                 .hover_fill(t.surface_raised)
-                .on_press(|s: &mut State| s.thread.answer(Decision::Session))
+                .on_press(|s: &mut State| {
+                    s.thread
+                        .answer_permission(&mut s.inspector.source, Decision::Session);
+                })
                 .child(
                     text(words::allow_session())
                         .font(type_::UI_MEDIUM)
@@ -185,7 +193,10 @@ fn request(s: &State, theme: Theme, permission: &Permission, column: f32) -> El 
                 .fill(t.surface_inverse)
                 .hover_fill(t.surface_inverse)
                 .press_fill(t.surface_inverse)
-                .on_press(|s: &mut State| s.thread.answer(Decision::Once))
+                .on_press(|s: &mut State| {
+                    s.thread
+                        .answer_permission(&mut s.inspector.source, Decision::Once);
+                })
                 .child(
                     text(words::allow_once())
                         .font(type_::UI_MEDIUM)
@@ -238,8 +249,22 @@ fn ghost(theme: Theme, decision: Decision, key: &'static str) -> El {
     )
     .radius(radius::SM)
     .hover_fill(t.overlay_hover)
-    .on_press(move |s: &mut State| s.thread.answer(decision))
+    .on_press(move |s: &mut State| {
+        s.thread
+            .answer_permission(&mut s.inspector.source, decision);
+    })
     .child(text(decision.label()).font(type_::UI).color(t.ink_2))
+}
+
+/// How long the request has waited, in the dock's compact words. A request
+/// with no instant of its own says nothing rather than guessing.
+fn asked(permission: &Permission) -> String {
+    let now = jiff::Timestamp::now().as_millisecond();
+    permission
+        .asked_at
+        .as_deref()
+        .and_then(|iso| moxen_agent_data::pending::asked(iso, now))
+        .unwrap_or_default()
 }
 
 /// The dock's collapse state shares the transcript's opened-step keys.

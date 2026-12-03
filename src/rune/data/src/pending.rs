@@ -117,6 +117,9 @@ pub fn asks(thread: &Value) -> Vec<Ask> {
                     requested.push(Ask {
                         request: request.to_string(),
                         questions,
+                        asked_at: text(activity, &["askedAt"])
+                            .or_else(|| text(activity, &["createdAt"]))
+                            .map(str::to_string),
                     });
                 }
             }

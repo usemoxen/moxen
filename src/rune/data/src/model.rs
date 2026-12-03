@@ -710,6 +710,8 @@ pub struct Question {
 pub struct Ask {
     pub request: String,
     pub questions: Vec<Question>,
+    /// When the request was made, ISO-8601, for the dock's "asked 2m ago".
+    pub asked_at: Option<String>,
 }
 
 /// What was answered to one question.

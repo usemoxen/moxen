@@ -5,7 +5,9 @@
 use super::blocks::{Kind, Step};
 use super::*;
 use crate::state::State;
-use moxen_agent_data::model::Message;
+use moxen_agent_data::model::{
+    Answer, Ask, Choice, Decision as Decided, Message, Permission, Question,
+};
 
 fn project(name: &str) -> Vec<Block> {
     let fixture = thread_fixtures::get(name);
@@ -234,6 +236,12 @@ struct Stream {
     rows: std::sync::Arc<Vec<Message>>,
     queued: Vec<moxen_agent_data::model::Queued>,
     running: bool,
+    /// What the thread waits on the person for, and what was answered on it.
+    permission: Option<Permission>,
+    ask: Option<Ask>,
+    decisions: Vec<(String, Decided)>,
+    answered: Vec<(String, Vec<(String, Answer)>)>,
+    dismissed: Vec<String>,
 }
 
 impl Stream {
@@ -245,6 +253,11 @@ impl Stream {
             }]),
             queued: vec![],
             running: false,
+            permission: None,
+            ask: None,
+            decisions: vec![],
+            answered: vec![],
+            dismissed: vec![],
         }
     }
 
@@ -330,6 +343,29 @@ impl ThreadSource for Stream {
     fn stop(&mut self, _: usize) {
         self.running = false;
     }
+
+    fn permission(&self, _: usize) -> Option<Permission> {
+        self.permission.clone()
+    }
+
+    fn ask(&self, _: usize) -> Option<Ask> {
+        self.ask.clone()
+    }
+
+    fn decide(&mut self, _: usize, request: &str, decision: Decided) {
+        self.decisions.push((request.to_string(), decision));
+        self.permission = None;
+    }
+
+    fn answer(&mut self, _: usize, request: &str, answers: Vec<(String, Answer)>) {
+        self.answered.push((request.to_string(), answers));
+        self.ask = None;
+    }
+
+    fn dismiss(&mut self, _: usize, request: &str) {
+        self.dismissed.push(request.to_string());
+        self.ask = None;
+    }
 }
 
 /// A live transcript is appended to, never rebuilt from scratch: the reply
@@ -414,4 +450,213 @@ fn a_streamed_transcript_is_appended_to_and_keeps_what_the_reader_opened() {
     assert!(thread.at_bottom);
     assert!(!thread.far);
     assert_eq!(thread.rows.len(), 3);
+}
+
+/// A question the dock has to show: one single-select question with a free
+/// answer, and one multi-select question behind it.
+fn asked_again() -> Ask {
+    let choice = |label: &str, value: &str| Choice {
+        label: label.into(),
+        description: None,
+        value: value.into(),
+        preview: None,
+    };
+    let question = |id: &str, multi: bool, custom: bool, choices: Vec<Choice>| Question {
+        id: id.into(),
+        header: format!("{id} header"),
+        text: format!("What about {id}?"),
+        choices,
+        multi,
+        custom,
+    };
+    Ask {
+        request: "ask-9".into(),
+        questions: vec![
+            question(
+                "scope",
+                false,
+                true,
+                vec![choice("Apply it", "apply"), choice("Skip it", "skip")],
+            ),
+            question(
+                "parts",
+                true,
+                false,
+                vec![choice("The table", "table"), choice("The query", "query")],
+            ),
+        ],
+        asked_at: None,
+    }
+}
+
+/// A fixture's question is put down with one press and the approval behind it
+/// shows at once: a question takes the dock's slot, and it does not hold it
+/// once it has been answered.
+#[test]
+fn a_question_takes_the_dock_and_dismissing_it_reveals_the_approval() {
+    let mut state = State {
+        thread: Thread::open("question"),
+        ..State::default()
+    };
+    assert!(state.thread.asking(), "the fixture's question is open");
+    assert!(
+        state.thread.waiting(),
+        "and the approval is still behind it"
+    );
+    assert_eq!(
+        state.thread.fixture.asks[0].questions.len(),
+        2,
+        "the dock shows one at a time"
+    );
+    // Escape is how a question is put down; the fixture's source only records
+    // it, and the dock falls back to the request it was covering.
+    assert!(escape(&mut state));
+    assert!(!state.thread.asking());
+    assert!(state.thread.waiting());
+    assert_eq!(state.thread.decision, None);
+    // Pressed again there is nothing left to put down.
+    assert!(!escape(&mut state));
+}
+
+/// A permission has no way out but a decision, and Escape is not one.
+#[test]
+fn a_question_put_down_never_answers_a_permission() {
+    let mut state = State {
+        thread: Thread::open("approval"),
+        ..State::default()
+    };
+    assert!(!state.thread.asking(), "no question waits here");
+    assert!(!escape(&mut state), "Escape leaves the approval alone");
+    assert!(state.thread.waiting());
+    assert_eq!(state.thread.decision, None);
+}
+
+/// The answers the person gives are the source's: a multi-select question
+/// sends what was toggled, and a single-select one sends its value.
+#[test]
+fn a_question_is_answered_on_its_source_with_what_was_picked() {
+    let mut source = Stream::new();
+    source.ask = Some(asked_again());
+    let mut thread = Thread::from_source(&source, 0);
+    assert!(thread.asking());
+    assert_eq!(thread.picking, 0);
+
+    // A single-select answer is one press, and the card moves on to the
+    // question behind it without sending anything yet.
+    thread.pick(&mut source, 0, "apply");
+    assert_eq!(thread.picking, 1, "the first question is answered");
+    assert!(source.answered.is_empty(), "one question is still open");
+
+    // The multi-select question is toggled, and a second press takes an
+    // option back out of the answer.
+    thread.pick(&mut source, 1, "table");
+    thread.pick(&mut source, 1, "query");
+    thread.pick(&mut source, 1, "table");
+    assert_eq!(
+        thread.answered("parts"),
+        Some(&Answer::Many(vec!["query".into()]))
+    );
+    assert!(source.answered.is_empty(), "Continue is what sends it");
+
+    thread.carry_on(&mut source);
+    assert_eq!(
+        source.answered,
+        vec![(
+            "ask-9".to_string(),
+            vec![
+                ("scope".to_string(), Answer::One("apply".into())),
+                ("parts".to_string(), Answer::Many(vec!["query".into()])),
+            ]
+        )]
+    );
+    // Answered here, so the dock hides until the source stops asking.
+    assert!(!thread.asking());
+    assert_eq!(thread.settled.as_deref(), Some("ask-9"));
+}
+
+/// An answer of the person's own is one question's answer, and it goes to the
+/// source with the rest.
+#[test]
+fn an_answer_of_your_own_is_sent_like_any_other() {
+    let mut source = Stream::new();
+    source.ask = Some(asked_again());
+    let mut thread = Thread::from_source(&source, 0);
+    thread.custom = rune::TextEdit::default();
+    thread.custom.text = "  apply it to staging and tell me  ".into();
+    thread.submit_custom(&mut source);
+    assert_eq!(thread.picking, 1, "the field answered the first question");
+    assert!(
+        thread.custom.text.is_empty(),
+        "the field empties as it sends"
+    );
+    thread.pick(&mut source, 1, "table");
+    thread.carry_on(&mut source);
+    assert_eq!(
+        source.answered,
+        vec![(
+            "ask-9".to_string(),
+            vec![
+                (
+                    "scope".to_string(),
+                    Answer::One("apply it to staging and tell me".into())
+                ),
+                ("parts".to_string(), Answer::Many(vec!["table".into()])),
+            ]
+        )]
+    );
+}
+
+/// A permission answered on a live thread goes to the server, with the value
+/// its command reads.
+#[test]
+fn an_approval_is_answered_on_its_source() {
+    let mut source = Stream::new();
+    source.permission = Some(Permission {
+        request: "perm-9".into(),
+        tool: "Bash".into(),
+        classification: Some("command-execution".into()),
+        detail: Some("cargo test".into()),
+        description: None,
+        asked_at: None,
+    });
+    let mut thread = Thread::from_source(&source, 0);
+    assert!(thread.waiting());
+    thread.answer_permission(&mut source, Decision::Session);
+    assert_eq!(
+        source.decisions,
+        vec![("perm-9".to_string(), Decided::AllowSession)]
+    );
+    assert!(!thread.waiting());
+    assert_eq!(thread.decision, Some(Decision::Session));
+}
+
+/// A request that arrives after the transcript was drawn moves the dock even
+/// though no row changed, and one the server settles stops being asked.
+#[test]
+fn a_request_arriving_mid_stream_redraws_the_dock_and_settles_with_its_source() {
+    let mut source = Stream::new();
+    let mut thread = Thread::from_source(&source, 0);
+    assert!(!thread.asking());
+    assert!(!thread.sync(&source), "nothing arrived");
+
+    source.ask = Some(asked_again());
+    assert!(thread.sync(&source), "a question is a redraw");
+    assert!(thread.asking());
+    thread.dismiss_ask(&mut source);
+    assert_eq!(source.dismissed, vec!["ask-9".to_string()]);
+    assert!(!thread.asking());
+    // The source still holds it until the server answers, and the dock stays
+    // shut on the answer given here.
+    source.ask = Some(asked_again());
+    assert!(!thread.sync(&source), "an ask already put down is not news");
+    assert!(!thread.asking());
+    // Settled on the server: a new request shows at once.
+    source.ask = None;
+    assert!(thread.sync(&source));
+    source.ask = Some(Ask {
+        request: "ask-10".into(),
+        ..asked_again()
+    });
+    assert!(thread.sync(&source));
+    assert!(thread.asking());
 }

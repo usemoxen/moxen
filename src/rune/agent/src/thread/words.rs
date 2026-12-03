@@ -88,6 +88,33 @@ pub fn review_below() -> &'static str {
     own("Review below", "Revisar abajo")
 }
 
+pub fn paused_for_answer() -> &'static str {
+    own("Paused for your answer", "En pausa esperando tu respuesta")
+}
+
+pub fn question_of(at: usize, total: usize) -> String {
+    translate(
+        format!("Question {at} of {total}"),
+        format!("Pregunta {at} de {total}"),
+    )
+}
+
+pub fn dismiss_question() -> &'static str {
+    own("Dismiss the question", "Descartar la pregunta")
+}
+
+pub fn carry_on() -> &'static str {
+    own("Continue", "Continuar")
+}
+
+pub fn answer_yourself() -> &'static str {
+    own("Type an answer of your own", "Escribe tu propia respuesta")
+}
+
+pub fn send_answer() -> &'static str {
+    own("Send", "Enviar")
+}
+
 pub fn stopped_title() -> &'static str {
     own(
         "The run stopped before it finished",

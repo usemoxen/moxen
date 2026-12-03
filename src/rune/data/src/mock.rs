@@ -585,6 +585,7 @@ impl MockSource {
         };
         source.asks[3] = Some(Ask {
             request: "ask-1".into(),
+            asked_at: Some(past_iso(95)),
             questions: vec![
                 Question {
                     id: "scope".into(),
