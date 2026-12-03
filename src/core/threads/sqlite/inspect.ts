@@ -13,12 +13,13 @@
  * through `store.db` is never disturbed: WAL readers take no write lock.
  */
 import fs from "node:fs";
-import { readdir, rm, stat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 
 import type { Database } from "bun:sqlite";
 
 import { CliError } from "../../errors.js";
+import { removeRetrying } from "../../infra/atomic.js";
 import { readStoreVersion, SQLITE_STORE_FORMAT_VERSION } from "../store.js";
 import { openStoreDatabaseReadOnly, storeDatabasePath, storeOpenLockPath } from "./connection.js";
 import { startMaintenanceJob } from "./maintenance-job.js";
@@ -358,14 +359,18 @@ export interface LegacyLedgerScan {
  * and four ledgers, plus the root `delegations.jsonl` — the files an import
  * copied and a prune would remove. Attachments (which messages point at) and
  * the JSONL quarantine folder (whose files the importer never reads) are not
- * ledgers and are never listed.
+ * ledgers and are never listed. A path that is not a regular file (a folder
+ * someone put in a ledger's place) is not a ledger either: `lstat` says what
+ * the path itself is, and a symlink is listed — removing it unlinks only the
+ * link, never what it points at.
  */
 export async function scanLegacyLedgers(root: string): Promise<LegacyLedgerScan> {
   const files: LegacyLedgerFile[] = [];
   let threads = 0;
   const push = async (file: string, relative: string): Promise<void> => {
-    const info = await stat(file).catch(() => null);
-    if (info !== null) files.push({ path: relative, bytes: info.size });
+    const info = await lstat(file).catch(() => null);
+    if (info === null || !(info.isFile() || info.isSymbolicLink())) return;
+    files.push({ path: relative, bytes: info.size });
   };
   await push(path.join(root, DELEGATIONS_LEDGER_FILE), DELEGATIONS_LEDGER_FILE);
   let folders: string[] = [];
@@ -393,7 +398,7 @@ export interface StorePrunePlan {
   readonly formatVersion: number;
   /** Whether the store's own marker says the database is the store. */
   readonly live: boolean;
-  /** Whether the importer's verification still holds: the recorded counts match, and the file checks out. */
+  /** Whether the cut-over's verification holds: the import finished, and the database checks out. */
   readonly verified: boolean;
   readonly files: readonly LegacyLedgerFile[];
   readonly totalBytes: number;
@@ -404,9 +409,10 @@ export interface StorePrunePlan {
 /**
  * What `prune-legacy` would remove, and whether it may. The plan always
  * removes nothing; the real run's gates are evaluated here so the dry run
- * says exactly what would stop it. The importer's own verification — the
- * recorded counts and `quick_check` — is re-run in the worker, like the
- * import itself (docs/sqlite-store.md).
+ * says exactly what would stop it. The verification is the cut-over gate —
+ * a finished import and a database that still checks out — re-run in the
+ * worker, like the import itself (docs/sqlite-store.md). Live row counts are
+ * compared to nothing: every table grows after the cut-over.
  */
 export async function pruneLegacyPlan(root: string): Promise<StorePrunePlan> {
   const formatVersion = await readStoreVersion(root);
@@ -424,7 +430,7 @@ export async function pruneLegacyPlan(root: string): Promise<StorePrunePlan> {
   const reason = !live
     ? `The thread store at ${path.resolve(root)} is still the JSONL store (store.json format version ${formatVersion}), so its ledgers are what Moxen runs on: prune-legacy removes them only once store.db is the live store. Nothing was removed.`
     : verification !== null
-      ? `The imported database does not verify against the JSONL store (${verification}). Re-run \`moxen store import\`, then \`moxen store check\`. Nothing was removed.`
+      ? `The store's database does not verify (${verification}). Run \`moxen store check\` for the detail, and restore from a backup if it fails (docs/sqlite-store.md). Nothing was removed.`
       : null;
   return {
     storeRoot: path.resolve(root),
@@ -440,11 +446,15 @@ export async function pruneLegacyPlan(root: string): Promise<StorePrunePlan> {
 /**
  * The real run: remove exactly the legacy ledger files the plan lists. The
  * plan's gates are re-run first — the store's marker must say `store.db` is
- * the store, and the importer's verification must still hold — so a store
- * still running on its JSONL ledgers, or one whose counts no longer match,
- * refuses with `STORE_PRUNE_REFUSED` and removes nothing. Only the ledger
- * files go: attachments and the JSONL quarantine folder are never listed,
- * and the thread folders themselves stay.
+ * the store, and the cut-over's verification must still hold — so a store
+ * still running on its JSONL ledgers, or one whose database no longer checks
+ * out, refuses with `STORE_PRUNE_REFUSED` and removes nothing. Every planned
+ * path is re-checked as a file before the first unlink, so a folder that
+ * appeared in a ledger's place since the plan refuses the whole run instead
+ * of failing between removals. Per-thread ledgers go before the root
+ * `delegations.jsonl`, so a failure mid-loop can never take the delegations
+ * ledger alone. Only the ledger files go: attachments and the JSONL
+ * quarantine folder are never listed, and the thread folders themselves stay.
  */
 export async function pruneLegacyStore(root: string): Promise<StorePrunePlan> {
   const plan = await pruneLegacyPlan(root);
@@ -453,10 +463,25 @@ export async function pruneLegacyStore(root: string): Promise<StorePrunePlan> {
       details: { storeRoot: plan.storeRoot, live: plan.live, verified: plan.verified },
     });
   }
-  for (const file of plan.files) {
+  const removals = plan.files
+    .map((file) => ({ file, absolute: path.join(root, ...file.path.split("/")) }))
+    // The plan lists the root delegations ledger first; it is removed last.
+    .sort((left, right) => Number(left.file.path === DELEGATIONS_LEDGER_FILE) - Number(right.file.path === DELEGATIONS_LEDGER_FILE));
+  for (const { file, absolute } of removals) {
+    const info = await lstat(absolute).catch(() => null);
+    if (info === null) continue;
+    if (!(info.isFile() || info.isSymbolicLink())) {
+      throw new CliError(
+        "STORE_PRUNE_REFUSED",
+        `${file.path} is not a file anymore, so the prune stopped before removing anything. Nothing was removed.`,
+        { details: { storeRoot: plan.storeRoot, file: file.path } },
+      );
+    }
+  }
+  for (const { file, absolute } of removals) {
     // The plan's paths are root-relative with `/` on every platform.
     try {
-      await rm(path.join(root, ...file.path.split("/")), { force: true });
+      await removeRetrying(absolute);
     } catch (error) {
       throw new CliError(
         "STORE_PRUNE_FAILED",
@@ -475,7 +500,7 @@ function assertCompleteImport(db: Database, database: string): void {
 function notImported(database: string): CliError {
   return new CliError(
     "STORE_NOT_IMPORTED",
-    `${database} holds no finished import of this store. Run \`moxen store import\` first.`,
+    `${database} holds no finished import of this store. The server imports the JSONL ledgers when it opens the store, so start it (or wait for a running import to finish) and try again.`,
     { details: { database } },
   );
 }
