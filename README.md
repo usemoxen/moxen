@@ -33,6 +33,22 @@ Moxen is a terminal app for working with coding agents. Claude Code, Codex, Open
 
 Moxen Agent, the terminal UI and CLI described below, is the first app of the Moxen family.
 
+## See it in action
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/tui-thread-dark.png">
+  <img alt="Moxen terminal with a project thread list, an agent conversation and a task checklist" src="docs/assets/screenshots/tui-thread-light.png" width="100%">
+</picture>
+
+Switch between projects and see what your agent has done and what’s next.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/tui-diff-dark.png">
+  <img alt="Moxen terminal showing an agent conversation beside a color-coded diff for two files" src="docs/assets/screenshots/tui-diff-light.png" width="100%">
+</picture>
+
+Review what changed without leaving the conversation.
+
 ## Get started
 
 macOS (Apple silicon):
