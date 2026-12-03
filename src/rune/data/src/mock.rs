@@ -176,14 +176,25 @@ fn fixture_context() -> ContextData {
     }
 }
 
-/// The account limits fixture: the old plan-usage numbers.
+/// The account limits fixture: the old plan-usage numbers. The
+/// multi-account instances carry their own windows — a `claude/x` account
+/// never inherits the provider-level `claude` entry — with resets a
+/// screenshot can read.
 fn fixture_limits() -> LimitsData {
-    LimitsData::from_json(
-        &json!({"providers": {"claude": {"checkedAt": "2026-11-16T09:00:00Z", "windows": [
-        {"id": "session", "kind": "session", "label": "Session", "usedPercent": 36.0, "resetsAt": null},
-        {"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 43.0, "resetsAt": null},
-    ], "unavailable": null}}}),
-    )
+    LimitsData::from_json(&json!({"providers": {
+    "claude": {"checkedAt": past_iso(120), "windows": [
+        {"id": "session", "kind": "session", "label": "Session", "usedPercent": 36.0, "resetsAt": future_iso(3)},
+        {"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 43.0, "resetsAt": future_iso(96)},
+    ], "unavailable": null},
+    "claude/personal": {"checkedAt": past_iso(120), "windows": [
+        {"id": "session", "kind": "session", "label": "Session", "usedPercent": 36.0, "resetsAt": future_iso(3)},
+        {"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 43.0, "resetsAt": future_iso(96)},
+    ], "unavailable": null},
+    "chatgpt/work": {"checkedAt": past_iso(30), "windows": [
+        {"id": "five-hour", "kind": "session", "label": "5-hour blocks", "usedPercent": 61.0, "resetsAt": future_iso(2)},
+        {"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 22.0, "resetsAt": future_iso(120)},
+    ], "unavailable": null},
+    }}))
 }
 
 /// A reset a screenshot can read: an ISO instant `hours` from now, in UTC.
