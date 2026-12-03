@@ -234,19 +234,19 @@ server added later reaches every provider until switched off. A server switched 
 
 ### Web tools
 
-Claude Code and OpenCode ship their own search and fetch, and you may have attached Brave or Exa. Per
-provider (`providers.<claude|opencode|codex>.…`):
+Providers ship their own search and fetch tools (Antigravity ships `search_web` only, with no native fetch), and you may have attached Brave or Exa. Per
+provider (`providers.<claude|opencode|codex|chatgpt|antigravity|vibe>.…`):
 
 - `webSearchOrder` and `webFetchOrder`: the order the model should try them in, comma-separated ids (search:
-  `brave`, `exa`, `native`; fetch: `moxen`, `exa`, `native`; `native` is the provider's own). The prompt says
+  `brave`, `exa`, `native`; fetch: `moxen`, `exa`, `native`; `native` is the provider's own, omitted for Antigravity fetch). The prompt says
   "prefer in this order … go on to the next only if one fails or finds nothing useful", over the tools the session
   really has. It is advice: it turns nothing off, and the model may still choose another. Unset: no preference.
   The settings page greys each one out until there is something to rank: a Brave Search or Exa server from
-  Moxen's own list (switched on for that provider) for search, Moxen's tools or Exa for fetch. Only those are
+  Moxen's own list (switched on for that provider) for search; Moxen's `web_fetch` or Exa for fetch (both Moxen's `web_fetch` and Exa for Antigravity, which has no native fetch tool). Only those are
   covered, since they are the tools whose options Moxen knows; any other search server is left to the model.
-- `disabledNativeTools`: the provider's own tools to switch off, comma-separated (`WebSearch,WebFetch` for Claude
-  Code; `websearch,webfetch` for OpenCode). Claude Code drops them from the model's list when the session starts.
-  Its native subagent tool (both names, `Agent` and `Task`) is always off and is not among them; a stored `Agent` or `Task` entry changes nothing.
+- `disabledNativeTools` (`claude`, `opencode`, `codex`, `chatgpt`, `vibe`): the provider's own tools to switch off, comma-separated (`WebSearch,WebFetch` for Claude
+  Code; `websearch,webfetch` for OpenCode; `web_search,web_fetch` for ChatGPT and Vibe). Claude Code and ChatGPT (Moxen Harness) drop them from the model's list when the session starts.
+  Claude Code's native subagent tool (both names, `Agent` and `Task`) is always off and is not among them; a stored `Agent` or `Task` entry changes nothing.
   OpenCode reads them when its server starts and takes them out of the model's list. A change waits until nothing runs on that server (no turn, background
   command or subagent, nothing waiting on you), then restarts it; the next message meets the new one.
 

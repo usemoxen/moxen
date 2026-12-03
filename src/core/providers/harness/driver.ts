@@ -167,6 +167,8 @@ interface HarnessSession {
   readonly allowed: Set<string>;
   /** Text sent mid-turn, waiting for the loop's next step. */
   readonly steering: { readonly text: string; readonly images: readonly ProviderImage[] }[];
+  /** Built-in tool names switched off for this session (lowercase). */
+  readonly disabledNativeTools: ReadonlySet<string>;
   /** False when the user switched the to-do list off: the model is given no `todo` tool. */
   readonly checklist: boolean;
   /** The model's checklist as it last sent it. Lives only in memory, so a compaction can carry it forward. */
@@ -445,6 +447,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
         allowed: new Set(saved.allowed),
         steering: [],
         todos: saved.todos,
+        disabledNativeTools: new Set((input.disabledNativeTools ?? []).map((name) => name.trim().toLowerCase()).filter((name) => name !== "")),
         checklist: input.checklist !== false,
         compactFailures: 0,
         mcp,
@@ -491,13 +494,13 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
 
   private systemPrompt(session: HarnessSession): string {
     const target = this.tryTarget(session);
-    const names = [
+    const builtinNames = [
       ...builtinTools().map((tool) => tool.definition.name),
       ...SESSION_TOOL_NAMES.filter((name) => name !== "todo" || session.checklist),
       ...(session.interactive ? ["ask"] : []),
       ...(session.skillTool ? ["skill"] : []),
-      ...session.mcp.tools.map((tool) => tool.definition.name),
-    ];
+    ].filter((name) => !session.disabledNativeTools.has(name.toLowerCase()));
+    const names = [...builtinNames, ...session.mcp.tools.map((tool) => tool.definition.name)];
     return buildSystemPrompt({
       cwd: session.workingDirectory,
       tools: new Set(names),
@@ -714,7 +717,13 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
     if (session.skillTool) extra.push(session.skillTool);
     // Last, and in a fixed order: the part of the list that depends on configuration comes after the part that does not.
     const subagent = subagentTool((args, context) => (turn ? this.runSubagent(session, turn, args, context) : Promise.resolve({ content: "No turn is running.", isError: true })));
-    const all = [...builtinTools(), subagent as unknown as HarnessTool<never>, ...this.webTools(), ...(extra as Array<HarnessTool<never>>), ...session.mcp.tools];
+    const native = [
+      ...builtinTools(),
+      subagent as unknown as HarnessTool<never>,
+      ...this.webTools(),
+      ...(extra as Array<HarnessTool<never>>),
+    ].filter((tool) => !session.disabledNativeTools.has(tool.definition.name.toLowerCase()));
+    const all = [...native, ...session.mcp.tools];
     return applyToolDescriptions(all, this.tryTarget(session)?.profile.toolDescriptions);
   }
 

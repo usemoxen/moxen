@@ -834,7 +834,7 @@ export function ProfileAccountHeader({
 
   return (
     <box
-      style={{ flexDirection: "column", flexShrink: 0, marginBottom: 1, paddingTop: 1, paddingBottom: 1, paddingLeft: 1, paddingRight: 1, width }}
+      style={{ flexDirection: "column", flexShrink: 0, marginBottom: 1, paddingTop: 1, paddingBottom: 1, paddingLeft: 1, paddingRight: 1 }}
       backgroundColor={SURFACE.panel}
       selectable={false}
     >
@@ -1857,9 +1857,10 @@ export function ProvidersOverviewPanel({
         style={{ flexGrow: 1, marginTop: 1 }}
         stickyStart="top"
         backgroundColor={SURFACE.raised}
+        contentOptions={{ paddingRight: 1 }}
         verticalScrollbarOptions={{ showArrows: false, trackOptions: { foregroundColor: COLOR.dim, backgroundColor: SURFACE.border } }}
       >
-        <SectionHeading label={t("settings.providers.accountsHeading")} width={width} first />
+        <SectionHeading label={t("settings.providers.accountsHeading")} width={Math.max(24, width - 2)} first />
         {configuredCount === 0 ? (
           <box
             style={{ flexDirection: "column", flexShrink: 0, marginTop: 1, paddingLeft: 1, paddingRight: 1 }}
@@ -1888,7 +1889,7 @@ export function ProvidersOverviewPanel({
                     usageLimits: providers?.find((entry) => entry.instanceId === account.instanceId)?.usageLimits ?? null,
                   })}
                   active={at === safeCursor}
-                  width={width}
+                  width={Math.max(24, width - 2)}
                   onOpen={() => {
                     setCursor(at);
                     setDetailCursor(0);
@@ -1908,7 +1909,7 @@ export function ProvidersOverviewPanel({
                   usageLimits: providers?.find((entry) => entry.instanceId === "opencode/opencode-go")?.usageLimits ?? null,
                 })}
                 active={safeCursor === opencodeStop}
-                width={width}
+                width={Math.max(24, width - 2)}
                 onOpen={() => {
                   setCursor(opencodeStop);
                   onOpenOpencode?.();
@@ -1925,7 +1926,7 @@ export function ProvidersOverviewPanel({
                   usageLimits: providers?.find((entry) => entry.instanceId === "vibe")?.usageLimits ?? null,
                 })}
                 active={safeCursor === vibeStop}
-                width={width}
+                width={Math.max(24, width - 2)}
                 onOpen={() => {
                   setCursor(vibeStop);
                   onOpenVibe?.();
@@ -1938,12 +1939,12 @@ export function ProvidersOverviewPanel({
         <AddProviderRow
           id="providers-add-row"
           active={safeCursor === addStop}
-          width={width}
+          width={Math.max(24, width - 2)}
           onPress={() => setWizard({ step: "kind", kindIndex: 0 })}
         />
 
         <box style={{ height: 1, flexShrink: 0 }} backgroundColor={SURFACE.raised} />
-        <SectionHeading label={t("settings.providers.clisHeading")} width={width} />
+        <SectionHeading label={t("settings.providers.clisHeading")} width={Math.max(24, width - 2)} />
         {UPDATABLE_PROVIDERS.map((cli, idx) => (
           <CliRowCard
             key={cli}
@@ -1954,7 +1955,7 @@ export function ProvidersOverviewPanel({
             busy={updating.has(cli) || updatingAll}
             result={resultByCli.get(cli)}
             active={safeCursor === cliStart + idx}
-            width={width}
+            width={Math.max(24, width - 2)}
             onUpdate={() => onUpdate(cli)}
           />
         ))}

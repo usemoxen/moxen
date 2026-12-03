@@ -16,7 +16,7 @@
  */
 import { CliError } from "./errors.js";
 
-export type NativeToolProvider = "claude" | "codex" | "opencode" | "vibe";
+export type NativeToolProvider = "claude" | "codex" | "chatgpt" | "opencode" | "vibe";
 
 export interface NativeTool {
   /** Claude: the tool's name, as `disallowedTools` takes it. OpenCode: the permission action. */
@@ -99,6 +99,24 @@ export const VIBE_NATIVE_TOOLS: readonly NativeTool[] = [
   { name: "ask_user_question", label: "Ask a question", group: "Interaction", summary: "Asks you multiple-choice questions." },
 ];
 
+/** Built-in Moxen Harness tools available to Sign in with ChatGPT sessions (`todo` is owned by the To-do list toggle). */
+export const CHATGPT_NATIVE_TOOLS: readonly NativeTool[] = [
+  { name: "read", label: "Read", group: "Files", summary: "Reads files." },
+  { name: "edit", label: "Edit", group: "Files", summary: "Makes targeted edits to files." },
+  { name: "write", label: "Write", group: "Files", summary: "Creates or overwrites files." },
+  { name: "glob", label: "Glob", group: "Files", summary: "Finds files by pattern." },
+  { name: "grep", label: "Grep", group: "Files", summary: "Searches file contents." },
+  { name: "bash", label: "Bash", group: "Commands", summary: "Runs shell commands." },
+  { name: "powershell", label: "PowerShell", group: "Commands", summary: "Runs PowerShell commands." },
+  { name: "task_output", label: "Background output", group: "Commands", summary: "Reads output from background commands." },
+  { name: "task_stop", label: "Stop background", group: "Commands", summary: "Stops a running background command." },
+  { name: "web_search", label: "Web search", group: "Web", summary: "Searches the web." },
+  { name: "web_fetch", label: "Web fetch", group: "Web", summary: "Fetches a URL." },
+  { name: "subagent", label: "Subagents", group: "Agents", summary: "Runs an in-process Harness subagent." },
+  { name: "skill", label: "Skills", group: "Agents", summary: "Loads a skill." },
+  { name: "ask", label: "Ask a question", group: "Interaction", summary: "Asks you multiple-choice questions." },
+];
+
 export function codexDisabledToolConfig(names: readonly string[]): Record<string, boolean | string> {
   const config: Record<string, boolean | string> = {};
   for (const name of names) {
@@ -114,9 +132,11 @@ export function nativeToolsOf(provider: NativeToolProvider): readonly NativeTool
     ? CODEX_NATIVE_TOOLS
     : provider === "claude"
       ? CLAUDE_NATIVE_TOOLS
-      : provider === "vibe"
-        ? VIBE_NATIVE_TOOLS
-        : OPENCODE_NATIVE_TOOLS;
+      : provider === "chatgpt"
+        ? CHATGPT_NATIVE_TOOLS
+        : provider === "vibe"
+          ? VIBE_NATIVE_TOOLS
+          : OPENCODE_NATIVE_TOOLS;
 }
 
 /**

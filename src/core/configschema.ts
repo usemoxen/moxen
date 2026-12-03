@@ -21,8 +21,8 @@
  */
 import { readListScalar, resolveListKey, type ListDescriptor, type ListTarget } from "./configlist.js";
 import { CliError } from "./errors.js";
-import { webOrderEntries, webOrderUnavailable, type WebOrderEntry, type WebRole } from "./webservers.js";
-import { CODEX_NATIVE_TOOLS, CLAUDE_NATIVE_TOOLS, DEFAULT_DISABLED_NATIVE_TOOLS, OPENCODE_NATIVE_TOOLS, VIBE_NATIVE_TOOLS, type NativeTool } from "./nativetools.js";
+import { webOrderEntries, webOrderUnavailable, type WebOrderEntry, type WebOrderProvider, type WebRole } from "./webservers.js";
+import { CHATGPT_NATIVE_TOOLS, CODEX_NATIVE_TOOLS, CLAUDE_NATIVE_TOOLS, DEFAULT_DISABLED_NATIVE_TOOLS, OPENCODE_NATIVE_TOOLS, VIBE_NATIVE_TOOLS, type NativeTool } from "./nativetools.js";
 import { formatHandoffModels, formatModeModels } from "./handoffmodels.js";
 import { DEFAULT_MODEL_PRICES, type ModelPrice } from "./usage/prices.js";
 import { numberLabel } from "./configformat.js";
@@ -457,10 +457,9 @@ function toolSettings(kind: "claude" | "codex" | "chatgpt" | "opencode" | "harne
       defaultValue: true,
     },
   ];
-  if (kind === "harness" || kind === "chatgpt" || kind === "acp" || kind === "antigravity") return settings;
+  if (kind === "harness" || kind === "acp") return settings;
   const advice = "It is advice in the prompt: no tool is switched off, and the model may still pick another.";
-  return [
-    ...settings,
+  const webOrder: SettingDescriptor[] = [
     {
       ...base,
       key: `providers.${kind}.webSearchOrder`,
@@ -477,13 +476,18 @@ function toolSettings(kind: "claude" | "codex" | "chatgpt" | "opencode" | "harne
       kind: { type: "string", placeholder: "no preference", source: "web-order", web: "fetch" },
       defaultValue: undefined,
     },
+  ];
+  if (kind === "antigravity") return [...settings, ...webOrder];
+  return [
+    ...settings,
+    ...webOrder,
     {
       ...base,
       key: `providers.${kind}.disabledNativeTools`,
       label: "Built-in tools off",
       description: kind === "codex" ? "Codex tools and tool families to switch off. Supported switches remove tools from the model; an always-on entry explains the native restriction." : `${name}'s own tools to switch off: each is taken out of the model's list.`,
       ...(kind === "opencode" ? { appliesAt: "provider-restart" as const } : {}),
-      kind: { type: "string", placeholder: "none switched off", source: "native-tools", tools: kind === "codex" ? CODEX_NATIVE_TOOLS : kind === "claude" ? CLAUDE_NATIVE_TOOLS : kind === "vibe" ? VIBE_NATIVE_TOOLS : OPENCODE_NATIVE_TOOLS },
+      kind: { type: "string", placeholder: "none switched off", source: "native-tools", tools: kind === "codex" ? CODEX_NATIVE_TOOLS : kind === "claude" ? CLAUDE_NATIVE_TOOLS : kind === "chatgpt" ? CHATGPT_NATIVE_TOOLS : kind === "vibe" ? VIBE_NATIVE_TOOLS : OPENCODE_NATIVE_TOOLS },
       defaultValue: DEFAULT_DISABLED_NATIVE_TOOLS[kind],
     },
   ];
@@ -2621,9 +2625,9 @@ function settingUnavailable(config: CliConfig, descriptor: SettingDescriptor): s
 }
 
 /** A web order's provider and role, from its key. */
-function webOrderOf(descriptor: SettingDescriptor): { provider: "claude" | "codex" | "opencode" | "vibe"; role: WebRole } | null {
-  const match = /^providers\.(claude|codex|opencode|vibe)\.web(Search|Fetch)Order$/.exec(descriptor.key);
-  return match === null ? null : { provider: match[1] as "claude" | "codex" | "opencode" | "vibe", role: match[2] === "Search" ? "search" : "fetch" };
+function webOrderOf(descriptor: SettingDescriptor): { provider: WebOrderProvider; role: WebRole } | null {
+  const match = /^providers\.(claude|codex|chatgpt|antigravity|opencode|vibe)\.web(Search|Fetch)Order$/.exec(descriptor.key);
+  return match === null ? null : { provider: match[1] as WebOrderProvider, role: match[2] === "Search" ? "search" : "fetch" };
 }
 
 export function describeSettings(config: CliConfig): readonly SettingView[] {

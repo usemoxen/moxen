@@ -37,7 +37,7 @@ export function webServerKind(target: readonly string[]): WebServerKind | null {
  * off, not limited to other providers, not excluded on the provider's own page.
  * (A project's `moxen.json` can add more; the settings page does not see it.)
  */
-export type WebOrderProvider = "claude" | "codex" | "opencode" | "vibe";
+export type WebOrderProvider = "claude" | "codex" | "chatgpt" | "antigravity" | "opencode" | "vibe";
 
 export function attachedSearchServers(config: CliConfig, provider: WebOrderProvider): Array<{ readonly name: string; readonly kind: WebServerKind }> {
   const excluded = new Set(parseNameList(config.providers?.[provider]?.mcpExclude));
@@ -64,9 +64,11 @@ export interface WebOrderEntry {
   readonly locked: string | null;
 }
 
-const NATIVE_NAMES: Readonly<Record<WebOrderProvider, Readonly<Record<WebRole, string>>>> = {
+const NATIVE_NAMES: Readonly<Record<WebOrderProvider, Readonly<Record<WebRole, string | null>>>> = {
   codex: { search: "web_search", fetch: "web_search" },
   claude: { search: "WebSearch", fetch: "WebFetch" },
+  chatgpt: { search: "web_search", fetch: "web_fetch" },
+  antigravity: { search: "search_web", fetch: null },
   opencode: { search: "websearch", fetch: "webfetch" },
   vibe: { search: "web_search", fetch: "web_fetch" },
 };
@@ -74,6 +76,8 @@ const NATIVE_NAMES: Readonly<Record<WebOrderProvider, Readonly<Record<WebRole, s
 const NATIVE_LABELS: Readonly<Record<WebOrderProvider, string>> = {
   codex: "Codex's own",
   claude: "Claude Code's own",
+  chatgpt: "ChatGPT's own",
+  antigravity: "Antigravity's own",
   opencode: "OpenCode's own",
   vibe: "Mistral Vibe's own",
 };
@@ -83,35 +87,44 @@ export function webOrderEntries(config: CliConfig, provider: WebOrderProvider, r
   const attached = new Set(attachedSearchServers(config, provider).map((server) => server.kind));
   const own = config.providers?.[provider];
   const nativeName = NATIVE_NAMES[provider][role];
-  const nativeOff = parseNameList(own?.disabledNativeTools).some((name) => (provider === "claude" ? name === nativeName : name.toLowerCase() === nativeName));
+  const nativeOff = nativeName !== null && parseNameList(own?.disabledNativeTools).some((name) => (provider === "claude" ? name === nativeName : name.toLowerCase() === nativeName));
   const added = (kind: WebServerKind, label: string): string | null => (attached.has(kind) ? null : `${label} is not added, or is off for this provider`);
-  const native: WebOrderEntry = {
-    id: "native",
-    label: NATIVE_LABELS[provider],
-    summary: nativeName,
-    locked: nativeOff ? "switched off under Built-in tools off" : null,
-  };
+  const native: WebOrderEntry | null =
+    nativeName === null
+      ? null
+      : {
+          id: "native",
+          label: NATIVE_LABELS[provider],
+          summary: nativeName,
+          locked: nativeOff ? "switched off under Built-in tools off" : null,
+        };
   if (role === "search") {
     return [
       { id: "brave", label: "Brave Search", summary: "brave_web_search", locked: added("brave", "Brave Search") },
       { id: "exa", label: "Exa", summary: "web_search_exa", locked: added("exa", "Exa") },
-      native,
+      ...(native ? [native] : []),
     ];
   }
   return [
     { id: "moxen", label: "Moxen's web_fetch", summary: "web_fetch", locked: moxenToolsOf(own).webFetch ? null : "Moxen's web_fetch is off for this provider" },
     { id: "exa", label: "Exa", summary: "web_fetch_exa", locked: added("exa", "Exa") },
-    native,
+    ...(native ? [native] : []),
   ];
 }
 
 /** Why a provider's order for this role can do nothing yet, or undefined when it can. */
 export function webOrderUnavailable(config: CliConfig, provider: WebOrderProvider, role: WebRole): string | undefined {
   const entries = webOrderEntries(config, provider, role).filter((entry) => entry.id !== "native");
+  const hasNative = NATIVE_NAMES[provider][role] !== null;
   if (role === "search") {
     return entries.some((entry) => entry.locked === null)
       ? undefined
       : "Needs the Brave Search or Exa server from Moxen's own list (MCP servers → Add), switched on for this provider. Other search servers are not covered.";
+  }
+  if (!hasNative) {
+    return entries.filter((entry) => entry.locked === null).length >= 2
+      ? undefined
+      : "Needs both Moxen's web_fetch and the Exa server from Moxen's own list switched on for this provider.";
   }
   return entries.some((entry) => entry.locked === null) ? undefined : "Needs Moxen's web_fetch on for this provider, or the Exa server from Moxen's own list.";
 }

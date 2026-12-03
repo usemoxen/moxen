@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { DEFAULT_CONFIG } from "../../config.js";
-import { describeSettings } from "../../configschema.js";
+import { describeAccountSettings, describeSettings } from "../../configschema.js";
 import type { McpServerSpec } from "../../mcp.js";
 import { buildWebGuidance } from "../webguidance.js";
 
@@ -85,5 +85,80 @@ describe("web guidance", () => {
     });
     expect(guidance).toContain("For web searches, prefer in this order: brave_web_search (Brave Search), then the built-in web_search.");
     expect(guidance).toContain("For reading a page, prefer in this order: web_fetch (moxen), then the built-in web_fetch.");
+  });
+
+  it("exposes Antigravity's built-in search_web and MCP-only page reading order on account settings and guidance", () => {
+    const withExaAndBrave = {
+      ...DEFAULT_CONFIG,
+      providers: { antigravity: { accounts: [{ id: "default" }] } },
+      mcpServers: {
+        "brave-search": { command: "npx", args: ["-y", "@brave/brave-search-mcp-server"] },
+        exa: { type: "http" as const, url: "https://mcp.exa.ai/mcp" },
+      },
+    };
+    const views = describeAccountSettings(withExaAndBrave, "antigravity", "default");
+    const search = views.find((v) => v.descriptor.key === "providers.antigravity.accounts[default].webSearchOrder");
+    const fetch = views.find((v) => v.descriptor.key === "providers.antigravity.accounts[default].webFetchOrder");
+    expect(search?.unavailable).toBeUndefined();
+    expect(search?.order?.map((e) => ({ id: e.id, summary: e.summary, locked: e.locked }))).toEqual([
+      { id: "brave", summary: "brave_web_search", locked: null },
+      { id: "exa", summary: "web_search_exa", locked: null },
+      { id: "native", summary: "search_web", locked: null },
+    ]);
+    expect(fetch?.unavailable).toBeUndefined();
+    expect(fetch?.order?.map((e) => ({ id: e.id, summary: e.summary, locked: e.locked }))).toEqual([
+      { id: "moxen", summary: "web_fetch", locked: null },
+      { id: "exa", summary: "web_fetch_exa", locked: null },
+    ]);
+
+    // Without Exa, Antigravity has only Moxen's web_fetch (no native fetch tool), so fetch order is unavailable.
+    const withoutExa = describeAccountSettings({ ...withExaAndBrave, mcpServers: {} }, "antigravity", "default");
+    expect(withoutExa.find((v) => v.descriptor.key === "providers.antigravity.accounts[default].webFetchOrder")?.unavailable).toContain("both Moxen's web_fetch and the Exa server");
+
+    const guidance = buildWebGuidance({
+      provider: "antigravity",
+      searchOrder: ["exa", "brave", "native"],
+      fetchOrder: ["moxen", "exa"],
+      servers: [brave, exa, moxen],
+    });
+    expect(guidance).toContain("For web searches, prefer in this order: web_search_exa (Exa), then brave_web_search (Brave Search), then the built-in search_web.");
+    expect(guidance).toContain("For reading a page, prefer in this order: web_fetch (moxen), then web_fetch_exa (Exa).");
+  });
+
+  it("exposes ChatGPT's search/fetch order and built-in tools off on account settings and guidance", () => {
+    const config = {
+      ...DEFAULT_CONFIG,
+      providers: { chatgpt: { accounts: [{ id: "default", disabledNativeTools: "web_search" }] } },
+      mcpServers: {
+        "brave-search": { command: "npx", args: ["-y", "@brave/brave-search-mcp-server"] },
+        exa: { type: "http" as const, url: "https://mcp.exa.ai/mcp" },
+      },
+    };
+    const views = describeAccountSettings(config, "chatgpt", "default");
+    const search = views.find((v) => v.descriptor.key === "providers.chatgpt.accounts[default].webSearchOrder");
+    const fetch = views.find((v) => v.descriptor.key === "providers.chatgpt.accounts[default].webFetchOrder");
+    const nativeOff = views.find((v) => v.descriptor.key === "providers.chatgpt.accounts[default].disabledNativeTools");
+    expect(nativeOff?.value).toBe("web_search");
+    expect(search?.order?.map((e) => ({ id: e.id, summary: e.summary, locked: e.locked }))).toEqual([
+      { id: "brave", summary: "brave_web_search", locked: null },
+      { id: "exa", summary: "web_search_exa", locked: null },
+      { id: "native", summary: "web_search", locked: "switched off under Built-in tools off" },
+    ]);
+    expect(fetch?.order?.map((e) => ({ id: e.id, summary: e.summary, locked: e.locked }))).toEqual([
+      { id: "moxen", summary: "web_fetch", locked: null },
+      { id: "exa", summary: "web_fetch_exa", locked: null },
+      { id: "native", summary: "web_fetch", locked: null },
+    ]);
+
+    const guidance = buildWebGuidance({
+      provider: "chatgpt",
+      disabledNativeTools: "web_search",
+      searchOrder: ["exa", "brave", "native"],
+      fetchOrder: ["moxen", "native"],
+      servers: [brave, exa, moxen],
+    });
+    expect(guidance).toContain("For web searches, prefer in this order: web_search_exa (Exa), then brave_web_search (Brave Search).");
+    expect(guidance).not.toContain("built-in web_search");
+    expect(guidance).toContain("For reading a page, prefer in this order: web_fetch (moxen), then the built-in web_fetch, then web_fetch_exa (Exa).");
   });
 });

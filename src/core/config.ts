@@ -803,6 +803,9 @@ function normalizeProviders(raw: unknown, skipped?: SkippedConfigEntry[]): Provi
       "webFetch",
       "todos",
       "mcpExclude",
+      "disabledNativeTools",
+      "webSearchOrder",
+      "webFetchOrder",
     ] as const;
     const rawAccounts = parseAccountEntries<ChatGptAccountConfig>(
       input.chatgpt,

@@ -19,11 +19,11 @@
  */
 import { APP_NAME } from "../config.js";
 import type { McpServerSpec } from "../mcp.js";
-import { webServerKind } from "../webservers.js";
+import { webServerKind, type WebOrderProvider } from "../webservers.js";
 import { isNativeToolDisabled, type NativeToolProvider } from "../nativetools.js";
 
 export interface WebGuidanceInput {
-  readonly provider: NativeToolProvider;
+  readonly provider: WebOrderProvider;
   /** The provider's `disabledNativeTools` setting. */
   readonly disabledNativeTools?: string | undefined;
   /** The order the user prefers search tools in, by id (`brave`, `exa`, `native`); empty or absent: no preference. */
@@ -80,14 +80,31 @@ const toolName = (label: string): string => label.split(" ")[0]!;
 /** The part of the instructions about web tools; empty when there is nothing to say. */
 export function buildWebGuidance(input: WebGuidanceInput): string {
   const claude = input.provider === "claude";
-  const nativeSearch = input.provider === "codex" || input.provider === "vibe" ? "web_search" : claude ? "WebSearch" : "websearch";
-  const nativeFetch = input.provider === "codex" ? "web_search" : input.provider === "vibe" ? "web_fetch" : claude ? "WebFetch" : "webfetch";
-  const searchOn = !isNativeToolDisabled(input.disabledNativeTools, nativeSearch, input.provider);
-  const fetchOn = !isNativeToolDisabled(input.disabledNativeTools, nativeFetch, input.provider);
+  const hidesSingleMcpTool = claude || input.provider === "chatgpt";
+  const nativeSearch =
+    input.provider === "codex" || input.provider === "vibe" || input.provider === "chatgpt"
+      ? "web_search"
+      : input.provider === "antigravity"
+        ? "search_web"
+        : claude
+          ? "WebSearch"
+          : "websearch";
+  const nativeFetch: string | null =
+    input.provider === "codex"
+      ? "web_search"
+      : input.provider === "vibe" || input.provider === "chatgpt"
+        ? "web_fetch"
+        : input.provider === "antigravity"
+          ? null
+          : claude
+            ? "WebFetch"
+            : "webfetch";
+  const searchOn = input.provider === "antigravity" ? true : !isNativeToolDisabled(input.disabledNativeTools, nativeSearch, input.provider);
+  const fetchOn = nativeFetch !== null && !isNativeToolDisabled(input.disabledNativeTools, nativeFetch, input.provider as NativeToolProvider);
 
-  // Claude hides a single MCP tool; OpenCode cannot, so there a "disabled" tool is still the model's to see.
+  // Claude and Harness hide a single MCP tool; OpenCode cannot, so there a "disabled" tool is still the model's to see.
   const attached = input.servers.flatMap((server) =>
-    webToolsOf(server).filter((tool) => !(claude && (server.disabledTools ?? []).includes(toolName(tool.label)))),
+    webToolsOf(server).filter((tool) => !(hidesSingleMcpTool && (server.disabledTools ?? []).includes(toolName(tool.label)))),
   );
   const mcpSearch = attached.filter((tool) => tool.kind === "search");
   const mcpFetch = attached.filter((tool) => tool.kind === "fetch");
@@ -96,7 +113,7 @@ export function buildWebGuidance(input: WebGuidanceInput): string {
   // The user's order, over what the session really has: a tool that is off or not attached drops out of it.
   const native = (name: string, kind: WebTool["kind"]): WebTool => ({ id: "native", label: `the built-in ${name}`, kind, tip: "" });
   const searchLine = orderLine("web searches", [...mcpSearch, ...(searchOn ? [native(nativeSearch, "search")] : [])], input.searchOrder);
-  const fetchLine = orderLine("reading a page", [...mcpFetch, ...(fetchOn ? [native(nativeFetch, "fetch")] : [])], input.fetchOrder);
+  const fetchLine = orderLine("reading a page", [...mcpFetch, ...(fetchOn && nativeFetch !== null ? [native(nativeFetch, "fetch")] : [])], input.fetchOrder);
   lines.push(...[searchLine, fetchLine].filter((line): line is string => line !== null));
 
   const tips: string[] = [];

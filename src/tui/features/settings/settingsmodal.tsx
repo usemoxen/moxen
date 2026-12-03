@@ -242,6 +242,7 @@ export function SettingsModal({
   const snapshot = useMemo(() => localizeSnapshot(rawSnapshot), [rawSnapshot, language]);
   const inner = Math.max(40, width - 4);
   const paneWidth = Math.max(24, inner - TAB_WIDTH - 3);
+  const scrollWidth = Math.max(24, paneWidth - 2);
   const [tab, setTab] = useState<SettingsTab>(initialSection);
   const memoryStatus = useMemoryRuntime(client, tab === "memory");
   const [loadedAccounts, setLoadedAccounts] = useState<readonly ProviderAccountSummary[]>(
@@ -1298,6 +1299,14 @@ export function SettingsModal({
                 </>
               ) : (
                 <>
+                  {tab === "general" && moxenUpdate !== undefined ? (
+                    <MoxenUpdateCard
+                      line={moxenVersionLine(moxenUpdate.view)}
+                      width={paneWidth}
+                      onOpen={openUpdate}
+                    />
+                  ) : null}
+                <scrollbox ref={scrollRef} style={{ flexGrow: 1 }} stickyStart="top" backgroundColor={SURFACE.raised} contentOptions={{ paddingRight: 1 }}>
                   {activeAccount !== null || updatable === null ? null : (
                     <ProviderUpdateCard
                       provider={updatable}
@@ -1318,18 +1327,10 @@ export function SettingsModal({
                             : null
                       }
                       usageHeading={updatable === "opencode" ? "OpenCode Go" : updatable === "vibe" ? "Mistral Vibe" : undefined}
-                      width={paneWidth}
+                      width={scrollWidth}
                       onUpdate={() => onUpdate(updatable)}
                     />
                   )}
-                  {tab === "general" && moxenUpdate !== undefined ? (
-                    <MoxenUpdateCard
-                      line={moxenVersionLine(moxenUpdate.view)}
-                      width={paneWidth}
-                      onOpen={openUpdate}
-                    />
-                  ) : null}
-                <scrollbox ref={scrollRef} style={{ flexGrow: 1 }} stickyStart="top" backgroundColor={SURFACE.raised}>
                   {activeAccount === null ? null : (
                     <ProfileAccountHeader
                       account={activeAccount}
@@ -1340,7 +1341,7 @@ export function SettingsModal({
                       updating={updating}
                       saving={accountSaving}
                       error={accountError}
-                      width={paneWidth}
+                      width={scrollWidth}
                       onSaveAccount={handleSaveAccount}
                       onToggleAccount={handleToggleAccount}
                       onRemoveAccount={handleRemoveAccount}
@@ -1477,8 +1478,8 @@ export function SettingsModal({
                     <Fragment key={item.descriptor.key}>
                     {startsGroup ? (
                       <box style={{ flexDirection: "row", height: 1, flexShrink: 0, marginTop: itemIndex === 0 ? 0 : 2, paddingLeft: 1 }} backgroundColor={SURFACE.raised}>
-                        <OverflowText fg={COLOR.bright} bg={SURFACE.raised} attributes={TextAttributes.BOLD} selectable={false} width={paneWidth - 3}>{`${group ?? ""} `}</OverflowText>
-                        <text fg={COLOR.faint} bg={SURFACE.raised} selectable={false}>{"─".repeat(Math.max(0, paneWidth - (group ?? "").length - 4))}</text>
+                        <OverflowText fg={COLOR.bright} bg={SURFACE.raised} attributes={TextAttributes.BOLD} selectable={false} width={scrollWidth - 3}>{`${group ?? ""} `}</OverflowText>
+                        <text fg={COLOR.faint} bg={SURFACE.raised} selectable={false}>{"─".repeat(Math.max(0, scrollWidth - (group ?? "").length - 4))}</text>
                       </box>
                     ) : null}
                     <SettingCard
@@ -1582,7 +1583,7 @@ function ProviderUpdateCard({
   const buttonColor = updating || line.settled ? COLOR.dim : hovered ? COLOR.bright : COLOR.accent;
   return (
     <box
-      style={{ flexDirection: "column", flexShrink: 0, marginBottom: 1, paddingTop: 1, paddingBottom: 1, paddingLeft: 1, paddingRight: 1, width }}
+      style={{ flexDirection: "column", flexShrink: 0, marginBottom: 1, paddingTop: 1, paddingBottom: 1, paddingLeft: 1, paddingRight: 1 }}
       backgroundColor={SURFACE.panel}
       selectable={false}
     >
@@ -1622,7 +1623,7 @@ function MoxenUpdateCard({
   const tone = line.tone === "warn" ? COLOR.warn : line.tone === "update" ? COLOR.accent : line.tone === "ok" ? COLOR.added : COLOR.dim;
   return (
     <box
-      style={{ flexDirection: "column", flexShrink: 0, marginBottom: 1, paddingTop: 1, paddingBottom: 1, paddingLeft: 1, paddingRight: 1, width }}
+      style={{ flexDirection: "column", flexShrink: 0, marginBottom: 1, paddingTop: 1, paddingBottom: 1, paddingLeft: 1, paddingRight: 1 }}
       backgroundColor={SURFACE.panel}
       selectable={false}
     >

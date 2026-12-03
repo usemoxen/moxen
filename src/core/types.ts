@@ -300,7 +300,7 @@ export interface ChatGptAccountConfig extends ProviderAccountBase, Omit<ChatGptP
 }
 
 /** Sign in with ChatGPT provider configuration (`providers.chatgpt.*`), backed by Moxen Harness. */
-export interface ChatGptProviderConfig extends Omit<OpencodeProviderConfig, "binaryPath" | "bundledSkills" | "moxenPrompt" | "compactBuffer" | "disabledNativeTools" | "webSearchOrder" | "webFetchOrder"> {
+export interface ChatGptProviderConfig extends Omit<OpencodeProviderConfig, "binaryPath" | "bundledSkills" | "moxenPrompt" | "compactBuffer"> {
   accounts?: ChatGptAccountConfig[];
 }
 

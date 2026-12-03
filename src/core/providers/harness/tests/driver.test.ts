@@ -596,6 +596,27 @@ describe("HarnessDriver", () => {
     const { turnId } = await run(other.driver.sendTurn({ threadId: "t1", prompt: "/compact" }));
     await expect(other.driver.awaitTurn("t1", turnId)).resolves.toMatchObject({ status: "failed", error: expect.stringMatching(/too short to compact/) });
   });
+
+  it("omits disabledNativeTools from both the tool list and system prompt while keeping MCP tools", async () => {
+    const { driver, requests } = driverWith([[{ type: "text.delta", text: "ok" }, { type: "finish", reason: "stop" }]]);
+    await run(driver.startSession({
+      threadId: "t1",
+      workingDirectory: work,
+      modelSelection: selection,
+      disabledNativeTools: ["web_search", "web_fetch", "subagent"],
+      mcpServers: [{ name: "moxen", type: "in-process", tools: [{ name: "web_fetch", description: "Moxen reader", inputSchema: { type: "object", properties: {} } }], call: async () => ({ text: "", isError: false }), fallback: { name: "moxen", type: "stdio", command: "moxen", args: [], env: {} } }],
+    }));
+    const { turnId } = await run(driver.sendTurn({ threadId: "t1", prompt: "hi" }));
+    await driver.awaitTurn("t1", turnId);
+    const names = requests[0]!.tools.map((tool) => tool.name);
+    expect(names).not.toContain("web_search");
+    expect(names).not.toContain("web_fetch");
+    expect(names).not.toContain("subagent");
+    expect(names).toContain("mcp__moxen__web_fetch");
+    const system = requests[0]!.messages.find((m) => m.role === "system")?.content ?? "";
+    expect(system).not.toContain("web_search finds pages");
+    expect(system).not.toContain("A subagent works on its own");
+  });
 });
 
 describe("HarnessDriver stops racing a start", () => {

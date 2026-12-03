@@ -474,9 +474,10 @@ async function sessionSetup(
   });
   // Servers switched off, or not offered to this provider, drop out; tools switched off are hidden by the driver.
   const { servers: mcpServers, disabledTools: disabledMcpTools } = kind === null ? { servers: merged, disabledTools: [] } : routeMcpServers(merged, kind, providerConfig?.mcpExclude);
-  // Providers that ship built-in tools to switch off or web-tool order guidance; the Harness has its own.
-  const nativeKind = kind === "codex" || kind === "claude" || kind === "opencode" || kind === "vibe" ? kind : null;
-  const nativeConfig = nativeKind === null ? undefined : (providerConfig as { readonly disabledNativeTools?: string; readonly webSearchOrder?: string; readonly webFetchOrder?: string } | undefined);
+  // Providers that ship built-in tools to switch off or web-tool order guidance; generic Harness/ACP keep their own.
+  const webKind = kind === "codex" || kind === "claude" || kind === "chatgpt" || kind === "antigravity" || kind === "opencode" || kind === "vibe" ? kind : null;
+  const nativeKind = kind === "codex" || kind === "claude" || kind === "chatgpt" || kind === "opencode" || kind === "vibe" ? kind : null;
+  const nativeConfig = webKind === null ? undefined : (providerConfig as { readonly disabledNativeTools?: string; readonly webSearchOrder?: string; readonly webFetchOrder?: string } | undefined);
   // Global, then this provider's, then the project's (a Harness profile's own come after, in its driver).
   const user = [ctx.config.instructions, providerConfig?.instructions, fromProject].filter((entry): entry is string => Boolean(entry?.trim()));
   const running = runningModelOf(thread.modelSelection, instanceId);
@@ -509,7 +510,7 @@ async function sessionSetup(
     settings: mcpServers.some((server) => server.name === "moxen" && builtinMerged.has(server)) &&
       !disabledMcpTools.includes("mcp__moxen__settings_read"),
     ...(memoryAccess === null ? {} : { memory: memoryAccess }),
-    ...(nativeKind === null ? {} : { web: { provider: nativeKind, disabledNativeTools: nativeConfig?.disabledNativeTools, searchOrder: parseNameList(nativeConfig?.webSearchOrder), fetchOrder: parseNameList(nativeConfig?.webFetchOrder), servers: mcpServers } }),
+    ...(webKind === null ? {} : { web: { provider: webKind, disabledNativeTools: nativeKind === null ? undefined : nativeConfig?.disabledNativeTools, searchOrder: parseNameList(nativeConfig?.webSearchOrder), fetchOrder: parseNameList(nativeConfig?.webFetchOrder), servers: mcpServers } }),
   } as const;
   const builtIn = buildRuntimeInstructions({ ...instructions, userInstructions: [] });
   const current = user.length > 0 ? `${builtIn}\n\n${user.join("\n\n")}` : builtIn;
