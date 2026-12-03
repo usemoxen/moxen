@@ -161,7 +161,7 @@ impl Pickers {
         words::RUNTIME_MODES[self.permission.min(words::RUNTIME_MODES.len() - 1)]
     }
 
-    fn provider(&self) -> Option<&Provider> {
+    pub fn provider(&self) -> Option<&Provider> {
         self.catalog.provider(&self.selection.instance)
     }
 
@@ -263,7 +263,7 @@ impl Pickers {
         let query = self.query.text.trim().to_lowercase();
         let mut menu = Menu::new("model-picker", words::model_title())
             .width(384.)
-            .max_height(432.)
+            .max_height(500.)
             .anchor(MODEL_CHIP, Side::Top, Align::Start, 8.)
             .search(
                 &self.query,
@@ -307,7 +307,7 @@ impl Pickers {
                     format!("{}-{}", provider.instance, model.slug),
                     model.name.clone(),
                 )
-                .lead(provider_mark(&provider.driver, &provider.instance, t))
+                .lead(look::provider_tile(&provider.driver, t, 18.))
                 .checked(current);
                 if let Some(size) = context_size(model, &self.selection) {
                     item = item.meta(size);
@@ -656,10 +656,9 @@ impl Pickers {
                 })
                 .hover_fill(t.overlay_hover)
                 .expanded(self.open == Some(Kind::Model))
-                .child(provider_mark(
-                    &self.selection.instance,
-                    &self.selection.instance,
-                    t,
+                .child(self.provider().map_or_else(
+                    || el().size(14., 14.),
+                    |provider| look::provider_tile(&provider.driver, t, 14.),
                 ))
                 .child(
                     text(self.model_name())
@@ -814,12 +813,6 @@ fn provider_header(provider: &Provider, usage: Option<(String, &'static str)>, t
 /// The clock the usage rows read their resets from.
 fn now() -> i64 {
     jiff::Timestamp::now().as_millisecond()
-}
-
-fn provider_mark(driver: &str, instance: &str, t: Palette) -> El {
-    icon(&icons::PROVIDER, 14.)
-        .color(look::provider_ink(driver, instance, t))
-        .key(format!("provider-{instance}"))
 }
 
 /// The four bars of an effort level, in the tone the composer gives effort.

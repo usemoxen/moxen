@@ -400,6 +400,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(popup) = s.picker {
         root = root.child(new_thread::popup(s, theme, popup, open));
     }
+    // The composer's own overlays: an open picker, else the `/` or `$` menu
+    // for the word under the caret. Only the new-thread screen holds the
+    // field the slash menu reads.
+    if title.is_none()
+        && !matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash)
+        && !s.settings.open
+    {
+        if let Some(menu) = s.pickers.menu(theme) {
+            root = root.child(menu);
+        } else if let Some(menu) = s.pickers.slash.menu(&s.edit, theme, w) {
+            root = root.child(menu);
+        }
+    }
     if s.settings.open {
         root = root.child(settings::view(s, theme, w, h));
     }
@@ -437,15 +450,17 @@ fn main() {
             }),
             ("sonnet", |s: &mut State| {
                 s.greeting = "Good evening";
-                s.model = 1;
+                s.backdrop = Some(moxen_backdrops::SceneId::Sonnet);
+                s.pickers.choose_model("claudeAgent", "sonnet-5-5");
             }),
             ("sol", |s: &mut State| {
                 s.greeting = "Good evening";
-                s.model = 2;
+                s.backdrop = Some(moxen_backdrops::SceneId::Sol);
             }),
             ("haiku", |s: &mut State| {
                 s.greeting = "Good evening";
-                s.model = 3;
+                s.backdrop = Some(moxen_backdrops::SceneId::Haiku);
+                s.pickers.choose_model("claudeAgent", "haiku-4-5");
             }),
         ],
         on_key: Some(key),
