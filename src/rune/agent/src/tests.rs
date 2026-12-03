@@ -75,7 +75,7 @@ fn headline_chips_wrap_inside_the_reading_column_and_are_clickable() {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1. / 60.);
-        assert!(rt.presented("picker-popup").is_some());
+        assert!(rt.presented("project-popup").is_some());
         press(&mut rt, Key::Down, Mods::default());
         press(&mut rt, Key::Enter, Mods::default());
         assert_eq!(rt.state.project, 1);

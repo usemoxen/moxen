@@ -288,7 +288,12 @@ impl Pickers {
             })
             .dismiss(|state: &mut State, _| state.pickers.close());
         let mut shown = 0;
-        for provider in self.catalog.offerable() {
+        // The prototype's picker reads the providers alphabetically, which
+        // also keeps the group a window clamps short of from being the one
+        // that carries a sign-in hint.
+        let mut providers: Vec<&Provider> = self.catalog.offerable().collect();
+        providers.sort_by(|a, b| a.name.cmp(&b.name));
+        for provider in providers {
             let models: Vec<&ModelInfo> = provider
                 .offerable_models(Some(&self.selection.model))
                 .filter(|model| query.is_empty() || model.name.to_lowercase().contains(&query))
@@ -314,8 +319,12 @@ impl Pickers {
                 } else if let Some(range) = model.effort_range() {
                     item = item.meta(range);
                 }
-                if let Some(reason) = provider.unavailable() {
-                    item = item.disabled(reason);
+                // Only a provider that is not installed blocks its rows; one
+                // that is merely signed out names itself in the header and
+                // still lets the choice stand (the sign-in failure surfaces
+                // when the thread starts).
+                if !provider.installed {
+                    item = item.disabled(provider.unavailable().unwrap_or_default());
                 }
                 item = item.on_pick(move |state: &mut State, _| {
                     state.pickers.choose_model(&instance, &slug)
@@ -785,7 +794,8 @@ impl Pickers {
 }
 
 /// A provider's name over its models, with the account's plan usage on the
-/// right as the TUI's picker puts it.
+/// right as the TUI's picker puts it. A provider that cannot start a thread
+/// says why there instead, in the server's own words ("Run codex login").
 fn provider_header(provider: &Provider, usage: Option<(String, &'static str)>, t: Palette) -> El {
     let mut head = row()
         .w_full()
@@ -800,7 +810,14 @@ fn provider_header(provider: &Provider, usage: Option<(String, &'static str)>, t
                 .color(t.ink_3),
         )
         .child(el().grow(1.));
-    if let Some((usage, tone)) = usage {
+    if let Some(reason) = provider.unavailable() {
+        head = head.child(
+            text(reason)
+                .font(type_::SMALL.lh(16.))
+                .color(t.ink_2)
+                .truncate(),
+        );
+    } else if let Some((usage, tone)) = usage {
         head = head.child(
             text(usage)
                 .font(type_::MICRO.features("'tnum' 1"))

@@ -9,9 +9,10 @@ use rune::{
 };
 
 use crate::{
-    look, pickers, words,
+    MOD, TITLEBAR, look, pickers,
+    sidebar::project_color,
     state::{ENVIRONMENTS, Picker, State},
-    MOD, TITLEBAR, sidebar::project_color,
+    words,
 };
 
 fn sentence_chip(
@@ -154,11 +155,9 @@ fn editor(s: &State, theme: Theme) -> El {
         pickers.open == Some(pickers::Kind::Mode),
     )
     .on_press(|s: &mut State| s.pickers.open(pickers::Kind::Mode));
-    let model_ink = pickers
-        .provider()
-        .map_or(t.ink_2, |provider| {
-            look::provider_ink(&provider.driver, &provider.instance, t)
-        });
+    let model_ink = pickers.provider().map_or(t.ink_2, |provider| {
+        look::provider_ink(&provider.driver, &provider.instance, t)
+    });
     let model = controls::button(
         row().h(26.).items_center().gap(6.).pl(6.),
         pickers::MODEL_CHIP,
@@ -553,11 +552,9 @@ pub fn popup(s: &State, theme: Theme, picker: Picker, sidebar_open: bool) -> El 
         Picker::Search => return search(s, theme, sidebar_open),
     };
     let lead = |i: usize| match picker {
-        Picker::Project => controls::project_badge(
-            &snap.projects[i].name,
-            16.,
-            project_color(i, t),
-        ),
+        Picker::Project => {
+            controls::project_badge(&snap.projects[i].name, 16., project_color(i, t))
+        }
         Picker::Machine => icon(
             if i == 0 {
                 &icons::LAPTOP
@@ -569,7 +566,9 @@ pub fn popup(s: &State, theme: Theme, picker: Picker, sidebar_open: bool) -> El 
         .color(t.ink_2),
         _ => icon(&icons::WORKTREE, 15.).color(t.ink_2),
     };
-    let mut menu = Menu::new(picker.key(), label)
+    // The popup carries its own key beside the chip's, so a test (and the
+    // focus code) can tell the open menu from the chip it anchored to.
+    let mut menu = Menu::new(format!("{}-popup", picker.key()), label)
         .width(width)
         .max_height(320.)
         .anchor(picker.key(), rune::Side::Bottom, rune::Align::Start, 8.)

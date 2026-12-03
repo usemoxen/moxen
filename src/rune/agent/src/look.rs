@@ -45,14 +45,9 @@ pub fn provider_tile(driver: &str, t: Palette, size: f32) -> El {
             .child(rune::icon(mark, size - 1.).color(marks::color(driver, t)));
     }
     let mono = marks::monogram(driver).unwrap_or(driver);
-    el()
-        .size(size, size)
+    el().size(size, size)
         .center()
         .radius(3.)
         .fill(t.overlay_hover)
-        .child(
-            text(mono)
-                .font(type_::MICRO)
-                .color(marks::color(driver, t)),
-        )
+        .child(text(mono).font(type_::MICRO).color(marks::color(driver, t)))
 }

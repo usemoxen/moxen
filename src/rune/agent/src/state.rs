@@ -249,10 +249,7 @@ impl State {
             environment: ENVIRONMENTS[self.environment].into(),
             mode: crate::words::mode(self.pickers.mode_id()),
             model: self.pickers.model_name(),
-            effort: self
-                .pickers
-                .effort_label()
-                .unwrap_or_default(),
+            effort: self.pickers.effort_label().unwrap_or_default(),
             permission: crate::words::runtime_name(self.pickers.permission_id()),
             message: message.into(),
             attachments: self.attachments.clone(),

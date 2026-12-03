@@ -776,7 +776,7 @@ impl Palette {
         let current = entries.get(cursor);
         let mut menu = Menu::new("palette", words::palette_title())
             .width((width - 64.).min(720.))
-            .max_height((height * 0.62).min(560.))
+            .max_height(height - (height * 0.12).max(24.) - 24.)
             .radius(18.)
             .row_height(40.)
             .overlay(width, height, (height * 0.12).max(24.))
@@ -810,6 +810,7 @@ impl Palette {
             )
             .footer(self.footer(current, entries.len(), t));
         let mut last = String::new();
+        let query = self.query.text.trim();
         for entry in entries {
             if entry.group != last {
                 menu = menu.group(entry.group.clone());
@@ -818,7 +819,11 @@ impl Palette {
             let key = entry.key.clone();
             let action = entry.action.clone();
             let confirm = entry.confirm;
-            let mut item = Item::new(key.clone(), entry.label.clone()).lead(tile(&entry.lead, t));
+            let label = entry.label.clone();
+            let mut item = Item::new(key.clone(), label.clone()).lead(tile(&entry.lead, t));
+            if !query.is_empty() {
+                item = item.heading(highlight(&label, query, t));
+            }
             if let Some(subtitle) = entry.subtitle.clone() {
                 item = item.beside(subtitle);
             }
@@ -989,6 +994,76 @@ fn truncate(text: &str, width: usize) -> String {
     short
 }
 
+/// The label with the query's matched characters picked out: each matched
+/// character draws in the accent ink and a semibold cut, as the prototype's
+/// palette highlights what the query hit.
+fn highlight(label: &str, query: &str, t: Ink) -> El {
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    let mut matched = matched(label, query).into_iter();
+    let mut next = matched.next();
+    for (at, ch) in label.chars().enumerate() {
+        let hit = next == Some(at);
+        if hit {
+            next = matched.next();
+        }
+        let Some(last) = runs.last_mut() else {
+            runs.push((ch.to_string(), hit));
+            continue;
+        };
+        if last.1 == hit {
+            last.0.push(ch);
+        } else {
+            runs.push((ch.to_string(), hit));
+        }
+    }
+    row()
+        .min_w(0.)
+        .gap(0.)
+        .children(runs.into_iter().map(|(run, hit)| {
+            if hit {
+                text(run)
+                    .font(type_::UI_MEDIUM)
+                    .color(t.accent_ink)
+                    .shrink()
+            } else {
+                text(run).font(type_::UI).color(t.ink_1).shrink()
+            }
+        }))
+}
+
+/// Which character positions of `label` the query matches, in order, the
+/// same subsequence walk `rank` scores (case folded, spaces skipped).
+fn matched(label: &str, query: &str) -> Vec<usize> {
+    let label: Vec<(usize, char)> = label.char_indices().collect();
+    let lower: String = label.iter().flat_map(|(_, ch)| ch.to_lowercase()).collect();
+    // A character whose lowercase form changes length shifts every offset
+    // after it; such labels simply do not highlight.
+    if lower.chars().count() != label.len() {
+        return Vec::new();
+    }
+    let mut at = 0;
+    let mut out = Vec::new();
+    for ch in query.chars().flat_map(char::to_lowercase) {
+        if ch == ' ' {
+            continue;
+        }
+        let Some(found) = lower[at..].find(ch) else {
+            return Vec::new();
+        };
+        let byte = at + found;
+        let Some(position) = label
+            .iter()
+            .position(|(offset, _)| *offset == byte)
+            .filter(|position| label[*position].1.len_utf8() == ch.len_utf8())
+        else {
+            return Vec::new();
+        };
+        out.push(position);
+        at = byte + ch.len_utf8();
+    }
+    out
+}
+
 /// How well `text` answers `query`: a subsequence match that prefers word
 /// starts and contiguous runs, 0 when it does not match at all.
 fn rank(query: &str, text: &str) -> usize {
@@ -1016,7 +1091,16 @@ fn rank(query: &str, text: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tab, rank};
+    use super::{Tab, matched, rank};
+
+    #[test]
+    fn matched_marks_the_subsequence_the_query_spells() {
+        assert_eq!(matched("Compact session", "cmp"), vec![0, 2, 3]);
+        assert_eq!(matched("Compact session", "COMP"), vec![0, 1, 2, 3]);
+        assert_eq!(matched("What’s new", "s new"), vec![5, 7, 8, 9]);
+        assert!(matched("Compact session", "zzz").is_empty());
+        assert!(matched("Compact session", "cmpack").is_empty());
+    }
 
     #[test]
     fn a_word_that_starts_the_text_ranks_above_one_inside_it() {
