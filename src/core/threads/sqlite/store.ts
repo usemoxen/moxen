@@ -197,8 +197,15 @@ export class SqliteThreadStore extends ThreadStore {
     // a newer or invalid `store.json` fails closed without touching the root.
     await readStoreVersion(root);
     const database = storeDatabasePath(root);
-    const probeOptions = options.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: options.busyTimeoutMs };
-    // The read-only probe also refuses an outdated schema or a missing WAL
+    const probeOptions = {
+      ...(options.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: options.busyTimeoutMs }),
+      // An outdated-but-readable schema passes the preflight so the writable
+      // open below migrates it: the probe exists to refuse a store this build
+      // must not touch (no import yet, a newer schema, a foreign database),
+      // not to block the one migration path (meta exists since schema v1).
+      allowOutdatedSchema: true,
+    };
+    // The read-only probe also refuses an unfinished import or a missing WAL
     // sidecar with the connection module's own codes, before anything is created.
     const probe = openStoreDatabaseReadOnly(root, probeOptions);
     if (probe === null) throw notImported(database);

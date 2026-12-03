@@ -23,9 +23,10 @@ import { completeTurn, createThread, holdPromotedTurn, interruptTurn, redeliverU
 import { openThreadStore, writeStoreFormatVersion, type StoreTransaction, type ThreadStore } from "../../store.js";
 import type { StoredActivity, StoredCheckpoint, StoredDelegation, StoredMessage, StoredThread, StoredTurn } from "../../types.js";
 import { importJsonlStore } from "../import.js";
+import { SCHEMA_VERSION, readSchemaVersion } from "../migrations.js";
 import { SqliteThreadStore, WRITE_QUERIES } from "../store.js";
 import { storeDatabasePath } from "../connection.js";
-import { rawForTest, startChild, temporaryRoot, underBun, waitFor } from "./support.js";
+import { closeForTest, rawForTest, startChild, temporaryRoot, underBun, waitFor } from "./support.js";
 
 const AT = "2026-11-19T10:20:30.000Z";
 const LATER = "2026-11-19T11:00:00.000Z";
@@ -981,6 +982,29 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
     const store = await SqliteThreadStore.open(root);
     stores.push(store);
     expect((await store.listThreadIds()).sort()).toEqual(["thread-1", "thread-2"]);
+  });
+
+  it("opens a store whose schema is one version behind, migrating it", async () => {
+    const { sqliteRoot } = await engines();
+    // A store an older build left behind: this build's schema minus its last
+    // step, so the migration has real work to do. The read-only preflight
+    // must let it through — the writable open is the one path that migrates,
+    // and a refusal there would strand every format-2 store at the first
+    // future schema bump.
+    const older = rawForTest(storeDatabasePath(sqliteRoot));
+    older.exec("ALTER TABLE threads DROP COLUMN version");
+    older.exec(`PRAGMA user_version = ${SCHEMA_VERSION - 1}`);
+    closeForTest(older);
+    const store = await SqliteThreadStore.open(sqliteRoot, { clock });
+    stores.push(store);
+    expect((await store.listThreadIds()).sort()).toEqual(["thread-1", "thread-2"]);
+    const migrated = rawForTest(storeDatabasePath(sqliteRoot), { readonly: true });
+    try {
+      expect(readSchemaVersion(migrated)).toBe(SCHEMA_VERSION);
+      expect(migrated.query<{ n: number }, []>("SELECT count(*) AS n FROM threads WHERE version = 0").get()).toEqual({ n: 2 });
+    } finally {
+      closeForTest(migrated);
+    }
   });
 
   it("writes a thread record that was never imported, and rewrites one that was", async () => {

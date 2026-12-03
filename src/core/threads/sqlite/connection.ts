@@ -234,6 +234,13 @@ export interface OpenStoreDatabaseReadOnlyOptions {
   readonly busyTimeoutMs?: number;
   /** Test seam: the SQLite version string the probe judges instead of the runtime's own. */
   readonly sqliteVersion?: string;
+  /**
+   * Accept a schema older than this build and keep reading: only the writable
+   * open's preflight passes it, so `openStoreDatabase` — which migrates — is
+   * reached instead of the refusal below. A newer schema and a foreign
+   * `application_id` are still refused.
+   */
+  readonly allowOutdatedSchema?: boolean;
 }
 
 /**
@@ -269,10 +276,10 @@ export function openStoreDatabaseReadOnly(
       db.close();
       return null;
     }
-    if (version < SCHEMA_VERSION) {
+    if (version < SCHEMA_VERSION && options.allowOutdatedSchema !== true) {
       throw new CliError(
         "STORE_SCHEMA_OUTDATED",
-        `${file} is on schema v${version} and needs migration to v${SCHEMA_VERSION} before it can be read. Run \`moxen store import\` to migrate it.`,
+        `${file} is on schema v${version} and needs migration to v${SCHEMA_VERSION} before it can be read. Opening it with this build migrates it; start the server, or run a command that opens the store.`,
         { details: { file, found: version, expected: SCHEMA_VERSION } },
       );
     }
