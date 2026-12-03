@@ -4,10 +4,10 @@
 - [Install, requirements and first run](install.md) — installing a release or a checkout, what Moxen needs, the first launch, and where data lives.
 - [Getting started and release notes](getting-started.md) — onboarding, memory choices, connecting MCP tools, and what's new.
 - [Threads and turns](threads.md) — the turn lifecycle, the activity ledger, steering, background work, revert.
-- [Providers](providers.md) — the four providers (Claude Code, Codex, OpenCode, Moxen Harness), how they authenticate, defaults, and per-provider gaps.
+- [Providers](providers.md) — the seven providers (Claude Code, OpenCode, Codex, Moxen Harness, Antigravity, Mistral Vibe, and ACP agents), how they authenticate, defaults, and per-provider gaps.
 - [Managing skills](skills.md) — import, inspect, edit, disable and recover user skill packages, globally or per project.
 - [CLI reference](cli.md) — every command, flag, setting, and output shape.
-- [The SQLite thread store](sqlite-store.md) — the approved move from JSONL ledgers to one SQLite database: runtime, schema, migrations, budget, rollout.
+- [The SQLite thread store](sqlite-store.md) — the SQLite thread store (`store.db`): runtime, schema, migrations, CLI commands, and cut-over.
 - [Knowledge base](knowledge.md) — the shipped reference models consult through search and read tools.
 - [Contributing](contributing.md) — working on Moxen: layout, workflow, conventions, boundaries, tests.
 
