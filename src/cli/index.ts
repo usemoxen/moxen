@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { BARE_NO_TTY_HINT, decideBareInvocation } from "./bare.js";
+import { flushStdio } from "./exit.js";
 import { standaloneMode } from "../core/infra/standalone.js";
 import { runStandaloneMode } from "../server/standalone.js";
 
@@ -23,6 +24,7 @@ if (mode === null) {
     process.exit(2);
   }
   await program.parseAsync(decision.kind === "tui" ? [process.argv[0]!, process.argv[1]!, ...decision.argv] : process.argv);
+  await flushStdio();
   process.exit(process.exitCode ?? 0);
 }
 // The daemon returns and stays alive on the server's handles; the others exit by themselves.
