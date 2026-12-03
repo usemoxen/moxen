@@ -188,3 +188,42 @@ fn a_thread_opens_at_its_newest_row_and_the_pill_goes_back_there() {
     latest(&mut state, &mut Tx::default());
     assert!(!state.thread.far, "the pill hides once it is pressed");
 }
+
+/// A compaction the provider did on its own is one boundary block, carrying the
+/// counts on either side and what it kept — never the provider's `<analysis>`.
+#[test]
+fn a_compaction_is_one_boundary_block_with_its_counts() {
+    let blocks = project("long");
+    let compacted: Vec<_> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Compacted {
+                title,
+                summary,
+                reason,
+                tokens,
+                target,
+                ..
+            } => Some((title, summary, reason, tokens, target)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(compacted.len(), 1, "one compaction, one block");
+    let (title, summary, reason, tokens, target) = compacted[0];
+    assert_eq!(title, "Conversation compacted automatically");
+    assert_eq!(*reason, moxen_agent_data::model::CompactReason::Auto);
+    assert_eq!(
+        *tokens,
+        Some(moxen_agent_data::model::Tokens {
+            before: 412_000,
+            after: 96_000,
+        })
+    );
+    assert!(target.is_none());
+    let summary = summary.as_deref().expect("what it kept");
+    assert!(
+        !summary.contains("<analysis>"),
+        "the analysis is never shown"
+    );
+    assert!(summary.contains("only retries 429s"));
+}

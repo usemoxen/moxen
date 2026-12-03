@@ -154,6 +154,41 @@ pub enum Message {
         /// When it landed, as the header shows it.
         at: String,
     },
+    /// Where the conversation was compacted, or handed off to a fresh one:
+    /// the boundary line, never the maintenance instructions themselves.
+    Compacted {
+        /// The provider's own title ("Conversation compacted automatically").
+        title: String,
+        /// The summary it kept, or why a compaction stopped; none when the
+        /// provider said nothing.
+        summary: Option<String>,
+        reason: CompactReason,
+        /// What the conversation held before, and what it holds now, when the
+        /// source reports the counts.
+        tokens: Option<Tokens>,
+        /// The thread the conversation carried on in, when it was handed off.
+        target: Option<String>,
+        /// When it happened, as the header shows it.
+        at: String,
+    },
+}
+
+/// Why a conversation was compacted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactReason {
+    /// The provider compacted as the window filled.
+    Auto,
+    /// Someone asked, with `/compact`.
+    Manual,
+    /// It was handed off to a fresh thread or session.
+    Handoff,
+}
+
+/// A conversation's size before and after a compaction, in tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tokens {
+    pub before: i64,
+    pub after: i64,
 }
 
 /// One model/effort endpoint inside an `instructions.updated` change summary.
@@ -722,6 +757,11 @@ pub trait ThreadSource {
         None
     }
     fn stop(&mut self, id: ThreadId);
+    /// Compacts the conversation now. Every client asks the same way, with the
+    /// `/compact` maintenance turn the server interprets — there is no
+    /// dedicated command — queued behind a running turn rather than steered
+    /// into it. A source that simulates its threads leaves the card behind.
+    fn compact(&mut self, _: ThreadId) {}
     /// Where a new thread can start, newest project first.
     fn projects(&self) -> Vec<Project> {
         vec![]

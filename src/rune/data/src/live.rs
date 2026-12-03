@@ -2682,6 +2682,33 @@ impl ThreadSource for ServerSource {
                 .map_err(|error| problem(&error, None))
         });
     }
+    fn compact(&mut self, id: ThreadId) {
+        let (uuid, busy) = {
+            let state = self.shared.state.lock().expect("live state");
+            let Some(slot) = state.slots.get(id) else {
+                return;
+            };
+            (
+                slot.uuid.clone(),
+                matches!(slot.thread.status, Status::Running | Status::Held),
+            )
+        };
+        // `/compact` rides the ordinary turn command: the server turns it into
+        // the provider's own compaction, and refuses it when it cannot. Mid-turn
+        // it waits its turn rather than steering (the TUI's `compactSession`).
+        let mut command = json!({
+            "threadId": uuid,
+            "message": { "text": "/compact" },
+        });
+        if busy {
+            command["delivery"] = "queue".into();
+        }
+        background(&self.shared, move |wire| {
+            wire.dispatch("thread.turn.start", command)
+                .map(|_| ())
+                .map_err(|error| problem(&error, None))
+        });
+    }
     fn projects(&self) -> Vec<Project> {
         let state = self.shared.state.lock().expect("live state");
         state.projects.clone()
@@ -8384,6 +8411,37 @@ mod tests {
             )
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Compaction is the TUI's: the ordinary turn command carrying
+    /// `/compact`, queued behind a running turn. There is no dedicated
+    /// command, and nothing wakes a settled thread to compact it.
+    #[cfg(unix)]
+    #[test]
+    fn compact_sends_the_maintenance_turn_the_tui_sends() {
+        let dir = std::env::temp_dir().join(format!("moxen-compact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("s.sock");
+        let _ = std::fs::remove_file(&path);
+        let commands = fake_server(path.clone()).commands;
+        let mut source = ServerSource::connect(path.to_string_lossy().into_owned());
+        wait_for("the thread list", || !source.list_threads().is_empty());
+        source.focus(0);
+        source.compact(0);
+        wait_for("the command", || !commands.lock().unwrap().is_empty());
+        let command = commands.lock().unwrap()[0].clone();
+        assert_eq!(
+            command,
+            json!({
+                "type": "thread.turn.start",
+                "threadId": "t1",
+                "message": { "text": "/compact" },
+                // The fixture's thread is running, so the maintenance turn
+                // waits its turn instead of steering into it.
+                "delivery": "queue",
+            })
+        );
+        std::fs::remove_dir_all(&dir).expect("remove test socket");
     }
 
     #[cfg(unix)]

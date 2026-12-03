@@ -1251,6 +1251,25 @@ impl ThreadSource for MockSource {
         self.threads[id].status = Status::Idle;
         self.threads[id].started_at = None;
     }
+    fn compact(&mut self, id: ThreadId) {
+        // The `/compact` turn the server would run: one boundary row with what
+        // the provider kept, and the counts it read on either side.
+        self.messages[id].push(Message::Compacted {
+            title: "Conversation compacted".into(),
+            summary: Some(
+                "Kept the upload path's retry policy, the migration that adds the attempts table, \
+                 and the failing 503 test."
+                    .into(),
+            ),
+            reason: CompactReason::Manual,
+            tokens: Some(Tokens {
+                before: 412_000,
+                after: 96_000,
+            }),
+            target: None,
+            at: "Thu 09:52".into(),
+        });
+    }
     fn read_settings(&mut self) {
         if self.settings.is_none() {
             self.settings = Some(crate::mock_settings::snapshot_fixture());
@@ -2298,6 +2317,38 @@ impl MockSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Compacting a simulated thread leaves the boundary row the server's
+    /// `/compact` turn would, with the counts on either side.
+    #[test]
+    fn compacting_leaves_one_boundary_row() {
+        use crate::model::ThreadSource;
+        let mut source = MockSource::default();
+        let before = source.messages(0).len();
+        source.compact(0);
+        let rows = source.messages(0);
+        assert_eq!(rows.len(), before + 1);
+        match rows.last().expect("a row") {
+            Message::Compacted {
+                title,
+                reason,
+                tokens,
+                summary,
+                ..
+            } => {
+                assert_eq!(title, "Conversation compacted");
+                assert_eq!(*reason, CompactReason::Manual);
+                assert_eq!(
+                    *tokens,
+                    Some(Tokens {
+                        before: 412_000,
+                        after: 96_000,
+                    })
+                );
+                assert!(summary.is_some());
+            }
+            other => panic!("not the compaction card: {other:?}"),
+        }
+    }
     #[test]
     fn the_preview_shows_a_research_run_with_role_transcripts() {
         use crate::model::ThreadSource;

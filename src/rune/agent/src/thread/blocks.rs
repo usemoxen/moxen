@@ -6,7 +6,7 @@
 //! window.
 
 use moxen_agent_data::{
-    model::{ContinuedKind, Message, TaskNotice},
+    model::{CompactReason, ContinuedKind, Message, TaskNotice, Tokens},
     thread_fixtures::Fixture,
     transcript::Row,
 };
@@ -222,6 +222,17 @@ pub enum Block {
         tasks: Vec<TaskNotice>,
         at: String,
     },
+    /// Where the conversation was compacted or handed off: a boundary card with
+    /// what the provider kept and the counts on either side.
+    Compacted {
+        key: String,
+        title: String,
+        summary: Option<String>,
+        reason: CompactReason,
+        tokens: Option<Tokens>,
+        target: Option<String>,
+        at: String,
+    },
 }
 
 impl Block {
@@ -233,7 +244,8 @@ impl Block {
             | Self::Tools { key, .. }
             | Self::Failure { key, .. }
             | Self::Notice { key, .. }
-            | Self::Tasks { key, .. } => key,
+            | Self::Tasks { key, .. }
+            | Self::Compacted { key, .. } => key,
         }
     }
 }
@@ -339,6 +351,22 @@ pub fn project(rows: &[Row], fixture: &Fixture) -> Vec<Block> {
             Message::TaskNotification { tasks, at } => Block::Tasks {
                 key: row.key.clone(),
                 tasks: tasks.clone(),
+                at: at.clone(),
+            },
+            Message::Compacted {
+                title,
+                summary,
+                reason,
+                tokens,
+                target,
+                at,
+            } => Block::Compacted {
+                key: row.key.clone(),
+                title: title.clone(),
+                summary: summary.clone(),
+                reason: *reason,
+                tokens: *tokens,
+                target: target.clone(),
                 at: at.clone(),
             },
             // Tool rows never reach here: the match above claims them.
@@ -474,6 +502,28 @@ pub fn row_at(s: &State, theme: Theme, i: usize, column: f32) -> El {
             kind, detail, at, ..
         }) => notice(theme, *kind, detail.as_deref(), at, column),
         Some(Block::Tasks { tasks: list, .. }) => task_card(theme, list),
+        Some(Block::Compacted {
+            key,
+            title,
+            summary,
+            reason,
+            tokens,
+            target,
+            at,
+        }) => compacted(
+            s,
+            theme,
+            key,
+            &Compaction {
+                title,
+                summary: summary.as_deref(),
+                reason: *reason,
+                tokens: *tokens,
+                target: target.as_deref(),
+                at,
+            },
+            column,
+        ),
         None => waiting(theme),
     }
 }
@@ -753,6 +803,136 @@ fn notice(
         )));
     }
     card
+}
+
+/// What a compaction card says, gathered so the draw stays one function.
+struct Compaction<'a> {
+    title: &'a str,
+    summary: Option<&'a str>,
+    reason: CompactReason,
+    tokens: Option<Tokens>,
+    target: Option<&'a str>,
+    at: &'a str,
+}
+
+/// How much of a compaction summary shows before "Show all".
+const SUMMARY_SHOWN: usize = 180;
+
+/// The first `chars` characters of `text`, stopping at a word boundary so a
+/// folded summary never ends mid-word.
+fn words_before(text: &str, chars: usize) -> String {
+    let mut kept: String = text.chars().take(chars).collect();
+    if let Some(at) = kept.rfind(' ')
+        && at > chars / 2
+    {
+        kept.truncate(at);
+    }
+    kept.trim_end().to_string()
+}
+
+/// Where the conversation was compacted or handed off: a boundary card with the
+/// provider's title, why it happened, the counts on either side, and what it
+/// kept. The summary is the only long part, and it folds.
+fn compacted(s: &State, theme: Theme, key: &str, card: &Compaction<'_>, column: f32) -> El {
+    let t = theme.palette();
+    let open = s.thread.is_open(key);
+    let why = match card.reason {
+        CompactReason::Auto => words::compacted_auto(),
+        CompactReason::Manual => words::compacted_asked(),
+        CompactReason::Handoff => words::compacted_handoff(),
+    };
+    let mut head = row()
+        .w_full()
+        .items_center()
+        .gap(8.)
+        .child(icon(&crate::glyphs::COMPACT, 14.).color(t.ink_3))
+        .child(text(card.title).font(type_::UI_MEDIUM).color(t.ink_1))
+        .child(el().grow(1.));
+    if let Some(tokens) = card.tokens {
+        head = head
+            .child(
+                text(words::compacted_tokens(
+                    &super::composer::tokens(tokens.before),
+                    &super::composer::tokens(tokens.after),
+                ))
+                .font(type_::SMALL.features("'tnum' 1"))
+                .color(t.ink_2),
+            )
+            .child(text("·").font(type_::SMALL).color(t.ink_3));
+    }
+    head = head
+        .child(text(why).font(type_::SMALL).color(t.ink_3))
+        .child(text(card.at).font(type_::SMALL).color(t.ink_3));
+
+    let mut body = col()
+        .key(format!("compacted:{key}"))
+        .w_full()
+        .gap(6.)
+        .radius(radius::LG)
+        .fill(t.overlay_hover)
+        .border(1., t.line_1)
+        .padding(12.)
+        .my(8.)
+        .child(head);
+    if let Some(summary) = card.summary {
+        let long = summary.chars().count() > SUMMARY_SHOWN;
+        let shown: String = if long && !open {
+            format!("{}…", words_before(summary, SUMMARY_SHOWN))
+        } else {
+            summary.to_string()
+        };
+        let mut kept = col().w_full().gap(4.).child(super::markdown::inline_quiet(
+            &shown,
+            theme,
+            column - 40.,
+        ));
+        if long {
+            let toggle = key.to_string();
+            let label = if open {
+                words::collapse()
+            } else {
+                words::show_summary()
+            };
+            let target_key = format!("compacted-more:{key}");
+            kept = kept.child(
+                controls::button(
+                    row().h(20.).px(4.).items_center(),
+                    target_key.as_str(),
+                    label,
+                    t,
+                )
+                .radius(radius::XS)
+                .hover_fill(t.overlay_hover)
+                .self_start()
+                .on_press(move |s: &mut State| s.thread.toggle(&toggle))
+                .child(text(label).font(type_::SMALL).color(t.accent_ink)),
+            );
+        }
+        body = body.child(kept);
+    }
+    if let Some(target) = card.target {
+        let target = target.to_string();
+        let open_key = format!("compacted-open:{key}");
+        body = body.child(
+            controls::button(
+                row().h(24.).px(6.).items_center().gap(6.),
+                open_key.as_str(),
+                words::compacted_open(),
+                t,
+            )
+            .radius(radius::SM)
+            .self_start()
+            .hover_fill(t.overlay_hover)
+            .on_press(move |s: &mut State| s.open_thread(&target))
+            .child(icon(&crate::glyphs::THREAD, 13.).color(t.accent_ink))
+            .child(
+                text(words::compacted_open())
+                    .font(type_::SMALL)
+                    .color(t.accent_ink),
+            ),
+        );
+    }
+    body
 }
 
 /// The delegated tasks that settled, as one card of rows.
