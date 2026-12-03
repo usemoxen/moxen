@@ -2,11 +2,15 @@
 
 mod fixtures;
 mod galaxy;
+mod glyphs;
+mod look;
 mod new_thread;
+mod pickers;
 mod sidebar;
 mod state;
 #[cfg(test)]
 mod tests;
+mod words;
 
 use moxen_ui::{
     controls::icon_button,
@@ -25,6 +29,10 @@ const MOD: &str = if cfg!(target_os = "macos") {
 };
 
 fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape && s.pickers.open.is_some() {
+        s.pickers.close();
+        return true;
+    }
     if !ev.mods.primary() || ev.mods.shift || ev.mods.alt {
         return false;
     }
@@ -79,24 +87,29 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .font(type_::UI_MEDIUM)
             .color(t.ink_1),
     );
-    let content = match title {
-        None => new_thread::view(
-            s,
-            theme,
-            w - if open { SIDEBAR } else { 0. },
-            h,
-            cx.is_reduced_motion(),
-        ),
-        Some(thread) => col()
-            .grow(1.)
-            .center()
-            .gap(12.)
-            .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
-            .child(
-                text("Mock thread · transcript not connected")
-                    .font(type_::UI)
-                    .color(t.ink_3),
+    let content = if s.screen != state::Screen::Work {
+        s.pickers
+            .screen(theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
+    } else {
+        match title {
+            None => new_thread::view(
+                s,
+                theme,
+                w - if open { SIDEBAR } else { 0. },
+                h,
+                cx.is_reduced_motion(),
             ),
+            Some(thread) => col()
+                .grow(1.)
+                .center()
+                .gap(12.)
+                .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
+                .child(
+                    text("Mock thread · transcript not connected")
+                        .font(type_::UI)
+                        .color(t.ink_3),
+                ),
+        }
     };
     let mut root = row().w_full().h_full().fill(t.surface_canvas);
     if open {

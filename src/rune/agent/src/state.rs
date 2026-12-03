@@ -3,7 +3,19 @@ use std::{collections::HashSet, path::PathBuf};
 use moxen_ui::Theme;
 use rune::{ColorScheme, TextEdit, Tx};
 
-use crate::fixtures::{Draft, Fixtures, ThreadSource};
+use crate::{
+    fixtures::{Draft, Fixtures, ThreadSource},
+    pickers::Pickers,
+};
+
+/// Which screen a run starts on: the app itself, or one of the snapshot-only
+/// screens the render harness asks for with `--screen`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Screen {
+    #[default]
+    Work,
+    Picker(crate::pickers::Kind),
+}
 
 pub const MODES: &[&str] = &["Build", "Research", "Orchestrate", "Review"];
 pub const MODELS: &[&str] = &["Opus 5.5", "Sonnet 5.5", "GPT-6.2-Sol", "Haiku 4.5"];
@@ -48,6 +60,8 @@ pub enum View {
 
 pub struct State {
     pub source: Box<dyn ThreadSource>,
+    pub screen: Screen,
+    pub pickers: Pickers,
     pub theme: Option<Theme>,
     pub still_backdrop: bool,
     pub edit: TextEdit,
@@ -73,8 +87,15 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
+        let screen = Screen::from_args();
+        let mut pickers = Pickers::default();
+        if let Screen::Picker(kind) = screen {
+            pickers.open(kind);
+        }
         Self {
             source: Box::new(Fixtures::default()),
+            screen,
+            pickers,
             theme: None,
             still_backdrop: false,
             edit: TextEdit::default(),
@@ -101,6 +122,24 @@ impl Default for State {
                 12..=17 => "Good afternoon",
                 _ => "Good evening",
             },
+        }
+    }
+}
+
+impl Screen {
+    /// `--screen picker --kind model|effort|mode|permission`: the snapshot
+    /// flag the render harness passes through Rune's extra arguments.
+    pub fn from_args() -> Self {
+        let args: Vec<String> = rune::extra_args().to_vec();
+        let flag = |name: &str| {
+            args.iter()
+                .position(|arg| arg == name)
+                .and_then(|at| args.get(at + 1))
+                .map(String::as_str)
+        };
+        match flag("--screen") {
+            Some("picker") => Self::Picker(crate::pickers::Kind::from_flag(flag("--kind"))),
+            _ => Self::Work,
         }
     }
 }

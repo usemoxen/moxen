@@ -1710,6 +1710,7 @@ name = "moxen-agent"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "moxen-agent-data",
  "moxen-ui",
  "rune",
 ]

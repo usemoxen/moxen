@@ -1,0 +1,48 @@
+//! Glyphs the composer's pickers and the command palette add to the shared
+//! set: mode marks, permission marks and the palette's row tiles. Drawn in the
+//! same 24-unit outline style as [`moxen_ui::icons`].
+
+use rune::Icon;
+
+macro_rules! outline {
+    ($name:ident, $body:literal) => {
+        pub static $name: Icon = Icon {
+            name: stringify!($name),
+            view: 24.0,
+            body: concat!(r#"<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">"#, $body, "</g>"),
+        };
+    };
+}
+
+outline!(
+    BUILD,
+    r#"<path d="M14.5 3.5 20 9l-2.5 2.5-5.5-5.5z"/><path d="M12 8 3.5 16.5 7.5 20.5 16 12"/><path d="M3 21l1.5-4.5"/>"#
+);
+outline!(
+    RESEARCH,
+    r#"<path d="M3.5 13.5 15 9l3 6-11 4.5z"/><path d="M12.5 18.5 15 22"/><path d="m15 9 2-2"/>"#
+);
+outline!(
+    ORCHESTRATE,
+    r#"<circle cx="12" cy="4.5" r="2"/><circle cx="5" cy="19.5" r="2"/><circle cx="19" cy="19.5" r="2"/><path d="M12 6.5v6m0 0-5.5 5.5M12 12.5l5.5 5.5"/>"#
+);
+outline!(
+    REVIEW,
+    r#"<path d="M4 8.5V5h3.5M16.5 5H20v3.5M20 15.5V19h-3.5M7.5 19H4v-3.5"/><path d="M8.5 12h7"/>"#
+);
+outline!(
+    SUPERVISE,
+    r#"<path d="M9 12V5.2a1.6 1.6 0 0 1 3.2 0V11m0 0V4.4a1.6 1.6 0 0 1 3.2 0V11m0 0V6.6a1.6 1.6 0 0 1 3.2 0V15a6 6 0 0 1-6 6h-.7a5 5 0 0 1-4-2l-3-3.9a1.7 1.7 0 0 1 2.6-2.1L9 15"/>"#
+);
+outline!(
+    AUTO_EDITS,
+    r#"<path d="M4 20h4L20 8l-4-4L4 16z"/><path d="m14 6 4 4"/><path d="M4 20h16"/>"#
+);
+outline!(
+    AUTO,
+    r#"<path d="M12 3.5v17M6.5 8h11"/><path d="M6.5 8 3 14h7zM17.5 8 21 14h-7z"/>"#
+);
+outline!(
+    FULL_ACCESS,
+    r#"<path d="M12 3.2 19 6v6c0 4.2-3 7.3-7 9-4-1.7-7-4.8-7-9V6z"/><path d="M12 9v4"/><path d="M12 16h.01"/>"#
+);

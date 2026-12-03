@@ -1,0 +1,805 @@
+//! The composer's pickers: the model (with effort), the mode and the
+//! permissions. Each opens from its chip on the composer, above the field, and
+//! answers the same keys (see [`moxen_ui::popover`]).
+
+use std::sync::Arc;
+
+use moxen_agent_data::{
+    catalog::{self, Catalog, CatalogState, ModelInfo, Provider, Selection},
+    mock::MockSource,
+    model::{INTERACTION_MODES, ThreadSource},
+    usage::{self, LimitsData},
+};
+use moxen_ui::{
+    Palette, Theme, icons,
+    popover::{Item, Menu, Nav, Tone},
+    tokens::{radius, type_},
+};
+use rune::{Align, Color, El, Side, TextEdit, auto_grow, col, el, icon, row, text, text_input};
+
+use crate::{glyphs, look, state::State, words};
+
+pub const MODEL_CHIP: &str = "chip-model";
+pub const EFFORT_CHIP: &str = "chip-effort";
+pub const MODE_CHIP: &str = "chip-mode";
+pub const PERMISSION_CHIP: &str = "chip-permission";
+
+/// Which picker is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Model,
+    Effort,
+    Mode,
+    Permission,
+}
+
+impl Kind {
+    pub fn from_flag(flag: Option<&str>) -> Self {
+        match flag {
+            Some("effort") => Self::Effort,
+            Some("mode") => Self::Mode,
+            Some("permission") => Self::Permission,
+            _ => Self::Model,
+        }
+    }
+}
+
+/// The composer's choices and which picker is open.
+pub struct Pickers {
+    catalog: Arc<Catalog>,
+    limits: Option<Arc<LimitsData>>,
+    catalog_error: Option<String>,
+    pub selection: Selection,
+    pub mode: usize,
+    pub permission: usize,
+    pub open: Option<Kind>,
+    pub cursor: usize,
+    pub query: TextEdit,
+    pub edit: TextEdit,
+    /// A tool approval waits, so Full access is out of reach until it is
+    /// answered.
+    pub approval_pending: bool,
+    pub notice: Option<String>,
+}
+
+impl Default for Pickers {
+    fn default() -> Self {
+        let source = MockSource::new();
+        let (catalog, catalog_error) = match source.catalog() {
+            CatalogState::Ready(catalog) => (catalog, None),
+            CatalogState::Failed(why) => (Arc::new(Catalog::default()), Some(why)),
+            CatalogState::Loading => (Arc::new(Catalog::default()), None),
+        };
+        let selection = source
+            .project_selection("")
+            .or_else(|| {
+                catalog
+                    .offerable()
+                    .find_map(|provider| provider.models.first())
+                    .map(|model| Selection {
+                        instance: catalog
+                            .providers
+                            .iter()
+                            .find(|provider| provider.models.iter().any(|m| m.slug == model.slug))
+                            .map_or_else(String::new, |provider| provider.instance.clone()),
+                        model: model.slug.clone(),
+                        options: vec![],
+                    })
+            })
+            .unwrap_or(Selection {
+                instance: String::new(),
+                model: String::new(),
+                options: vec![],
+            });
+        Self {
+            catalog,
+            limits: source.limits(),
+            catalog_error,
+            selection,
+            mode: 0,
+            permission: 1,
+            open: None,
+            cursor: 0,
+            query: TextEdit::default(),
+            edit: TextEdit::default(),
+            approval_pending: false,
+            notice: None,
+        }
+    }
+}
+
+impl Pickers {
+    pub fn open(&mut self, kind: Kind) {
+        self.cursor = match kind {
+            Kind::Model => self.model_index(),
+            Kind::Effort => self
+                .current_effort()
+                .and_then(|current| {
+                    self.effort_choices()
+                        .iter()
+                        .position(|(id, _)| id == &current)
+                })
+                .unwrap_or(0),
+            Kind::Mode => self.mode,
+            Kind::Permission => self.permission,
+        };
+        self.open = Some(kind);
+        self.query = TextEdit::default();
+    }
+
+    pub fn close(&mut self) {
+        self.open = None;
+    }
+
+    pub fn model_name(&self) -> String {
+        self.catalog.model_name(&self.selection)
+    }
+
+    pub fn effort_label(&self) -> Option<String> {
+        self.catalog.effort_label(&self.selection)
+    }
+
+    pub fn mode_id(&self) -> &'static str {
+        INTERACTION_MODES[self.mode.min(INTERACTION_MODES.len() - 1)].0
+    }
+
+    pub fn permission_id(&self) -> &'static str {
+        words::RUNTIME_MODES[self.permission.min(words::RUNTIME_MODES.len() - 1)]
+    }
+
+    fn provider(&self) -> Option<&Provider> {
+        self.catalog.provider(&self.selection.instance)
+    }
+
+    /// The plan usage the account reports for a provider instance: its own
+    /// windows first, then its driver's, then what the catalog last said.
+    fn provider_usage(&self, instance: &str) -> Option<(String, &'static str)> {
+        let limits = usage::provider_limits(self.limits.as_deref(), Some(&self.catalog), instance);
+        usage::compact_usage_summary(limits, now())
+    }
+
+    fn usage(&self) -> Option<(String, &'static str)> {
+        self.provider_usage(&self.selection.instance)
+    }
+
+    pub fn choose_model(&mut self, instance: &str, model: &str) {
+        self.selection = self.catalog.rebase(Some(&self.selection), instance, model);
+        self.open = None;
+        self.query = TextEdit::default();
+    }
+
+    pub fn choose_effort(&mut self, knob: &str, value: &str) {
+        self.selection = self.selection.with_option(knob, value);
+        self.open = None;
+    }
+
+    pub fn choose_mode(&mut self, index: usize) {
+        self.mode = index;
+        self.open = None;
+    }
+
+    pub fn choose_permission(&mut self, index: usize) {
+        self.permission = index;
+        self.open = None;
+    }
+
+    /// Where the chosen model sits in the list the picker shows.
+    fn model_index(&self) -> usize {
+        let mut at = 0;
+        for provider in self.catalog.offerable() {
+            for model in provider.offerable_models(Some(&self.selection.model)) {
+                if provider.instance == self.selection.instance
+                    && model.slug == self.selection.model
+                {
+                    return at;
+                }
+                at += 1;
+            }
+        }
+        0
+    }
+
+    /// The reasoning levels the chosen model takes, with their ids.
+    fn effort_choices(&self) -> Vec<(String, String)> {
+        let Some(model) = self.catalog.model(&self.selection) else {
+            return vec![];
+        };
+        model
+            .knobs
+            .iter()
+            .filter(|knob| catalog::is_effort(&knob.id))
+            .flat_map(|knob| {
+                knob.choices
+                    .iter()
+                    .map(|choice| (choice.id.clone(), choice.label.clone()))
+            })
+            .collect()
+    }
+
+    fn current_effort(&self) -> Option<String> {
+        let model = self.catalog.model(&self.selection)?;
+        model
+            .knobs
+            .iter()
+            .find(|knob| catalog::is_effort(&knob.id))
+            .and_then(|knob| catalog::knob_value(knob, &self.selection))
+    }
+
+    /// The picker, when one is open.
+    pub fn menu(&self, theme: Theme) -> Option<El> {
+        match self.open? {
+            Kind::Model => Some(self.model_menu(theme)),
+            Kind::Effort => Some(self.effort_menu(theme)),
+            Kind::Mode => Some(self.mode_menu(theme)),
+            Kind::Permission => Some(self.permission_menu(theme)),
+        }
+    }
+
+    fn model_menu(&self, theme: Theme) -> El {
+        let t = theme.palette();
+        let query = self.query.text.trim().to_lowercase();
+        let mut menu = Menu::new("model-picker", words::model_title())
+            .width(384.)
+            .max_height(432.)
+            .anchor(MODEL_CHIP, Side::Top, Align::Start, 8.)
+            .search(
+                &self.query,
+                |state: &mut State| &mut state.pickers.query,
+                words::search_models(),
+                |state: &mut State, _| state.pickers.cursor = 0,
+            )
+            .cursor(
+                self.cursor,
+                Nav::new(
+                    |state: &State| state.pickers.cursor,
+                    |state: &mut State, at| state.pickers.cursor = at,
+                ),
+            )
+            .escape(|state: &mut State, _| {
+                if state.pickers.query.text.is_empty() {
+                    return false;
+                }
+                state.pickers.query = TextEdit::default();
+                state.pickers.cursor = 0;
+                true
+            })
+            .dismiss(|state: &mut State, _| state.pickers.close());
+        let mut shown = 0;
+        for provider in self.catalog.offerable() {
+            let models: Vec<&ModelInfo> = provider
+                .offerable_models(Some(&self.selection.model))
+                .filter(|model| query.is_empty() || model.name.to_lowercase().contains(&query))
+                .collect();
+            if models.is_empty() {
+                continue;
+            }
+            let header = provider_header(provider, self.provider_usage(&provider.instance), t);
+            menu = menu.note(header);
+            for model in models {
+                let current = self.selection.instance == provider.instance
+                    && self.selection.model == model.slug;
+                let instance = provider.instance.clone();
+                let slug = model.slug.clone();
+                let mut item = Item::new(
+                    format!("{}-{}", provider.instance, model.slug),
+                    model.name.clone(),
+                )
+                .lead(provider_mark(&provider.driver, &provider.instance, t))
+                .checked(current);
+                if let Some(size) = context_size(model, &self.selection) {
+                    item = item.meta(size);
+                } else if let Some(range) = model.effort_range() {
+                    item = item.meta(range);
+                }
+                if let Some(reason) = provider.unavailable() {
+                    item = item.disabled(reason);
+                }
+                item = item.on_pick(move |state: &mut State, _| {
+                    state.pickers.choose_model(&instance, &slug)
+                });
+                menu = menu.item(item);
+                shown += 1;
+            }
+        }
+        menu = menu.footer(self.effort_footer(t));
+        if shown == 0 {
+            menu = menu.empty(
+                format!("{} “{}”", words::no_models(), self.query.text.trim()),
+                words::own(
+                    "Try a provider, a model family, or a shorter word.",
+                    "Prueba con un proveedor, una familia de modelos o una palabra más corta.",
+                ),
+            );
+        }
+        menu.build(theme)
+    }
+
+    /// The compact effort reading at the foot of the model list: the levels
+    /// the chosen model takes, where the pitch sits, and its name.
+    fn effort_footer(&self, t: Palette) -> El {
+        let levels = self.effort_choices();
+        let current = self.current_effort();
+        let at = levels
+            .iter()
+            .position(|(id, _)| Some(id.as_str()) == current.as_deref())
+            .map_or(0, |at| at + 1);
+        let label = current
+            .as_ref()
+            .and_then(|id| {
+                levels
+                    .iter()
+                    .find(|(level, _)| level == id)
+                    .map(|(_, label)| label.clone())
+            })
+            .unwrap_or_default();
+        let title = words::effort_title();
+        let mut track = row().grow(1.).gap(3.).items_center();
+        for step in 0..levels.len().max(1) {
+            track = track.child(el().grow(1.).h(3.).radius(1.5).fill(if step < at {
+                t.effort
+            } else {
+                t.overlay_selected
+            }));
+        }
+        moxen_ui::controls::button(
+            row().w_full().h(30.).px(8.).gap(10.).items_center(),
+            "effort-footer",
+            &title,
+            t,
+        )
+        .child(text(&title).font(type_::SMALL).color(t.ink_3))
+        .child(track)
+        .child(
+            row()
+                .w(64.)
+                .justify_end()
+                .child(text(label).font(type_::UI_MEDIUM).color(t.effort)),
+        )
+        .on_press(|state: &mut State| state.pickers.open(Kind::Effort))
+    }
+
+    fn effort_menu(&self, theme: Theme) -> El {
+        let t = theme.palette();
+        let levels = self.effort_choices();
+        let current = self.current_effort();
+        let knob = self
+            .catalog
+            .model(&self.selection)
+            .and_then(|model| model.knobs.iter().find(|knob| catalog::is_effort(&knob.id)))
+            .map(|knob| knob.id.clone())
+            .unwrap_or_default();
+        let title = words::effort_title();
+        let mut menu = Menu::new("effort-picker", &title)
+            .width(248.)
+            .title(&title)
+            .anchor(EFFORT_CHIP, Side::Top, Align::Start, 8.)
+            .cursor(
+                self.cursor,
+                Nav::new(
+                    |state: &State| state.pickers.cursor,
+                    |state: &mut State, at| state.pickers.cursor = at,
+                ),
+            )
+            .dismiss(|state: &mut State, _| state.pickers.close());
+        for (index, (id, label)) in levels.iter().enumerate() {
+            let value = id.clone();
+            let knob = knob.clone();
+            menu = menu.item(
+                Item::new(id.clone(), label.clone())
+                    .lead(meter(index + 1, levels.len(), t))
+                    .checked(current.as_deref() == Some(id.as_str()))
+                    .on_pick(move |state: &mut State, _| {
+                        state.pickers.choose_effort(&knob, &value)
+                    }),
+            );
+        }
+        menu.build(theme)
+    }
+
+    fn mode_menu(&self, theme: Theme) -> El {
+        let t = theme.palette();
+        let mut menu = Menu::new("mode-picker", words::mode_title())
+            .width(320.)
+            .title(words::mode_title())
+            .anchor(MODE_CHIP, Side::Top, Align::Start, 8.)
+            .cursor(
+                self.cursor,
+                Nav::new(
+                    |state: &State| state.pickers.cursor,
+                    |state: &mut State, at| state.pickers.cursor = at,
+                ),
+            )
+            .dismiss(|state: &mut State, _| state.pickers.close());
+        for (index, (id, label)) in INTERACTION_MODES.iter().enumerate() {
+            let at = index;
+            menu = menu.item(
+                Item::new(*id, words::tr(label))
+                    .lead(icon(mode_glyph(id), 15.).color(look::mode_ink(id, t)))
+                    .tone(Tone::Muted)
+                    .description(words::mode_description(id))
+                    .checked(self.mode == index)
+                    .on_pick(move |state: &mut State, _| state.pickers.choose_mode(at)),
+            );
+        }
+        menu.build(theme)
+    }
+
+    fn permission_menu(&self, theme: Theme) -> El {
+        let mut menu = Menu::new("permission-picker", words::permission_title())
+            .width(352.)
+            .title(words::permission_question())
+            .anchor(PERMISSION_CHIP, Side::Top, Align::End, 8.)
+            .cursor(
+                self.cursor,
+                Nav::new(
+                    |state: &State| state.pickers.cursor,
+                    |state: &mut State, at| state.pickers.cursor = at,
+                ),
+            )
+            .dismiss(|state: &mut State, _| state.pickers.close());
+        for (index, id) in words::RUNTIME_MODES.iter().enumerate() {
+            let at = index;
+            let mut item = Item::new(*id, words::runtime_name(id))
+                .glyph(permission_glyph(id))
+                .description(words::runtime_description(id))
+                .checked(self.permission == index)
+                .on_pick(move |state: &mut State, _| state.pickers.choose_permission(at));
+            if *id == "full-access" {
+                item = item.tone(Tone::Warn).meta(words::no_prompts());
+                if self.approval_pending {
+                    item = item.disabled(words::answer_first());
+                }
+            }
+            menu = menu.item(item);
+        }
+        menu.build(theme)
+    }
+
+    /// The composer: its chips, its field and its bar.
+    pub fn composer(&self, theme: Theme) -> El {
+        let t = theme.palette();
+        let field = text_input(&self.edit, type_::BODY)
+            .key("message")
+            .w_full()
+            .label(words::ask_follow_up())
+            .placeholder(words::ask_follow_up(), t.ink_3)
+            .caret(t.ink_1, t.accent_soft)
+            .on_edit(|state: &mut State| &mut state.pickers.edit);
+        let can_send = !self.edit.text.trim().is_empty();
+        let send =
+            moxen_ui::controls::button(row().size(30., 30.).center(), "send", words::send(), t)
+                .radius(radius::FULL)
+                .fill(if can_send {
+                    t.surface_inverse
+                } else {
+                    t.overlay_selected
+                })
+                .hover_fill(t.surface_inverse)
+                .press_fill(t.surface_inverse)
+                .disabled(!can_send)
+                .child(icon(&icons::SEND, 16.).color(if can_send {
+                    t.ink_inverse
+                } else {
+                    t.ink_disabled
+                }));
+        let bar = row()
+            .w_full()
+            .items_center()
+            .gap(4.)
+            .px(8.)
+            .pb(8.)
+            .pt(6.)
+            .child(moxen_ui::controls::icon_button(
+                "attach",
+                words::attach(),
+                &icons::ATTACH,
+                t,
+                true,
+            ))
+            .child(el().w(6.))
+            .child(self.usage_text(t))
+            .child(el().grow(1.))
+            .child(moxen_ui::controls::icon_button(
+                "improve",
+                words::improve(),
+                &icons::SPARK,
+                t,
+                true,
+            ))
+            .child(moxen_ui::controls::icon_button(
+                "copy",
+                words::copy_draft(),
+                &icons::COPY,
+                t,
+                can_send,
+            ))
+            .child(moxen_ui::controls::icon_button(
+                "external",
+                words::external_editor(),
+                &icons::EXTERNAL,
+                t,
+                true,
+            ))
+            .child(el().size(1., 14.).fill(t.line_2))
+            .child(send);
+        col()
+            .key("composer")
+            .w_full()
+            .radius(radius::XL)
+            .fill(t.surface_raised)
+            .border(1., t.line_1)
+            .child(self.header(theme))
+            .child(col().px(4.).py(8.).min_h(46.).child(auto_grow(field, 1, 8)))
+            .child(bar)
+    }
+
+    fn header(&self, theme: Theme) -> El {
+        let t = theme.palette();
+        let sep = || text("·").font(type_::UI).color(t.ink_3);
+        row()
+            .w_full()
+            .items_center()
+            .gap(2.)
+            .px(6.)
+            .pt(6.)
+            .child(self.mode_chip(t))
+            .child(sep())
+            .child(self.model_chip(t))
+            .child(el().grow(1.))
+            .child(self.permission_chip(t))
+    }
+
+    fn mode_chip(&self, t: Palette) -> El {
+        let id = self.mode_id();
+        let ink = look::mode_ink(id, t);
+        moxen_ui::controls::button(
+            row().h(28.).px(8.).items_center().gap(6.),
+            MODE_CHIP,
+            words::mode_title(),
+            t,
+        )
+        .fill(if self.open == Some(Kind::Mode) {
+            t.overlay_selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(t.overlay_hover)
+        .expanded(self.open == Some(Kind::Mode))
+        .child(text(words::mode(id)).font(type_::UI_MEDIUM).color(ink))
+        .child(icon(&icons::DOWN, 12.).color(t.ink_3))
+        .on_press(|state: &mut State| state.pickers.open(Kind::Mode))
+    }
+
+    fn model_chip(&self, t: Palette) -> El {
+        let title = words::model_title();
+        let effort_title = words::effort_title();
+        let model_ink = self.provider().map_or(t.ink_2, |provider| {
+            look::provider_ink(&provider.driver, &provider.instance, t)
+        });
+        let effort = self.effort_label().unwrap_or_default();
+        row()
+            .h(28.)
+            .items_center()
+            .gap(2.)
+            .child(
+                moxen_ui::controls::button(
+                    row().h(28.).px(6.).items_center().gap(6.),
+                    MODEL_CHIP,
+                    &title,
+                    t,
+                )
+                .fill(if self.open == Some(Kind::Model) {
+                    t.overlay_selected
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(t.overlay_hover)
+                .expanded(self.open == Some(Kind::Model))
+                .child(provider_mark(
+                    &self.selection.instance,
+                    &self.selection.instance,
+                    t,
+                ))
+                .child(
+                    text(self.model_name())
+                        .font(type_::UI_MEDIUM)
+                        .color(model_ink),
+                )
+                .on_press(|state: &mut State| state.pickers.open(Kind::Model)),
+            )
+            .child(text("·").font(type_::UI).color(t.ink_3))
+            .child(
+                moxen_ui::controls::button(
+                    row().h(28.).px(6.).items_center().gap(6.),
+                    EFFORT_CHIP,
+                    &effort_title,
+                    t,
+                )
+                .fill(if self.open == Some(Kind::Effort) {
+                    t.overlay_selected
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(t.overlay_hover)
+                .expanded(self.open == Some(Kind::Effort))
+                .child(text(effort).font(type_::UI_MEDIUM).color(t.effort))
+                .child(icon(&icons::DOWN, 12.).color(t.ink_3))
+                .on_press(|state: &mut State| state.pickers.open(Kind::Effort)),
+            )
+    }
+
+    fn permission_chip(&self, t: Palette) -> El {
+        let title = words::permission_title();
+        let id = self.permission_id();
+        let ink = if id == "full-access" {
+            t.state_wait_ink
+        } else {
+            t.ink_2
+        };
+        moxen_ui::controls::button(
+            row().h(28.).px(8.).items_center().gap(6.),
+            PERMISSION_CHIP,
+            &title,
+            t,
+        )
+        .fill(if self.open == Some(Kind::Permission) {
+            t.overlay_selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(t.overlay_hover)
+        .expanded(self.open == Some(Kind::Permission))
+        .child(icon(&icons::LOCK, 12.).color(ink))
+        .child(
+            text(words::runtime_name(id))
+                .font(type_::UI_MEDIUM)
+                .color(ink),
+        )
+        .child(icon(&icons::DOWN, 12.).color(t.ink_3))
+        .on_press(|state: &mut State| state.pickers.open(Kind::Permission))
+    }
+
+    fn usage_text(&self, t: Palette) -> El {
+        match self.usage() {
+            Some((words, tone)) => text(words)
+                .font(type_::SMALL.features("'tnum' 1"))
+                .color(look::token(tone, t))
+                .help(words::own(
+                    "Plan usage, as the provider reports it",
+                    "Uso del plan, según el proveedor",
+                )),
+            None => text(words::own("no usage yet", "sin uso todavía"))
+                .font(type_::SMALL)
+                .color(t.ink_3),
+        }
+    }
+
+    /// The picker screen: the composer at the foot of an empty thread canvas,
+    /// with its picker above it.
+    pub fn screen(&self, theme: Theme, width: f32, height: f32) -> El {
+        let t = theme.palette();
+        let column = (width - 96.).clamp(320., 720.);
+        let mut content =
+            col()
+                .w_full()
+                .h_full()
+                .items_center()
+                .justify_end()
+                .pb(28.)
+                .child(col().w(column).child(self.composer(theme)))
+                .child(
+                    row()
+                        .w(column)
+                        .px(8.)
+                        .pt(6.)
+                        .gap(8.)
+                        .items_center()
+                        .child(
+                            text(self.notice.clone().unwrap_or_else(
+                                || match &self.catalog_error {
+                                    Some(why) => why.clone(),
+                                    None => {
+                                        words::own("Preview data", "Datos de muestra").to_string()
+                                    }
+                                },
+                            ))
+                            .font(type_::SMALL)
+                            .color(t.ink_3),
+                        )
+                        .child(el().grow(1.))
+                        .child(self.usage_text(t)),
+                );
+        if let Some(menu) = self.menu(theme) {
+            content = content.child(menu);
+        }
+        col()
+            .key("picker-screen")
+            .w_full()
+            .h(height)
+            .fill(t.surface_canvas)
+            .child(content)
+    }
+}
+
+/// A provider's name over its models, with the account's plan usage on the
+/// right as the TUI's picker puts it.
+fn provider_header(provider: &Provider, usage: Option<(String, &'static str)>, t: Palette) -> El {
+    let mut head = row()
+        .w_full()
+        .h(28.)
+        .items_end()
+        .px(8.)
+        .pb(2.)
+        .gap(6.)
+        .child(
+            text(&provider.name)
+                .font(type_::SMALL.lh(16.))
+                .color(t.ink_3),
+        )
+        .child(el().grow(1.));
+    if let Some((usage, tone)) = usage {
+        head = head.child(
+            text(usage)
+                .font(type_::MICRO.features("'tnum' 1"))
+                .color(look::token(tone, t)),
+        );
+    }
+    head
+}
+
+/// The clock the usage rows read their resets from.
+fn now() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
+fn provider_mark(driver: &str, instance: &str, t: Palette) -> El {
+    icon(&icons::PROVIDER, 14.)
+        .color(look::provider_ink(driver, instance, t))
+        .key(format!("provider-{instance}"))
+}
+
+/// The four bars of an effort level, in the tone the composer gives effort.
+fn meter(filled: usize, total: usize, t: Palette) -> El {
+    let total = total.max(1);
+    row()
+        .gap(2.)
+        .items_end()
+        .h(12.)
+        .children((0..total).map(move |step| {
+            let level = step as f32 / (total - 1).max(1) as f32;
+            el().w(2.5)
+                .h(4. + level * 7.)
+                .radius(1.)
+                .fill(if step < filled { t.effort } else { t.line_2 })
+        }))
+}
+
+fn context_size(model: &ModelInfo, selection: &Selection) -> Option<String> {
+    let knob = model
+        .knobs
+        .iter()
+        .find(|knob| knob.id.to_lowercase().contains("context"))?;
+    let id = catalog::knob_value(knob, selection)?;
+    knob.choices
+        .iter()
+        .find(|choice| choice.id == id)
+        .map(|choice| choice.label.clone())
+}
+
+fn mode_glyph(id: &str) -> &'static rune::Icon {
+    match id {
+        "research" => &glyphs::RESEARCH,
+        "orchestrate" => &glyphs::ORCHESTRATE,
+        "review" => &glyphs::REVIEW,
+        _ => &glyphs::BUILD,
+    }
+}
+
+fn permission_glyph(id: &str) -> &'static rune::Icon {
+    match id {
+        "auto-accept-edits" => &glyphs::AUTO_EDITS,
+        "auto" => &glyphs::AUTO,
+        "full-access" => &glyphs::FULL_ACCESS,
+        _ => &glyphs::SUPERVISE,
+    }
+}

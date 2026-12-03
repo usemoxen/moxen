@@ -382,7 +382,7 @@ impl<S: 'static> Menu<S> {
         let mut keys: Vec<String> = Vec::new();
         let mut labels: Vec<String> = Vec::new();
         let mut actions: Vec<Option<Pick<S>>> = Vec::new();
-        let mut list = col().key(&key).w_full().gap(1.);
+        let mut list = col().key(&key).w_full().gap(1.).pb(6.);
         let mut rows = 0;
         for (index, slot) in slots.into_iter().enumerate() {
             match slot {
@@ -449,6 +449,7 @@ impl<S: 'static> Menu<S> {
                     .key(format!("{key}-scroll"))
                     .w_full()
                     .min_h(0.)
+                    .shrink()
                     .scroll(ScrollSpec::default())
                     .scroll_edge_fade(8.)
                     .scroll_margin(8.)
