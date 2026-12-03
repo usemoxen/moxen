@@ -376,4 +376,107 @@ describe.skipIf(!underBun)("the store cut-over", () => {
       await handle.close();
     }
   });
+
+  it("runs a thread's whole life through the daemon's own database, and maintains the store", async () => {
+    const harness = await source();
+    const connection = connect(harness);
+    // The daemon's startup order: claim the lock, then open (the cut-over of
+    // this format-1 store). Everything below goes through the real SQLite
+    // store — no injected engine, the shape every other server suite does
+    // NOT pin (Neon review's coverage finding).
+    await connection.claimStore();
+    await connection.openStore();
+    expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 2 });
+
+    // One table of the daemon's database, read back through `store sql`.
+    const sql = async (statement: string): Promise<unknown[][]> =>
+      (await connection.query({ type: "store.sql", statement })).rows;
+    // Wait on a condition over that database, not a fixed sleep.
+    const waitForRows = async (statement: string, what: string): Promise<unknown[][]> => {
+      for (let waited = 0; waited < 200; waited += 1) {
+        const rows = await sql(statement);
+        if (rows.length > 0 && rows.every((row) => row.every((value) => value !== null))) return rows;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error(`Timed out waiting for ${what}.`);
+    };
+
+    // Create a thread and run a turn to completion.
+    const project = await connection.dispatch({ type: "project.ensure", cwd: harness.work });
+    const created = await connection.dispatch({
+      type: "thread.create",
+      projectId: project.project.id,
+      title: "e2e main",
+      modelSelection: { instanceId: "opencode", model: "gpt-5.6-sol" },
+    });
+    const mainId = created.threadId;
+    const started = await connection.dispatch({ type: "thread.turn.start", commandId: "e2e-turn", threadId: mainId, message: { text: "do the thing" } });
+    expect(await connection.query({ type: "thread.turn.await", threadId: mainId, turnId: started.turnId })).toMatchObject({ status: "completed" });
+
+    // A delegated task nobody waits on reports back when it settles: the
+    // child's turn carries parentNotice, and its settle marker reaches the
+    // delegation row through the daemon's own transaction.
+    const delegated = await connection.dispatch({
+      type: "thread.delegate",
+      parentThreadId: mainId,
+      task: "Review the notes",
+      isolation: "shared",
+      notify: true,
+      wait: false,
+    });
+    const childId = delegated.child.id;
+    const settled = await waitForRows(
+      `SELECT json_extract(rest, '$.settleGeneration') AS settle FROM delegations WHERE child_thread_id = '${childId}' AND json_extract(rest, '$.settleGeneration') IS NOT NULL`,
+      "the delegated child's settle marker",
+    );
+    expect(Number(settled[0]![0])).toBeGreaterThanOrEqual(1);
+    const childTurns = await sql(`SELECT status FROM turns WHERE thread_id = '${childId}'`);
+    expect(childTurns).toContainEqual(["completed"]);
+    expect((await connection.query({ type: "store.problems" })).problems).toEqual([]);
+
+    // A scheduled turn, moved to a manual continuation in one transaction.
+    const scheduledFor = new Date(Date.now() + 3_600_000).toISOString();
+    await connection.dispatch({ type: "thread.turn.start", commandId: "e2e-held", threadId: mainId, message: { text: "held work" }, scheduledFor });
+    const continued = await connection.dispatch({ type: "thread.continue", commandId: "e2e-continue", threadId: mainId });
+    const continuationId = continued.threadId;
+    const moved = await waitForRows(
+      `SELECT scheduled_for FROM turns WHERE thread_id = '${continuationId}' AND queue_request_id LIKE 'handoff:transfer:%'`,
+      "the scheduled entry on its continuation",
+    );
+    expect(moved[0]![0]).toEqual(scheduledFor);
+    expect(await sql(`SELECT count(*) FROM turns WHERE thread_id = '${mainId}' AND status = 'interrupted' AND json_extract(rest, '$.handoff.landed') = 1`))
+      .toContainEqual([1]);
+    // The continuation's opener settles too, so nothing is left running.
+    await waitForRows(
+      `SELECT id FROM turns WHERE thread_id = '${continuationId}' AND status = 'completed'`,
+      "the continuation's opener to settle",
+    );
+
+    // Settle and unsettle the family.
+    await connection.dispatch({ type: "thread.settle", commandId: "e2e-settle", threadId: mainId });
+    expect((await connection.query({ type: "thread.inspect", threadId: mainId })).thread.settledAt).toEqual(expect.any(String));
+    await connection.dispatch({ type: "thread.unsettle", commandId: "e2e-unsettle", threadId: mainId });
+    expect((await connection.query({ type: "thread.inspect", threadId: mainId })).thread.settledAt).toBeNull();
+
+    // Maintenance: a backup outside the store, a clean check.
+    const target = path.join(path.dirname(harness.root), `${path.basename(harness.root)}-e2e-backup.db`);
+    const backup = await connection.dispatch({ type: "store.backup", commandId: "e2e-backup", file: target });
+    expect(backup.bytes).toBeGreaterThan(0);
+    expect((await connection.query({ type: "store.check" })).ok).toBe(true);
+
+    // The prune's dry run lists the legacy ledgers; one ordinary write later
+    // (the tables have grown past the import's counts), the real run removes
+    // exactly them and the store keeps answering.
+    const dry = await connection.dispatch({ type: "store.prune-legacy", commandId: "e2e-prune-dry", dryRun: true });
+    expect(dry.reason).toBe(null);
+    expect(dry.files.length).toBeGreaterThan(0);
+    await connection.dispatch({ type: "thread.turn.start", commandId: "e2e-turn-2", threadId: mainId, message: { text: "one more thing" }, wait: true });
+    const pruned = await connection.dispatch({ type: "store.prune-legacy" });
+    expect(pruned.files.map((file) => file.path)).toEqual(dry.files.map((file) => file.path));
+    for (const file of pruned.files) expect(existsSync(path.join(harness.root, ...file.path.split("/")))).toBe(false);
+    const list = await connection.query({ type: "threads.list" });
+    expect(list.threads.map((thread) => thread.id)).toContain(mainId);
+    expect((await connection.query({ type: "store.problems" })).problems).toEqual([]);
+    await rm(target, { force: true });
+  });
 });
