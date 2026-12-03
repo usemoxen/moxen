@@ -72,7 +72,7 @@ jobs:
   publish:
     name: publish
     # Only a tag publishes, and only when both platforms passed. A hand run stops after `build`.
-    # The notes are the install steps (one source: scripts/release-notes.ts) above the generated changelog.
+    # The notes are the install steps (one source: scripts/release-notes.ts) above the changelog (docs/changelog/<version>.md when it exists, else generated).
     if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
@@ -97,6 +97,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           ls -l release
-          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="$TAG" --jq .body > changelog.md
+          # A version with a written changelog (docs/changelog/<version>.md) ships that; any other
+          # version falls back to GitHub's generated notes, as before.
+          if [ -f "docs/changelog/${TAG#v}.md" ]; then
+            cp "docs/changelog/${TAG#v}.md" changelog.md
+          else
+            gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="$TAG" --jq .body > changelog.md
+          fi
           bun scripts/release-notes.ts "$TAG" --changelog changelog.md --out notes.md
           gh release create "$TAG" release/* install.sh install.ps1 --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md --verify-tag
