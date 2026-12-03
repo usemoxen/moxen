@@ -6,7 +6,7 @@ page holds the approved design (MXN-378), trimmed to its decisions. The
 measurements stay because they are what the performance budget is checked
 against. The legacy JSONL tree is kept untouched as the rollback copy.
 
-**Status:** the cut-over (step 8, MXN-399) landed: the daemon's store is
+**Status:** shipped in 0.2.0. The cut-over (step 8, MXN-399) landed: the daemon's store is
 SQLite, always — a store whose marker names the JSONL engine (format 1) is
 imported into `store.db` on open, verified, and its marker stamped format 2
 before anything else runs; `store.db` is then the store and the JSONL tree is
@@ -35,8 +35,8 @@ macOS arm64, Bun 1.3.11):
 The wins are not one thread's speed. They are the 983-file directory leaving
 every list and poll, a "rewrite the whole ledger to change one field" becoming
 one `UPDATE`, and real multi-row transactions replacing the staging, repair and
-reconcile machinery in MXN-371 (about 510 lines become about 150, when the
-cut-over deletes the JSONL engine's copy of the protocol).
+reconcile machinery in MXN-371 on the SQLite path (the JSONL engine's copy
+remains only as the import source and crash-machinery reference).
 
 ## Runtime
 
@@ -585,8 +585,7 @@ protocol survives as the JSONL engine's own crash machinery (kept with the
 engine as the import source) and still completes claims the JSONL engine
 staged before an import; the queue pass keeps resuming those. A usage-driven
 stored handoff's follow-up move still stages through that protocol (it needs
-the queue pass's
-every-pass resume), and moves to the transaction with MXN-388.
+the queue pass's every-pass resume via `migrateStagedMessages`).
 
 `defer(fn)` starts callbacks in registration order after COMMIT, without
 waiting for promises they return. A throw or rejection reports
@@ -681,7 +680,7 @@ off. Delegations are real now, so that machinery records genuine failures
 only.
 
 **Streaming appends swallow write failures (pre-existing).** The live turn
-recorder (`execute.ts` lines 1712, 1832, 1923) chains
+recorder (`execute.ts` lines 1736, 1856, 1947) chains
 `store.appendLedger(...).catch(() => undefined)` for streaming activity rows,
 interim assistant notes, and unfinished streamed text so a storage failure
 never aborts an in-flight turn. In SQLite mode, a failed streaming append
@@ -708,8 +707,8 @@ Step 9 (MXN-400) added `moxen store path`, `info`, `sql`, `dump`, `check`,
 `backup` and `prune-legacy` — the reading that replaces pointing `jq` at the
 ledgers (`docs/cli.md` has each command's flags and `--json` envelope). They
 exist so a store can be inspected without touching the JSONL files, and so
-that once the cut-over lands, the kept legacy tree can finally be removed with
-a command instead of by hand.
+that the kept legacy tree can be removed with a command instead of by hand
+after the cut-over.
 
 **Read-only, by construction.** Every command is answered by the server — a
 client never opens the database, which the layering contract already forbids —
@@ -785,7 +784,7 @@ bounded by the largest thread, not the store. Each NDJSON line is
 
 ## Performance budget
 
-| path | today | SQLite | p95 target |
+| path | JSONL (before) | SQLite | p95 target |
 |---|---|---|---|
 | sidebar poll: threads + turns + queued counts | 39–41 ms | 5.1 ms list, 0.01 ms turns, 0.59 ms counts → ≤ 8 ms | 15 ms |
 | open a thread, first paint (largest) | 12.1–12.5 ms | 4.1 ms fetch, 13.8 ms fetch + parse | 30 ms |
@@ -855,18 +854,18 @@ resumability, and idempotence. Budget 30–60 s on a loaded Windows runner, once
 
 ## Rollout
 
-| # | Step |
-|---|---|
-| 1 | connection, pragmas, identity, schema v1, migration runner (**this issue**) |
-| 2 | import the JSONL store (per-thread transaction, quarantine, idempotent re-import, counts, crash/resume) |
-| 3 | read the thread record and transcript from SQLite |
-| 4 | write turns, messages, activities and the thread record through SQLite |
-| 5 | `transaction(fn)` with synchronous callbacks and deferred effects |
-| 6 | collapse the manual-continue queue transfer into one transaction |
-| 7 | delegations and research runs in SQLite (**landed**, MXN-398) |
-| 8 | cut over, import on open, `FORMAT_TOO_NEW` for a newer schema, keep the legacy tree (**landed**, MXN-399) |
-| 9 | `moxen store path/info/sql/dump/check/backup/prune-legacy` (**landed**, MXN-400) |
-| 10 | later: FTS5 search and activity payload compression |
+| # | Step | Status |
+|---|---|---|
+| 1 | connection, pragmas, identity, schema v1, migration runner (MXN-392) | landed (0.2.0) |
+| 2 | import the JSONL store (per-thread transaction, quarantine, idempotent re-import, counts, crash/resume; MXN-393) | landed (0.2.0) |
+| 3 | read the thread record and transcript from SQLite (MXN-394) | landed (0.2.0) |
+| 4 | write turns, messages, activities and the thread record through SQLite (MXN-395) | landed (0.2.0) |
+| 5 | `transaction(fn)` with synchronous callbacks and deferred effects (MXN-396) | landed (0.2.0) |
+| 6 | collapse the manual-continue queue transfer into one transaction (MXN-397) | landed (0.2.0) |
+| 7 | delegations and research runs in SQLite (MXN-398) | landed (0.2.0) |
+| 8 | cut over, import on open, `FORMAT_TOO_NEW` for a newer schema, keep the legacy tree (MXN-399) | landed (0.2.0) |
+| 9 | `moxen store path/info/sql/dump/check/backup/prune-legacy` (MXN-400) | landed (0.2.0) |
+| 10 | FTS5 search and activity payload compression | later |
 
 ## Risks
 
@@ -877,12 +876,12 @@ resumability, and idempotence. Budget 30–60 s on a loaded Windows runner, once
   rescue path. "Warn and continue" now covers semantic problems, not pages.
 - **A slow query freezes the daemon.** Keep the budget; anything over 20 ms
   goes to a worker or idle time.
-- **macOS uses the system SQLite.** The probe refuses an old one; the release
-  notes should say a very old macOS may need an update.
+- **macOS uses the system SQLite.** The probe refuses an old one; macOS 13
+  or newer (SQLite 3.39+) is required (see [install.md](install.md#requirements)).
 - **Windows locks the file after close.** No delete or replace of `store.db` in
   a live process; see above.
-- **A second writer.** Today only `server.lock` prevents it; SQLite serialises
-  and detects it, with `busy_timeout` and `BEGIN IMMEDIATE` as the backstop.
+- **A second writer.** On JSONL only `server.lock` prevented it; SQLite also
+  serialises and detects it, with `busy_timeout` and `BEGIN IMMEDIATE` as the backstop.
   CLI store access is read-only (`query_only`).
 - **The import is one-way.** It can lose rows that do not parse (a bad line, a
   record with no id); those are quarantined. Parseable rows with duplicate ids
