@@ -149,7 +149,7 @@ A release is a `v<version>` tag, where the version is `package.json`'s (the one 
 uploads it as a workflow artifact. A `publish` job, only on a tag and only once both platforms pass, creates
 the GitHub Release with both archives, their `.sha256` files and the `install.sh` / `install.ps1` one-line
 installers; its notes are the install steps (`releaseInstallNotes` in `src/core/release.ts`, one source shared
-with the README) above the changelog, composed by `bun scripts/release-notes.ts --changelog`, never `--generate-notes` alone.
+with the by-hand steps in `docs/install.md`) above the changelog, composed by `bun scripts/release-notes.ts --changelog`, never `--generate-notes` alone.
 The changelog is `docs/changelog/<version>.md` when that file exists (write it for every release: GitHub's generated
 notes only list pull requests and miss direct merges), else GitHub's generated notes (`gh api .../releases/generate-notes`). Running the workflow by hand (`workflow_dispatch`)
 does everything except publish, so use it to try a change to the release itself. A release run is never cancelled.
