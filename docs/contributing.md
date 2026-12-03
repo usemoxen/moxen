@@ -21,7 +21,9 @@ through `server/` (`ClientApi`) for every operation, `doctor` included
 exceptions.
 
 - `src/core/` — the domain, with no opinion about how it is driven:
-  `providers/` (the four driver implementations + `spi.ts`), `threads/`
+  `providers/` (the provider drivers — `claude`, `opencode`, `codex`, `chatgpt`,
+  `harness`, `antigravity`, `vibe`, `acp` — plus `spi.ts`, `accounts.ts`,
+  `accountlogin.ts`, and `lazymcp.ts`), `threads/`
   (store, lifecycle, turn runner, tool-activity mapping, read views, and
   `operations.ts` — handover, delegation, send policies — that every
   client calls), `projects/` (registry + workspace resolution),
@@ -57,8 +59,10 @@ exceptions.
   server process; `mcp/` is the `moxen` MCP server provider sessions get,
   over `ClientApi`: the delegation tools (`delegate`, `task_status`, `models`,
   `task_cancel`, `task_settle`, `task_unsettle`, `task_snooze`, `task_send`,
-  `task_ask`, `message_queue`,
-  `thread_search`, `thread_read`, `image_gen`, `thread_continue`) plus the
+  `task_ask`, `message_queue`, `message_queue_list`, `message_queue_edit`,
+  `message_queue_remove`, `thread_search`, `thread_read`, `image_gen`,
+  `thread_continue`, `settings_read`, `context_usage`, `usage_status`,
+  `knowledge_search`, `knowledge_read`, `web_fetch`) plus the
   project tools (`project_list`, `project_resolve`, for every session, and
   `project_register` — the one registry write an agent has, authorized
   inside the server against the calling thread's live state: never a
@@ -69,8 +73,9 @@ exceptions.
   image-generation, hand-off and checklist tools are offered per session;
   `moxenToolsFor` in `server/mcp/tools.ts` decides).
   **New frontend surface goes here, not into a client.**
-- `src/cli/` — a client: `index.ts` (command definitions; thin dispatch
-  over the modules below), `output.ts`, `doctor.ts`, `server.ts`
+- `src/cli/` — a client: `index.ts` (entry point, standalone mode and bare-invocation
+  dispatch), `program.ts` (command definitions; thin dispatch over the modules below),
+  `output.ts`, `doctor.ts`, `server.ts`
   (`server start|status|stop`), `selfupdate.ts`, `update.ts` (provider
   updaters), `remote.ts` (paired servers and remote access), and `catalog/`,
   `handover/`, `harness/` (Harness profiles), `infra/` (`client.ts` — the
@@ -87,6 +92,8 @@ exceptions.
   - `model/` — pure projection logic (`thread.ts`, `turns.ts`, `activity.ts`, …), genuinely cross-cutting across features.
   - `hooks/` — shared runtime hooks used across features (`useToasts`, `useClipboard`, `useHover`, `useAnimTick`).
   - `render-check/` — snapshot harness: `fixtures.ts` (mock client/builders), `helpers.ts`, `scenarios/*.ts` (one file per feature area); `render-check.tsx` at the top level is the slim orchestrator that runs them in sequence against a mock client with scripted input and captures char frames. No live terminal needed. For colour, `bun run check:tui:frames` paints every frame the walkthrough captures (named by each scenario's `--- label ---`, identical frames once; `--theme a,b|all`, `--filter text`), through the `testRender` shim in `render-check/testrender.ts` that every scenario imports instead of opentui's own. `bun run check:tui:gallery` draws each component of `render-check/gallery/` alone in every theme and builds a sheet per component comparing them (`shots/gallery/sheets/`); the settings page is in it too, one entry per screen of it — each sidebar page, each profile's and MCP server's pages, a model's page and the add-a-profile and add-a-server wizards — and per kind of setting editor (`gallery/settings.tsx`, drawn from `core/configschema.ts`, with an empty config and a configured one), and `check:tui` fails when a non-hidden setting is never drawn on some page; a component needs an entry there or a name on the `NOT_YET` list in `gallery/tests/coverage.test.ts`. `bun run check:tui:shots` renders a few screens (188×53, JetBrains Mono with ligatures when Raqm is available) in every theme and paints them as PNGs under the untracked `shots/<theme>/` (`render-check/shots.tsx` dumps each cell's glyph and colours, `scripts/render-shots.py` paints them with Pillow); open them to judge a palette. `bun run stats:sheet` draws the stats card in every theme for all time, 30 days and 7 days from this machine's real usage and lays them out as one contact sheet (`shots/stats/stats-themes.png`, the cards full size under `shots/stats/cards/`; `--out dir`, `--theme a,b`). The contrast test in `tui/model/tests/theme.test.ts` is the automatic bar for a theme's text colours.
+- `src/desktop/` — the standalone Rust/GPUI desktop client (in development; not part of release downloads yet), checked by the `desktop` job in `.github/workflows/ci.yml`.
+- `src/finances/` — the Rust finances workspace, checked by the `finances` job in `.github/workflows/ci.yml`.
 - `mods/` — mods shipped in the package: `agent-skills`, loaded into Claude sessions as a local plugin (serves the user's own `.agents/skills`, which Claude Code does not read itself), and `opencode-compaction`, loaded into OpenCode servers Moxen starts (it runs OpenCode's compaction with Moxen's summary prompt, and restores the recent exchange tail afterwards). Check a Claude mod with `claude plugin validate mods/<name>` and `claude plugin test mods/<name>`.
 - `parsers-config.json` / `parsers-build.json` — the tree-sitter grammars under `src/core/syntax/`: the first lists grammars with a published wasm, the second those built from a pinned source (`bun scripts/build-tree-sitter-grammars.ts`, needs the `tree-sitter` CLI). `bun run update:tree-sitter-assets` also rewrites every `LICENSE` there and `THIRD_PARTY_LICENSES.md`.
 - `docs/` — Moxen docs plus `external/`, mirrors of the Claude Code and OpenCode v2 docs we check behavior against. `bun run update:docs` refreshes the mirrors (`claude`, `opencode`, `--dry-run`, `--prune`); `git diff docs` after a run is the changelog.
@@ -209,7 +216,7 @@ does everything except publish, so use it to try a change to the release itself.
 
 ## Boundaries
 
-- Never print or persist provider credentials. Provider CLIs own their own logins; we only ever observe credential *presence*. The keys Moxen itself needs (a Moxen Harness profile's API key, a web-search key, MCP secrets) are stored only in the OS keychain through `core/secrets.ts` (`Bun.secrets`: Keychain, Credential Manager, libsecret); config holds a `keychain:<name>` reference or an env var name, never the key, and nothing prints one. The same rule governs forges: `gh` and `glab` own their logins, so `core/forge/` shells out to them and never handles a token. `forge.*` config is executable paths and an off switch, nothing more.
+- Never print or persist provider credentials. Provider CLIs own their own logins; we only ever observe credential *presence*. The keys Moxen itself needs (a Moxen Harness profile's API key, Sign in with ChatGPT OAuth tokens, a web-search key, MCP secrets, and remote-pairing device tokens and TLS keys) are stored only in the OS keychain through `core/secrets.ts` (`Bun.secrets`: Keychain, Credential Manager, libsecret); config holds a `keychain:<name>` reference or an env var name, never the key, and nothing prints one. The same rule governs forges: `gh` and `glab` own their logins, so `core/forge/` shells out to them and never handles a token. `forge.*` config is executable paths and an off switch, nothing more.
 - Settings live in one table (`core/configschema.ts`). Adding a setting means adding a descriptor there — never a key list in a client — so `moxen config` and the TUI settings page stay in step by construction. A structured list (the harness profiles) is a `list` kind: its fields are `ListField`s next to the owner of the rules (`providers/harness/profileschema.ts`), its entries are addressed by id (`key[<id>].<field>`, see `core/configlist.ts`), the owner's validation runs on every edit through `normalizeConfig`, and the entries a client draws come from a `ListItemView` builder registered in `describeSettings`. A client never restates a range or a precedence rule.
   - A descriptor says what a description must not: when a change applies (`appliesAt`: next session, OpenCode restart, Moxen server restart; `--json config list` still derives `restartRequired` from it), what applies while it is unset (`fallback`: another key, a value decided elsewhere, a plain text, or a named resolver; `describeSettings` resolves it into `effective`, which the page's Default names), and when it is shown (`visibleWhen`, and on list fields `visibleWhen` relative to the item). A boolean with no default is three-way on the page: Default, On, Off.
   - A list field says it with `unset` (a value, or a few words such as "the server's"), and a field whose own item decides its choices (an effort the profile's models list) is an `effort` kind, offered as `ListFieldView.choices`. A group's shared advice is `groupDescription`, said once under its heading.
@@ -219,7 +226,7 @@ does everything except publish, so use it to try a change to the release itself.
     2. An optional second gives a trade-off or warning worth knowing ("uses far more tokens", "touches the network each time the panel opens").
     3. Never in prose: what applies while unset (`fallback`, `unset`), when a change applies (`appliesAt`), which tab another setting is on (refer to it by its label, "the global 'Compact at'"; the page generates where it lives), or what values exist (each choice has its own line).
     4. One word per concept: "hand off" (never handover or hand-off), "compact", "share of the window" against "size", "provider" against "model server" (a Harness profile's endpoint), "thread" against "session" (a session is the provider process behind a thread).
-    5. A setting every provider has comes from one template with the provider's name put in (`toolSettings`, `sessionSettings`, `longThreadSettings`), so the three tabs cannot drift.
+    5. A setting every provider has comes from one template with the provider's name put in (`toolSettings`, `sessionSettings`, `longThreadSettings`), so the provider tabs cannot drift.
 - Keep local project discovery read-only; fall back to authenticated HTTP when the projection DB/schema is unavailable.
 - Pass handover prompts as argv/stdin arrays, never concatenated into shell commands.
 - Vendoring third-party code needs its notice to travel with it: MIT-licensed reuse is permitted, the combined work stays AGPL-3.0-only, never relicense vendored files and never strip notices. Grammar licenses are generated (`bun run update:tree-sitter-assets` rewrites `THIRD_PARTY_LICENSES.md`); non-grammar vendored code is recorded in `THIRD_PARTY_NOTICES.md`, creating it if absent.
@@ -233,7 +240,7 @@ the synthetic transcript, sidebar and reply-render benchmarks; `--profile`
 also writes a CPU profile. Run it separately from tests or builds when
 comparing timings.
 
-The suite is large (~3.1k tests in 274 files) and an audit found it is not padded: almost nothing lacks an assertion and almost nothing duplicates anything, because nearly every test pins something that went wrong once. So the rule is **do not add tests for coverage's sake**, and when you do add one, add it where the area already pins that behavior.
+The suite is large (355 test files) and an audit found it is not padded: almost nothing lacks an assertion and almost nothing duplicates anything, because nearly every test pins something that went wrong once. So the rule is **do not add tests for coverage's sake**, and when you do add one, add it where the area already pins that behavior.
 
 - **Write a test only to pin** one of: a bug that happened (put the failure in the title — "does not X when Y"), a byte or wire contract (the envelope goldens, `protocol.ts`), a safety boundary (credentials, worktree isolation, layering), or a non-obvious invariant a future edit would silently break.
 - **Do not write** tests of types, trivial getters or pass-through wiring; tests that restate the implementation; one `it` per input where an `it.each` table says it once; a new render-check frame for behavior a `model/*.test.ts` already covers.
