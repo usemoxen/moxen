@@ -480,12 +480,29 @@ impl Pickers {
 
     /// The composer: its chips, its field and its bar.
     pub fn composer(&self, theme: Theme) -> El {
+        self.composer_with(theme, false, false)
+    }
+
+    /// The same composer inside an open thread: while a turn runs the field
+    /// steers it and Stop stands beside Send, which queues the message.
+    pub fn thread_composer(&self, theme: Theme, running: bool) -> El {
+        self.composer_with(theme, running, true)
+    }
+
+    /// `compact` leaves the plan usage out of the bar, for a thread whose own
+    /// status line carries it.
+    fn composer_with(&self, theme: Theme, running: bool, compact: bool) -> El {
         let t = theme.palette();
+        let placeholder = if running {
+            crate::thread::words::steer()
+        } else {
+            words::ask_follow_up()
+        };
         let field = text_input(&self.edit, type_::BODY)
             .key("message")
             .w_full()
-            .label(words::ask_follow_up())
-            .placeholder(words::ask_follow_up(), t.ink_3)
+            .label(placeholder)
+            .placeholder(placeholder, t.ink_3)
             .caret(t.ink_1, t.accent_soft)
             .on_edit(|state: &mut State| &mut state.pickers.edit);
         let can_send = !self.edit.text.trim().is_empty();
@@ -519,8 +536,13 @@ impl Pickers {
                 t,
                 true,
             ))
-            .child(el().w(6.))
-            .child(self.usage_text(t))
+            .child(el().w(6.));
+        let bar = if compact {
+            bar
+        } else {
+            bar.child(self.usage_text(t))
+        };
+        let bar = bar
             .child(el().grow(1.))
             .child(moxen_ui::controls::icon_button(
                 "improve",
@@ -543,8 +565,24 @@ impl Pickers {
                 t,
                 true,
             ))
-            .child(el().size(1., 14.).fill(t.line_2))
-            .child(send);
+            .child(el().size(1., 14.).fill(t.line_2));
+        let bar = if running {
+            bar.child(
+                moxen_ui::controls::icon_button(
+                    "stop",
+                    crate::thread::words::stop(),
+                    &crate::glyphs::STOP,
+                    t,
+                    true,
+                )
+                .radius(radius::FULL)
+                .fill(t.state_fail_soft)
+                .hover_fill(t.state_fail_soft),
+            )
+            .child(send)
+        } else {
+            bar.child(send)
+        };
         col()
             .key("composer")
             .w_full()

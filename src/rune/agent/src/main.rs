@@ -12,6 +12,7 @@ mod slash;
 mod state;
 #[cfg(test)]
 mod tests;
+mod thread;
 mod words;
 
 use moxen_ui::{
@@ -19,7 +20,7 @@ use moxen_ui::{
     icons,
     tokens::{self, type_},
 };
-use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, icon, row, text};
+use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, el, icon, row, text};
 use state::State;
 
 const SIDEBAR: f32 = 280.;
@@ -41,7 +42,9 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.settings.close();
             return true;
         }
-        return false;
+        // The transcript has no overlay of its own: Escape never stops a
+        // running turn, and a waiting approval needs an explicit answer.
+        return matches!(s.screen, state::Screen::Thread) && thread::escape(s);
     }
     if !ev.mods.primary() || ev.mods.shift || ev.mods.alt {
         return false;
@@ -133,14 +136,36 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             )
             .child(icon(&icons::MARK, 18.).color(t.ink_1));
     }
-    bar = bar.child(
-        text(title.map_or("New thread", |t| &t.title))
-            .font(type_::UI_MEDIUM)
-            .color(t.ink_1),
-    );
+    if s.screen == state::Screen::Thread {
+        bar = bar
+            .child(
+                text(&s.thread.fixture.project)
+                    .font(type_::UI)
+                    .color(t.ink_3),
+            )
+            .child(text("/").font(type_::UI).color(t.ink_3))
+            .child(
+                text(&s.thread.fixture.title)
+                    .font(type_::UI_MEDIUM)
+                    .color(t.ink_1)
+                    .truncate(),
+            )
+            .child(el().grow(1.));
+        if let Some(pill) = thread::pill(s, theme) {
+            bar = bar.child(pill);
+        }
+    } else {
+        bar = bar.child(
+            text(title.map_or("New thread", |t| &t.title))
+                .font(type_::UI_MEDIUM)
+                .color(t.ink_1),
+        );
+    }
     let content = if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
         s.pickers
             .screen(theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
+    } else if s.screen == state::Screen::Thread {
+        thread::view(s, theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
     } else {
         match title {
             None => new_thread::view(

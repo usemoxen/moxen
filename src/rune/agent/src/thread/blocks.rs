@@ -1,0 +1,856 @@
+//! The blocks a transcript is made of, and how each one draws.
+//!
+//! Rows come from the data crate already read: a message is a message, and a
+//! run of tool calls is one group until a message interrupts it. Grouping
+//! happens once, when the fixture loads, so a frame only draws the rows in the
+//! window.
+
+use moxen_agent_data::{
+    model::{ContinuedKind, Message, TaskNotice},
+    thread_fixtures::Fixture,
+    transcript::Row,
+};
+use moxen_ui::{
+    Palette, Theme, controls, marks,
+    tokens::{radius, type_},
+};
+use rune::{Color, El, TextStyle, col, el, icon, row, text};
+
+use super::{Thread, tools, words};
+use crate::state::State;
+
+/// How the person answered an approval request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// This one request.
+    Once,
+    /// Every request of this tool, for the session.
+    Session,
+    /// Not this time.
+    Deny,
+}
+
+impl Decision {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Once => words::allow_once(),
+            Self::Session => words::allow_session(),
+            Self::Deny => words::deny(),
+        }
+    }
+}
+
+/// What a step did, which picks its glyph, its verb and its colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Command,
+    Read,
+    Search,
+    Edit,
+    /// A file the run wrote whole, which reads as `Created`.
+    Created,
+    Thought,
+    /// Any other tool call: an MCP tool, a subagent, a task.
+    Tool,
+}
+
+impl Kind {
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Command => words::ran(),
+            Self::Read => words::read(),
+            Self::Search => words::searched(),
+            Self::Edit => words::edited(),
+            Self::Created => words::created(),
+            Self::Thought => words::thought(),
+            Self::Tool => "",
+        }
+    }
+
+    /// The colour of a step's glyph: the tool's own tone, never a state.
+    pub fn ink(self, t: Palette) -> Color {
+        match self {
+            Self::Command => t.tool_command,
+            Self::Read | Self::Search => t.tool_read,
+            Self::Edit | Self::Created => t.tool_edit,
+            Self::Thought | Self::Tool => t.ink_3,
+        }
+    }
+}
+
+/// One tool call inside a group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub key: String,
+    pub kind: Kind,
+    pub summary: String,
+    pub output: String,
+    pub meta: String,
+    pub failed: bool,
+    pub running: bool,
+}
+
+impl Step {
+    /// The one line a step shows beside its verb.
+    pub fn target(&self) -> &str {
+        &self.summary
+    }
+
+    /// The diff lines the detail draws, when the output is a diff.
+    pub fn diff(&self) -> Option<Vec<DiffLine>> {
+        let mut number = 0;
+        let lines: Vec<DiffLine> = self
+            .output
+            .lines()
+            .filter(|line| {
+                line.starts_with("@@") || line.starts_with("+ ") || line.starts_with("- ")
+            })
+            .map(|line| {
+                let mut parsed = DiffLine::parse(line);
+                if !parsed.hunk {
+                    number += 1;
+                    parsed.number = number.to_string();
+                }
+                parsed
+            })
+            .collect();
+        (self.kind == Kind::Edit || self.kind == Kind::Created)
+            .then_some(lines)
+            .filter(|lines: &Vec<DiffLine>| !lines.is_empty())
+    }
+}
+
+/// One line of a step's diff, with the number it draws in the gutter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiffLine {
+    pub number: String,
+    pub sign: &'static str,
+    pub text: String,
+    pub added: bool,
+    pub removed: bool,
+    pub hunk: bool,
+}
+
+impl DiffLine {
+    fn parse(line: &str) -> Self {
+        if line.starts_with("@@") {
+            return Self {
+                number: String::new(),
+                sign: "",
+                text: line.trim().to_string(),
+                added: false,
+                removed: false,
+                hunk: true,
+            };
+        }
+        let (sign, text) = line.split_at(1);
+        let text = text.trim_start_matches(' ');
+        let (added, removed) = (sign == "+", sign == "-");
+        Self {
+            number: String::new(),
+            sign: if added {
+                "+"
+            } else if removed {
+                "−"
+            } else {
+                " "
+            },
+            text: text.to_string(),
+            added,
+            removed,
+            hunk: false,
+        }
+    }
+}
+
+/// A quiet card the server wrote into the conversation, never a prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The thread was handed to a fresh context with a summary.
+    Handoff,
+    /// The turn came back after its background tasks settled.
+    Background,
+    /// Shared usage is nearly exhausted and the turn is wrapping up.
+    Protection,
+    /// The provider stopped at a usage limit.
+    Limit,
+    /// A turn carried new runtime instructions.
+    Instructions,
+}
+
+/// What a reader scrolls through.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Block {
+    User {
+        key: String,
+        text: String,
+        images: usize,
+        at: String,
+    },
+    Assistant {
+        key: String,
+        text: String,
+        at: String,
+        /// The first block of a turn carries the model and its time.
+        head: bool,
+        /// Still being written.
+        streaming: bool,
+    },
+    Plan {
+        key: String,
+        text: String,
+        at: String,
+        implemented: bool,
+    },
+    /// A run of tool calls, drawn as one collapsible group.
+    Tools {
+        key: String,
+        steps: Vec<Step>,
+    },
+    Failure {
+        key: String,
+        text: String,
+    },
+    Notice {
+        key: String,
+        kind: Notice,
+        at: String,
+        detail: Option<String>,
+    },
+    Tasks {
+        key: String,
+        tasks: Vec<TaskNotice>,
+        at: String,
+    },
+}
+
+impl Block {
+    pub fn key(&self) -> &str {
+        match self {
+            Self::User { key, .. }
+            | Self::Assistant { key, .. }
+            | Self::Plan { key, .. }
+            | Self::Tools { key, .. }
+            | Self::Failure { key, .. }
+            | Self::Notice { key, .. }
+            | Self::Tasks { key, .. } => key,
+        }
+    }
+}
+
+/// Groups the rows into blocks: a run of tool calls is one group, and the
+/// first block of a turn carries the model header.
+pub fn project(rows: &[Row], fixture: &Fixture) -> Vec<Block> {
+    let mut blocks: Vec<Block> = vec![];
+    let mut steps: Vec<Step> = vec![];
+    let mut started: Option<String> = None;
+    let streaming_key = rows
+        .last()
+        .map(|row| row.key.as_str())
+        .filter(|_| fixture.status == moxen_agent_data::model::Status::Running);
+    for row in rows {
+        match &row.message {
+            Message::Tool { name, summary, .. } if name == "error" => {
+                flush(&mut blocks, &mut steps, &mut started);
+                blocks.push(Block::Failure {
+                    key: row.key.clone(),
+                    text: summary.clone(),
+                });
+                continue;
+            }
+            Message::Tool { .. } => {
+                if let Some(step) = step(&row.key, &row.message) {
+                    started.get_or_insert_with(|| row.key.clone());
+                    steps.push(step);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        flush(&mut blocks, &mut steps, &mut started);
+        let at_home = row.key.as_str() == streaming_key.unwrap_or_default();
+        let first_of_turn = matches!(
+            blocks.last(),
+            None | Some(Block::User { .. }) | Some(Block::Notice { .. })
+        );
+        blocks.push(match &row.message {
+            Message::User { text, images } => Block::User {
+                key: row.key.clone(),
+                text: text.clone(),
+                images: images.len(),
+                at: sent_at(fixture, &row.key),
+            },
+            Message::Assistant { text, at } => Block::Assistant {
+                key: row.key.clone(),
+                text: text.clone(),
+                at: at.clone(),
+                head: first_of_turn || at_home,
+                streaming: at_home,
+            },
+            Message::Plan {
+                text,
+                implemented,
+                at,
+            } => Block::Plan {
+                key: row.key.clone(),
+                text: text.clone(),
+                at: at.clone(),
+                implemented: *implemented,
+            },
+            Message::UsageLimit {
+                label,
+                resets_at,
+                wrap_up,
+                at,
+            } => Block::Notice {
+                key: row.key.clone(),
+                kind: if *wrap_up {
+                    Notice::Protection
+                } else {
+                    Notice::Limit
+                },
+                at: at.clone(),
+                detail: limits(label.as_deref(), resets_at.as_deref()),
+            },
+            Message::UsageProtection { at } => Block::Notice {
+                key: row.key.clone(),
+                kind: Notice::Protection,
+                at: at.clone(),
+                detail: None,
+            },
+            Message::Continued { kind, at } => Block::Notice {
+                key: row.key.clone(),
+                kind: match kind {
+                    ContinuedKind::Handoff => Notice::Handoff,
+                    ContinuedKind::Background => Notice::Background,
+                    ContinuedKind::UsageReset => Notice::Limit,
+                },
+                at: at.clone(),
+                detail: None,
+            },
+            Message::InstructionsUpdated { changes, at } => Block::Notice {
+                key: row.key.clone(),
+                kind: Notice::Instructions,
+                at: at.clone(),
+                detail: Some(moxen_agent_data::model::format_instructions_update_detail(
+                    changes.as_ref(),
+                )),
+            },
+            Message::TaskNotification { tasks, at } => Block::Tasks {
+                key: row.key.clone(),
+                tasks: tasks.clone(),
+                at: at.clone(),
+            },
+            // Tool rows never reach here: the match above claims them.
+            Message::Tool { .. } => continue,
+        });
+    }
+    flush(&mut blocks, &mut steps, &mut started);
+    blocks
+}
+
+fn flush(blocks: &mut Vec<Block>, steps: &mut Vec<Step>, started: &mut Option<String>) {
+    if steps.is_empty() {
+        return;
+    }
+    blocks.push(Block::Tools {
+        key: started.take().unwrap_or_default(),
+        steps: std::mem::take(steps),
+    });
+}
+
+/// When the server recorded the message `key` names, as the row shows it.
+fn sent_at(fixture: &Fixture, key: &str) -> String {
+    fixture.thread["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|message| message["id"].as_str() == Some(key))
+        .and_then(|message| message["createdAt"].as_str())
+        .and_then(moxen_agent_data::live::parse_iso_ms)
+        .map(moxen_agent_data::transcript::clock)
+        .unwrap_or_default()
+}
+
+/// The step a tool row draws, if it is one.
+#[cfg(test)]
+pub fn step_of(key: &str, message: &Message) -> Option<Step> {
+    step(key, message)
+}
+
+/// A failed tool call reads as a failure, not as an edit that happened to
+/// return an error.
+fn step(key: &str, message: &Message) -> Option<Step> {
+    let Message::Tool {
+        name,
+        summary,
+        output,
+        meta,
+        failed,
+        running,
+    } = message
+    else {
+        return None;
+    };
+    let kind = match name.as_str() {
+        "command" => Kind::Command,
+        "read" => Kind::Read,
+        "search" => Kind::Search,
+        "thought" => Kind::Thought,
+        "edit" => {
+            if created(output) {
+                Kind::Created
+            } else {
+                Kind::Edit
+            }
+        }
+        _ => Kind::Tool,
+    };
+    Some(Step {
+        key: key.to_string(),
+        kind,
+        summary: summary.clone(),
+        output: output.clone(),
+        meta: meta.clone(),
+        failed: *failed,
+        running: *running,
+    })
+}
+
+/// A file written whole shows only added lines, which is how a create reads.
+fn created(output: &str) -> bool {
+    let mut added = false;
+    for line in output.lines() {
+        if line.starts_with("- ") || line.starts_with("---") || line.starts_with("@@") {
+            return false;
+        }
+        added |= line.starts_with("+ ") || line.starts_with("+++");
+    }
+    added
+}
+
+/// What a usage-limit notice says beside its time.
+fn limits(label: Option<&str>, resets_at: Option<&str>) -> Option<String> {
+    match (label, resets_at) {
+        (Some(label), Some(at)) => Some(words::fresh(label, at)),
+        (Some(label), None) => Some(words::fresh(label, "")),
+        (None, Some(at)) => Some(words::resets(at)),
+        (None, None) => None,
+    }
+}
+
+/// The key row `i` draws: a block's own key, or the inline wait marker.
+pub fn key(thread: &Thread, i: usize) -> String {
+    match thread.blocks.get(i) {
+        Some(block) => block.key().to_string(),
+        None => "waiting".to_string(),
+    }
+}
+
+/// Row `i` of the transcript.
+pub fn row_at(s: &State, theme: Theme, i: usize, column: f32) -> El {
+    match s.thread.blocks.get(i) {
+        Some(Block::User {
+            text: body,
+            at,
+            images,
+            ..
+        }) => user(theme, body, at, *images),
+        Some(Block::Assistant {
+            text: body,
+            at,
+            head,
+            streaming,
+            ..
+        }) => assistant(s, theme, body, at, *head, *streaming, column),
+        Some(Block::Plan {
+            text: body,
+            implemented,
+            ..
+        }) => plan(theme, body, *implemented, column),
+        Some(Block::Tools { key, steps }) => tools::group(s, theme, key, steps, column),
+        Some(Block::Failure { text: body, .. }) => failure(theme, body, column),
+        Some(Block::Notice {
+            kind, detail, at, ..
+        }) => notice(theme, *kind, detail.as_deref(), at, column),
+        Some(Block::Tasks { tasks: list, .. }) => task_card(theme, list),
+        None => waiting(theme),
+    }
+}
+
+/// A text style at semibold, keeping the size and line height it has.
+fn strong(base: TextStyle) -> TextStyle {
+    TextStyle {
+        weight: 600.,
+        ..base
+    }
+}
+
+/// A prompt, right-aligned in its own bubble, with its time under it.
+fn user(theme: Theme, body: &str, at: &str, images: usize) -> El {
+    let t = theme.palette();
+    let mut bubble = col()
+        .max_w(560.)
+        .padding(10.)
+        .px(16.)
+        .pb(12.)
+        .radius(18.)
+        .fill(if matches!(theme, Theme::Light) {
+            t.surface_raised_2
+        } else {
+            t.surface_sunk
+        })
+        .border(1., t.line_1)
+        .child(
+            text(body)
+                .font(type_::BODY)
+                .color(t.ink_1)
+                .shrink()
+                .wrap_anywhere()
+                .selectable(true),
+        );
+    if images > 0 {
+        bubble = bubble.child(
+            text(words::attached(images))
+                .font(type_::SMALL)
+                .color(t.ink_3),
+        );
+    }
+    col()
+        .key("user")
+        .w_full()
+        .items_end()
+        .gap(2.)
+        .py(10.)
+        .child(bubble)
+        .child(
+            text(at)
+                .font(type_::MICRO.features("'tnum' 1"))
+                .color(t.ink_3)
+                .pr(2.),
+        )
+}
+
+/// An assistant reply: its model and time, then the prose as markdown.
+fn assistant(
+    s: &State,
+    theme: Theme,
+    body: &str,
+    at: &str,
+    head: bool,
+    streaming: bool,
+    column: f32,
+) -> El {
+    let t = theme.palette();
+    let mut block = col().key("assistant").w_full().gap(6.);
+    if head {
+        let live = s.thread.elapsed();
+        let mut header = row()
+            .w_full()
+            .h(20.)
+            .items_center()
+            .gap(8.)
+            .child(super::markdown::provider_mark(
+                theme,
+                s.thread.fixture.driver.as_str(),
+                13.,
+            ))
+            .child(
+                text(&s.thread.fixture.model)
+                    .font(type_::SMALL.features("'tnum' 1").tracking(0.))
+                    .color(marks::color(&s.thread.fixture.driver, t)),
+            )
+            .child(text(at).font(type_::SMALL).color(t.ink_3))
+            .child(el().grow(1.));
+        if streaming && let Some(elapsed) = live {
+            header = header.child(
+                row()
+                    .key("working")
+                    .items_center()
+                    .gap(6.)
+                    .role("status")
+                    .label(words::working())
+                    .child(controls::Status::Running.glyph(12., t))
+                    .child(
+                        text(words::working_line(&elapsed))
+                            .font(type_::SMALL.features("'tnum' 1"))
+                            .color(t.accent_ink),
+                    ),
+            );
+        }
+        block = block.child(header);
+    }
+    block = block.child(super::markdown::prose(body, theme, column, streaming));
+    block.py(8.)
+}
+
+/// A proposed plan, as markdown behind its own heading.
+fn plan(theme: Theme, body: &str, implemented: bool, column: f32) -> El {
+    let t = theme.palette();
+    col()
+        .key("plan")
+        .w_full()
+        .gap(6.)
+        .py(8.)
+        .child(
+            row()
+                .items_center()
+                .gap(6.)
+                .child(icon(&crate::glyphs::COMPASS, 14.).color(t.ink_3))
+                .child(
+                    text(if implemented {
+                        words::plan_started()
+                    } else {
+                        words::plan_proposed()
+                    })
+                    .font(type_::UI_MEDIUM)
+                    .color(t.ink_2),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .padding(12.)
+                .radius(radius::LG)
+                .fill(t.surface_raised)
+                .border(1., t.line_1)
+                .child(super::markdown::prose(body, theme, column - 24., false)),
+        )
+}
+
+/// The run stopped: what happened, and the ways out.
+fn failure(theme: Theme, body: &str, column: f32) -> El {
+    let t = theme.palette();
+    let mut card = col()
+        .key("failure")
+        .w_full()
+        .max_w(column)
+        .padding(16.)
+        .pb(12.)
+        .my(8.)
+        .gap(6.)
+        .radius(radius::LG)
+        .fill(t.state_fail_soft)
+        .border(1., t.state_fail.alpha(0.3))
+        .child(
+            row()
+                .items_center()
+                .gap(8.)
+                .child(controls::Status::Failed.glyph(16., t))
+                .child(
+                    text(words::stopped_title())
+                        .font(strong(type_::BODY))
+                        .color(t.ink_1),
+                ),
+        );
+    if !body.is_empty() {
+        card = card.child(
+            row()
+                .pl(24.)
+                .child(text(body).font(type_::BODY).color(t.ink_2)),
+        );
+    }
+    card.child(
+        row()
+            .pl(16.)
+            .gap(6.)
+            .child(
+                controls::button(
+                    row().h(28.).px(12.).items_center().gap(6.),
+                    "retry-turn",
+                    words::retry(),
+                    t,
+                )
+                .radius(radius::SM)
+                .fill(t.surface_inverse)
+                .hover_fill(t.surface_inverse)
+                .press_fill(t.surface_inverse)
+                .child(icon(&crate::glyphs::ROTATE, 13.).color(t.ink_inverse))
+                .child(text(words::retry()).font(type_::UI).color(t.ink_inverse)),
+            )
+            .child(
+                controls::button(
+                    row().h(28.).px(10.).items_center().gap(6.),
+                    "switch-model",
+                    words::switch_model(),
+                    t,
+                )
+                .radius(radius::SM)
+                .child(text(words::switch_model()).font(type_::UI).color(t.ink_2)),
+            )
+            .child(
+                controls::button(
+                    row().h(28.).px(10.).items_center().gap(6.),
+                    "copy-error",
+                    words::copy_error(),
+                    t,
+                )
+                .radius(radius::SM)
+                .child(icon(&moxen_ui::icons::COPY, 13.).color(t.ink_3))
+                .child(text(words::copy_error()).font(type_::UI).color(t.ink_2)),
+            ),
+    )
+}
+
+/// A quiet card: the thread was handed on, or the turn is wrapping up.
+fn notice(
+    theme: Theme,
+    kind: super::blocks::Notice,
+    detail: Option<&str>,
+    at: &str,
+    column: f32,
+) -> El {
+    let t = theme.palette();
+    let (glyph, title, ink) = match kind {
+        super::blocks::Notice::Handoff => {
+            (&crate::glyphs::COMPACT, words::handoff_title(), t.ink_2)
+        }
+        super::blocks::Notice::Background => {
+            (&crate::glyphs::THREAD, words::background_title(), t.ink_2)
+        }
+        super::blocks::Notice::Protection => (
+            &crate::glyphs::COMPACT,
+            words::protection_title(),
+            t.state_wait_ink,
+        ),
+        super::blocks::Notice::Limit => (
+            &crate::glyphs::CLOCK,
+            words::limit_title(),
+            t.state_wait_ink,
+        ),
+        super::blocks::Notice::Instructions => {
+            (&crate::glyphs::BOOK, words::instructions_title(), t.ink_2)
+        }
+    };
+    let mut card = col()
+        .key("notice")
+        .w_full()
+        .max_w(column)
+        .padding(12.)
+        .my(8.)
+        .gap(4.)
+        .radius(radius::LG)
+        .fill(t.overlay_hover)
+        .border(1., t.line_1)
+        .child(
+            row()
+                .items_center()
+                .gap(8.)
+                .child(icon(glyph, 14.).color(ink))
+                .child(text(title).font(type_::UI_MEDIUM).color(t.ink_1))
+                .child(el().grow(1.))
+                .child(
+                    text(at)
+                        .font(type_::MICRO.features("'tnum' 1"))
+                        .color(t.ink_3),
+                ),
+        );
+    if let Some(detail) = detail {
+        card = card.child(
+            row()
+                .pl(22.)
+                .child(text(detail).font(type_::SMALL).color(t.ink_2)),
+        );
+    }
+    card
+}
+
+/// The delegated tasks that settled, as one card of rows.
+fn task_card(theme: Theme, list: &[TaskNotice]) -> El {
+    let t = theme.palette();
+    let mut card = col()
+        .key("tasks")
+        .w_full()
+        .my(8.)
+        .padding(12.)
+        .gap(8.)
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1)
+        .child(
+            row()
+                .items_center()
+                .gap(8.)
+                .child(icon(&crate::glyphs::ORCHESTRATE, 14.).color(t.ink_3))
+                .child(
+                    text(words::tasks_settled(list.len()))
+                        .font(type_::UI_MEDIUM)
+                        .color(t.ink_1),
+                ),
+        );
+    for task in list {
+        let done = task.status == "completed";
+        let mut line = row()
+            .w_full()
+            .items_center()
+            .gap(8.)
+            .child(controls::Status::Done.glyph(14., t))
+            .child(text(&task.title).font(type_::UI).color(t.ink_1).truncate())
+            .child(el().grow(1.));
+        if let Some((files, added, deleted)) = task.files {
+            line = line.child(
+                text(words::files_changed(files))
+                    .font(type_::SMALL)
+                    .color(t.ink_3),
+            );
+            line = line
+                .child(
+                    text(format!("+{added}"))
+                        .font(type_::SMALL.features("'tnum' 1"))
+                        .color(t.diff_add),
+                )
+                .child(
+                    text(format!("−{deleted}"))
+                        .font(type_::SMALL.features("'tnum' 1"))
+                        .color(t.diff_del),
+                );
+        }
+        if let Some(branch) = &task.branch {
+            line = line.child(text(branch).font(type_::CODE_UI).color(t.ink_3));
+        }
+        if !done {
+            line = line.child(
+                text(&task.status)
+                    .font(type_::SMALL)
+                    .color(t.state_fail_ink),
+            );
+        }
+        card = card.child(line);
+    }
+    card
+}
+
+/// The inline marker under the conversation while an approval waits: the
+/// request itself is pinned above the composer, and this points at it.
+fn waiting(theme: Theme) -> El {
+    let t = theme.palette();
+    controls::button(
+        row().h(30.).px(10.).items_center().gap(8.),
+        "paused-approval",
+        words::paused_for_approval(),
+        t,
+    )
+    .self_start()
+    .my(6.)
+    .radius(radius::FULL)
+    .fill(t.state_wait_soft)
+    .hover_fill(t.state_wait_soft)
+    .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
+        s.thread.far = false;
+        tx.scroll_to_bottom(super::TRANSCRIPT);
+    })
+    .child(controls::Status::Waiting.glyph(14., t))
+    .child(
+        text(words::paused_for_approval())
+            .font(type_::UI_MEDIUM)
+            .color(t.state_wait_ink),
+    )
+    .child(el().w(1.).h(14.).fill(t.state_wait_line))
+    .child(
+        row()
+            .items_center()
+            .gap(4.)
+            .child(text(words::review_below()).font(type_::UI).color(t.ink_2))
+            .child(icon(&crate::glyphs::ARROW_DOWN, 13.).color(t.ink_3)),
+    )
+}
