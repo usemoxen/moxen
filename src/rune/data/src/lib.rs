@@ -4,6 +4,10 @@
 //! and the fixtures the Rune UI runs against. Ported from `src/desktop`
 //! (LOCAL-069); the GPUI app keeps its own copies until it is retired.
 
+// The mock settings fixture is one large `json!` table; serde_json's macro
+// needs more recursion than the default limit to expand it.
+#![recursion_limit = "512"]
+
 pub mod attachments;
 pub mod catalog;
 pub mod client;

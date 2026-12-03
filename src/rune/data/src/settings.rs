@@ -154,6 +154,25 @@ pub enum SettingKind {
     ModelPrices {
         provider_kind: Option<String>,
     },
+    /// `source: mcp-server` — the MCP servers one provider gets, as a
+    /// checklist of the `mcpServers` entries; the value holds the names
+    /// switched off, comma-separated.
+    McpAccess,
+    /// `source: web-order` — the order a provider's model should try its
+    /// web tools in; a ranked list of ids, reordered by the client.
+    WebOrder {
+        web: Option<String>,
+    },
+    /// `source: native-tools` — the provider's own tools this setting can
+    /// switch off; the value holds the names switched off.
+    NativeTools {
+        tools: Vec<NativeTool>,
+    },
+    /// `source: model-overrides` — the per-model hand-off and compaction
+    /// choices of one provider, edited model by model.
+    ModelOverrides {
+        provider_kind: Option<String>,
+    },
     Integer {
         min: f64,
         max: f64,
@@ -195,6 +214,20 @@ impl SettingKind {
                 Some("model-prices") => Self::ModelPrices {
                     provider_kind: text(kind, "providerKind"),
                 },
+                Some("mcp-server") => Self::McpAccess,
+                Some("web-order") => Self::WebOrder {
+                    web: text(kind, "web"),
+                },
+                Some("native-tools") => Self::NativeTools {
+                    tools: kind
+                        .get("tools")
+                        .and_then(Value::as_array)
+                        .map(|tools| tools.iter().filter_map(NativeTool::from_json).collect())
+                        .unwrap_or_default(),
+                },
+                Some("model-overrides") => Self::ModelOverrides {
+                    provider_kind: text(kind, "providerKind"),
+                },
                 _ => Self::Text {
                     multiline: boolean(kind, "multiline").unwrap_or(false),
                 },
@@ -225,6 +258,50 @@ fn strings(value: &Value) -> Vec<String> {
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect()
+}
+
+/// One of the provider's own tools a `native-tools` setting can switch off.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeTool {
+    pub name: String,
+    pub label: String,
+    pub group: String,
+    pub summary: String,
+    /// Why it cannot be switched off, when it cannot.
+    pub disabled_reason: Option<String>,
+}
+
+impl NativeTool {
+    fn from_json(tool: &Value) -> Option<Self> {
+        Some(Self {
+            name: text(tool, "name")?,
+            label: text(tool, "label").unwrap_or_default(),
+            group: text(tool, "group").unwrap_or_default(),
+            summary: text(tool, "summary").unwrap_or_default(),
+            disabled_reason: text(tool, "disabledReason"),
+        })
+    }
+}
+
+/// One tool a web order can rank, as the setting's `order` carries it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebToolEntry {
+    pub id: String,
+    pub label: String,
+    pub summary: String,
+    /// Why it cannot be used for this provider right now, or None.
+    pub locked: Option<String>,
+}
+
+impl WebToolEntry {
+    fn from_json(entry: &Value) -> Option<Self> {
+        Some(Self {
+            id: text(entry, "id")?,
+            label: text(entry, "label").unwrap_or_default(),
+            summary: text(entry, "summary").unwrap_or_default(),
+            locked: text(entry, "locked"),
+        })
+    }
 }
 
 /// The schema of a list setting (`providers.harness.profiles`, `mcpServers`),
@@ -411,6 +488,9 @@ pub struct SettingView {
     pub effective: Option<Effective>,
     pub in_force: Option<String>,
     pub items: Vec<ListItem>,
+    /// For a web order: the tools it can rank, with the ones this provider
+    /// cannot use marked. Empty for every other kind.
+    pub order: Vec<WebToolEntry>,
     pub shipped_prices: BTreeMap<String, ModelPrice>,
 }
 
@@ -704,6 +784,11 @@ impl SettingView {
                 .get("items")
                 .and_then(Value::as_array)
                 .map(|items| items.iter().filter_map(ListItem::from_json).collect())
+                .unwrap_or_default(),
+            order: view
+                .get("order")
+                .and_then(Value::as_array)
+                .map(|entries| entries.iter().filter_map(WebToolEntry::from_json).collect())
                 .unwrap_or_default(),
             shipped_prices: shipped_prices_from_json(view.get("shippedPrices")),
         })
@@ -1021,6 +1106,10 @@ pub fn normalize_setting_value(kind: &SettingKind, text: &str) -> Result<String,
         | SettingKind::Text { .. }
         | SettingKind::Catalog { .. }
         | SettingKind::ModelPrices { .. }
+        | SettingKind::McpAccess
+        | SettingKind::WebOrder { .. }
+        | SettingKind::NativeTools { .. }
+        | SettingKind::ModelOverrides { .. }
         | SettingKind::Duration(_)
         | SettingKind::Line(_)
         | SettingKind::List(_)
@@ -2413,6 +2502,72 @@ mod tests {
         assert_eq!(opus.custom.output, Some(30.));
         assert_eq!(opus.shipped.input, Some(5.));
         assert_eq!(opus.shipped.cache_read, Some(0.5));
+    }
+
+    #[test]
+    fn the_four_structured_sources_decode_with_their_rows() {
+        let snapshot = Snapshot::from_json(&json!({
+            "path": "/config.json", "exists": true,
+            "settings": [
+                {"descriptor": {"key": "providers.claude.mcpExclude", "label": "MCP servers",
+                    "description": "Servers.", "section": "provider:claude",
+                    "kind": {"type": "string", "source": "mcp-server"}},
+                 "value": "docs", "explicit": true},
+                {"descriptor": {"key": "providers.claude.webSearchOrder", "label": "Search order",
+                    "description": "Order.", "section": "provider:claude",
+                    "kind": {"type": "string", "source": "web-order", "web": "search"}},
+                 "value": "brave, native", "explicit": true,
+                 "order": [
+                     {"id": "brave", "label": "Brave Search", "summary": "brave_web_search", "locked": null},
+                     {"id": "exa", "label": "Exa", "summary": "web_search_exa",
+                      "locked": "Exa is not added, or is off for this provider"},
+                     {"id": "native", "label": "Claude Code's own", "summary": "WebSearch", "locked": null}]},
+                {"descriptor": {"key": "providers.claude.disabledNativeTools", "label": "Built-in tools off",
+                    "description": "Tools.", "section": "provider:claude",
+                    "kind": {"type": "string", "source": "native-tools", "tools": [
+                        {"name": "Bash", "label": "Bash", "group": "Commands", "summary": "Runs shell commands."},
+                        {"name": "AskUserQuestion", "label": "Ask a question", "group": "Interaction",
+                         "summary": "Asks you multiple-choice questions.",
+                         "disabledReason": "No supported removal control."}]}},
+                 "value": "", "explicit": false},
+                {"descriptor": {"key": "providers.claude.autoHandoffModels", "label": "Per model",
+                    "description": "Per model.", "section": "provider:claude",
+                    "kind": {"type": "string", "multiline": true, "source": "model-overrides", "providerKind": "claude"}},
+                 "value": "claude-opus-5=500000", "explicit": true},
+            ],
+        }))
+        .expect("fixture snapshot");
+        assert!(matches!(
+            snapshot.find("providers.claude.mcpExclude").unwrap().kind,
+            SettingKind::McpAccess
+        ));
+        let order = snapshot.find("providers.claude.webSearchOrder").unwrap();
+        assert!(
+            matches!(&order.kind, SettingKind::WebOrder { web } if web.as_deref() == Some("search"))
+        );
+        assert_eq!(order.order.len(), 3);
+        assert_eq!(
+            order.order[1].locked.as_deref(),
+            Some("Exa is not added, or is off for this provider")
+        );
+        let tools = snapshot
+            .find("providers.claude.disabledNativeTools")
+            .unwrap();
+        match &tools.kind {
+            SettingKind::NativeTools { tools } => {
+                assert_eq!(tools.len(), 2);
+                assert_eq!(tools[0].name, "Bash");
+                assert_eq!(
+                    tools[1].disabled_reason.as_deref(),
+                    Some("No supported removal control.")
+                );
+            }
+            other => panic!("native tools kind: {other:?}"),
+        }
+        assert!(
+            matches!(&snapshot.find("providers.claude.autoHandoffModels").unwrap().kind,
+            SettingKind::ModelOverrides { provider_kind } if provider_kind.as_deref() == Some("claude"))
+        );
     }
 
     #[test]

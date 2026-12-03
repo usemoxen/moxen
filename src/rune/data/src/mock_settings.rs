@@ -100,6 +100,81 @@ pub fn snapshot_fixture() -> Snapshot {
                 "section": "provider:harness", "group": "Model prices", "kind": {"type": "string", "multiline": true, "source": "model-prices", "providerKind": "harness"}},
              "explicit": false,
              "shippedPrices": {"claude-opus-5": {"input": 5, "output": 25, "cacheRead": 0.5, "cacheWrite": 6.25}}},
+            {"descriptor": {"key": "providers.claude.compaction", "label": "Compaction",
+                "description": "Who compacts a long thread on Claude Code: Claude Code itself, Moxen's own compaction with a card first, or Moxen's without asking. A model below can have its own.",
+                "section": "provider:claude", "group": "Long threads", "appliesAt": "server-restart",
+                "kind": {"type": "enum", "choices": [
+                    {"value": "provider", "label": "Claude Code's own"},
+                    {"value": "ask", "label": "Moxen asks"},
+                    {"value": "auto", "label": "Automatic"},
+                    {"value": "off", "label": "Off"}]}},
+             "explicit": false, "effective": {"value": "provider", "label": "Claude Code's own"}},
+            {"descriptor": {"key": "providers.claude.handoff", "label": "Hand off",
+                "description": "What to do when a thread here passes 'Hand off at': ask with a card, hand off by itself, or never.",
+                "section": "provider:claude", "group": "Long threads",
+                "kind": {"type": "enum", "choices": [
+                    {"value": "ask", "label": "Ask"},
+                    {"value": "auto", "label": "Automatic"},
+                    {"value": "off", "label": "Off"}]}},
+             "explicit": true, "value": "auto"},
+            {"descriptor": {"key": "providers.claude.handoffAt", "label": "Hand off at",
+                "description": "Where a thread here is handed off: a share of the model's window or a size. A model below can have its own.",
+                "section": "provider:claude", "group": "Long threads",
+                "kind": {"type": "line", "presets": ["40%", "50%", "60%", "70%", "80%", "90%", "8K", "16K", "32K", "64K", "128K", "256K", "512K", "1M"]}},
+             "explicit": false, "effective": {"value": "80%", "label": "80% of the window"}},
+            {"descriptor": {"key": "providers.claude.autoHandoffModels", "label": "Per model",
+                "description": "Particular models of this provider that hand off or compact differently: each can have its own Hand off, Hand off at, Compaction and Compact at; what it leaves alone follows the rows above.",
+                "section": "provider:claude", "group": "Long threads",
+                "kind": {"type": "string", "placeholder": "model=500k", "multiline": true, "source": "model-overrides", "providerKind": "claude"}},
+             "explicit": true, "value": "claude-opus-5=500000"},
+            {"descriptor": {"key": "providers.claude.handoffModels", "label": "Hand off, per model",
+                "description": "Whether particular models of this provider are handed off, as model=choice pairs (claude-opus-5=off): ask, auto or off.",
+                "section": "provider:claude", "group": "Long threads", "hidden": true,
+                "kind": {"type": "string", "placeholder": "model=off", "multiline": true}},
+             "explicit": true, "value": "claude-opus-5=off"},
+            {"descriptor": {"key": "providers.claude.compactionModels", "label": "Compaction, per model",
+                "description": "Who compacts particular models of this provider, as model=choice pairs (claude-opus-5=auto): provider, ask, auto, off.",
+                "section": "provider:claude", "group": "Long threads", "hidden": true,
+                "kind": {"type": "string", "placeholder": "model=auto", "multiline": true}},
+             "explicit": false},
+            {"descriptor": {"key": "providers.claude.compactAtModels", "label": "Compact at, per model",
+                "description": "Token counts at which particular models of this provider are compacted, as model=tokens pairs (claude-opus-5=400k).",
+                "section": "provider:claude", "group": "Long threads", "hidden": true,
+                "kind": {"type": "string", "placeholder": "model=400k", "multiline": true}},
+             "explicit": false},
+            {"descriptor": {"key": "providers.claude.mcpExclude", "label": "MCP servers",
+                "description": "Which of your MCP servers Claude Code threads get: switch off the ones this provider should not see. A server switched off on its own entry stays out either way.",
+                "section": "provider:claude", "group": "Tools",
+                "kind": {"type": "string", "placeholder": "none switched off", "source": "mcp-server"}},
+             "explicit": false},
+            {"descriptor": {"key": "providers.claude.webSearchOrder", "label": "Search order",
+                "description": "The order Claude Code threads should try web search tools in, when there is more than one; the model moves to the next only if one fails or finds nothing useful. It is advice in the prompt: no tool is switched off, and the model may still pick another.",
+                "section": "provider:claude", "group": "Web tools",
+                "kind": {"type": "string", "placeholder": "no preference", "source": "web-order", "web": "search"}},
+             "explicit": true, "value": "brave, native",
+             "order": [
+                 {"id": "brave", "label": "Brave Search", "summary": "brave_web_search", "locked": null},
+                 {"id": "exa", "label": "Exa", "summary": "web_search_exa", "locked": "Exa is not added, or is off for this provider"},
+                 {"id": "native", "label": "Claude Code's own", "summary": "WebSearch", "locked": null}]},
+            {"descriptor": {"key": "providers.claude.webFetchOrder", "label": "Page reading order",
+                "description": "The order Claude Code threads should try tools that read a page in, when there is more than one; the model moves to the next only if one fails or finds nothing useful. It is advice in the prompt: no tool is switched off, and the model may still pick another.",
+                "section": "provider:claude", "group": "Web tools",
+                "kind": {"type": "string", "placeholder": "no preference", "source": "web-order", "web": "fetch"}},
+             "explicit": false,
+             "order": [
+                 {"id": "moxen", "label": "Moxen's web_fetch", "summary": "web_fetch", "locked": "Moxen's web_fetch is off for this provider"},
+                 {"id": "exa", "label": "Exa", "summary": "web_fetch_exa", "locked": "Exa is not added, or is off for this provider"},
+                 {"id": "native", "label": "Claude Code's own", "summary": "WebFetch", "locked": null}]},
+            {"descriptor": {"key": "providers.claude.disabledNativeTools", "label": "Built-in tools off",
+                "description": "Claude Code's own tools to switch off: each is taken out of the model's list.",
+                "section": "provider:claude", "group": "Tools",
+                "kind": {"type": "string", "placeholder": "none switched off", "source": "native-tools", "tools": [
+                    {"name": "Bash", "label": "Bash", "group": "Commands", "summary": "Runs shell commands."},
+                    {"name": "WebSearch", "label": "Web search", "group": "Web", "summary": "Anthropic's web search."},
+                    {"name": "WebFetch", "label": "Web fetch", "group": "Web", "summary": "Fetches a URL and answers a prompt about it."},
+                    {"name": "AskUserQuestion", "label": "Ask a question", "group": "Interaction", "summary": "Asks you multiple-choice questions.", "disabledReason": "Claude Code has no supported removal control for this tool."},
+                    {"name": "EnterWorktree", "label": "Enter worktree", "group": "Automation", "summary": "Creates or switches into a git worktree."}]}},
+             "explicit": false},
     ]);
     let mut additional = json!([
             {"descriptor": {"key": "ui.theme", "label": "Theme", "description": "The colours of the interface.",
@@ -190,7 +265,27 @@ pub fn snapshot_fixture() -> Snapshot {
                      {"path": "disabled", "value": false, "explicit": false}],
                  "resolved": [
                      {"label": "Claude Code", "value": "Gets it", "origin": "the tab"},
-                     {"label": "OpenCode", "value": "Gets it", "origin": "the tab"}]}]},
+                     {"label": "OpenCode", "value": "Gets it", "origin": "the tab"}]},
+                 {"id": "linear", "title": "linear", "summary": "http · https://mcp.example.dev/linear",
+                  "status": null,
+                  "fields": [
+                      {"path": "type", "value": "http", "explicit": true},
+                      {"path": "command", "value": "", "explicit": false},
+                      {"path": "url", "value": "https://mcp.example.dev/linear", "explicit": true},
+                      {"path": "env", "value": "", "explicit": false},
+                      {"path": "disabled", "value": false, "explicit": false}],
+                  "resolved": [
+                      {"label": "Claude Code", "value": "Gets it", "origin": "the tab"}]},
+                 {"id": "docs", "title": "docs", "summary": "program · bunx mcp-docs",
+                  "status": "Exited with code 1: connection refused",
+                  "fields": [
+                      {"path": "type", "value": "stdio", "explicit": true},
+                      {"path": "command", "value": "bunx mcp-docs", "explicit": true},
+                      {"path": "url", "value": "", "explicit": false},
+                      {"path": "env", "value": "", "explicit": false},
+                      {"path": "disabled", "value": true, "explicit": true}],
+                  "resolved": [
+                      {"label": "Claude Code", "value": "Stays out", "origin": "switched off on its own entry"}]}]},
     ]);
     settings
         .as_array_mut()
@@ -474,5 +569,34 @@ mod tests {
                 ..
             }
         ));
+        // The four structured editors the desktop renders: web order, native
+        // tools, MCP access and per-model overrides, as the server sends them.
+        assert_eq!(
+            snapshot
+                .find("providers.claude.webSearchOrder")
+                .unwrap()
+                .order
+                .len(),
+            3
+        );
+        assert!(matches!(
+            snapshot.find("providers.claude.mcpExclude").unwrap().kind,
+            SettingKind::McpAccess
+        ));
+        assert!(matches!(
+            snapshot
+                .find("providers.claude.disabledNativeTools")
+                .unwrap()
+                .kind,
+            SettingKind::NativeTools { .. }
+        ));
+        assert!(matches!(
+            snapshot
+                .find("providers.claude.autoHandoffModels")
+                .unwrap()
+                .kind,
+            SettingKind::ModelOverrides { .. }
+        ));
+        assert_eq!(snapshot.find("mcpServers").unwrap().items.len(), 3);
     }
 }
