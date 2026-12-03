@@ -24,10 +24,6 @@ pub enum Screen {
     Thread,
 }
 
-pub const MODES: &[&str] = &["Build", "Research", "Orchestrate", "Review"];
-pub const MODELS: &[&str] = &["Opus 5.5", "Sonnet 5.5", "GPT-6.2-Sol", "Haiku 4.5"];
-pub const EFFORTS: &[&str] = &["Low", "Medium", "High", "Extra high", "Max"];
-pub const PERMISSIONS: &[&str] = &["Supervised", "Auto-accept edits", "Auto", "Full access"];
 pub const ENVIRONMENTS: &[&str] = &["a new worktree", "the checkout"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,10 +31,6 @@ pub enum Picker {
     Project,
     Machine,
     Environment,
-    Mode,
-    Model,
-    Effort,
-    Permission,
     Search,
 }
 
@@ -48,10 +40,6 @@ impl Picker {
             Self::Project => "project",
             Self::Machine => "machine",
             Self::Environment => "environment",
-            Self::Mode => "mode",
-            Self::Model => "model",
-            Self::Effort => "effort",
-            Self::Permission => "permission",
             Self::Search => "search",
         }
     }
@@ -97,13 +85,13 @@ pub struct State {
     pub filter: View,
     pub selected: Option<String>,
     pub picker: Option<Picker>,
+    /// The row the open sentence chip's menu has its cursor on.
+    pub menu_cursor: usize,
     pub project: usize,
     pub machine: usize,
     pub environment: usize,
-    pub mode: usize,
-    pub model: usize,
-    pub effort: usize,
-    pub permission: usize,
+    /// The backdrop scene a `--scene` asks for, whatever model is chosen.
+    pub backdrop: Option<moxen_backdrops::SceneId>,
     pub greeting: &'static str,
 }
 
@@ -113,21 +101,22 @@ impl Default for State {
         // until a settings table says otherwise.
         moxen_agent_data::language::apply(None, None);
         let screen = Screen::from_args();
-        let mut pickers = Pickers::default();
-        let mut palette = CommandPalette::default();
+        let mut source = Fixtures::default();
+        let mut pickers = Pickers::new(source.server());
+        let mut palette = CommandPalette::new(source.server());
         match screen {
             Screen::Picker(kind) => pickers.open(kind),
             Screen::Slash => pickers.draft(&arg_value("--draft").unwrap_or_else(|| "/".into())),
             Screen::Palette => {
-                palette.show();
+                palette.show(source.server_mut());
                 if let Some(query) = arg_value("--query") {
-                    palette.typed(&query);
+                    palette.typed(&query, source.server_mut());
                 }
             }
             Screen::Work | Screen::Thread => {}
         }
         Self {
-            source: Box::new(Fixtures::default()),
+            source: Box::new(source),
             settings: crate::settings::Ui::default(),
             inspector: crate::inspector::Ui::fixture(),
             stats: crate::stats_view::Ui::default(),
@@ -153,13 +142,11 @@ impl Default for State {
             filter: View::All,
             selected: None,
             picker: None,
+            menu_cursor: 0,
             project: 0,
             machine: 0,
             environment: 0,
-            mode: 0,
-            model: 0,
-            effort: 2,
-            permission: 0,
+            backdrop: None,
             greeting: match jiff::Zoned::now().hour() {
                 0..=4 => "Still up",
                 5..=11 => "Good morning",
@@ -216,18 +203,24 @@ impl State {
             Picker::Project => self.project = i,
             Picker::Machine => self.machine = i,
             Picker::Environment => self.environment = i,
-            Picker::Mode => self.mode = i,
-            Picker::Model => self.model = i,
-            Picker::Effort => self.effort = i,
-            Picker::Permission => self.permission = i,
             Picker::Search => return,
         }
         self.picker = None;
         tx.focus(picker.key(), true);
     }
 
+    /// Where the open sentence chip's menu cursor is, for popover's Nav.
+    pub fn menu_cursor_of(state: &State) -> usize {
+        state.menu_cursor
+    }
+
+    pub fn set_menu_cursor(state: &mut State, at: usize) {
+        state.menu_cursor = at;
+    }
+
     pub fn toggle_picker(&mut self, picker: Picker) {
         self.picker = (self.picker != Some(picker)).then_some(picker);
+        self.menu_cursor = 0;
         if self.picker == Some(Picker::Search) {
             self.query = TextEdit::default();
         }
@@ -254,10 +247,13 @@ impl State {
             project: self.project,
             machine: snap.machines[self.machine].clone(),
             environment: ENVIRONMENTS[self.environment].into(),
-            mode: MODES[self.mode].into(),
-            model: MODELS[self.model].into(),
-            effort: EFFORTS[self.effort].into(),
-            permission: PERMISSIONS[self.permission].into(),
+            mode: crate::words::mode(self.pickers.mode_id()),
+            model: self.pickers.model_name(),
+            effort: self
+                .pickers
+                .effort_label()
+                .unwrap_or_default(),
+            permission: crate::words::runtime_name(self.pickers.permission_id()),
             message: message.into(),
             attachments: self.attachments.clone(),
         };

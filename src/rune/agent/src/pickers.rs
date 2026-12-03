@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use moxen_agent_data::{
     catalog::{self, Catalog, CatalogState, ModelInfo, Provider, Selection},
-    mock::MockSource,
     model::{INTERACTION_MODES, ThreadSource},
     usage::{self, LimitsData},
 };
@@ -63,9 +62,10 @@ pub struct Pickers {
     pub notice: Option<String>,
 }
 
-impl Default for Pickers {
-    fn default() -> Self {
-        let source = MockSource::new();
+impl Pickers {
+    /// Reads the catalog, the plan limits and the skill inventory from the
+    /// app's own source, so the composer and the palette share one server.
+    pub fn new(source: &dyn ThreadSource) -> Self {
         let (catalog, catalog_error) = match source.catalog() {
             CatalogState::Ready(catalog) => (catalog, None),
             CatalogState::Failed(why) => (Arc::new(Catalog::default()), Some(why)),
@@ -161,7 +161,7 @@ impl Pickers {
         words::RUNTIME_MODES[self.permission.min(words::RUNTIME_MODES.len() - 1)]
     }
 
-    fn provider(&self) -> Option<&Provider> {
+    pub fn provider(&self) -> Option<&Provider> {
         self.catalog.provider(&self.selection.instance)
     }
 
@@ -263,7 +263,7 @@ impl Pickers {
         let query = self.query.text.trim().to_lowercase();
         let mut menu = Menu::new("model-picker", words::model_title())
             .width(384.)
-            .max_height(432.)
+            .max_height(500.)
             .anchor(MODEL_CHIP, Side::Top, Align::Start, 8.)
             .search(
                 &self.query,
@@ -307,7 +307,7 @@ impl Pickers {
                     format!("{}-{}", provider.instance, model.slug),
                     model.name.clone(),
                 )
-                .lead(provider_mark(&provider.driver, &provider.instance, t))
+                .lead(look::provider_tile(&provider.driver, t, 18.))
                 .checked(current);
                 if let Some(size) = context_size(model, &self.selection) {
                     item = item.meta(size);
@@ -656,10 +656,9 @@ impl Pickers {
                 })
                 .hover_fill(t.overlay_hover)
                 .expanded(self.open == Some(Kind::Model))
-                .child(provider_mark(
-                    &self.selection.instance,
-                    &self.selection.instance,
-                    t,
+                .child(self.provider().map_or_else(
+                    || el().size(14., 14.),
+                    |provider| look::provider_tile(&provider.driver, t, 14.),
                 ))
                 .child(
                     text(self.model_name())
@@ -740,7 +739,7 @@ impl Pickers {
     pub fn screen(&self, theme: Theme, width: f32, height: f32) -> El {
         let t = theme.palette();
         let column = (width - 96.).clamp(320., 720.);
-        let mut content =
+        let content =
             col()
                 .w_full()
                 .h_full()
@@ -770,15 +769,18 @@ impl Pickers {
                         .child(el().grow(1.))
                         .child(self.usage_text(t)),
                 );
-        if let Some(menu) = self.overlay(theme, column) {
-            content = content.child(menu);
-        }
-        col()
+        // The menu rides at the screen's root: an anchored overlay has to
+        // escape its anchor's ancestors to draw above them.
+        let mut screen = col()
             .key("picker-screen")
             .w_full()
             .h(height)
             .fill(t.surface_canvas)
-            .child(content)
+            .child(content);
+        if let Some(menu) = self.overlay(theme, column) {
+            screen = screen.child(menu);
+        }
+        screen
     }
 }
 
@@ -811,12 +813,6 @@ fn provider_header(provider: &Provider, usage: Option<(String, &'static str)>, t
 /// The clock the usage rows read their resets from.
 fn now() -> i64 {
     jiff::Timestamp::now().as_millisecond()
-}
-
-fn provider_mark(driver: &str, instance: &str, t: Palette) -> El {
-    icon(&icons::PROVIDER, 14.)
-        .color(look::provider_ink(driver, instance, t))
-        .key(format!("provider-{instance}"))
 }
 
 /// The four bars of an effort level, in the tone the composer gives effort.

@@ -1,5 +1,6 @@
 use moxen_ui::{
     Palette, Theme, controls, icons,
+    popover::{Item, Menu, Nav},
     tokens::{Elevation, radius, type_},
 };
 use rune::{
@@ -8,9 +9,9 @@ use rune::{
 };
 
 use crate::{
-    MOD, TITLEBAR,
-    sidebar::project_color,
-    state::{EFFORTS, ENVIRONMENTS, MODELS, MODES, PERMISSIONS, Picker, State},
+    look, pickers, words,
+    state::{ENVIRONMENTS, Picker, State},
+    MOD, TITLEBAR, sidebar::project_color,
 };
 
 fn sentence_chip(
@@ -140,60 +141,71 @@ fn headline(s: &State, theme: Theme, width: f32) -> El {
 
 fn editor(s: &State, theme: Theme) -> El {
     let t = theme.palette();
-    let model_ink = if s.model == 2 {
-        t.provider_codex
-    } else {
-        t.provider_claude
-    };
-    let mode_ink = [t.ink_2, t.mode_research, t.mode_orchestrate, t.mode_review][s.mode];
+    let pickers = &s.pickers;
+    let mode_id = pickers.mode_id();
+    let mode_ink = look::mode_ink(mode_id, t);
     let mode = controls::picker_chip(
-        "mode",
-        "Mode",
-        text(MODES[s.mode]).font(type_::UI_MEDIUM).color(mode_ink),
+        pickers::MODE_CHIP,
+        words::mode_title(),
+        text(words::mode(mode_id))
+            .font(type_::UI_MEDIUM)
+            .color(mode_ink),
         t,
-        s.picker == Some(Picker::Mode),
+        pickers.open == Some(pickers::Kind::Mode),
     )
-    .on_press(|s: &mut State| s.toggle_picker(Picker::Mode));
+    .on_press(|s: &mut State| s.pickers.open(pickers::Kind::Mode));
+    let model_ink = pickers
+        .provider()
+        .map_or(t.ink_2, |provider| {
+            look::provider_ink(&provider.driver, &provider.instance, t)
+        });
     let model = controls::button(
         row().h(26.).items_center().gap(6.).pl(6.),
-        "model",
-        "Model",
+        pickers::MODEL_CHIP,
+        &words::model_title(),
         t,
     )
-    .expanded(s.picker == Some(Picker::Model))
-    .child(icon(&icons::PROVIDER, 14.).color(model_ink))
+    .expanded(pickers.open == Some(pickers::Kind::Model))
+    .child(look::provider_tile(
+        &pickers
+            .provider()
+            .map_or(String::new(), |provider| provider.driver.clone()),
+        t,
+        14.,
+    ))
     .child(
-        text(MODELS[s.model])
+        text(pickers.model_name())
             .font(type_::UI_MEDIUM)
             .color(model_ink),
     )
-    .on_press(|s: &mut State| s.toggle_picker(Picker::Model));
+    .on_press(|s: &mut State| s.pickers.open(pickers::Kind::Model));
     let effort = controls::picker_chip(
-        "effort",
-        "Effort",
-        text(EFFORTS[s.effort])
+        pickers::EFFORT_CHIP,
+        &words::effort_title(),
+        text(pickers.effort_label().unwrap_or_default())
             .font(type_::UI_MEDIUM)
             .color(t.effort),
         t,
-        s.picker == Some(Picker::Effort),
+        pickers.open == Some(pickers::Kind::Effort),
     )
-    .on_press(|s: &mut State| s.toggle_picker(Picker::Effort));
+    .on_press(|s: &mut State| s.pickers.open(pickers::Kind::Effort));
+    let permission_id = pickers.permission_id();
     let access = controls::picker_chip(
-        "permission",
-        "Permissions",
+        pickers::PERMISSION_CHIP,
+        &words::permission_title(),
         row()
             .items_center()
             .gap(6.)
             .child(icon(&icons::LOCK, 12.).color(t.ink_2))
             .child(
-                text(PERMISSIONS[s.permission])
+                text(words::runtime_name(permission_id))
                     .font(type_::UI_MEDIUM)
                     .color(t.ink_2),
             ),
         t,
-        s.picker == Some(Picker::Permission),
+        pickers.open == Some(pickers::Kind::Permission),
     )
-    .on_press(|s: &mut State| s.toggle_picker(Picker::Permission));
+    .on_press(|s: &mut State| s.pickers.open(pickers::Kind::Permission));
     let sep = || text("·").font(type_::UI).color(t.ink_3);
     let header = row()
         .w_full()
@@ -419,7 +431,8 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32, reduced_motion: bo
                 .effect_data(moxen_backdrops::effect_data(
                     theme == Theme::Dark,
                     reduced_motion || s.still_backdrop,
-                    moxen_backdrops::scene_for_model(MODELS[s.model]),
+                    s.backdrop
+                        .or_else(|| moxen_backdrops::scene_for_model(&s.pickers.model_name())),
                 )),
         )
         .child(
@@ -506,60 +519,72 @@ fn search(s: &State, theme: Theme, sidebar_open: bool) -> El {
 }
 
 pub fn popup(s: &State, theme: Theme, picker: Picker, sidebar_open: bool) -> El {
+    if picker == Picker::Search {
+        return search(s, theme, sidebar_open);
+    }
     let t = theme.palette();
     let snap = s.source.snapshot();
     let checkout = format!("the checkout on {}", snap.projects[s.project].branch);
-    let (label, items, selected, width): (&str, Vec<&str>, usize, f32) = match picker {
+    // The sentence chips' own choices: the projects and machines the server
+    // lists, and where the thread starts. Everything else on the composer
+    // opens one of the pickers' menus.
+    let (label, items, selected, width): (&str, Vec<String>, usize, f32) = match picker {
         Picker::Project => (
-            "Project",
+            words::own("Project", "Proyecto"),
             snap.projects
                 .iter()
-                .map(|project| project.name.as_str())
+                .map(|project| project.name.clone())
                 .collect(),
             s.project,
-            222.,
+            232.,
         ),
         Picker::Machine => (
-            "Machine",
-            snap.machines.iter().map(String::as_str).collect(),
+            words::own("Machine", "Máquina"),
+            snap.machines.clone(),
             s.machine,
             235.,
         ),
         Picker::Environment => (
-            "Environment",
-            vec![ENVIRONMENTS[0], &checkout],
+            words::own("Environment", "Entorno"),
+            vec![ENVIRONMENTS[0].into(), checkout],
             s.environment,
-            270.,
+            292.,
         ),
-        Picker::Mode => ("Mode", MODES.to_vec(), s.mode, 240.),
-        Picker::Model => ("Model", MODELS.to_vec(), s.model, 260.),
-        Picker::Effort => ("Effort", EFFORTS.to_vec(), s.effort, 160.),
-        Picker::Permission => ("Permissions", PERMISSIONS.to_vec(), s.permission, 250.),
         Picker::Search => return search(s, theme, sidebar_open),
     };
-    let align = if picker == Picker::Permission {
-        Align::End
-    } else {
-        Align::Start
+    let lead = |i: usize| match picker {
+        Picker::Project => controls::project_badge(
+            &snap.projects[i].name,
+            16.,
+            project_color(i, t),
+        ),
+        Picker::Machine => icon(
+            if i == 0 {
+                &icons::LAPTOP
+            } else {
+                &icons::SERVER
+            },
+            15.,
+        )
+        .color(t.ink_2),
+        _ => icon(&icons::WORKTREE, 15.).color(t.ink_2),
     };
-    controls::menu(picker.key(), label, width, align, theme, |s: &mut State| {
-        s.picker = None
-    })
-    .child(
-        col()
-            .w_full()
-            .gap(2.)
-            .focus_group()
-            .children(items.into_iter().enumerate().map(|(i, label)| {
-                let item = controls::modal_item(&format!("choice-{i}"), label, i == selected, t)
-                    .focusable(true)
-                    .focus_selected(i == selected)
-                    .on_press_tx(move |s: &mut State, tx| s.pick(picker, i, tx));
-                if i == selected {
-                    item.autofocus()
-                } else {
-                    item
-                }
-            })),
-    )
+    let mut menu = Menu::new(picker.key(), label)
+        .width(width)
+        .max_height(320.)
+        .anchor(picker.key(), rune::Side::Bottom, rune::Align::Start, 8.)
+        .cursor(
+            s.menu_cursor,
+            Nav::new(State::menu_cursor_of, State::set_menu_cursor),
+        )
+        .dismiss(|s: &mut State, _| s.picker = None);
+    for (i, label) in items.into_iter().enumerate() {
+        menu = menu.item(
+            Item::new(format!("choice-{i}"), label.clone())
+                .lead(lead(i))
+                .checked(i == selected)
+                .on_pick(move |s: &mut State, tx| s.pick(picker, i, tx)),
+        );
+    }
+    menu.build(theme)
 }

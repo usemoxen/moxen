@@ -3,9 +3,9 @@
 //! this module says which palette colour paints it.
 
 use moxen_agent_data::catalog;
-use moxen_ui::Palette;
+use moxen_ui::{Palette, marks, tokens::type_};
 
-use rune::Color;
+use rune::{Color, El, el, text};
 
 pub fn token(name: &str, t: Palette) -> Color {
     match name {
@@ -33,4 +33,26 @@ pub fn mode_ink(id: &str, t: Palette) -> Color {
         "review" => t.mode_review,
         _ => t.ink_2,
     }
+}
+
+/// A provider's mark as a small tile: the vendored brand mark when there is
+/// one, else the monogram the prototype spells.
+pub fn provider_tile(driver: &str, t: Palette, size: f32) -> El {
+    if let Some(mark) = marks::mark(driver) {
+        return el()
+            .size(size, size)
+            .center()
+            .child(rune::icon(mark, size - 1.).color(marks::color(driver, t)));
+    }
+    let mono = marks::monogram(driver).unwrap_or(driver);
+    el()
+        .size(size, size)
+        .center()
+        .radius(3.)
+        .fill(t.overlay_hover)
+        .child(
+            text(mono)
+                .font(type_::MICRO)
+                .color(marks::color(driver, t)),
+        )
 }

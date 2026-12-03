@@ -11,7 +11,6 @@
 use moxen_agent_data::{
     attachments::Prompt,
     git::Git,
-    mock::MockSource,
     model::{Delivery, Message, Status, ThreadId, ThreadSource},
     search::{self, SearchState},
     work::{Read, View},
@@ -115,10 +114,10 @@ enum Lead {
     Mode(&'static str),
 }
 
-/// The palette's state: its source, the query, the tab and which row a
-/// destructive Enter would confirm.
+/// The palette's state: the query, the tab and which row a destructive Enter
+/// would confirm. The threads and the work it lists come from the app's own
+/// source, passed in by whoever opens or draws it.
 pub struct Palette {
-    source: Box<dyn ThreadSource>,
     pub open: bool,
     pub query: TextEdit,
     pub tab: Tab,
@@ -131,9 +130,10 @@ pub struct Palette {
     pub notice: Option<String>,
 }
 
-impl Default for Palette {
-    fn default() -> Self {
-        let source: Box<dyn ThreadSource> = Box::new(MockSource::preview());
+impl Palette {
+    /// The thread the palette acts on: the one waiting on the person, else
+    /// the running one, else the first.
+    pub fn new(source: &dyn ThreadSource) -> Self {
         let threads = source.list_threads();
         let selected = threads
             .iter()
@@ -145,7 +145,6 @@ impl Default for Palette {
             })
             .or(Some(0));
         Self {
-            source,
             selected,
             open: false,
             query: TextEdit::default(),
@@ -160,21 +159,21 @@ impl Default for Palette {
 }
 
 impl Palette {
-    pub fn toggle(&mut self) {
+    pub fn toggle(&mut self, source: &mut dyn ThreadSource) {
         if self.open {
             self.close();
         } else {
-            self.show();
+            self.show(source);
         }
     }
 
-    pub fn show(&mut self) {
+    pub fn show(&mut self, source: &mut dyn ThreadSource) {
         self.open = true;
         self.query = TextEdit::default();
         self.cursor = 0;
         self.armed = None;
         self.notice = None;
-        self.source.search_threads("");
+        source.search_threads("");
     }
 
     pub fn close(&mut self) {
@@ -182,26 +181,26 @@ impl Palette {
         self.armed = None;
     }
 
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self, source: &mut dyn ThreadSource) {
         self.query = TextEdit::default();
         self.cursor = 0;
         self.armed = None;
-        self.source.search_threads("");
+        source.search_threads("");
     }
 
     /// Puts a query in the field as if typed, for the snapshot path.
-    pub fn typed(&mut self, query: &str) {
+    pub fn typed(&mut self, query: &str, source: &mut dyn ThreadSource) {
         self.query.text = query.to_string();
         self.query.focus = query.len();
         self.query.anchor = self.query.focus;
-        self.source.search_threads(query);
+        source.search_threads(query);
     }
 
-    fn retyped(&mut self) {
+    fn retyped(&mut self, source: &mut dyn ThreadSource) {
         self.cursor = 0;
         self.armed = None;
         let query = self.query.text.clone();
-        self.source.search_threads(&query);
+        source.search_threads(&query);
     }
 
     fn next_tab(&mut self, back: bool) {
@@ -211,20 +210,27 @@ impl Palette {
     }
 
     /// A press on a row: a row that confirms takes two.
-    fn pick(&mut self, key: &str, action: Action, confirm: bool, tx: &mut Tx) {
+    fn pick(
+        &mut self,
+        key: &str,
+        action: Action,
+        confirm: bool,
+        source: &mut dyn ThreadSource,
+        tx: &mut Tx,
+    ) {
         if confirm && self.armed.as_deref() != Some(key) {
             self.armed = Some(key.to_string());
             return;
         }
         self.armed = None;
-        self.act(action, tx);
+        self.act(action, source, tx);
     }
 
-    fn act(&mut self, action: Action, tx: &mut Tx) {
+    fn act(&mut self, action: Action, source: &mut dyn ThreadSource, tx: &mut Tx) {
         let selected = self.selected;
         match action {
             Action::Open(uuid) => {
-                if let Some(id) = self.source.thread_at_uuid(&uuid) {
+                if let Some(id) = source.thread_at_uuid(&uuid) {
                     self.selected = Some(id);
                 }
                 self.found = Some(uuid);
@@ -240,12 +246,11 @@ impl Palette {
             }
             Action::Compact => {
                 if let Some(id) = selected {
-                    let running = self
-                        .source
+                    let running = source
                         .list_threads()
                         .get(id)
                         .is_some_and(|thread| thread.status == Status::Running);
-                    self.source.send_message(
+                    source.send_message(
                         id,
                         Prompt::from("/compact"),
                         if running {
@@ -266,7 +271,7 @@ impl Palette {
                 self.close();
             }
             Action::CopyPath => {
-                match self.checkout(selected).and_then(|git| {
+                match Self::checkout(source, selected).and_then(|git| {
                     git.overview
                         .as_ref()
                         .and_then(|overview| overview.root.clone())
@@ -277,8 +282,7 @@ impl Palette {
                 self.close();
             }
             Action::CopyBranch => {
-                let branch = self
-                    .checkout(selected)
+                let branch = Self::checkout(source, selected)
                     .and_then(|git| {
                         git.overview.as_ref().and_then(|overview| {
                             overview
@@ -288,7 +292,7 @@ impl Palette {
                                 .or_else(|| overview.branch.clone())
                         })
                     })
-                    .or_else(|| self.branch(selected));
+                    .or_else(|| Self::branch(source, selected));
                 match branch {
                     Some(branch) => tx.copy(branch),
                     None => self.notice = Some(words::no_branch().to_string()),
@@ -296,7 +300,7 @@ impl Palette {
                 self.close();
             }
             Action::CopyReply => {
-                match selected.and_then(|id| self.last_reply(id)) {
+                match selected.and_then(|id| Self::last_reply(source, id)) {
                     Some(reply) => tx.copy(reply),
                     None => self.notice = Some(words::no_reply().to_string()),
                 }
@@ -316,15 +320,15 @@ impl Palette {
             }
             Action::Stop(task) => {
                 if let Some(id) = selected {
-                    self.source.stop_background(id, &task);
+                    source.stop_background(id, &task);
                 }
                 self.close();
             }
             Action::Review => {
                 if let Some(id) = selected
-                    && let Some(permission) = self.source.permission(id)
+                    && let Some(permission) = source.permission(id)
                 {
-                    self.source.decide(
+                    source.decide(
                         id,
                         &permission.request,
                         moxen_agent_data::model::Decision::Allow,
@@ -340,21 +344,24 @@ impl Palette {
         }
     }
 
-    fn checkout(&self, selected: Option<ThreadId>) -> Option<std::sync::Arc<Git>> {
-        let git = self.source.git(selected?);
+    fn checkout(
+        source: &dyn ThreadSource,
+        selected: Option<ThreadId>,
+    ) -> Option<std::sync::Arc<Git>> {
+        let git = source.git(selected?);
         git.overview.as_ref()?;
         Some(git)
     }
 
     /// The branch the thread's own record carries, when git knows none.
-    fn branch(&self, selected: Option<ThreadId>) -> Option<String> {
-        self.source
+    fn branch(source: &dyn ThreadSource, selected: Option<ThreadId>) -> Option<String> {
+        source
             .delegated(selected?)
             .and_then(|delegated| delegated.branch)
     }
 
-    fn last_reply(&self, id: ThreadId) -> Option<String> {
-        self.source
+    fn last_reply(source: &dyn ThreadSource, id: ThreadId) -> Option<String> {
+        source
             .messages(id)
             .iter()
             .rev()
@@ -364,8 +371,11 @@ impl Palette {
             })
     }
 
-    fn tasks(&self, id: ThreadId) -> Vec<moxen_agent_data::work::BackgroundTask> {
-        match self.source.work(id, &Read::Background).as_deref() {
+    fn tasks(
+        source: &dyn ThreadSource,
+        id: ThreadId,
+    ) -> Vec<moxen_agent_data::work::BackgroundTask> {
+        match source.work(id, &Read::Background).as_deref() {
             Some(Ok(View::Background(background))) => background.tasks.clone(),
             _ => vec![],
         }
@@ -373,10 +383,10 @@ impl Palette {
 
     /// The rows the palette shows this frame, filtered by the tab and ranked
     /// when a query stands.
-    fn entries(&self) -> Vec<Entry> {
+    fn entries(&self, source: &dyn ThreadSource) -> Vec<Entry> {
         let query = self.query.text.trim().to_lowercase();
-        let search = self.source.search_state();
-        let mut entries = self.composed(&search);
+        let search = source.search_state();
+        let mut entries = self.composed(source, &search);
         entries.retain(|entry| self.tab.holds(entry.kind));
         if query.is_empty() {
             entries
@@ -397,8 +407,8 @@ impl Palette {
         }
     }
 
-    fn composed(&self, search: &SearchState) -> Vec<Entry> {
-        let threads = self.source.list_threads();
+    fn composed(&self, source: &dyn ThreadSource, search: &SearchState) -> Vec<Entry> {
+        let threads = source.list_threads();
         let selected = self.selected.and_then(|id| threads.get(id));
         let searching = !self.query.text.trim().is_empty();
         let mut entries: Vec<Entry> = Vec::new();
@@ -406,7 +416,7 @@ impl Palette {
 
         // What waits on the person, first.
         if let Some(thread) = selected {
-            if !searching && let Some(permission) = self.source.permission(thread.id) {
+            if !searching && let Some(permission) = source.permission(thread.id) {
                 push(Entry {
                     key: "suggested-review".into(),
                     label: words::review_request(&permission.tool),
@@ -431,7 +441,7 @@ impl Palette {
                     group: words::suggested().into(),
                     kind: Kind::Thread,
                     lead: Lead::Thread(thread.status),
-                    subtitle: Some(project_title(self.source.as_ref(), &thread.project)),
+                    subtitle: Some(project_title(source, &thread.project)),
                     hint: Some(thread.activity.clone()),
                     keys: None,
                     confirm: false,
@@ -475,7 +485,7 @@ impl Palette {
                     kind: Kind::Thread,
                     lead: Lead::Glyph(&glyphs::THREAD),
                     subtitle,
-                    hint: Some(project_title(self.source.as_ref(), &result.project_id)),
+                    hint: Some(project_title(source, &result.project_id)),
                     keys: None,
                     confirm: false,
                     action: Action::Open(result.uuid.clone()),
@@ -495,7 +505,7 @@ impl Palette {
                     group: words::message("search.active").to_string(),
                     kind: Kind::Thread,
                     lead: Lead::Thread(thread.status),
-                    subtitle: Some(project_title(self.source.as_ref(), &thread.project)),
+                    subtitle: Some(project_title(source, &thread.project)),
                     hint: Some(thread.activity.clone()),
                     keys: None,
                     confirm: false,
@@ -513,7 +523,7 @@ impl Palette {
                     group: words::message("search.settled").to_string(),
                     kind: Kind::Thread,
                     lead: Lead::Thread(thread.status),
-                    subtitle: Some(project_title(self.source.as_ref(), &thread.project)),
+                    subtitle: Some(project_title(source, &thread.project)),
                     hint: Some(thread.activity.clone()),
                     keys: None,
                     confirm: false,
@@ -615,7 +625,7 @@ impl Palette {
                     keywords: keywords.into(),
                 });
             }
-            for (index, line) in self.turns(thread.id).into_iter().enumerate() {
+            for (index, line) in Self::turns(source, thread.id).into_iter().enumerate() {
                 push(Entry {
                     key: format!("jump-{index}"),
                     label: line,
@@ -653,7 +663,7 @@ impl Palette {
 
         // Background work.
         if let Some(thread) = selected {
-            let tasks = self.tasks(thread.id);
+            let tasks = Self::tasks(source, thread.id);
             if !tasks.is_empty() {
                 push(Entry {
                     key: "tasks".into(),
@@ -742,8 +752,8 @@ impl Palette {
     }
 
     /// The first line of each of the thread's recent prompts, newest last.
-    fn turns(&self, id: ThreadId) -> Vec<String> {
-        let messages = self.source.messages(id);
+    fn turns(source: &dyn ThreadSource, id: ThreadId) -> Vec<String> {
+        let messages = source.messages(id);
         let mut lines: Vec<String> = messages
             .iter()
             .filter_map(|message| match message {
@@ -759,9 +769,9 @@ impl Palette {
     }
 
     /// The palette itself, over the window.
-    pub fn view(&self, theme: Theme, width: f32, height: f32) -> El {
+    pub fn view(&self, source: &dyn ThreadSource, theme: Theme, width: f32, height: f32) -> El {
         let t = theme.palette();
-        let entries = self.entries();
+        let entries = self.entries(source);
         let cursor = self.cursor.min(entries.len().saturating_sub(1));
         let current = entries.get(cursor);
         let mut menu = Menu::new("palette", words::palette_title())
@@ -774,7 +784,7 @@ impl Palette {
                 &self.query,
                 |state: &mut State| &mut state.palette.query,
                 words::palette_placeholder(),
-                |state: &mut State, _| state.palette.retyped(),
+                |state: &mut State, _| state.palette.retyped(state.source.server_mut()),
             )
             .search_style(type_::BODY.lh(24.), 58.)
             .header(self.tabs(t))
@@ -790,7 +800,7 @@ impl Palette {
                 if state.palette.query.text.is_empty() {
                     return false;
                 }
-                state.palette.clear();
+                state.palette.clear(state.source.server_mut());
                 true
             })
             .dismiss(|state: &mut State, _| state.palette.close())
@@ -824,7 +834,9 @@ impl Palette {
                 item = item.tone(popover::Tone::Warn);
             }
             item = item.on_pick(move |state: &mut State, tx: &mut Tx| {
-                state.palette.pick(&key, action.clone(), confirm, tx);
+                state
+                    .palette
+                    .pick(&key, action.clone(), confirm, state.source.server_mut(), tx);
                 if action == Action::Theme {
                     state.toggle_theme(theme, tx);
                 }
