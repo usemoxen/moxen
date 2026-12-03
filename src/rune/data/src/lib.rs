@@ -4,8 +4,11 @@
 //! and the fixtures the Rune UI runs against. Ported from `src/desktop`
 //! (LOCAL-069); the GPUI app keeps its own copies until it is retired.
 
+pub mod catalog;
 pub mod client;
 pub mod git;
 pub mod language;
 pub mod live;
+pub mod stats;
+pub mod usage;
 pub mod wire;
