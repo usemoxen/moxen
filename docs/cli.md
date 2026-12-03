@@ -19,7 +19,7 @@ printf '%s' "$PROMPT" | moxen handover --stdin
 | --- | --- |
 | `--prompt`, `--prompt-file`, `--stdin` | Exactly one is required |
 | `--open` | `auto`, `desktop`, `browser`, `none` |
-| `--provider` | A provider instance id from `providers list` (`claudeAgent`, `codex`, `opencode/<provider>`) |
+| `--provider` | A provider instance id from `providers list` (`claudeAgent`, `chatgpt/<id>`, `opencode/<provider>`) |
 | `--model` | A model slug supported by that provider instance |
 | `--speed`, `--speed-mode` | `standard`, `fast` |
 | `--thinking-effort` | A model-supported value such as `low`, `medium`, `high`, `xhigh` or `max` |
@@ -27,7 +27,7 @@ printf '%s' "$PROMPT" | moxen handover --stdin
 | `--mode`, `--interaction-mode` | `build`/`default`, `research` or `orchestrate` on thread creation (see [Modes](threads.md#modes-build-research-orchestrate-and-review)); `threads delegate --mode` also accepts `review` for a code reviewer. Plan mode was removed: `plan` is refused (`PLAN_MODE_REMOVED`, exit 2), and a thread or config saved with it reads as Build |
 | `--checkout`, `--env-mode` | `current`/`local`, `worktree`, or the resolved default via `auto` |
 
-Most specific wins: command flags, then the project's saved model selection, then the CLI config, then the installation default. Without any override, the saved selection and its options are passed through unchanged. A newly-created project has no saved selection, so the CLI config applies; with neither, the fallback is `MOXEN_DEFAULT_MODEL` when set, otherwise Claude Code's catalog default when Claude Code is installed. Native Codex is selected with `--provider codex --model <model>` or the corresponding defaults in Settings.
+Most specific wins: command flags, then the project's saved model selection, then the CLI config, then the installation default. Without any override, the saved selection and its options are passed through unchanged. A newly-created project has no saved selection, so the CLI config applies; with neither, the fallback is `MOXEN_DEFAULT_MODEL` when set, otherwise Claude Code's catalog default when Claude Code is installed. To use a [signed-in ChatGPT account](providers.md#sign-in-with-chatgpt), pass `--provider chatgpt/<id> --model <slug>` with the account id and a slug from `models list --provider chatgpt/<id>`, or select the same account and model in Settings.
 
 Speed and thinking effort are stored as model options. The provider driver applies the option ids supported by the selected provider/model. If `--provider` changes the project's default provider instance, also pass `--model` because provider instance ids can be user-defined and do not imply a model.
 
