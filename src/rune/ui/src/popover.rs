@@ -31,6 +31,8 @@ type Pick<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
 type Escape<S> = Rc<dyn Fn(&mut S, &mut Tx) -> bool>;
 /// The search field of a panel, handed the caller's own `TextEdit`.
 type Access<S> = Box<dyn for<'a> Fn(&'a mut S) -> &'a mut TextEdit>;
+/// What Tab and Shift+Tab do in a panel whose tabs switch its rows.
+type TabHandler<S> = Rc<dyn Fn(&mut S, &mut Tx, bool)>;
 /// What a panel does when its search text changes.
 type Changed<S> = Box<dyn Fn(&mut S, &mut Tx)>;
 
@@ -70,6 +72,7 @@ pub struct Item<S: 'static> {
     key: String,
     label: String,
     description: Option<String>,
+    sub: Option<String>,
     lead: Lead,
     meta: Option<String>,
     keycap: Vec<String>,
@@ -85,6 +88,7 @@ impl<S: 'static> Item<S> {
             key: key.into(),
             label: label.into(),
             description: None,
+            sub: None,
             lead: Lead::None,
             meta: None,
             keycap: Vec::new(),
@@ -99,6 +103,12 @@ impl<S: 'static> Item<S> {
     /// disabled.
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// Words beside the label on the same line, quieter: a project, a mode.
+    pub fn beside(mut self, sub: impl Into<String>) -> Self {
+        self.sub = Some(sub.into());
         self
     }
 
@@ -201,7 +211,12 @@ pub struct Menu<S: 'static> {
     title: Option<String>,
     width: f32,
     max_height: f32,
+    row_height: Option<f32>,
     search: Option<Search<S>>,
+    search_style: Option<(TextStyle, f32)>,
+    header: Option<El>,
+    radius: f32,
+    on_tab: Option<TabHandler<S>>,
     slots: Vec<Slot<S>>,
     footer: Option<El>,
     empty: Option<(String, String)>,
@@ -221,7 +236,12 @@ impl<S: 'static> Menu<S> {
             title: None,
             width: 260.,
             max_height: 400.,
+            row_height: None,
             search: None,
+            search_style: None,
+            header: None,
+            radius: radius::LG,
+            on_tab: None,
             slots: Vec::new(),
             footer: None,
             empty: None,
@@ -241,6 +261,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
+        self
+    }
+
+    /// Every row's height, for a list that reads roomier than a menu.
+    pub fn row_height(mut self, height: f32) -> Self {
+        self.row_height = Some(height);
         self
     }
 
@@ -269,6 +295,31 @@ impl<S: 'static> Menu<S> {
             placeholder: placeholder.into(),
             changed: Some(Box::new(changed)),
         });
+        self
+    }
+
+    /// The search field's text style and height, for a panel that wants a
+    /// larger field than a menu's.
+    pub fn search_style(mut self, style: TextStyle, height: f32) -> Self {
+        self.search_style = Some((style, height));
+        self
+    }
+
+    /// Content under the search field and above the rows, kept out of the
+    /// scroll area (tabs, a scope row).
+    pub fn header(mut self, header: El) -> Self {
+        self.header = Some(header);
+        self
+    }
+
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    /// Tab and Shift+Tab, for a panel whose tabs switch rows.
+    pub fn on_tab(mut self, tab: impl Fn(&mut S, &mut Tx, bool) + 'static) -> Self {
+        self.on_tab = Some(Rc::new(tab));
         self
     }
 
@@ -355,7 +406,12 @@ impl<S: 'static> Menu<S> {
             title,
             width,
             max_height,
+            row_height,
             search,
+            search_style,
+            header,
+            radius: corners,
+            on_tab,
             slots,
             footer,
             empty,
@@ -408,7 +464,14 @@ impl<S: 'static> Menu<S> {
                         labels.push(item.label.clone());
                         actions.push(item.action.clone());
                     }
-                    list = list.child(row_view(&row_key, item, active, reserve_check, t));
+                    list = list.child(row_view(
+                        &row_key,
+                        item,
+                        active,
+                        reserve_check,
+                        row_height,
+                        t,
+                    ));
                     rows += 1;
                 }
             }
@@ -419,7 +482,7 @@ impl<S: 'static> Menu<S> {
             .max_h(max_height)
             .padding(4.)
             .gap(1.)
-            .radius(radius::LG)
+            .radius(corners)
             .role("dialog")
             .label(label)
             .fill(t.surface_float)
@@ -436,7 +499,10 @@ impl<S: 'static> Menu<S> {
             );
         }
         if let Some(search) = search {
-            panel = panel.child(search_view(&key, search, t));
+            panel = panel.child(search_view(&key, search, search_style, t));
+        }
+        if let Some(header) = header {
+            panel = panel.child(header);
         }
         if rows == 0 {
             let (empty_title, hint) = empty.unwrap_or_default();
@@ -469,6 +535,7 @@ impl<S: 'static> Menu<S> {
         }
         let escape_key = escape.clone();
         let dismiss_key = dismiss.clone();
+        let on_tab_key = on_tab.clone();
         let dismiss_modal = dismiss.clone();
         panel = panel
             .modal_tx(true, move |s: &mut S, tx: &mut Tx| {
@@ -485,6 +552,7 @@ impl<S: 'static> Menu<S> {
                         nav,
                         escape: escape_key.as_ref(),
                         dismiss: dismiss_key.as_ref(),
+                        on_tab: on_tab_key.as_ref(),
                         searchable,
                         cursor,
                     },
@@ -534,11 +602,13 @@ fn row_view<S: 'static>(
     item: Item<S>,
     active: bool,
     reserve_check: bool,
+    row_height: Option<f32>,
     t: Palette,
 ) -> El {
     let Item {
         label,
         description,
+        sub,
         lead,
         meta,
         keycap,
@@ -579,7 +649,7 @@ fn row_view<S: 'static>(
     if tall {
         node = node.py(7.).items_start();
     } else {
-        node = node.h(32.).items_center();
+        node = node.h(row_height.unwrap_or(32.)).items_center();
     }
     if blocked {
         node = node.disabled(true);
@@ -598,7 +668,15 @@ fn row_view<S: 'static>(
         node = node.child(row().min_w(18.).items_center().justify_center().child(lead));
     }
     let mut body = col().min_w(0.).grow(1.);
-    body = body.child(text(&label).font(type_::UI).color(ink).truncate());
+    let mut heading = row()
+        .min_w(0.)
+        .gap(10.)
+        .items_center()
+        .child(text(&label).font(type_::UI).color(ink).truncate());
+    if let Some(sub) = sub {
+        heading = heading.child(text(&sub).font(type_::SMALL).color(t.ink_3).truncate());
+    }
+    body = body.child(heading);
     if let Some((description, color)) = description {
         let mut line = text(&description).font(type_::SMALL.lh(16.)).color(color);
         if tall {
@@ -632,14 +710,20 @@ fn row_view<S: 'static>(
     node
 }
 
-fn search_view<S: 'static>(key: &str, search: Search<S>, t: Palette) -> El {
+fn search_view<S: 'static>(
+    key: &str,
+    search: Search<S>,
+    style: Option<(TextStyle, f32)>,
+    t: Palette,
+) -> El {
     let Search {
         edit,
         access,
         placeholder,
         changed,
     } = search;
-    let mut field = text_input(&edit, type_::UI)
+    let (font, height) = style.unwrap_or((type_::UI, 36.));
+    let mut field = text_input(&edit, font)
         .key(format!("{key}-search"))
         .single_line()
         .w_full()
@@ -653,12 +737,12 @@ fn search_view<S: 'static>(key: &str, search: Search<S>, t: Palette) -> El {
     }
     row()
         .w_full()
-        .h(36.)
-        .px(8.)
-        .gap(6.)
+        .h(height)
+        .px(if height > 40. { 14. } else { 8. })
+        .gap(if height > 40. { 10. } else { 6. })
         .items_center()
         .border_sides([0., 0., 1., 0.], t.line_1)
-        .child(icon(&icons::SEARCH, 14.).color(t.ink_3))
+        .child(icon(&icons::SEARCH, if height > 40. { 17. } else { 14. }).color(t.ink_3))
         .child(field)
 }
 
@@ -690,6 +774,7 @@ struct Keys<'a, S: 'static> {
     nav: Option<Nav<S>>,
     escape: Option<&'a Escape<S>>,
     dismiss: Option<&'a Pick<S>>,
+    on_tab: Option<&'a TabHandler<S>>,
     searchable: bool,
     cursor: usize,
 }
@@ -724,6 +809,13 @@ fn keys_move<S: 'static>(keys: Keys<'_, S>, s: &mut S, event: &KeyEvent, tx: &mu
         }
         Key::End if len > 0 => {
             move_to(s, len - 1);
+            true
+        }
+        Key::Tab => {
+            let Some(on_tab) = keys.on_tab else {
+                return false;
+            };
+            on_tab(s, tx, event.mods.shift);
             true
         }
         Key::Enter => {

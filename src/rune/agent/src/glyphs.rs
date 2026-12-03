@@ -50,3 +50,33 @@ outline!(
     COMMAND,
     r#"<rect x="3" y="4" width="18" height="16" rx="4"/><path d="m9 10 2.5 2L9 14"/>"#
 );
+
+outline!(
+    THREAD,
+    r#"<path d="M20 15a3 3 0 0 1-3 3H9l-5 3V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3z"/>"#
+);
+outline!(
+    NEW_THREAD,
+    r#"<path d="M20 15a3 3 0 0 1-3 3H9l-5 3V6a3 3 0 0 1 3-3h6"/><path d="M18 3v6m-3-3h6"/>"#
+);
+outline!(
+    COMPACT,
+    r#"<path d="M9 4H5a1 1 0 0 0-1 1v4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/><path d="M9 12h6"/>"#
+);
+outline!(
+    TERMINAL,
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7.5 9.5 2.5 2.5-2.5 2.5M12.5 15H16"/>"#
+);
+outline!(
+    PANEL,
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/>"#
+);
+outline!(
+    BOOK,
+    r#"<path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5z"/><path d="M4 17.5h16"/>"#
+);
+outline!(
+    COMPASS,
+    r#"<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>"#
+);
+outline!(BOLT, r#"<path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12z"/>"#);

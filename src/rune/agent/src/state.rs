@@ -5,6 +5,7 @@ use rune::{ColorScheme, TextEdit, Tx};
 
 use crate::{
     fixtures::{Draft, Fixtures, ThreadSource},
+    palette::Palette as CommandPalette,
     pickers::Pickers,
 };
 
@@ -17,6 +18,8 @@ pub enum Screen {
     Picker(crate::pickers::Kind),
     /// The composer with its `/` or `$` menu open at the draft in `--draft`.
     Slash,
+    /// The command palette over the app.
+    Palette,
 }
 
 pub const MODES: &[&str] = &["Build", "Research", "Orchestrate", "Review"];
@@ -64,6 +67,7 @@ pub struct State {
     pub source: Box<dyn ThreadSource>,
     pub screen: Screen,
     pub pickers: Pickers,
+    pub palette: CommandPalette,
     pub theme: Option<Theme>,
     pub still_backdrop: bool,
     pub edit: TextEdit,
@@ -91,15 +95,23 @@ impl Default for State {
     fn default() -> Self {
         let screen = Screen::from_args();
         let mut pickers = Pickers::default();
+        let mut palette = CommandPalette::default();
         match screen {
             Screen::Picker(kind) => pickers.open(kind),
             Screen::Slash => pickers.draft(&arg_value("--draft").unwrap_or_else(|| "/".into())),
+            Screen::Palette => {
+                palette.show();
+                if let Some(query) = arg_value("--query") {
+                    palette.typed(&query);
+                }
+            }
             Screen::Work => {}
         }
         Self {
             source: Box::new(Fixtures::default()),
             screen,
             pickers,
+            palette,
             theme: None,
             still_backdrop: false,
             edit: TextEdit::default(),
@@ -146,6 +158,7 @@ impl Screen {
                 arg_value("--kind").as_deref(),
             )),
             Some("slash") => Self::Slash,
+            Some("palette") => Self::Palette,
             _ => Self::Work,
         }
     }

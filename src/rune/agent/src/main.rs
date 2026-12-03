@@ -5,6 +5,7 @@ mod galaxy;
 mod glyphs;
 mod look;
 mod new_thread;
+mod palette;
 mod pickers;
 mod sidebar;
 mod slash;
@@ -19,7 +20,7 @@ use moxen_ui::{
     tokens::{self, type_},
 };
 use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, icon, row, text};
-use state::{Picker, State};
+use state::State;
 
 const SIDEBAR: f32 = 280.;
 const TITLEBAR: f32 = 44.;
@@ -39,7 +40,7 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match &ev.key {
         Key::Text(letter) if letter == "k" => {
-            s.toggle_picker(Picker::Search);
+            s.palette.toggle();
             true
         }
         Key::Text(letter) if letter == "n" => {
@@ -88,7 +89,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .font(type_::UI_MEDIUM)
             .color(t.ink_1),
     );
-    let content = if s.screen != state::Screen::Work {
+    let content = if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
         s.pickers
             .screen(theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
     } else {
@@ -119,6 +120,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root.child(col().grow(1.).min_w(0.).h_full().child(bar).child(content));
     if let Some(popup) = s.picker {
         root = root.child(new_thread::popup(s, theme, popup, open));
+    }
+    if s.palette.open {
+        root = root.child(s.palette.view(theme, w, h));
     }
     root
 }
