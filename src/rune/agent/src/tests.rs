@@ -82,3 +82,22 @@ fn headline_chips_wrap_inside_the_reading_column_and_are_clickable() {
         assert!(rt.state.picker.is_none());
     }
 }
+
+#[test]
+fn footer_gear_opens_settings_and_palette_can_switch_theme() {
+    let mut rt = app(1440.);
+    let (x, y) = rt.find("settings").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(rt.state.settings.open);
+    rt.update(|s, _| {
+        s.settings.close();
+        s.palette.show();
+        s.palette.typed("switch theme");
+    });
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(rt.state.theme, Some(moxen_ui::Theme::Light));
+    assert!(!rt.state.palette.open);
+}

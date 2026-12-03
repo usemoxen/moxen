@@ -15,9 +15,10 @@ cargo clippy --locked -- -D warnings
 cargo test --locked
 ```
 
-Omit `--theme` to follow the system appearance. The sidebar's appearance button
-switches between light and dark. Cmd/Ctrl+K opens fixture search, and Cmd/Ctrl+N
-returns to the draft. Enter sends to the fixture; Shift+Enter inserts a newline.
+Omit `--theme` to follow the system appearance. The sidebar's gear opens Settings.
+Use **Switch theme** in the command palette (Cmd/Ctrl+K) to switch between light
+and dark. Cmd/Ctrl+N returns to the draft. Enter sends to the fixture;
+Shift+Enter inserts a newline.
 
 The macOS prototype is the only desktop target exercised so far. A separate
 macOS CI job can run the three Rust checks from this workspace with Rust 1.95 and
