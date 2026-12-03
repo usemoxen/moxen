@@ -59,26 +59,31 @@ pub const KEY_DRAFT: &str = "profile-add-key";
 
 /// The MCP page: its list rendered inline, as the prototype shows it.
 pub fn mcp_page(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<El> {
-    let Some(view) = snapshot.find("mcpServers") else {
+    let Some(view) = snapshot.find("mcpServers").cloned() else {
         return vec![];
     };
     let ui = &s.settings;
-    let mut rows: Vec<El> = Vec::new();
+    // The servers are their own raised cards, so they sit in one padded
+    // row of the group card with 8 px between them, not as the group's own
+    // rows with hairlines between raised surfaces.
+    let mut cards = col().gap(8.);
     if let Some(run) = ui.source.harness_run()
         && let Some(line) = harness_run_line(Some(&run), theme.palette())
     {
-        rows.push(line);
+        cards = cards.child(line);
     }
     for item in &view.items {
-        rows.push(entry_card(s, theme, snapshot, view, item, width, true));
+        cards = cards.child(entry_card(s, theme, snapshot, &view, item, width, true));
     }
-    rows.push(add_row(view, theme, true));
-    rows.extend(add_body(s, theme, snapshot, view));
+    let mut body = col().gap(4.);
+    body = body.child(add_row(&view, theme, true));
+    body = body.children(add_body(s, theme, snapshot, &view));
+    let inner = col().gap(8.).child(cards).child(body);
     vec![field::group(
         "mcp-servers",
         Some(&view.label),
         Some(&view.description),
-        rows,
+        vec![row().px(16.).py(14.).child(inner)],
         theme,
     )]
 }
@@ -434,9 +439,13 @@ fn add_row(view: &SettingView, theme: Theme, on_page: bool) -> El {
     let is_mcp = view.key == "mcpServers";
     let is_acp = view.key.starts_with("providers.acp");
     let is_profiles = view.key.contains("profiles");
+    // The link button draws its own plus glyph, so the label keeps the
+    // catalog's wording minus its leading '+', with the list's noun.
+    let add = message("le.add").trim_start_matches("+ ").to_string();
+    let label = format!("{add} {}", noun_of(view));
     let mut link = field::link_button(
         &format!("list-{}-add", view.key.replace(['.', '[', ']'], "-")),
-        &language::fill("le.add", &[("noun", &noun_of(view))]),
+        &label,
         t,
     );
     link = link.on_press(move |s: &mut State| {
