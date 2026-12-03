@@ -997,7 +997,10 @@ mod tests {
 
     #[test]
     fn every_letter_must_appear_in_order_and_case_does_not_matter() {
-        assert_eq!(rank("COMP", "Compact session"), rank("comp", "Compact session"));
+        assert_eq!(
+            rank("COMP", "Compact session"),
+            rank("comp", "Compact session")
+        );
         assert!(rank("cmp", "Compact") > 0);
         assert_eq!(rank("cmpack", "Compact"), 0);
     }
