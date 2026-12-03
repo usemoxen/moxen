@@ -45,7 +45,9 @@ pub fn group(
     }
     let mut out = col().w_full().gap(8.);
     if let Some(title) = title {
-        out = out.child(text(title.to_uppercase()).font(type_::MICRO).color(t.ink_2));
+        // Section titles are sentence case, small and quiet; the group's
+        // own name comes through as the server spells it.
+        out = out.child(text(title).font(type_::SMALL).color(t.ink_3).pl(4.));
     }
     out = out.child(card);
     if let Some(note) = note {
