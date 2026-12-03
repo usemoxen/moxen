@@ -75,12 +75,15 @@ couldn't verify.
 
 ## Done means
 
-- The project's full check passes (`bun run check`), and you say what you
-  didn't run.
-- CI passes completely. Whatever jobs CI runs today or later, a red job is a
-  real failure: don't rerun it and hope, don't call the work done, fix it.
-- When asked to push, push, watch the CI run to the end, and report the result
-  of every job.
+- Code changes: `bun run check` passes, and you say what you didn't run.
+  Changes that touch only docs, the README or images skip the check and CI.
+- CI passes completely for code changes. Whatever jobs CI runs, a red job is
+  a real failure: don't rerun it and hope, don't call the work done, fix it.
+- When asked to push, check `git log origin/main..HEAD` first so you push only
+  what you meant to, then push. For code changes, watch the CI run to the end
+  and report every job; docs-only pushes need no CI watch. Never push a
+  release tag until CI on that commit is green (`docs/contributing.md`,
+  Releases).
 
 ## Linear
 
@@ -144,3 +147,46 @@ issue key in the commit subject, e.g. `(MXN-151)`.
 
 Stage files by name, not `git add -A`. Don't skip hooks, force-push, or amend
 pushed commits.
+
+### History is a series of snapshots
+
+Each commit is a snapshot of the code at a point that makes sense on its own:
+one finished, checked change. Commit when you reach one, not after each edit, and
+not only once at the very end. If you change `A.ts` and `B.ts`, then `C.ts` forces
+you back into them, one commit holds the final state of all three, not three where
+two are fluff. But unrelated changes don't share a commit, and finished work
+doesn't sit uncommitted: a task with several separable changes is several commits.
+Fold fixups ("oops", "address review", "fix typo") into the commit they belong
+to before pushing (amend only unpushed commits).
+
+- One logical change per commit. A fix, a refactor, a formatting pass and a
+  feature are separate, so each can be read or reverted alone.
+- Every commit leaves the tree working: it typechecks and its tests pass. Never
+  commit a known-broken state "to fix in the next one".
+- A change's tests and docs go in its commit.
+- Read `git diff --cached` first, and leave out files someone else changed.
+
+### Commit messages feed the changelog
+
+Release notes are meant to be generated from commits, so write each one for a
+reader who has never seen the code.
+
+- **Subject**: `<area>: <what it does for the user>`, imperative, lowercase after
+  the colon, under about 72 characters, ending with the issue key when there is one
+  (`core+tui: add web order settings for ChatGPT and Antigravity (LOCAL-054)`).
+  Say what changed, not how: "stop a 401 inside an id from becoming a sign-in
+  error", not "fix regex". `fix stuff`, `wip`, `updates` and `address review` are
+  never acceptable. Areas are the same as the Linear area labels.
+- **Body** (required unless the subject says it all): a prose paragraph on the
+  problem or motivation, then what changed and any behaviour users will notice
+  (settings added, commands, defaults, migrations). Say what you checked and what
+  you didn't. Wrap at about 72 columns.
+- **Changelog trailer**: end the body with `Changelog: Added|Improved|Fixed|Removed|Internal`
+  (the same section names the release notes use). `Internal` is for work users
+  never see (CI, tests, refactors) and stays out of the notes. A change that
+  breaks existing config, CLI output or stored data also gets a `BREAKING:` line
+  that says what to do about it.
+- Your attribution line comes last, after the trailers.
+- Write the message with a quoted heredoc (`<<'EOF'`) so `$`, backticks and quotes
+  survive. Never put credentials, personal emails or private paths in one: the
+  history is public.
