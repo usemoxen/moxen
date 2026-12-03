@@ -5,7 +5,7 @@
 //! `pendingUserInputRequests` in `src/tui/model/thread.ts`.
 
 use crate::{
-    live::text,
+    live::{parse_iso_ms, text},
     model::{Ask, Choice, Permission, Question},
 };
 use serde_json::Value;
@@ -36,6 +36,8 @@ pub fn permissions(thread: &Value) -> Vec<Permission> {
                     classification: field("classification"),
                     detail: field("detail"),
                     description: field("description"),
+                    asked_at: field("askedAt")
+                        .or_else(|| text(activity, &["createdAt"]).map(str::to_string)),
                 });
             }
             _ => {}
@@ -45,6 +47,23 @@ pub fn permissions(thread: &Value) -> Vec<Permission> {
         .into_iter()
         .filter(|permission| !resolved.contains(permission.request.as_str()))
         .collect()
+}
+
+/// How long ago a request was made, in the dock's compact words: `now`, `2m`,
+/// `3h`, `2d`. `None` when the activity carries no instant.
+pub fn asked(iso: &str, now_ms: i64) -> Option<String> {
+    let at = parse_iso_ms(iso)?;
+    let seconds = ((now_ms - at) / 1000).max(0);
+    let minutes = seconds / 60;
+    Some(if seconds < 60 {
+        "now".to_string()
+    } else if minutes < 60 {
+        format!("{minutes}m")
+    } else if minutes < 24 * 60 {
+        format!("{}h", minutes / 60)
+    } else {
+        format!("{}d", minutes / (24 * 60))
+    })
 }
 
 fn question(raw: &Value) -> Option<Question> {
@@ -136,6 +155,40 @@ mod tests {
             (open[0].request.as_str(), open[0].tool.as_str()),
             ("p2", "a tool")
         );
+    }
+
+    #[test]
+    fn an_approval_carries_when_it_was_asked() {
+        let thread = json!({ "activities": [
+            activity("permission.requested", json!({
+                "requestId": "p1", "toolName": "Bash", "askedAt": "2026-11-17T11:58:00Z"
+            })),
+            activity("permission.requested", json!({ "requestId": "p2", "toolName": "Read" })),
+        ]});
+        let open = permissions(&thread);
+        assert_eq!(open[0].asked_at.as_deref(), Some("2026-11-17T11:58:00Z"));
+        // A request with no instant of its own has none to show.
+        assert_eq!(open[1].asked_at, None);
+    }
+
+    #[test]
+    fn an_approvals_age_is_compact_until_it_is_days_old() {
+        let now = parse_iso_ms("2026-11-17T12:00:00Z").expect("an instant");
+        let ago = |secs: i64| {
+            let at = now - secs * 1000;
+            let iso = chrono::DateTime::from_timestamp_millis(at)
+                .expect("an instant")
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string();
+            asked(&iso, now)
+        };
+        assert_eq!(ago(5).as_deref(), Some("now"));
+        assert_eq!(ago(120).as_deref(), Some("2m"));
+        assert_eq!(ago(3 * 3600).as_deref(), Some("3h"));
+        assert_eq!(ago(2 * 86_400).as_deref(), Some("2d"));
+        // A clock that disagrees with the server's never reads as negative.
+        assert_eq!(asked("2026-11-17T12:00:10Z", now).as_deref(), Some("now"));
+        assert_eq!(asked("not an instant", now), None);
     }
 
     #[test]

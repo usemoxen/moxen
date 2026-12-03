@@ -661,6 +661,8 @@ pub struct Permission {
     pub detail: Option<String>,
     /// The agent's own reason, when the tool carries one.
     pub description: Option<String>,
+    /// When the request was made, ISO-8601, for the dock's "asked 2m ago".
+    pub asked_at: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

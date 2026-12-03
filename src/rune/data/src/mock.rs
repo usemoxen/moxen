@@ -573,6 +573,7 @@ impl MockSource {
             classification: Some("command-execution".into()),
             detail: Some("cargo test --release capture::pipeline".into()),
             description: Some("Run the capture pipeline tests in release mode".into()),
+            asked_at: Some(past_iso(120)),
         });
         source.threads[2].status = Status::Running;
         source.threads[2].started_at = Some(Instant::now());
