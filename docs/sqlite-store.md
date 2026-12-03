@@ -827,19 +827,14 @@ exclude Git capture, provider work and preparation of the faulty row.
 The cold poll and per-thread queue reread also missed on the pre-transaction
 implementation: these paths still read per-thread records and turns rather
 than using bulk SQL. The one-thread-changed sample includes one cold pass
-(p99 17.09 ms under `NORMAL`, 18.23 ms under `FULL`). Production still uses
-`NORMAL`.
+(p99 17.09 ms under `NORMAL`, 18.23 ms under `FULL`).
 
-**Durability of an append.** The setting stays `synchronous=NORMAL` (the
-pairing WAL is documented with): a commit lands in the WAL without its own
-fsync, so a power failure can lose the most recent commits — everything
-since the last checkpoint — but cannot corrupt the database, which is why
-the appends above measure at the stated budget. `FULL` fsyncs the WAL on
-every commit before acknowledging, so a power failure loses nothing that was
-acknowledged, at the measured cost of roughly 2× per write on this machine.
-The approved design starts the durable paths (the queue, the transfer, the
-cut-over acknowledgements) at `FULL` and measures from there; that change is
-the design's to make, not this step's.
+**Durability of an append.** The store stays on `synchronous=NORMAL` in WAL
+mode, including queue, transfer, and cut-over writes. SQLite syncs at
+checkpoints rather than on every commit. A power loss or system crash can
+roll back recent committed transactions, but [does not corrupt the database](https://www.sqlite.org/pragma.html#pragma_synchronous).
+`FULL` adds a WAL sync at every commit for power-loss durability, at the
+measured cost of roughly 2× per write on this machine.
 
 The transcript path does not get much faster (`JSON.parse` dominates); its
 gains are one consistent snapshot instead of four independent reads, and no
