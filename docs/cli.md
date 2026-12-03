@@ -559,7 +559,11 @@ current, warnings }`.
 records the version it left as the new `previous`, so running it twice returns
 to where you started. With no recorded previous version, or when its folder is
 gone or no longer starts, it exits 1 with `SELF_UPDATE_NO_PREVIOUS` (or
-`SELF_UPDATE_START_FAILED`) and changes nothing. Same local-only rules as above.
+`SELF_UPDATE_START_FAILED`) and changes nothing. It also exits 1 with
+`SELF_UPDATE_STORE_TOO_NEW`, changing nothing, when the previous version is older
+than 0.2.0 and the thread store is on SQLite: those versions would open the old,
+no longer updated JSONL files (restore the pre-upgrade backup to go back).
+Same local-only rules as above.
 `--json` data: `{ action: "rolled-back", version, from, previous, folder,
 current, warnings }`.
 

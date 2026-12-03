@@ -77,8 +77,9 @@ runs in a worker or at idle. A write transaction must not span an `await`.
   store across processes. It holds no rows, writes nothing, and is never
   deleted.
 - `<store root>/store.json` stays the **engine** marker: format version 1 is
-  the JSONL ledgers, 2 is `store.db`. That is what makes an older build refuse
-  a cut-over store directly. `format.ts` still owns `config.json`, which is not
+  the JSONL ledgers, 2 is `store.db`. That is what makes a build that knows the
+  marker (0.2.0 and later) refuse a store newer than itself; releases before
+  0.2.0 do not read it at all. `format.ts` still owns `config.json`, which is not
   moving. Since the cut-over, a store's marker names version 2 once the
   daemon's import of it verified; the JSONL engine refuses to open or write a
   store whose marker names version 2, so the kept copy cannot fork from the
@@ -448,17 +449,22 @@ import, and re-importing the frozen ledgers would replace everything the
 daemon has written to `store.db` since. The command is kept so scripts that
 ran it get a named refusal instead of an unknown command.
 
-**Rolling back to the previous build.** A pre-cut-over build refuses a
-format-2 store with `FORMAT_TOO_NEW` — by design, that is the marker doing its
-job. To go back, in this order: first keep the data written since the cutover
+**Rolling back to the previous build.** Builds that carry the marker check
+(0.2.0 and later) refuse a store newer than themselves with `FORMAT_TOO_NEW`.
+Releases before 0.2.0 (0.1.5 and earlier) have no such check: pointed at a
+cut-over store they would open the frozen JSONL ledgers without complaint, show
+nothing written since the cut-over and write new ledgers beside the database.
+So `moxen self-update --rollback` refuses (`SELF_UPDATE_STORE_TOO_NEW`) to go
+back to a version older than 0.2.0 while the store is on SQLite, and the way
+back is the backup taken before the upgrade. To go back by hand anyway, in this
+order: first keep the data written since the cutover
 (it lives **only in `store.db`**) — `moxen store backup <file>` and/or
 `moxen store dump`, answered by the server that is still running (stopping the
 server first would only make these commands start a new-build server again);
 then `moxen server stop`; then restore `store.json` to `{"formatVersion":1}`
 by hand and start the old build, which runs on the ledgers exactly as the
-cutover read them — everything written after the cutover is absent from them,
-so its `FORMAT_TOO_NEW` refusal is the marker check that says this store is
-not that build's. Do not run `moxen store prune-legacy` before deciding to
+cutover read them — everything written after the cutover is absent from them.
+Do not run `moxen store prune-legacy` before deciding to
 stay: it removes the ledgers the rollback runs on.
 
 ## Reading from the database

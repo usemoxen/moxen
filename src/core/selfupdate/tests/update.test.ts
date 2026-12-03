@@ -425,6 +425,22 @@ describe("rollbackRelease", () => {
     expect(snapshot(w.layout.app)).toEqual(before);
   });
 
+  it("refuses to go back to a version older than 0.2.0 while the thread store is on SQLite, changing nothing", async () => {
+    // Versions before 0.2.0 do not read `store.json`: they would open the frozen JSONL files and diverge from the database.
+    const w = world(["0.1.5", "0.2.0"], "0.2.0", "0.1.5", "0.2.0", noNetwork);
+    const storeRoot = temp();
+    writeFileSync(path.join(storeRoot, "store.json"), JSON.stringify({ formatVersion: 2 }));
+    const before = snapshot(w.layout.app);
+    await expect(rollbackRelease(w.options({ storeRoot }))).rejects.toMatchObject({ code: "SELF_UPDATE_STORE_TOO_NEW", exitCode: 1 });
+    expect(snapshot(w.layout.app)).toEqual(before);
+    // The same rollback is fine on a store still on the JSONL engine, and onto a version that knows the SQLite store.
+    writeFileSync(path.join(storeRoot, "store.json"), JSON.stringify({ formatVersion: 1 }));
+    await expect(rollbackRelease(w.options({ storeRoot }))).resolves.toMatchObject({ action: "rolled-back", version: "0.1.5" });
+    const newer = world(["0.2.0", "0.3.0"], "0.3.0", "0.2.0", "0.3.0", noNetwork);
+    writeFileSync(path.join(storeRoot, "store.json"), JSON.stringify({ formatVersion: 2 }));
+    await expect(rollbackRelease(newer.options({ storeRoot }))).resolves.toMatchObject({ action: "rolled-back", version: "0.2.0" });
+  });
+
   it("changes nothing when the previous version no longer starts", async () => {
     const w = world(["1.0.0", "1.1.0"], "1.1.0", "1.0.0", "1.1.0", noNetwork);
     writeFileSync(path.join(w.layout.versions, "1.0.0", "dist", "cli", "index.js"), entry("1.0.0", "crash"));

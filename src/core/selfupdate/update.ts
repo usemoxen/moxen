@@ -26,10 +26,11 @@ import { CliError } from "../errors.js";
 import { isStandaloneExecutable } from "../infra/standalone.js";
 import { renameReplacing, writeAtomic } from "../infra/atomic.js";
 import { RELEASE_MARKER, executableName, listCommand, releaseBaseName, releaseMarker, releaseTargetOf, unpackCommand, type ReleaseTarget } from "../release.js";
+import { readStoreVersionSync, resolveStoreRoot, SQLITE_STORE_FORMAT_VERSION } from "../threads/store.js";
 import { checkForUpdate } from "./check.js";
 import { readInstall, type ReadInstallOptions } from "./install.js";
 import { appLayout, ensureLauncher, isInstalledFolder, SAFE_VERSION, TEMP_PREFIX, type AppLayout } from "./installer.js";
-import type { InstallInfo, ReleaseAsset, RollbackResult, UpdateCheck, UpdateProgress, UpdateResult } from "./vocabulary.js";
+import { compareVersions, type InstallInfo, type ReleaseAsset, type RollbackResult, type UpdateCheck, type UpdateProgress, type UpdateResult } from "./vocabulary.js";
 
 export type { RollbackResult, UpdateAction, UpdateProgress, UpdateResult, UpdateStage } from "./vocabulary.js";
 
@@ -74,6 +75,11 @@ export function hasEntry(folder: string, target: ReleaseTarget): boolean {
 export interface UpdateOptions extends ReadInstallOptions {
   readonly layout?: AppLayout;
   readonly env?: NodeJS.ProcessEnv;
+  /**
+   * The thread store a rollback checks before going back to a version that predates the SQLite store. Defaults to
+   * the configured store root; a run with an injected `layout` (tests) checks none unless this names one.
+   */
+  readonly storeRoot?: string;
   /** Injected in tests; used for the check and the downloads. */
   readonly fetch?: typeof fetch;
   /** Replaces the GitHub check (tests). */
@@ -357,6 +363,31 @@ async function prune(layout: AppLayout, keep: ReadonlySet<string>, remove: (fold
   return warnings;
 }
 
+/**
+ * Moxen 0.2.0 moved the thread store to SQLite and keeps the old JSONL files untouched. Versions before it know
+ * nothing of that: they do not read `store.json`, so they would open those frozen files, show none of what changed
+ * since the cut-over and write beside the database. A rollback onto one is therefore refused while the store is
+ * on the SQLite engine; restoring the backup taken before the upgrade is the way back.
+ */
+function refuseRollbackOverSqliteStore(options: UpdateOptions, previous: string): void {
+  const root = options.storeRoot ?? (options.layout === undefined ? resolveStoreRoot(options.env ?? process.env) : null);
+  if (root === null) return;
+  const older = compareVersions(previous, "0.2.0");
+  if (older === null || older >= 0) return;
+  let format: number;
+  try {
+    format = readStoreVersionSync(root);
+  } catch {
+    // A marker this build cannot read is not this guard's to judge: the rollback stays possible.
+    return;
+  }
+  if (format < SQLITE_STORE_FORMAT_VERSION) return;
+  throw fail(
+    "SELF_UPDATE_STORE_TOO_NEW",
+    `Moxen ${previous} cannot read this thread store: it was moved to SQLite (format ${format}) and ${previous} would open the old, no longer updated JSONL files instead. Nothing was changed. To go back, restore the store from the backup taken before the upgrade, then roll back.`,
+  );
+}
+
 /** Records `version` as the one to roll back to, or clears the record when there is none worth keeping. */
 async function recordPrevious(layout: AppLayout, version: string | null): Promise<void> {
   if (version === null) await rm(layout.previous, { force: true });
@@ -458,6 +489,7 @@ export async function rollbackRelease(options: UpdateOptions = {}): Promise<Roll
     const folder = path.join(layout.versions, previous);
     if (!usable(layout, target, previous)) throw fail("SELF_UPDATE_NO_PREVIOUS", `The previous version ${previous} is no longer installed, so nothing was changed.`);
     if (from === null) throw fail("SELF_UPDATE_NO_PREVIOUS", "No current version is recorded, so there is nothing to roll back from.");
+    refuseRollbackOverSqliteStore(options, previous);
     const scratch = path.join(layout.versions, `${TEMP_PREFIX}rollback-${process.pid}-${Date.now()}`);
     await mkdir(scratch, { recursive: true });
     const report = reporter(options);
