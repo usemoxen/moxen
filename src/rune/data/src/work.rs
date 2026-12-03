@@ -53,6 +53,28 @@ pub struct Agent {
     pub started: Option<i64>,
     pub last_message: Option<String>,
     pub stoppable: bool,
+    /// The provider driver it runs on: the row's own when it names one, else
+    /// the thread's model selection.
+    pub provider: Option<String>,
+    /// The model it runs, and its thinking effort when the provider reports
+    /// one — a subagent can run on a model of its own.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// The thread selection's thinking effort, carried as a model option.
+fn thread_effort(thread: &Value) -> Option<String> {
+    thread["modelSelection"]["options"]
+        .as_array()?
+        .iter()
+        .find(|option| {
+            matches!(
+                text(option, &["id"]),
+                Some("effort" | "thinkingEffort" | "thinking")
+            )
+        })
+        .and_then(|option| text(option, &["value"]))
+        .map(str::to_string)
 }
 
 pub fn agents(thread: &Value) -> Vec<Agent> {
@@ -77,6 +99,18 @@ pub fn agents(thread: &Value) -> Vec<Agent> {
                 started: ms(row, &["at"]).or_else(|| ms(row, &["startedAt"])),
                 last_message: text(row, &["lastMessage"]).map(str::to_string),
                 stoppable: row["stoppable"] == true,
+                // A row that names its own provider or model runs on that one;
+                // otherwise the subagent runs on the thread's selection.
+                provider: text(row, &["provider"])
+                    .or_else(|| text(thread, &["modelSelection", "instanceId"]))
+                    .map(str::to_string),
+                model: text(row, &["model"])
+                    .or_else(|| text(thread, &["modelSelection", "model"]))
+                    .map(str::to_string),
+                effort: text(row, &["thinkingEffort"])
+                    .or_else(|| text(row, &["effort"]))
+                    .map(str::to_string)
+                    .or_else(|| thread_effort(thread)),
             })
         })
         .collect();
@@ -233,6 +267,37 @@ mod tests {
     use super::{Background, Delegation, agents, background_count, checklist, completed};
     use crate::model::Status;
     use serde_json::{Value, json};
+
+    /// A subagent's provider, model and effort come from its own row when the
+    /// server names them, and from the thread's selection when it does not.
+    #[test]
+    fn an_agents_model_is_its_own_or_the_threads() {
+        let thread = json!({
+            "modelSelection": {
+                "instanceId": "claude",
+                "model": "opus",
+                "options": [{"id": "effort", "value": "high"}],
+            },
+            "subagentRows": [
+                {"agentId": "a", "agentType": "Explore", "description": "Trace", "running": true},
+                {"agentId": "b", "agentType": "Review", "description": "Review",
+                 "model": "haiku", "thinkingEffort": "low", "provider": "codex",
+                 "stoppable": true},
+            ],
+        });
+        let agents = agents(&thread);
+        // Only the one the server calls stoppable takes a Stop.
+        let review = agents.iter().find(|agent| agent.id == "b").expect("b");
+        assert_eq!(review.provider.as_deref(), Some("codex"));
+        assert_eq!(review.model.as_deref(), Some("haiku"));
+        assert_eq!(review.effort.as_deref(), Some("low"));
+        assert!(review.stoppable);
+        let explore = agents.iter().find(|agent| agent.id == "a").expect("a");
+        assert_eq!(explore.provider.as_deref(), Some("claude"));
+        assert_eq!(explore.model.as_deref(), Some("opus"));
+        assert_eq!(explore.effort.as_deref(), Some("high"));
+        assert!(!explore.stoppable);
+    }
 
     #[test]
     fn checklist_takes_the_latest_nonempty_plan_and_counts_out_of_order_completions() {

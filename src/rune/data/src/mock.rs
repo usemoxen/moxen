@@ -546,12 +546,19 @@ impl MockSource {
         {
             *attached = images;
         }
-        source.agents = work::agents(&json!({"subagentRows": [
+        source.agents = work::agents(&json!({
+            "modelSelection": {
+                "instanceId": "claude", "model": "opus",
+                "options": [{"id": "effort", "value": "high"}],
+            },
+            "subagentRows": [
             { "agentId": "explore", "agentType": "Explore", "description": "Trace keyboard focus",
               "running": false, "startedAt": past_iso(600),
               "lastMessage": "The picker restores focus on close." },
+            // A subagent on a smaller model of its own, at its own effort.
             { "agentId": "review", "agentType": "Review", "description": "Review the reconnect path",
-              "running": true, "stoppable": true, "startedAt": past_iso(120) },
+              "running": true, "stoppable": true, "startedAt": past_iso(120),
+              "model": "haiku", "thinkingEffort": "low" },
         ]}));
         source.background = Background::read(&json!({"live": true, "tasks": [
             { "taskId": "desktop-checks", "description": "Desktop checks", "toolName": "Bash",
@@ -1019,10 +1026,9 @@ impl ThreadSource for MockSource {
         self.threads[id].runtime_mode = runtime.into();
         self.threads[id].interaction_mode = interaction.into();
     }
-    fn inspector(&self, id: ThreadId) -> Arc<InspectorData> {
-        if id != 0 {
-            return Arc::default();
-        }
+    fn inspector(&self, _: ThreadId) -> Arc<InspectorData> {
+        // One fixture panel answers for every thread: the preview shows the
+        // same plan, subagents and background work whichever thread is open.
         Arc::new(InspectorData {
             tasks: work::checklist(&json!({"activities": [{
                 "kind": "turn.plan.updated", "payload": {"plan": [

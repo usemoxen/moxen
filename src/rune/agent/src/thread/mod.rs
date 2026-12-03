@@ -15,7 +15,7 @@
 mod approval;
 mod blocks;
 mod composer;
-mod markdown;
+pub mod markdown;
 #[cfg(test)]
 mod tests;
 mod tools;
