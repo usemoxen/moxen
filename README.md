@@ -36,18 +36,25 @@ Moxen Agent, the terminal UI and CLI described below, is the first app of the Mo
 ## See it in action
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/tui-thread-dark.png">
-  <img alt="Moxen terminal with a project thread list, an agent conversation and a task checklist" src="docs/assets/screenshots/tui-thread-light.png" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/hero-dark.png">
+  <img alt="Moxen terminal workspace with a multi-project thread sidebar, an active Claude Opus conversation with a task checklist, and a syntax-highlighted diff panel" src="docs/assets/screenshots/hero-light.png" width="100%">
 </picture>
 
-Switch between projects and see what your agent has done and what’s next.
+All your projects and agents in one place — live thread status, task checklists, and turn-by-turn diffs side by side.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/tui-diff-dark.png">
-  <img alt="Moxen terminal showing an agent conversation beside a color-coded diff for two files" src="docs/assets/screenshots/tui-diff-light.png" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/orchestrate-dark.png">
+  <img alt="Moxen Orchestrate mode coordinating five delegated tasks across Claude Code, Codex, OpenCode, Antigravity, Mistral Vibe, and Moxen Harness with nested sidebar worktrees and the Agents panel" src="docs/assets/screenshots/orchestrate-light.png" width="100%">
 </picture>
 
-Review what changed without leaving the conversation.
+Switch into Orchestrate to fan a job out across providers — each task in its own git worktree, with live progress and review verdicts as results land.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/queue-usage-dark.png">
+  <img alt="Moxen work queue showing running, queued, reset-gated, and held work alongside the Context and Plan Usage panel with token breakdown, heaviest tools, and subscription limits" src="docs/assets/screenshots/queue-usage-light.png" width="100%">
+</picture>
+
+Queue follow-ups to resume automatically after a plan reset, while keeping context usage, heaviest tools, and subscription limits in view.
 
 ## Get started
 
