@@ -175,6 +175,7 @@ pub struct SceneRegistry {
     pub bg_curr: wgpu::BindGroup,
     pub bg_prev: wgpu::BindGroup,
     opus: Option<opus::OpusPipeline>,
+    sonnet: Option<FullscreenScene>,
 }
 
 impl SceneRegistry {
@@ -249,6 +250,7 @@ impl SceneRegistry {
             bg_curr,
             bg_prev,
             opus: None,
+            sonnet: None,
         }
     }
 
@@ -277,11 +279,25 @@ impl SceneRegistry {
         };
         queue.write_buffer(ubuf, 0, &uniforms.to_bytes());
         let dark = uniforms.dark > 0.5;
-        let _ = scene;
-        // Unfinished scenes gracefully fall back to Opus until their commit lands.
-        let pipe = self
-            .opus
-            .get_or_insert_with(|| opus::OpusPipeline::new(device, &self.bgl));
-        pipe.draw(encoder, target, bg, dark, quality, ts);
+        match scene {
+            SceneId::Sonnet => {
+                let pipe = self.sonnet.get_or_insert_with(|| {
+                    FullscreenScene::new(
+                        device,
+                        &self.bgl,
+                        "backdrop-sonnet",
+                        include_str!("../shaders/sonnet.wgsl"),
+                    )
+                });
+                pipe.draw(encoder, target, bg, ts);
+            }
+            // Unfinished scenes gracefully fall back to Opus until their commit lands.
+            _ => {
+                let pipe = self
+                    .opus
+                    .get_or_insert_with(|| opus::OpusPipeline::new(device, &self.bgl));
+                pipe.draw(encoder, target, bg, dark, quality, ts);
+            }
+        }
     }
 }

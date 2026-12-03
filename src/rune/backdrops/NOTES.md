@@ -46,3 +46,10 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 - **Measured perf** (Apple M5, 1440×900@2x Standard): CPU p50 ~0.31 ms / p99 ~0.42 ms; GPU ~1.0–2.2 ms.
 - **Planned upgrade**: Compute-driven star & dust-cloud simulation with higher particle count and pointer gravitational velocity kick.
 
+### 2. Sonnet (`sonnet`) — Fourteen Reciting Strings
+- **Identity**: Fourteen silk light-strings colored by Shakespearean rhyme scheme (`ABAB CDCD EFEF GG`) twisting along the bottom edge and rising up the right flank. Recites one line every 2.6 s with 10 iambic-pentameter syllable pearls lighting left-to-right (stressed beats brighter), sympathetic rhyme-partner pluck waves, golden closing couplet *volta*, drifting rim-lit lens bokeh, and pointer fingertip deflection/strumming.
+- **Techniques**: Analytical perpendicular-distance SDF filaments in `Rgba16Float` HDR with ribbon-band vertical early-out (skips ~80% of off-ribbon pixels), Dual-Kawase bloom, soft crossover saturation compression so all 14 hues stay distinct at pinch points, and watercolor-ink blending in light theme.
+- **Visual revision**: v1 crossed slightly behind `Done 2h` in the Recent list and had sharper bokeh rings. v2 lowered the ribbon curve slightly (`0.955 - 0.24 u³`), softened bokeh falloff, and added crossover saturation compression.
+- **Measured perf** (Apple M5, 1440×900@2x Standard): CPU p50 ~0.34 ms / p99 ~0.47 ms.
+
+
