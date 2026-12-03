@@ -1015,6 +1015,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
 
     const unit: CompactionUnit = { transcript, readState: new ReadState(), interactionMode: "default", todos: [], compactFailures: 0, lastUsage: null, definitions: () => tools().map((tool) => tool.definition) };
     const subagentResponsesSession = new ResponsesWsSession();
+    const ownBackgroundTasks = new Set<string>();
     const config: TurnConfig = {
       baseUrl: target.profile.baseUrl,
       apiKey: () => this.readKey(target, session.instanceId),
@@ -1027,8 +1028,18 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
       promptCacheKey: `${session.sessionId}:sub:${agentId}`,
       responsesSession: subagentResponsesSession,
       tools,
+      takeNotes: () => {
+        const notes: string[] = [];
+        for (const id of ownBackgroundTasks) {
+          const task = session.background.get(id);
+          if (task?.status === "running") continue;
+          ownBackgroundTasks.delete(id);
+          if (task) notes.push(this.backgroundNote(session, task));
+        }
+        return notes;
+      },
       // Its own read state: an edit is checked against what this agent read, and the parent has to read again what the agent changed.
-      toolContext: { cwd: session.workingDirectory, readState: unit.readState, artifactDir: session.artifactDir, acceptsImages: target.quirks.images === "native", secretEnv: this.secretEnvNames(), background: session.background },
+      toolContext: { cwd: session.workingDirectory, readState: unit.readState, artifactDir: session.artifactDir, acceptsImages: target.quirks.images === "native", secretEnv: this.secretEnvNames(), background: session.background, trackBackgroundStart: (id) => ownBackgroundTasks.add(id) },
       authorize: (call, intent) => this.authorize(session, owner, call, intent),
       compaction: {
         threshold: loopCompactThreshold(target.model.contextWindow, resolveCompactionSettings(this.config, target.profile, target.model.id)),
@@ -1088,7 +1099,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
           stopped("");
           running.end("failed");
         });
-      return { content: `Started subagent ${agentId} (${args.description}) in the background. Its progress and report are written to ${handle.task.logFile}; read them with task_output (wait_ms waits for news) and stop it with task_stop. You will be told when it finishes.` };
+      return { content: `Started subagent ${agentId} (${args.description}) in the background. Its progress and report are written to ${handle.task.logFile}. Use task_output if you need an update now, or stop it with task_stop. You will be told when it finishes.` };
     }
 
     let report = "";

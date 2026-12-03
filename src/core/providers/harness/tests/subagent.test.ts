@@ -273,6 +273,30 @@ describe("subagents beside each other and in the background", () => {
     await expect(driver.sideQuestion({ cursor, workingDirectory: work, question: "what is this?", model: "m" })).resolves.toMatchObject({ text: "ok" });
   });
 
+  it("tells a subagent about its own completed shell without losing the parent's notice", async () => {
+    const file = path.join(work, "a.ts");
+    fs.writeFileSync(file, "export const a = 1;\n");
+    const { driver, requests, events } = driverWith([
+      call("p1", "subagent", { description: "run a check", prompt: "Check the module." }),
+      call("s1", "bash", { command: "echo checked", description: "nested check", run_in_background: true }),
+      () => (async function* () {
+        await until(() => events.some((event) => event.type === "background.task" && event.status === "completed"), 10_000);
+        yield* call("s2", "read", { file_path: file });
+      })(),
+      say("Check finished."),
+      say("Noted."),
+    ]);
+    try {
+      const { turnId } = await begin(driver, { runtimeMode: "full-access" });
+      await expect(driver.awaitTurn("t1", turnId)).resolves.toMatchObject({ status: "completed", text: "Noted." });
+      for (const request of requests.slice(-2)) {
+        expect(request.messages.at(-1)?.content).toContain("(nested check) finished (exit code 0)");
+      }
+    } finally {
+      await run(driver.stopAll());
+    }
+  });
+
   it("starts a background subagent at once, reports its end through the log, and wakes the model with it", async () => {
     let released = false;
     const { driver, requests, events } = liveDriver(slotted(), (request) =>

@@ -14,7 +14,7 @@ import { classificationOf, decidePermission, declinedMessage, sessionAllowKey } 
 import { askTool, type AskReply } from "../harness/tools/ask.js";
 import { todoTool, type TodoItem } from "../harness/tools/todo.js";
 import { makeShellTool } from "../harness/tools/bash.js";
-import { taskOutputTool, taskStopTool } from "../harness/tools/background.js";
+import { makeTaskOutputTool, taskStopTool } from "../harness/tools/background.js";
 import { availableShells } from "../harness/tools/shell.js";
 import { ReadState, type HarnessTool, type ToolContext, type ToolResult } from "../harness/tools/types.js";
 import { validateToolArguments } from "../harness/tools/validate.js";
@@ -62,7 +62,7 @@ export class CodexHarnessTools {
         const tool = makeShellTool(shell);
         return { ...tool, definition: { ...tool.definition, description: tool.definition.description.replace("- Do not use it to read, search, find or edit files; use read, grep, glob, edit and write, which are cheaper and safer to review.", "- Use this tool for file reading and search too. Use Codex's apply_patch for edits.") } };
       }) : []),
-      taskOutputTool, taskStopTool,
+      makeTaskOutputTool({ enforceWait: false }), taskStopTool,
       ...(options.checklist ? [todoTool((items) => this.publishTodos(items))] : []),
       ...(!options.delegated ? [askTool((questions, signal) => this.wait("input", { toolName: "ask", input: { questions } }, signal))] : []),
     ] as unknown as readonly HarnessTool<never>[];

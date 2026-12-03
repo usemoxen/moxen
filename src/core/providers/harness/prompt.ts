@@ -57,7 +57,7 @@ function toolSection(input: PromptInput): string {
   }
   if (shell !== null && has(input, "task_output")) {
     lines.push(
-      `- A command that keeps running (a dev server, a watcher, a long test run) goes in the background: ${shell} with run_in_background returns an id at once. Wait for it to be ready or to finish with task_output and wait_ms instead of polling, end it with task_stop, and stop commands you no longer need. You are told when one ends.`,
+      `- A long-running command goes in the background: ${shell} with run_in_background returns an id at once. You are told when it ends. Use task_output if you need an update now (it waits for new output or the end); do not poll. If it is still running, do other work or finish your turn. Stop commands you no longer need with task_stop.`,
     );
   }
   lines.push("- Call independent tools together in one reply (for example several reads or searches); call dependent ones one after another.");

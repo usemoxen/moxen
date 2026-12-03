@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { BackgroundShells } from "../background.js";
 import { runTurn, type LoopEvent, type TurnConfig } from "../loop.js";
 import { openMcpPool } from "../mcp.js";
 import { stdioSpec } from "./mcpfixtures.js";
@@ -93,6 +94,35 @@ describe("runTurn", () => {
     // The second request carried the tool result.
     expect(requests[1]!.messages.at(-1)).toMatchObject({ role: "tool", content: expect.stringContaining("hello") });
     expect(events.filter((e) => e.type === "tool.completed")).toHaveLength(1);
+  });
+
+  it("refuses the fourth consecutive running read, then allows a read after another call, steering, or completion", async () => {
+    const background = new BackgroundShells({ artifactDir: dir, onEvent: () => {} });
+    const { task, append, end } = background.startExternal({ id: "live", tool: "subagent", description: "live", toolUseId: null, stop: () => {} });
+    const file = path.join(dir, "work.txt");
+    fs.writeFileSync(file, "other work");
+    const polls = (first: number, count: number) => Array.from({ length: count }, (_, n) => toolCall("task_output", { task_id: task.id }, `p${first + n}`));
+    let round = 0;
+    const { run, events } = setup([
+      ...polls(1, 7), toolCall("read", { file_path: file }), ...polls(8, 4), ...polls(12, 4), ...polls(16, 1), text("Done"),
+    ], {
+      toolContext: { cwd: dir, readState: new ReadState(), artifactDir: dir, background },
+      takeSteering: () => round === 12 ? [{ text: "Check the task again", images: [] }] : [],
+      takeNotes: () => {
+        if (++round === 17) end("completed");
+        return [];
+      },
+      authorize: async (call) => {
+        if (call.name === "task_output" && task.status === "running") append(`output for ${call.id}\n`);
+        return { allow: true };
+      },
+    });
+    await expect(run()).resolves.toMatchObject({ status: "completed", text: "Done" });
+    const results = events.filter((event) => event.type === "tool.completed").filter((event) => event.call.name === "task_output");
+    const refused = results.filter(({ result }) => result.content.startsWith("Skipped another read"));
+    expect(refused.map(({ call }) => call.id)).toEqual(["p4", "p5", "p6", "p7", "p11", "p15"]);
+    expect(refused.every(({ result }) => !result.isError && result.content.includes("You will be told when it ends"))).toBe(true);
+    expect(results.at(-1)?.result.content).toContain("finished");
   });
 
   it("answers a tool call it cannot run with the reason, and keeps going", async () => {

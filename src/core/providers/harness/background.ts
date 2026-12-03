@@ -201,27 +201,33 @@ export class BackgroundShells {
   }
 
   /** What the command printed since the last time this was asked, optionally waiting for something to happen first (output, or the end). */
-  async read(id: string, options: { readonly waitMs: number; readonly signal: AbortSignal }): Promise<{ readonly task: BackgroundTask; readonly output: string; readonly cutBefore: number } | null> {
+  async read(id: string, options: { readonly waitMs: number; readonly signal: AbortSignal; readonly markEndSeen?: boolean }): Promise<{ readonly task: BackgroundTask; readonly output: string; readonly cutBefore: number } | null> {
     const entry = this.#entries.get(id);
     if (!entry) return null;
-    if (options.waitMs > 0 && !entry.exited && entry.written <= entry.readUpTo && !options.signal.aborted) {
-      await new Promise<void>((resolve) => {
-        const done = (): void => {
-          clearTimeout(timer);
-          entry.waiters.delete(done);
-          options.signal.removeEventListener("abort", done);
-          resolve();
-        };
-        const timer = setTimeout(done, options.waitMs);
-        entry.waiters.add(done);
-        options.signal.addEventListener("abort", done, { once: true });
-      });
-    }
-    const fresh = this.#slice(entry, entry.readUpTo, entry.written);
-    entry.readUpTo = entry.written;
-    if (entry.exited) entry.endSeen = true;
-    const over = Math.max(0, fresh.length - MAX_SHOWN_CHARS);
-    return { task: entry.task, output: over > 0 ? fresh.slice(over) : fresh, cutBefore: over };
+    const available = (): boolean => entry.exited || entry.written > entry.readUpTo;
+    const readNow = () => {
+      const task = { ...entry.task };
+      if (options.signal.aborted) return { task, output: "", cutBefore: 0 };
+      const fresh = this.#slice(entry, entry.readUpTo, entry.written);
+      entry.readUpTo = entry.written;
+      const over = Math.max(0, fresh.length - MAX_SHOWN_CHARS);
+      return { task, output: over > 0 ? fresh.slice(over) : fresh, cutBefore: over };
+    };
+    const result = options.waitMs <= 0 || available() || options.signal.aborted ? readNow() : await new Promise<ReturnType<typeof readNow>>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        entry.waiters.delete(wake);
+        options.signal.removeEventListener("abort", done);
+        resolve(readNow());
+      };
+      // A parallel reader may already have taken the new bytes, leaving nothing for this call.
+      const wake = (): void => { if (available()) done(); };
+      const timer = setTimeout(done, options.waitMs);
+      entry.waiters.add(wake);
+      options.signal.addEventListener("abort", done, { once: true });
+    });
+    if (result.task.status !== "running" && !options.signal.aborted && options.markEndSeen !== false) entry.endSeen = true;
+    return result;
   }
 
   /** Whether the model has read a command's output since it ended. */

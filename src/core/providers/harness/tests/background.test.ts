@@ -4,7 +4,7 @@ import path from "node:path";
 
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProviderRuntimeEvent } from "../../spi.js";
 import { BackgroundShells, MAX_RUNNING, type BackgroundEvent } from "../background.js";
@@ -97,6 +97,65 @@ describe("BackgroundShells", () => {
 describe("the background tools", () => {
   const context = (shells?: BackgroundShells): ToolContext => ({ cwd: work, signal, readState: new ReadState(), artifactDir: path.join(dir, "art"), callId: "call_9", ...(shells ? { background: shells } : {}) });
 
+  it.each([[{}, 30_000], [{ wait_ms: 9999 }, 30_000], [{ wait_ms: 10_000 }, 10_000], [{ wait_ms: 70_000 }, 60_000]])(
+    "waits for the enforced timeout with no output (%j)",
+    async (args, ms) => {
+      vi.useFakeTimers();
+      try {
+        const shells = new BackgroundShells({ artifactDir: path.join(dir, "art"), onEvent: () => {} });
+        const { task } = shells.startExternal({ id: "test", tool: "subagent", description: "test", toolUseId: null, stop: () => {} });
+        const received = vi.fn();
+        const result = taskOutputTool.run({ task_id: task.id, ...args }, context(shells)).then(received);
+        await vi.advanceTimersByTimeAsync(ms - 1);
+        expect(received).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(received).toHaveBeenCalledWith({ content: expect.stringMatching(/still running.*You will be told when it ends/) });
+        await result;
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("wakes only for unread output, end, or abort and keeps an interrupted completion notice", async () => {
+    vi.useFakeTimers();
+    try {
+      const shells = new BackgroundShells({ artifactDir: path.join(dir, "art"), onEvent: () => {} });
+      const { task, append, end } = shells.startExternal({ id: "test", tool: "subagent", description: "test", toolUseId: null, stop: () => {} });
+      const args = { task_id: task.id };
+      const readNow = async (result: ReturnType<typeof taskOutputTool.run>, content: RegExp): Promise<void> => {
+        const received = vi.fn();
+        const done = result.then(received);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(received).toHaveBeenCalledWith({ content: expect.stringMatching(content) });
+        await done;
+      };
+      append("already here\n");
+      await readNow(taskOutputTool.run(args, context(shells)), /already here/);
+      const waiting = taskOutputTool.run(args, context(shells));
+      const abortAtEnd = new AbortController();
+      const ending = taskOutputTool.run(args, { ...context(shells), signal: abortAtEnd.signal });
+      const parallel = vi.fn();
+      void ending.then(parallel);
+      append("just arrived\n");
+      await readNow(waiting, /just arrived/);
+      expect(parallel).not.toHaveBeenCalled();
+
+      const controller = new AbortController();
+      const interrupted = taskOutputTool.run(args, { ...context(shells), signal: controller.signal });
+      controller.abort();
+      await readNow(interrupted, /still running/);
+      end("completed");
+      abortAtEnd.abort();
+      await readNow(ending, /finished/);
+      expect(shells.endSeen(task.id)).toBe(false);
+      await readNow(taskOutputTool.run(args, context(shells)), /finished/);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("starts a command and returns its id at once, and says plainly when background commands are not available", async () => {
     const shells = new BackgroundShells({ artifactDir: path.join(dir, "art"), onEvent: () => {} });
     const started = await bashTool.run({ command: "sleep 60", description: "wait", run_in_background: true }, context(shells));
@@ -180,17 +239,34 @@ describe("HarnessDriver background commands", () => {
     expect(await gone(pid)).toBe(true);
   });
 
-  it("stops one command on the client's request, and says so for one that is not running", async () => {
-    const { driver, events } = driverWith([call("c1", "bash", { command: "exec sleep 60", run_in_background: true }), say("ok")]);
-    await Effect.runPromise(driver.startSession({ threadId: "t1", workingDirectory: work, modelSelection: { instanceId: "harness/colab", model: "m" } }));
-    const { turnId } = await Effect.runPromise(driver.sendTurn({ threadId: "t1", prompt: "go" }));
-    await driver.awaitTurn("t1", turnId);
-    const [task] = driver.backgroundTasks("t1");
-    await Effect.runPromise(driver.stopBackgroundTask("t1", task!.taskId));
-    expect(driver.backgroundTasks("t1")).toEqual([]);
-    expect(events.some((event) => event.type === "background.task" && event.status === "stopped")).toBe(true);
-    await expect(Effect.runPromise(driver.stopBackgroundTask("t1", task!.taskId))).rejects.toThrow(/No background task/);
-    await Effect.runPromise(driver.stopAll());
+  it.each([
+    ["completed", "echo done", "finished (exit code 0)"],
+    ["failed", "echo failed; exit 3", "finished with exit code 3"],
+    ["stopped", "exec sleep 60", "was stopped"],
+  ] as const)("tells the model a shell task %s without another user message", async (status, command, summary) => {
+    const gated = status === "stopped" ? command : `while [ ! -f release ]; do sleep 0.05; done; ${command}`;
+    const { driver, events, requests } = driverWith([
+      call("c1", "bash", { command: gated, description: "shell task", run_in_background: true }), say("Started."), say("Noted."),
+    ]);
+    try {
+      await Effect.runPromise(driver.startSession({ threadId: "t1", workingDirectory: work, modelSelection: { instanceId: "harness/colab", model: "m" } }));
+      const { turnId } = await Effect.runPromise(driver.sendTurn({ threadId: "t1", prompt: "go" }));
+      await driver.awaitTurn("t1", turnId);
+      if (status === "stopped") {
+        const [task] = driver.backgroundTasks("t1");
+        await Effect.runPromise(driver.stopBackgroundTask("t1", task!.taskId));
+        await expect(Effect.runPromise(driver.stopBackgroundTask("t1", task!.taskId))).rejects.toThrow(/No background task/);
+      } else {
+        fs.writeFileSync(path.join(work, "release"), "");
+      }
+      await until(() => events.filter((event) => event.type === "turn.completed").length === 2, 15_000);
+      expect(events.some((event) => event.type === "background.task" && event.status === status)).toBe(true);
+      expect(events.some((event) => event.type === "turn.started" && event.origin === "background")).toBe(true);
+      expect(requests.at(-1)?.messages.at(-1)?.content).toContain(`(shell task) ${summary}`);
+      expect(driver.backgroundTasks("t1")).toEqual([]);
+    } finally {
+      await Effect.runPromise(driver.stopAll());
+    }
   });
 
   it("still wakes for completions past the wake cap once nothing is still running", async () => {

@@ -791,8 +791,14 @@ keeps its exclusive-create collision protection.
 `read` returns png, jpg, gif and webp files as pictures to a model with vision.
 `bash` can start a command in the background (`run_in_background`); `task_output`
 reads it and `task_stop` ends it, and it appears in the tasks panel. It ends with
-the session, not with an interrupted turn. `subagent` runs a separate agent with
-an empty context on the same model and returns its report: `explore` reads and
+the session, not with an interrupted turn. The model gets a notice when a command
+or background subagent ends. `task_output` returns immediately for unread output
+or an ended task; otherwise it waits for output or completion. The wait defaults
+to 30 seconds if omitted or set below 10 seconds, and is capped at 60 seconds.
+Harness refuses a fourth consecutive read of the same running task, so the model
+can do other work or finish its turn and let the notice bring it back.
+`subagent` runs a separate agent with an empty context on the same model and
+returns its report: `explore` reads and
 searches, `general` can also change files and run commands under the thread's
 permissions (approvals reach you as usual). `/btw` and the thread title work too:
 the title is made by the model after its first answer and again on request.

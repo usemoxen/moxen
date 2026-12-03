@@ -126,6 +126,11 @@ export class LoopGuard {
     return "ok";
   }
 
+  reset(): void {
+    this.#recent.length = 0;
+    this.#lastKind = "none";
+  }
+
   /** Consecutive identical (call, result) entries at the end of recent history. */
   #streak(): number {
     const last = this.#recent[this.#recent.length - 1];
@@ -157,6 +162,26 @@ export class LoopGuard {
       best = Math.max(best, Math.floor(length / period));
     }
     return best;
+  }
+}
+
+const MAX_CONSECUTIVE_BACKGROUND_READS = 3;
+
+/** Counts reads of the same running task even when each call's output differs. */
+export class BackgroundPollGuard {
+  #taskId: string | null = null;
+  #reads = 0;
+
+  /** Null represents any call other than a read of a running task (or new user input). */
+  refuse(taskId: string | null): boolean {
+    if (taskId !== this.#taskId) {
+      this.#taskId = taskId;
+      this.#reads = 0;
+    }
+    if (taskId === null) return false;
+    if (this.#reads >= MAX_CONSECUTIVE_BACKGROUND_READS) return true;
+    this.#reads += 1;
+    return false;
   }
 }
 

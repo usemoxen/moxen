@@ -83,7 +83,8 @@ export function makeShellTool(shell: ShellSpec): HarnessTool<BashArgs> {
       if (!context.background) return { content: "Background commands are not available here. Run the command without run_in_background.", isError: true };
       try {
         const task = context.background.start({ command: args.command, cwd: context.cwd, shell, secretEnv: context.secretEnv, description: args.description?.trim() || args.command.slice(0, 80), toolUseId: context.callId ?? null });
-        return { content: `Started ${task.id} in the background. Its output is written to ${task.logFile}. Read it with task_output (with wait_ms to wait for something to happen) and stop it with task_stop; you will be told when it ends.` };
+        context.trackBackgroundStart?.(task.id);
+        return { content: `Started ${task.id} in the background. Its output is written to ${task.logFile}. Read it with task_output if you need an update now, or stop it with task_stop. You will be told when it ends.` };
       } catch (error) {
         return { content: (error as Error).message, isError: true };
       }

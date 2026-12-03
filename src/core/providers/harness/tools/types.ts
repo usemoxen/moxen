@@ -59,8 +59,10 @@ export interface ToolContext {
   readonly callId?: string;
   /** Environment variable names a command must not inherit (the keys moxen itself uses). */
   readonly secretEnv?: readonly string[];
-  /** The session's background commands. Absent where none may be started (inside a subagent). */
+  /** The session's background tasks. */
   readonly background?: BackgroundShells;
+  /** A nested model tracks its own shell starts; its reads cannot acknowledge the parent's notice. */
+  readonly trackBackgroundStart?: (taskId: string) => void;
 }
 
 export interface HarnessTool<Args = Record<string, unknown>> {

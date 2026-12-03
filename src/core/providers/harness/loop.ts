@@ -13,9 +13,10 @@ import { randomUUID } from "node:crypto";
 import { CONTINUE_AFTER_COMPACTION } from "./compactprompt.js";
 import { isContextOverflow, type CompactReason } from "./compact.js";
 import { estimateTokens, messagesTokens } from "./context.js";
-import { CYCLE_LOOP_WARNING, EMPTY_REPLY_REMINDER, LOOP_WARNING, LoopGuard, OUTPUT_LIMIT_REMINDER, RepeatWatch, type LoopGuardSettings } from "./guards.js";
+import { BackgroundPollGuard, CYCLE_LOOP_WARNING, EMPTY_REPLY_REMINDER, LOOP_WARNING, LoopGuard, OUTPUT_LIMIT_REMINDER, RepeatWatch, type LoopGuardSettings } from "./guards.js";
 import type { ModelQuirks } from "./quirks.js";
 import type { HarnessTranscript } from "./session.js";
+import { BACKGROUND_WAIT_ADVICE } from "./tools/background.js";
 import type { HarnessTool, ToolContext, ToolIntent, ToolResult } from "./tools/index.js";
 import { validateToolArguments } from "./tools/index.js";
 import { ChatHttpError, retryDelayMs, type ChatRequest } from "./transport/chat.js";
@@ -141,6 +142,7 @@ export async function runTurn(
   const maxAttempts = config.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const toolContext: ToolContext = { ...config.toolContext, signal };
   const guard = new LoopGuard(config.loopGuard);
+  const pollGuard = new BackgroundPollGuard();
   const usage: TurnUsageTotals = { input: 0, cacheRead: 0, output: 0, thinking: 0 };
   let contextTokens: number | null = null;
   let lastUsage: ModelUsage | null = null;
@@ -178,6 +180,7 @@ export async function runTurn(
   /** Steering goes in as ordinary user messages, so a model that already answered still reads it. Returns whether there was any. */
   const injectSteering = (): boolean => {
     const steers = config.takeSteering?.() ?? [];
+    if (steers.length > 0) pollGuard.refuse(null);
     for (const { text, images } of steers) {
       transcript.append({ role: "user", content: text, ...(images.length > 0 ? { images } : {}) });
       emit({ type: "steered", text });
@@ -332,7 +335,7 @@ export async function runTurn(
       emptyReplies = 0;
       outputLimitStops = 0;
       afterToolResults = true;
-      const outcome = await runCalls(calls, toolByName, guard, toolContext, config, transcript, emit, signal);
+      const outcome = await runCalls(calls, toolByName, guard, pollGuard, toolContext, config, transcript, emit, signal);
       if (signal.aborted) return done("interrupted");
       if (outcome.stopReason) return done("failed", outcome.stopReason);
       if (outcome.endTurn) {
@@ -384,6 +387,7 @@ async function runCalls(
   calls: readonly ToolCall[],
   tools: ReadonlyMap<string, HarnessTool<Record<string, unknown>>>,
   guard: LoopGuard,
+  pollGuard: BackgroundPollGuard,
   context: ToolContext,
   config: TurnConfig,
   transcript: HarnessTranscript,
@@ -391,6 +395,7 @@ async function runCalls(
   signal: AbortSignal,
 ): Promise<{ stopReason: string | null; endTurn: ToolResult["endTurn"] }> {
   const results = new Map<string, ToolResult>();
+  const runningReads = new Set<string>();
   const rawOutcomes = new Map<string, { readonly args: Record<string, unknown>; readonly result: ToolResult; readonly interrupted: boolean }>();
   let stopReason: string | null = null;
   let endTurn: ToolResult["endTurn"];
@@ -413,18 +418,25 @@ async function runCalls(
       if (emitCompletedImmediately) emit({ type: "tool.completed", call, args, result });
     };
     if (!tool) {
+      pollGuard.refuse(null);
       emit({ type: "tool.started", call, args: {}, intent: null });
       const names = [...tools.keys()].join(", ");
       return finishWith({}, { content: `There is no tool named "${call.name}". The tools you can call are: ${names}.`, isError: true });
     }
     const checked = validateToolArguments(call.arguments, tool.definition.parameters, call.name);
     if (!checked.ok) {
+      pollGuard.refuse(null);
       emit({ type: "tool.started", call, args: {}, intent: null });
       return finishWith({}, { content: checked.error, isError: true });
     }
+    // Decide in the model's call order, before any reads in this batch can finish out of order.
+    const taskId = call.name === "task_output" && typeof checked.args.task_id === "string" && context.background?.get(checked.args.task_id)?.status === "running" ? checked.args.task_id : null;
+    if (taskId !== null) runningReads.add(call.id);
+    const refusePoll = pollGuard.refuse(taskId);
     const intent = tool.intent(checked.args, context);
     emit({ type: "tool.started", call, args: checked.args, intent });
     if (signal.aborted) return finishWith(checked.args, { content: "[Interrupted before it ran.]", isError: true }, true);
+    if (refusePoll) return finishWith(checked.args, { content: `Skipped another read of ${taskId}: it is still running. ${BACKGROUND_WAIT_ADVICE}` });
     const allowed = await config.authorize(call, intent);
     if (!allowed.allow) return finishWith(checked.args, { content: allowed.reason, isError: true }, signal.aborted);
     if (signal.aborted) return finishWith(checked.args, { content: "[Interrupted before it ran.]", isError: true }, true);
@@ -456,7 +468,10 @@ async function runCalls(
     for (const call of batch) {
       const outcome = rawOutcomes.get(call.id) ?? { args: {}, result: { content: "[Interrupted before it ran.]", isError: true }, interrupted: true };
       let result = outcome.result;
-      if (!outcome.interrupted && stopReason === null) {
+      if (runningReads.has(call.id)) {
+        // The polling guard owns these calls; its refusals must not end the turn as identical results.
+        guard.reset();
+      } else if (!outcome.interrupted && stopReason === null) {
         const verdict = guard.observe(call.name, call.arguments, result.content, result.isError === true);
         if (verdict === "stop") {
           stopReason =
