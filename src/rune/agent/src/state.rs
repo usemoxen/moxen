@@ -48,6 +48,8 @@ pub enum View {
 
 pub struct State {
     pub source: Box<dyn ThreadSource>,
+    /// The settings window's own state and mock data source.
+    pub settings: crate::settings::Ui,
     pub theme: Option<Theme>,
     pub still_backdrop: bool,
     pub edit: TextEdit,
@@ -75,6 +77,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             source: Box::new(Fixtures::default()),
+            settings: crate::settings::Ui::default(),
             theme: None,
             still_backdrop: false,
             edit: TextEdit::default(),

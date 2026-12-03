@@ -481,7 +481,9 @@ pub struct SettingView {
     pub default: SettingValue,
     pub applies_at: Option<&'static str>,
     pub hidden: bool,
-    visible_when: Option<(String, Vec<String>)>,
+    /// The descriptor's own visibility rule; a client checks it through
+    /// `visible` against the snapshot it belongs to.
+    pub visible_when: Option<(String, Vec<String>)>,
     pub value: SettingValue,
     pub explicit: bool,
     pub unavailable: Option<String>,

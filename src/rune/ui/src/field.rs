@@ -15,7 +15,13 @@ use crate::{
 
 /// A group card: a small title, one rounded card of rows, an optional note
 /// under it.
-pub fn group(key: &str, title: &str, note: Option<&str>, rows: Vec<El>, theme: Theme) -> El {
+pub fn group(
+    key: &str,
+    title: Option<&str>,
+    note: Option<&str>,
+    rows: Vec<El>,
+    theme: Theme,
+) -> El {
     let t = theme.palette();
     let mut card = Elevation::Raised.apply(
         col()
@@ -33,11 +39,11 @@ pub fn group(key: &str, title: &str, note: Option<&str>, rows: Vec<El>, theme: T
         first = false;
         card = card.child(row);
     }
-    let mut out = col()
-        .w_full()
-        .gap(8.)
-        .child(text(title).font(type_::SMALL).color(t.ink_2))
-        .child(card);
+    let mut out = col().w_full().gap(8.);
+    if let Some(title) = title {
+        out = out.child(text(title).font(type_::SMALL).color(t.ink_2));
+    }
+    out = out.child(card);
     if let Some(note) = note {
         out = out.child(text(note).font(type_::SMALL).color(t.ink_3).pl(4.).pr(4.));
     }

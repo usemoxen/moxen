@@ -1,0 +1,581 @@
+//! The settings window: a searchable rail of the server's own sections and a
+//! page of rows rendered from the settings table, never from a key list of
+//! the client's. It runs on the mock source only; the live server is never
+//! connected to from here.
+
+pub mod editors;
+pub mod listeditor;
+pub mod manager;
+pub mod pages;
+pub mod providers;
+pub mod render;
+
+use std::collections::HashMap;
+
+use moxen_agent_data::{
+    language::{self, message},
+    mock::MockSource,
+    model::ThreadSource,
+    settings::{SETTING_SECTIONS, Snapshot},
+};
+use moxen_ui::{
+    Palette, Theme,
+    controls::button,
+    field, icons,
+    tokens::{radius, type_},
+};
+use rune::{El, ScrollSpec, TextEdit, col, el, icon, row, text};
+
+use crate::State;
+
+/// How wide the rail is, in points.
+pub const RAIL: f32 = 248.;
+/// The page column never runs wider than this.
+pub const PAGE: f32 = 720.;
+
+/// Which structured editor is open over the page, replacing its rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Editor {
+    /// `source: web-order` — the ranked tools of one provider.
+    WebOrder(String),
+    /// `source: mcp-server` — which servers one provider gets.
+    McpAccess(String),
+    /// `source: native-tools` — the provider's own tools checklist.
+    NativeTools(String),
+    /// `source: model-overrides` — per-model hand-off and compaction.
+    ModelOverrides(String),
+    /// `source: model-prices` — per-model token prices.
+    ModelPrices(String),
+}
+
+impl Editor {
+    pub fn key(&self) -> &str {
+        match self {
+            Self::WebOrder(key)
+            | Self::McpAccess(key)
+            | Self::NativeTools(key)
+            | Self::ModelOverrides(key)
+            | Self::ModelPrices(key) => key,
+        }
+    }
+}
+
+/// Everything the settings window carries between frames. The source is the
+/// fixture mock; the real server is reached only by the live client, which
+/// this preview never starts.
+pub struct Ui {
+    pub source: MockSource,
+    pub open: bool,
+    pub page: String,
+    pub search: TextEdit,
+    pub hit: Option<String>,
+    /// Text drafts, one per setting key (text, secret, multiline, pairs).
+    pub drafts: HashMap<String, TextEdit>,
+    /// Which select popup is open, by setting key.
+    pub select: Option<String>,
+    /// Which secrets are revealed for editing (never their values).
+    pub reveal: std::collections::HashSet<String>,
+    /// The line the last action left: a save, a test, an update.
+    pub notice: Option<(String, bool)>,
+    /// Inline validation errors, by setting key.
+    pub errors: HashMap<String, String>,
+    /// The structured editor open over the current page, if any.
+    pub editor: Option<Editor>,
+    /// The list editor open over the current page, if any.
+    pub list: Option<listeditor::ListUi>,
+    /// The add flow a list or the providers page is running, if any.
+    pub add: Option<listeditor::Add>,
+    /// The account flow the providers pages are running.
+    pub accounts: providers::AccountsUi,
+    /// The skills and memory pages' own state.
+    pub manager: manager::ManagerUi,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            source: MockSource::new(),
+            open: false,
+            page: "general".into(),
+            search: TextEdit::default(),
+            hit: None,
+            drafts: HashMap::new(),
+            select: None,
+            reveal: std::collections::HashSet::new(),
+            notice: None,
+            errors: HashMap::new(),
+            editor: None,
+            list: None,
+            add: None,
+            accounts: providers::AccountsUi::default(),
+            manager: manager::ManagerUi::default(),
+        }
+    }
+}
+
+impl Ui {
+    /// The snapshot the page renders from, once the first read has answered.
+    pub fn snapshot(&self) -> Option<std::sync::Arc<Result<Snapshot, String>>> {
+        self.source.settings()
+    }
+
+    /// Apply one scalar edit through the server's own validation.
+    pub fn set(&mut self, key: &str, value: &str) {
+        let Some(snapshot) = self.snapshot() else {
+            return;
+        };
+        let Ok(snapshot) = snapshot.as_ref() else {
+            return;
+        };
+        let Some(view) = snapshot.find(key) else {
+            return;
+        };
+        match moxen_agent_data::settings::normalize_setting_value(&view.kind, value) {
+            Ok(value) => {
+                self.errors.remove(key);
+                self.source.set_setting(key, &value);
+                if key == "ui.language" {
+                    language::apply(Some(value.as_str()), None);
+                }
+            }
+            Err(error) => {
+                self.errors.insert(key.to_string(), error);
+            }
+        }
+    }
+
+    /// Pick up whatever the source wants to say after an action.
+    pub fn collect(&mut self) {
+        if let Some(notice) = self.source.take_settings_notice() {
+            self.notice = Some((notice.text, notice.error));
+        }
+    }
+
+    /// Open the window on a page, reading what that page needs.
+    pub fn open_page(&mut self, page: &str) {
+        self.page = page.to_string();
+        self.editor = None;
+        self.list = None;
+        self.add = None;
+        self.hit = None;
+        self.select = None;
+        if self.snapshot().is_none() {
+            self.source.read_settings();
+            self.apply_language();
+        }
+        self.read_for_page(page);
+    }
+
+    /// Re-read the interface language the table carries.
+    pub fn apply_language(&mut self) {
+        let Some(snapshot) = self.snapshot() else {
+            return;
+        };
+        let Ok(snapshot) = snapshot.as_ref() else {
+            return;
+        };
+        let value = snapshot
+            .find("ui.language")
+            .and_then(|view| match &view.value {
+                moxen_agent_data::settings::SettingValue::Text(text) => Some(text.clone()),
+                _ => None,
+            });
+        language::apply(value.as_deref(), None);
+    }
+
+    fn read_for_page(&mut self, page: &str) {
+        if page == "providers" || page.starts_with("provider:") {
+            self.source.read_provider_accounts();
+            self.source.read_limits();
+            self.source.read_updates();
+        }
+        match page {
+            "memory" => {
+                self.source.read_memories(None);
+                self.source.read_embeddings();
+            }
+            "skills" => {
+                self.source.read_managed_skills(None);
+            }
+            "general" => {
+                self.source.read_remote();
+                self.source.read_updates();
+            }
+            "provider:acp" => {
+                self.source.read_acp_registry(false);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn toggle(&mut self) {
+        self.open = !self.open;
+        if self.open {
+            self.open_page(&self.page.clone());
+        } else {
+            self.notice = None;
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.notice = None;
+    }
+}
+
+/// The nav rail's groups, in the prototype's order: Moxen, Providers,
+/// Extensions.
+const GROUPS: [&str; 3] = ["Moxen", "Providers", "Extensions"];
+
+/// The rail's own name for a section, when the prototype renames it; the
+/// server's own label shows otherwise.
+pub fn nav_label(section: &str) -> &str {
+    match section {
+        "general" => "General",
+        "defaults" => "New threads",
+        "sessions" => "Sessions and usage",
+        "long-threads" => "Long threads",
+        "agent" => "Agent",
+        "memory" => "Memory",
+        "interface" => "Appearance",
+        "git" => "Git",
+        "provider:claude" => "Claude",
+        "provider:codex" => "Codex",
+        "provider:opencode" => "OpenCode",
+        "provider:antigravity" => "Antigravity",
+        "provider:vibe" => "Vibe",
+        "provider:chatgpt" => "ChatGPT",
+        "provider:acp" => "ACP agents",
+        "provider:harness" => "Moxen Harness",
+        "mcp" => "MCP servers",
+        "skills" => "Skills",
+        _ => SETTING_SECTIONS
+            .iter()
+            .find(|(id, _)| *id == section)
+            .map_or(section, |(_, label)| *label),
+    }
+}
+
+fn group_of(section: &str) -> &'static str {
+    match section {
+        "providers" => "Providers",
+        "mcp" | "skills" => "Extensions",
+        section if section.starts_with("provider:") => "Providers",
+        _ => "Moxen",
+    }
+}
+
+/// The pages the rail lists: the snapshot's own sections, plus the providers
+/// overview ahead of the per-provider pages, in the server's own order.
+pub fn rail_sections(snapshot: Option<&Snapshot>) -> Vec<String> {
+    let mut sections: Vec<String> = vec!["providers".into()];
+    if let Some(snapshot) = snapshot {
+        for section in snapshot.sections() {
+            if section == "skills" {
+                continue;
+            }
+            let owned = section.to_string();
+            if !sections.contains(&owned) {
+                sections.push(owned);
+            }
+        }
+        sections.push("skills".into());
+    } else {
+        for (id, _) in SETTING_SECTIONS {
+            if id != "skills" {
+                sections.push((*id).into());
+            }
+        }
+        sections.push("skills".into());
+    }
+    sections
+}
+
+fn nav_icon(section: &str, t: Palette) -> El {
+    let glyph = match section {
+        "general" => Some(&icons::GEAR),
+        "defaults" => Some(&icons::SLIDERS),
+        "sessions" => Some(&icons::CLOCK),
+        "long-threads" => Some(&icons::LAYERS),
+        "agent" => Some(&icons::BOT),
+        "memory" => Some(&icons::BRAIN),
+        "interface" => Some(&icons::THEME),
+        "git" => Some(&icons::GITBRANCH),
+        "mcp" => Some(&icons::SERVER),
+        "skills" => Some(&icons::PUZZLE),
+        "providers" => Some(&icons::PROVIDER),
+        _ => None,
+    };
+    if let Some(glyph) = glyph {
+        icon(glyph, 15.).color(t.ink_2)
+    } else {
+        // A provider page: its initial in a small neutral tile, as the
+        // prototype's provider-mono marks the providers without logos.
+        let label = nav_label(section);
+        let initial = label
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_default();
+        el().size(15., 15.)
+            .center()
+            .radius(3.)
+            .fill(t.ink_3)
+            .child(text(initial).font(type_::MICRO).color(t.surface_canvas))
+    }
+}
+
+/// One search hit: a setting's label and the page it lives on.
+struct Hit {
+    page: String,
+    label: String,
+}
+
+fn search_hits(ui: &Ui, snapshot: Option<&Snapshot>) -> Vec<Hit> {
+    let query = ui.search.text.trim().to_lowercase();
+    if query.is_empty() {
+        return vec![];
+    }
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let matches = |text: &str| {
+        let lower = text.to_lowercase();
+        words.iter().all(|word| lower.contains(word))
+    };
+    let mut out = Vec::new();
+    if let Some(snapshot) = snapshot {
+        for section in rail_sections(Some(snapshot)) {
+            let label = nav_label(&section);
+            if matches(label) {
+                out.push(Hit {
+                    page: section.clone(),
+                    label: label.to_string(),
+                });
+            }
+            for view in snapshot
+                .settings
+                .iter()
+                .filter(|view| view.section == section)
+            {
+                if view.hidden || !view.visible(snapshot) {
+                    continue;
+                }
+                if matches(&view.label) || matches(&view.description) {
+                    out.push(Hit {
+                        page: section.clone(),
+                        label: view.label.clone(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The whole window: rail on the left, the current page on the right.
+pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
+    let ui = &s.settings;
+    let t = theme.palette();
+    let snapshot_arc = ui.snapshot();
+    let snapshot_ref: Option<&Snapshot> = snapshot_arc
+        .as_deref()
+        .and_then(|result| result.as_ref().ok());
+    let has_query = !ui.search.text.trim().is_empty();
+    let mut rail = col()
+        .key("settings-rail")
+        .w(RAIL)
+        .min_h(0.)
+        .gap(12.)
+        .px(10.)
+        .py(12.)
+        .fill(t.surface_panel)
+        .border_sides([0., 0., 1., 0.], t.line_1)
+        .child(field::search_field(
+            "settings-search",
+            "Search settings",
+            &ui.search,
+            "Search settings",
+            t,
+        ));
+    rail = if has_query {
+        let hits = search_hits(ui, snapshot_ref);
+        let mut list = col().key("settings-results").gap(2.).grow(1.).min_h(0.);
+        if hits.is_empty() {
+            list = list.child(
+                text(language::fill(
+                    "mem.noMatches",
+                    &[("query", ui.search.text.trim())],
+                ))
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .py(6.)
+                .px(8.),
+            );
+        }
+        for (at, hit) in hits.iter().enumerate() {
+            let key = format!("settings-result-{at}");
+            let page = hit.page.clone();
+            let label = hit.label.clone();
+            let hit_label = hit.label.clone();
+            let page_label = nav_label(&page).to_string();
+            list = list.child(
+                button(
+                    col().w_full().gap(1.).px(8.).py(6.).radius(radius::SM),
+                    &key,
+                    &label,
+                    t,
+                )
+                .on_press(move |s: &mut State| {
+                    s.settings.open_page(page.as_str());
+                    s.settings.hit = Some(hit_label.clone());
+                    s.settings.search = TextEdit::default();
+                })
+                .child(text(label).font(type_::UI).color(t.ink_1))
+                .child(text(&page_label).font(type_::SMALL).color(t.ink_3)),
+            );
+        }
+        rail.child(list)
+    } else {
+        let mut nav = col().grow(1.).min_h(0.).gap(16.);
+        for group in GROUPS {
+            let sections: Vec<String> = rail_sections(snapshot_ref)
+                .into_iter()
+                .filter(|section| group_of(section) == group)
+                .collect();
+            if sections.is_empty() {
+                continue;
+            }
+            let mut group_el = col()
+                .gap(2.)
+                .child(text(group).font(type_::SMALL).color(t.ink_3).pl(8.).pb(4.));
+            for section in sections {
+                let selected = ui.page == section;
+                let label = nav_label(&section).to_string();
+                let key = format!("settings-nav-{section}");
+                let page = section.clone();
+                group_el = group_el.child(
+                    button(
+                        row()
+                            .w_full()
+                            .h(30.)
+                            .px(8.)
+                            .items_center()
+                            .gap(7.)
+                            .radius(radius::SM),
+                        &key,
+                        &label,
+                        t,
+                    )
+                    .fill(if selected {
+                        t.overlay_selected
+                    } else {
+                        rune::Color::TRANSPARENT
+                    })
+                    .checked(selected)
+                    .on_press(move |s: &mut State| s.settings.open_page(page.as_str()))
+                    .child(nav_icon(&section, t))
+                    .child(
+                        text(label)
+                            .font(if selected {
+                                type_::UI_MEDIUM
+                            } else {
+                                type_::UI
+                            })
+                            .color(if selected { t.ink_1 } else { t.ink_2 }),
+                    ),
+                );
+            }
+            nav = nav.child(group_el);
+        }
+        rail.child(
+            col()
+                .scroll(ScrollSpec::default())
+                .grow(1.)
+                .min_h(0.)
+                .child(nav),
+        )
+    };
+    let page_width = width - RAIL;
+    let mut page = col()
+        .key("settings-page")
+        .grow(1.)
+        .min_w(0.)
+        .fill(t.surface_canvas);
+    let mut inner = col()
+        .key("settings-page-inner")
+        .max_w(PAGE)
+        .w_full()
+        .self_center()
+        .gap(4.)
+        .px(28.)
+        .pt(24.)
+        .pb(40.);
+    let title = nav_label(&ui.page).to_string();
+    inner = inner.child(
+        row()
+            .key("settings-head")
+            .w_full()
+            .items_center()
+            .justify_between()
+            .pb(12.)
+            .child(text(title).font(title_style()).color(t.ink_1))
+            .child(
+                button(
+                    row().size(28., 28.).center(),
+                    "settings-close",
+                    "Close settings (Esc)",
+                    t,
+                )
+                .on_press(|s: &mut State| s.settings.close())
+                .child(icon(&icons::CLOSE, 15.).color(t.ink_2)),
+            ),
+    );
+    if ui.snapshot().is_none() {
+        inner = inner.child(
+            text(message("settings.loading"))
+                .font(type_::UI)
+                .color(t.ink_3),
+        );
+    } else if let Some(error) = ui.snapshot().and_then(|result| match result.as_ref() {
+        Ok(_) => None,
+        Err(error) => Some(error.clone()),
+    }) {
+        inner = inner.child(field::inline_notice("settings-error", &error, true, t));
+    } else if let Some(editor) = &ui.editor {
+        inner = inner.child(editors::view(s, theme, editor, page_width));
+    } else if let Some(list) = &ui.list {
+        inner = inner.child(listeditor::view(s, theme, list, page_width));
+    } else {
+        inner = inner.children(pages::view(s, theme, snapshot_ref, page_width));
+    }
+    if let Some((notice, error)) = &ui.notice {
+        inner = inner.child(field::inline_notice("settings-notice", notice, *error, t));
+    }
+    page = page.child(
+        col()
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default())
+            .clip_fade(0., 8., 0., 24.)
+            .child(inner),
+    );
+    let mut root = row()
+        .key("settings")
+        .w_full()
+        .h_full()
+        .fill(t.surface_canvas);
+    let _ = height;
+    root = root.child(rail).child(page);
+    root
+}
+
+fn title_style() -> rune::tok::TextStyle {
+    rune::tok::TextStyle::new(22., 600.)
+        .lh(28.)
+        .tracking(-0.015 * 22.)
+}
+
+/// Open the window from outside (the gear, the shortcut, a snapshot run).
+pub fn open(s: &mut State, page: &str) {
+    s.settings.open = true;
+    s.settings.open_page(page);
+}

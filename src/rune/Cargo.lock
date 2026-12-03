@@ -1722,6 +1722,8 @@ dependencies = [
  "moxen-agent-data",
  "moxen-ui",
  "rune",
+ "rune-kit",
+ "serde_json",
 ]
 
 [[package]]

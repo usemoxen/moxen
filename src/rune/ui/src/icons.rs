@@ -152,3 +152,11 @@ outline!(
     r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18Z"/>"#
 );
 outline!(TERMINAL, r#"<path d="m4 17 6-5-6-5M12 19h8"/>"#);
+outline!(
+    MOON,
+    r#"<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>"#
+);
+outline!(
+    SUN,
+    r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>"#
+);

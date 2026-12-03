@@ -3,6 +3,7 @@
 mod fixtures;
 mod galaxy;
 mod new_thread;
+mod settings;
 mod sidebar;
 mod state;
 #[cfg(test)]
@@ -25,6 +26,14 @@ const MOD: &str = if cfg!(target_os = "macos") {
 };
 
 fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape {
+        // Escape closes the settings window; it never stops a running turn.
+        if s.settings.open {
+            s.settings.close();
+            return true;
+        }
+        return false;
+    }
     if !ev.mods.primary() || ev.mods.shift || ev.mods.alt {
         return false;
     }
@@ -37,8 +46,41 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.new_thread(tx);
             true
         }
+        Key::Text(letter) if letter == "," => {
+            s.settings.toggle();
+            tx.focus_when_shown("settings-search", false);
+            true
+        }
         _ => false,
     }
+}
+
+/// The state the app starts from, with the snapshot flags applied
+/// (`--screen settings --page <id>` renders that page headlessly).
+fn initial() -> State {
+    let mut s = State::default();
+    let args = rune::extra_args().to_vec();
+    let mut screen = None;
+    let mut page = None;
+    let mut at = 0;
+    while at < args.len() {
+        match args[at].as_str() {
+            "--screen" => {
+                at += 1;
+                screen = args.get(at).cloned();
+            }
+            "--page" => {
+                at += 1;
+                page = args.get(at).cloned();
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    if screen.as_deref() == Some("settings") {
+        settings::open(&mut s, page.as_deref().unwrap_or("general"));
+    }
+    s
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -79,24 +121,28 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .font(type_::UI_MEDIUM)
             .color(t.ink_1),
     );
-    let content = match title {
-        None => new_thread::view(
-            s,
-            theme,
-            w - if open { SIDEBAR } else { 0. },
-            h,
-            cx.is_reduced_motion(),
-        ),
-        Some(thread) => col()
-            .grow(1.)
-            .center()
-            .gap(12.)
-            .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
-            .child(
-                text("Mock thread · transcript not connected")
-                    .font(type_::UI)
-                    .color(t.ink_3),
+    let content = if s.settings.open {
+        settings::view(s, theme, w, h)
+    } else {
+        match title {
+            None => new_thread::view(
+                s,
+                theme,
+                w - if open { SIDEBAR } else { 0. },
+                h,
+                cx.is_reduced_motion(),
             ),
+            Some(thread) => col()
+                .grow(1.)
+                .center()
+                .gap(12.)
+                .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
+                .child(
+                    text("Mock thread · transcript not connected")
+                        .font(type_::UI)
+                        .color(t.ink_3),
+                ),
+        }
     };
     let mut root = row().w_full().h_full().fill(t.surface_canvas);
     if open {
@@ -134,7 +180,7 @@ fn main() {
             }),
         ],
         on_key: Some(key),
-        ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), State::default, view)
+        ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), initial, view)
     })
     .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18., 19.))
     .compositor(galaxy::Galaxy::default())

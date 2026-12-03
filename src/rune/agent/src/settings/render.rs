@@ -1,0 +1,951 @@
+//! The generic renderer: every setting kind the server's table carries, drawn
+//! from its descriptor and value — toggle, segmented or select, number,
+//! duration, line, text, multi-line, secret-never-shown, and the rows that
+//! open the structured editors and list editors.
+
+use moxen_agent_data::{
+    catalog::CatalogState,
+    language::{self, message},
+    model::ThreadSource,
+    settings::{
+        CatalogSource, Choice, Effective, FieldKind, ListSchema, SettingKind, SettingValue,
+        SettingView, Snapshot, display_value,
+    },
+};
+use moxen_ui::{
+    Theme, field, icons,
+    tokens::{radius, type_},
+};
+use rune::{El, TextEdit, col, icon, row, text, text_input};
+
+use crate::State;
+
+use super::{Editor, Ui, listeditor};
+
+/// The summary a closed structured row shows, in the TUI's own words.
+pub fn closed_summary(view: &SettingView, snapshot: &Snapshot) -> String {
+    use moxen_agent_data::language::fill;
+    let value = view.value.wire();
+    match &view.kind {
+        SettingKind::McpAccess => {
+            let items = snapshot
+                .find("mcpServers")
+                .map(|servers| servers.items.clone())
+                .unwrap_or_default();
+            let excluded: Vec<&str> = value
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .collect();
+            let open: Vec<&str> = items
+                .iter()
+                .filter(|item| {
+                    let disabled = item.fields.iter().any(|field| {
+                        field.path == "disabled" && field.value == SettingValue::Flag(true)
+                    });
+                    !disabled && !excluded.contains(&item.id.as_str())
+                })
+                .map(|item| item.id.as_str())
+                .collect();
+            if items.is_empty() {
+                return message("settings.noServersYet").into();
+            }
+            if open.is_empty() {
+                return message("settings.noneAny").into();
+            }
+            match open.len() {
+                1 => message("settings.theServer").into(),
+                total => fill("settings.allServers", &[("count", &total.to_string())]),
+            }
+        }
+        SettingKind::WebOrder { .. } => {
+            let ranked = ranked_ids(view);
+            if ranked.is_empty() {
+                return message("settings.noPreference").into();
+            }
+            let labels: Vec<String> = ranked
+                .iter()
+                .map(|id| {
+                    view.order
+                        .iter()
+                        .find(|entry| &entry.id == id)
+                        .map_or_else(|| id.clone(), |entry| entry.label.clone())
+                })
+                .collect();
+            let list = labels.join(" → ");
+            let blocked: Vec<String> = ranked
+                .iter()
+                .filter_map(|id| {
+                    view.order
+                        .iter()
+                        .find(|entry| &entry.id == id)
+                        .and_then(|entry| entry.locked.clone())
+                        .filter(|reason| reason != "unknown")
+                        .map(|reason| {
+                            format!(
+                                "{} ({})",
+                                view.order
+                                    .iter()
+                                    .find(|entry| &entry.id == id)
+                                    .map_or_else(|| id.clone(), |entry| entry.label.clone()),
+                                language::tr(&reason)
+                            )
+                        })
+                })
+                .collect();
+            if blocked.is_empty() {
+                list
+            } else {
+                format!(
+                    "{} · {}",
+                    list,
+                    fill(
+                        "settings.rankedUnavailable",
+                        &[("list", &blocked.join("; "))]
+                    )
+                )
+            }
+        }
+        SettingKind::NativeTools { .. } => {
+            let off = value
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .count();
+            if off == 0 {
+                message("settings.allOn").into()
+            } else {
+                fill("settings.countOff", &[("count", &off.to_string())])
+            }
+        }
+        SettingKind::ModelOverrides { .. } => {
+            let set = snapshot
+                .find(&view.key)
+                .map(|own| moxen_agent_data::settings::parse_price_map(&own.value.wire()).len())
+                .unwrap_or(0);
+            if set == 0 {
+                message("settings.noneAny").into()
+            } else {
+                fill("settings.models", &[("count", &set.to_string())])
+            }
+        }
+        SettingKind::ModelPrices { .. } => {
+            let set = moxen_agent_data::settings::custom_price_model_count(view, Some(snapshot));
+            if set == 0 {
+                message("mp.shippedSummary").into()
+            } else {
+                fill("settings.models", &[("count", &set.to_string())])
+            }
+        }
+        SettingKind::List(schema) => {
+            let count = view.items.len();
+            if count == 0 {
+                message("settings.noneYet").into()
+            } else {
+                format!(
+                    "{count} {}{}",
+                    schema.noun,
+                    if count == 1 { "" } else { "s" }
+                )
+            }
+        }
+        _ => display_value(view),
+    }
+}
+
+/// The ids a web order ranks, in the order the value names them.
+pub fn ranked_ids(view: &SettingView) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    view.value
+        .wire()
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .filter(|id| seen.insert(id.to_string()))
+        .map(str::to_string)
+        .collect()
+}
+
+/// One setting's row: label, description, the applies-when note, the inline
+/// error, and the control its kind asks for.
+pub fn setting_row(
+    ui: &Ui,
+    snapshot: &Snapshot,
+    view: &SettingView,
+    theme: Theme,
+    width: f32,
+) -> Vec<El> {
+    let t = theme.palette();
+    let mut description = view.description.clone();
+    if let Some(when) = view.applies_at {
+        description.push(' ');
+        description.push_str(&language::fill("settings.applies", &[("when", when)]));
+    }
+    if let Some(in_force) = &view.in_force {
+        description.push(' ');
+        description.push_str(in_force);
+    }
+    let (control, stack) = control(ui, snapshot, view, theme, width);
+    let mut rows = vec![field::set_row(
+        &row_key(&view.key),
+        &view.label,
+        Some(&description),
+        control,
+        stack,
+        ui.hit.as_deref() == Some(view.label.as_str()),
+        t,
+    )];
+    if let Some(error) = ui.errors.get(&view.key) {
+        rows.push(field::inline_notice(
+            &format!("{}-error", row_key(&view.key)),
+            error,
+            true,
+            t,
+        ));
+    }
+    rows
+}
+
+fn row_key(key: &str) -> String {
+    format!("setting-{}", key.replace(['.', '[', ']'], "-"))
+}
+
+/// A duration preset as its label: `30m` reads "30 minutes".
+pub fn duration_label(preset: &str) -> String {
+    let (count, unit) = preset
+        .chars()
+        .partition::<Vec<char>, _>(|c| c.is_ascii_digit());
+    let count: String = count.into_iter().collect();
+    let unit: String = unit.into_iter().collect();
+    let key = match unit.as_str() {
+        "ms" => "duration.ms",
+        "s" => "duration.s",
+        "m" => "duration.m",
+        "h" => "duration.h",
+        "d" => "duration.d",
+        _ => return preset.to_string(),
+    };
+    language::fill(key, &[("count", &count)])
+}
+
+/// A line preset as its label: `70%` reads "70% of the window", `128K` reads
+/// "128K tokens".
+fn line_label(preset: &str) -> String {
+    if preset.ends_with('%') {
+        language::fill("settings.ofWindow", &[("preset", preset)])
+    } else {
+        language::fill("settings.tokensOf", &[("preset", preset)])
+    }
+}
+
+fn default_option(effective: &Option<Effective>) -> (String, String) {
+    match effective {
+        None => (
+            message("settings.default").into(),
+            message("settings.nothingSet").into(),
+        ),
+        Some(effective) => (
+            message("settings.default").into(),
+            match &effective.origin {
+                None => effective.label.clone(),
+                Some(origin) => format!("{}, {}", effective.label, origin),
+            },
+        ),
+    }
+}
+
+/// The control for one setting, and whether it wants the row's full width.
+fn control(
+    ui: &Ui,
+    snapshot: &Snapshot,
+    view: &SettingView,
+    theme: Theme,
+    width: f32,
+) -> (El, bool) {
+    let t = theme.palette();
+    let row_id = row_key(&view.key);
+    let _ = width;
+    match &view.kind {
+        SettingKind::Boolean => (switch_control(ui, view, theme), false),
+        SettingKind::Enum(choices) => (
+            select_control(ui, view, enum_options(view, choices), theme),
+            false,
+        ),
+        SettingKind::Secret => (secret_control(ui, view, theme, width), true),
+        SettingKind::Text { multiline } => {
+            (text_control(ui, view, theme, width, *multiline), *multiline)
+        }
+        SettingKind::Integer { min, max, unit } => (
+            stepper_control(ui, view, theme, *min, *max, unit.as_deref()),
+            false,
+        ),
+        SettingKind::Duration(presets) => (
+            select_control(
+                ui,
+                view,
+                presets
+                    .iter()
+                    .map(|preset| preset.as_str())
+                    .map(|preset| (preset.to_string(), duration_label(preset)))
+                    .collect(),
+                theme,
+            ),
+            false,
+        ),
+        SettingKind::Line(presets) => (
+            select_control(
+                ui,
+                view,
+                presets
+                    .iter()
+                    .map(|preset| (preset.clone(), line_label(preset)))
+                    .collect(),
+                theme,
+            ),
+            false,
+        ),
+        SettingKind::Catalog {
+            source,
+            provider_kind,
+            provider_key,
+            provider_kinds,
+        } => (
+            catalog_control(
+                ui,
+                snapshot,
+                view,
+                theme,
+                *source,
+                provider_kind,
+                provider_key,
+                provider_kinds,
+            ),
+            false,
+        ),
+        SettingKind::ModelPrices { .. }
+        | SettingKind::McpAccess
+        | SettingKind::WebOrder { .. }
+        | SettingKind::NativeTools { .. }
+        | SettingKind::ModelOverrides { .. } => (
+            open_editor_control(ui, view, theme, &closed_summary(view, snapshot)),
+            false,
+        ),
+        SettingKind::List(schema) => (list_control(ui, view, schema, theme), false),
+        SettingKind::Other(_) => (field::value_pill(&row_id, &display_value(view), t), false),
+    }
+}
+
+/// The toggle. A two-way switch flips; one with no default of its own cycles
+/// unset, on, off, so the row can always return to what applies when nothing
+/// is set here.
+fn switch_control(ui: &Ui, view: &SettingView, theme: Theme) -> El {
+    let key = view.key.clone();
+    let tristate = view.default == SettingValue::Unset;
+    let checked = matches!(view.value, SettingValue::Flag(true));
+    let mut switch = rune_kit::Switch::new(checked)
+        .hide_label()
+        .label(view.label.clone());
+    if tristate {
+        switch = switch.on_toggle(move |s: &mut State| {
+            let next = match current_of(s, &key) {
+                Some(current) if current == "true" => "false",
+                Some(current) if current == "false" => "",
+                _ => "true",
+            };
+            s.settings.set(&key, next);
+        });
+    } else {
+        switch = switch.on_toggle(move |s: &mut State| {
+            let next = if current_of(s, &key) == Some("true".into()) {
+                "false"
+            } else {
+                "true"
+            };
+            s.settings.set(&key, next);
+        });
+    }
+    let _ = ui;
+    switch.build(&moxen_ui::kit::kit(theme))
+}
+
+fn current_of(s: &State, key: &str) -> Option<String> {
+    let arc = s.settings.snapshot()?;
+    let snapshot = match arc.as_ref() {
+        Ok(snapshot) => snapshot,
+        Err(_) => return None,
+    };
+    let value = snapshot.find(key)?.value.wire();
+    (!value.is_empty()).then_some(value)
+}
+
+/// The choices of an enum, with the Default option first when the setting has
+/// no default of its own.
+fn enum_options(view: &SettingView, choices: &[Choice]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if view.default == SettingValue::Unset {
+        let (label, _detail) = default_option(&view.effective);
+        out.push((String::new(), label));
+    }
+    for choice in choices {
+        out.push((choice.value.clone(), choice.label.clone()));
+    }
+    if let SettingValue::Text(current) = &view.value
+        && !current.is_empty()
+        && !out.iter().any(|(value, _)| value == current)
+    {
+        out.insert(
+            0,
+            (
+                current.clone(),
+                format!("{current} ({})", message("settings.setInFile")),
+            ),
+        );
+    }
+    out
+}
+
+/// A select over (value, label) pairs, drawn with the kit's Select.
+fn select_control(ui: &Ui, view: &SettingView, options: Vec<(String, String)>, theme: Theme) -> El {
+    let t = theme.palette();
+    let row_id = row_key(&view.key);
+    let key = view.key.clone();
+    let open = ui.select.as_deref() == Some(view.key.as_str());
+    let current_label = options
+        .iter()
+        .find(|(value, _)| *value == view.value.wire())
+        .map(|(_, label)| label.clone())
+        .or_else(|| {
+            let wire = view.value.wire();
+            (!wire.is_empty()).then_some(wire)
+        });
+    let labels: Vec<String> = options.iter().map(|(_, label)| label.clone()).collect();
+    let key_toggle = view.key.clone();
+    let mut select = rune_kit::Select::new(row_id.clone(), &labels)
+        .label(view.label.clone())
+        .width(220.)
+        .current(current_label.as_deref())
+        .open(open)
+        .on_toggle(move |s: &mut State| {
+            s.settings.select = (s.settings.select.as_deref() != Some(key_toggle.as_str()))
+                .then_some(key_toggle.clone());
+        })
+        .on_close(|s: &mut State| s.settings.select = None)
+        .on_choose(move |s: &mut State, chosen: &str, _: &mut rune::Tx| {
+            s.settings.select = None;
+            let value = options
+                .iter()
+                .find(|(_, label)| label == chosen)
+                .map(|(value, _)| value.clone())
+                .unwrap_or_default();
+            s.settings.set(&key, &value);
+        });
+    if ui.errors.contains_key(&view.key) {
+        select = select.invalid(true);
+    }
+    let _ = t;
+    select.build(&moxen_ui::kit::kit(theme), &mut Vec::new())
+}
+
+/// The provider/model/effort pickers, from the provider catalog.
+#[allow(clippy::too_many_arguments)]
+fn catalog_control(
+    ui: &Ui,
+    snapshot: &Snapshot,
+    view: &SettingView,
+    theme: Theme,
+    source: CatalogSource,
+    provider_kind: &Option<String>,
+    provider_key: &Option<String>,
+    provider_kinds: &[String],
+) -> El {
+    let catalog = match ui.source.catalog() {
+        CatalogState::Ready(catalog) => Some(catalog),
+        _ => None,
+    };
+    let options: Vec<(String, String)> = match source {
+        CatalogSource::Provider => {
+            let mut out = vec![];
+            let (label, _detail) = default_option(&view.effective);
+            out.push((String::new(), label));
+            if let Some(catalog) = &catalog {
+                for provider in &catalog.providers {
+                    if !provider.enabled {
+                        continue;
+                    }
+                    if !provider_kinds.is_empty() && !provider_kinds.contains(&provider.driver) {
+                        continue;
+                    }
+                    out.push((provider.instance.clone(), provider.name.clone()));
+                }
+            }
+            out
+        }
+        CatalogSource::Model => {
+            let mut out = vec![];
+            let scoped = scoped_providers(snapshot, &catalog, provider_kind, provider_key);
+            if scoped.len() > 1 {
+                for provider in scoped {
+                    for model in provider.models.iter().filter(|model| !model.hidden) {
+                        out.push((
+                            model.slug.clone(),
+                            format!("{} · {}", provider.name, model.name),
+                        ));
+                    }
+                }
+            } else if let Some(provider) = scoped.first() {
+                for model in provider.models.iter().filter(|model| !model.hidden) {
+                    out.push((model.slug.clone(), model.name.clone()));
+                }
+            }
+            out
+        }
+        CatalogSource::Effort => {
+            let scoped = scoped_providers(snapshot, &catalog, provider_kind, provider_key);
+            let mut out = vec![];
+            if let Some(provider) = scoped.first() {
+                for model in provider.models.iter().filter(|model| !model.hidden) {
+                    for knob in &model.knobs {
+                        for choice in &knob.choices {
+                            if !out.iter().any(|(id, _)| *id == choice.id) {
+                                out.push((choice.id.clone(), choice.label.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        }
+    };
+    select_control(ui, view, options, theme)
+}
+
+fn scoped_providers<'a>(
+    snapshot: &Snapshot,
+    catalog: &'a Option<std::sync::Arc<moxen_agent_data::catalog::Catalog>>,
+    provider_kind: &Option<String>,
+    provider_key: &Option<String>,
+) -> Vec<&'a moxen_agent_data::catalog::Provider> {
+    let Some(catalog) = catalog else {
+        return vec![];
+    };
+    let enabled: Vec<&moxen_agent_data::catalog::Provider> = catalog
+        .providers
+        .iter()
+        .filter(|provider| provider.enabled)
+        .collect();
+    if let Some(kind) = provider_kind {
+        return enabled
+            .into_iter()
+            .filter(|provider| &provider.driver == kind)
+            .collect();
+    }
+    let aimed = provider_key
+        .as_ref()
+        .and_then(|key| snapshot.find(key))
+        .and_then(|view| match &view.effective {
+            Some(effective) => match &effective.value {
+                SettingValue::Text(text) => Some(text.clone()),
+                _ => None,
+            },
+            None => None,
+        })
+        .or_else(|| {
+            snapshot
+                .find("provider")
+                .and_then(|view| match &view.value {
+                    SettingValue::Text(text) if !text.is_empty() => Some(text.clone()),
+                    _ => None,
+                })
+        });
+    match aimed {
+        Some(instance) => enabled
+            .into_iter()
+            .filter(|provider| provider.instance == instance)
+            .collect(),
+        None => enabled,
+    }
+}
+
+/// A number with bounds, as the prototype's stepper.
+fn stepper_control(
+    _ui: &Ui,
+    view: &SettingView,
+    theme: Theme,
+    min: f64,
+    max: f64,
+    unit: Option<&str>,
+) -> El {
+    let t = theme.palette();
+    let key = view.key.clone();
+    let row_id = row_key(&view.key);
+    let current = match view.value {
+        SettingValue::Number(number) => number,
+        SettingValue::Text(_) | SettingValue::Flag(_) => min,
+        SettingValue::Unset => match &view.default {
+            SettingValue::Number(number) => *number,
+            _ => min,
+        },
+    };
+    let (min, max) = (
+        min.max(0.),
+        if max.is_finite() { max } else { current + 100. },
+    );
+    field::stepper(
+        &row_id,
+        &view.label,
+        current,
+        unit,
+        min,
+        max,
+        1.,
+        t,
+        move |s: &mut State, next| {
+            let wire = moxen_agent_data::settings::SettingValue::Number(next).wire();
+            s.settings.set(&key, &wire);
+        },
+    )
+}
+
+/// Free text: one line commits on Enter; multi-line grows and commits with
+/// its check button.
+fn text_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32, multiline: bool) -> El {
+    let t = theme.palette();
+    let key = view.key.clone();
+    let row_id = row_key(&view.key);
+    let starting = view.value.wire();
+    let placeholder = placeholder_of(view);
+    let draft = ui
+        .drafts
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| TextEdit::new(starting.clone()));
+    let key_edit = key.clone();
+    let _width = (width - 32.).min(360.);
+    let input = text_input(&draft, if multiline { type_::BODY } else { type_::UI })
+        .key(&row_id)
+        .w_full()
+        .label(view.label.clone())
+        .placeholder(&placeholder, t.ink_3)
+        .caret(t.ink_1, t.accent_soft)
+        .fill(t.surface_sunk)
+        .radius(radius::SM)
+        .border_sides([1., 1., 1., 1.], t.line_2)
+        .px(8.)
+        .py(if multiline { 8. } else { 0. })
+        .on_edit(move |s: &mut State| {
+            s.settings
+                .drafts
+                .entry(key_edit.clone())
+                .or_insert_with(|| TextEdit::new(starting.clone()))
+        });
+    if multiline {
+        let key_for_submit = key.clone();
+        let field = input.on_key(
+            move |s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
+                if ev.mods.primary() && ev.key == rune::Key::Enter {
+                    let text = s
+                        .settings
+                        .drafts
+                        .get(&key_for_submit)
+                        .map(|edit| edit.text.clone())
+                        .unwrap_or_default();
+                    s.settings.set(&key_for_submit, text.trim());
+                    tx.focus_when_shown("settings-page", false);
+                    true
+                } else {
+                    false
+                }
+            },
+        );
+        let key2 = key.clone();
+        let check = moxen_ui::controls::button(
+            row().size(28., 28.).center(),
+            &format!("{row_id}-save"),
+            &format!("Save {}", view.label),
+            t,
+        )
+        .on_press(move |s: &mut State| {
+            let text = s
+                .settings
+                .drafts
+                .get(&key2)
+                .map(|edit| edit.text.clone())
+                .unwrap_or_default();
+            s.settings.set(&key2, text.trim());
+        })
+        .child(icon(&icons::CHECK, 14.).color(t.ink_2));
+        return col()
+            .w_full()
+            .gap(6.)
+            .child(rune::auto_grow(field, 2, 6))
+            .child(row().justify_end().child(check));
+    }
+    let key_for_submit = key.clone();
+    input
+        .h(28.)
+        .single_line()
+        .on_submit(move |s: &mut State, _: &mut rune::Tx| {
+            let text = s
+                .settings
+                .drafts
+                .get(&key_for_submit)
+                .map(|edit| edit.text.clone())
+                .unwrap_or_default();
+            s.settings.set(&key_for_submit, text.trim());
+        })
+}
+
+fn placeholder_of(view: &SettingView) -> String {
+    match &view.effective {
+        Some(effective) if view.value == SettingValue::Unset => {
+            language::fill("settings.defaultOf", &[("value", &effective.label)])
+        }
+        _ => String::new(),
+    }
+}
+
+/// A secret: typed into a masked field, kept in the OS keychain, and in the
+/// config only as a keychain reference. The value is never shown — the row
+/// says whether one is stored.
+fn secret_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32) -> El {
+    let t = theme.palette();
+    let key = view.key.clone();
+    let row_id = row_key(&view.key);
+    let stored = view.explicit || view.value != SettingValue::Unset;
+    let revealed = ui.reveal.contains(&key);
+    let draft = ui
+        .drafts
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| TextEdit::new("").secure());
+    let mut draft = draft.clone();
+    draft.set_revealed(revealed);
+    draft.set_secure(true);
+    let key_edit = key.clone();
+    let _ = width;
+    let input = text_input(&draft, type_::CODE_UI)
+        .key(format!("{row_id}-field"))
+        .w(220.)
+        .h(28.)
+        .single_line()
+        .label(view.label.clone())
+        .placeholder(
+            &if stored {
+                message("settings.keySaved").to_string()
+            } else {
+                message("settings.noKey").to_string()
+            },
+            t.ink_3,
+        )
+        .caret(t.ink_1, t.accent_soft)
+        .fill(t.surface_sunk)
+        .radius(radius::SM)
+        .border_sides([1., 1., 1., 1.], t.line_2)
+        .on_edit(move |s: &mut State| {
+            s.settings
+                .drafts
+                .entry(key_edit.clone())
+                .or_insert_with(|| TextEdit::new("").secure())
+        });
+    let key_for_reveal = key.clone();
+    let _key_for_reveal2 = key.clone();
+    let eye = moxen_ui::controls::button(
+        row().size(28., 28.).center(),
+        &format!("{row_id}-reveal"),
+        if revealed { "Hide" } else { "Show" },
+        t,
+    )
+    .on_press(move |s: &mut State| {
+        if s.settings.reveal.contains(&key_for_reveal) {
+            s.settings.reveal.remove(&key_for_reveal);
+        } else {
+            s.settings.reveal.insert(key_for_reveal.clone());
+        }
+    })
+    .child(
+        icon(
+            if revealed {
+                &icons::EYE_OFF
+            } else {
+                &icons::EYE
+            },
+            14.,
+        )
+        .color(t.ink_2),
+    );
+    let key_for_save = key.clone();
+    let save = moxen_ui::controls::button(
+        row().h(28.).px(10.).items_center().radius(radius::SM),
+        &format!("{row_id}-save"),
+        &format!("Save {}", view.label),
+        t,
+    )
+    .fill(t.accent)
+    .on_press(move |s: &mut State| {
+        let text = s
+            .settings
+            .drafts
+            .get(&key_for_save)
+            .map(|edit| edit.text.trim().to_string())
+            .unwrap_or_default();
+        s.settings.set(&key_for_save, &text);
+        s.settings.drafts.remove(&key_for_save);
+    })
+    .child(
+        text(message("ui.save"))
+            .font(type_::UI_MEDIUM)
+            .color(t.ink_inverse),
+    );
+    row()
+        .items_center()
+        .gap(2.)
+        .child(input)
+        .child(eye)
+        .child(save)
+}
+
+/// The row that opens a structured editor: a summary and an Edit button.
+fn open_editor_control(ui: &Ui, view: &SettingView, theme: Theme, summary: &str) -> El {
+    let t = theme.palette();
+    let row_id = row_key(&view.key);
+    let editor = match &view.kind {
+        SettingKind::McpAccess => Editor::McpAccess(view.key.clone()),
+        SettingKind::WebOrder { .. } => Editor::WebOrder(view.key.clone()),
+        SettingKind::NativeTools { .. } => Editor::NativeTools(view.key.clone()),
+        SettingKind::ModelOverrides { .. } => Editor::ModelOverrides(view.key.clone()),
+        SettingKind::ModelPrices { .. } => Editor::ModelPrices(view.key.clone()),
+        _ => return field::value_pill(&row_id, summary, t),
+    };
+    let open = {
+        let editor = editor.clone();
+        moxen_ui::controls::button(
+            row()
+                .h(28.)
+                .px(10.)
+                .items_center()
+                .gap(6.)
+                .radius(radius::SM),
+            &format!("{row_id}-open"),
+            &format!("Edit {}", view.label),
+            t,
+        )
+        .on_press(move |s: &mut State| s.settings.editor = Some(editor.clone()))
+    }
+    .child(icon(&icons::EDIT, 13.).color(t.ink_2))
+    .child(
+        text(message("ui.edit"))
+            .font(type_::UI_MEDIUM)
+            .color(t.ink_1),
+    );
+    let _ = ui;
+    row()
+        .items_center()
+        .gap(10.)
+        .child(field::value_pill(&row_id, summary, t))
+        .child(open)
+}
+
+/// The row that opens a list setting's editor.
+fn list_control(ui: &Ui, view: &SettingView, schema: &ListSchema, theme: Theme) -> El {
+    let _ = schema;
+    let t = theme.palette();
+    let row_id = row_key(&view.key);
+    let key = view.key.clone();
+    let count = view.items.len();
+    let label = match &view.kind {
+        SettingKind::List(schema) => {
+            if count == 0 {
+                message("settings.noneYet").to_string()
+            } else {
+                format!(
+                    "{count} {}{}",
+                    schema.noun,
+                    if count == 1 { "" } else { "s" }
+                )
+            }
+        }
+        _ => String::new(),
+    };
+    let open = moxen_ui::controls::button(
+        row()
+            .h(28.)
+            .px(10.)
+            .items_center()
+            .gap(6.)
+            .radius(radius::SM),
+        &format!("{row_id}-open"),
+        &format!("Edit {}", view.label),
+        t,
+    )
+    .on_press(move |s: &mut State| {
+        s.settings.list = Some(listeditor::ListUi::new(key.clone()));
+    })
+    .child(icon(&icons::EDIT, 13.).color(t.ink_2))
+    .child(
+        text(message("ui.edit"))
+            .font(type_::UI_MEDIUM)
+            .color(t.ink_1),
+    );
+    let _ = ui;
+    row()
+        .items_center()
+        .gap(10.)
+        .child(field::value_pill(&row_id, &label, t))
+        .child(open)
+}
+
+/// One entry field as a `SettingView`, so the generic renderer draws it with
+/// the same controls a top-level setting gets. Secrets stay masked: the value
+/// only ever passes through as the server sent it.
+pub fn entry_view(
+    list_view: &SettingView,
+    entry: &str,
+    schema: &moxen_agent_data::settings::ListFieldSchema,
+    field: &moxen_agent_data::settings::ListFieldValue,
+) -> SettingView {
+    let kind = match &schema.kind {
+        FieldKind::Text | FieldKind::Words => SettingKind::Text { multiline: false },
+        FieldKind::Integer { min, max } => SettingKind::Integer {
+            min: min.unwrap_or(0.),
+            max: max.unwrap_or(f64::MAX),
+            unit: None,
+        },
+        FieldKind::Number { min, max } => SettingKind::Integer {
+            min: min.unwrap_or(f64::MIN),
+            max: max.unwrap_or(f64::MAX),
+            unit: None,
+        },
+        FieldKind::Boolean => SettingKind::Boolean,
+        FieldKind::Secret => SettingKind::Secret,
+        FieldKind::Enum(_) => SettingKind::Enum(field.choices.clone()),
+        FieldKind::Pairs { .. } => SettingKind::Text { multiline: true },
+        FieldKind::NestedList { .. } | FieldKind::Effort => SettingKind::Other("list".into()),
+        FieldKind::Other(other) => SettingKind::Other(other.clone()),
+    };
+    SettingView {
+        key: format!("{}[{entry}].{}", list_view.key, schema.path),
+        label: schema.label.clone(),
+        description: schema.description.clone(),
+        section: list_view.section.clone(),
+        group: Some(schema.group.clone()),
+        kind,
+        default: SettingValue::Unset,
+        applies_at: list_view.applies_at,
+        hidden: schema.hidden,
+        visible_when: None,
+        value: field.value.clone(),
+        explicit: field.explicit,
+        unavailable: None,
+        effective: field.effective.as_ref().map(|effective| {
+            moxen_agent_data::settings::Effective {
+                value: effective.value.clone(),
+                label: effective.origin.clone(),
+                origin: Some(effective.origin.clone()),
+            }
+        }),
+        in_force: None,
+        items: field.items.clone(),
+        order: vec![],
+        shipped_prices: Default::default(),
+    }
+}
