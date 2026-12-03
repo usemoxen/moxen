@@ -580,22 +580,22 @@ fn quiet_action<S: 'static>(
 }
 
 fn provider_tile(kind: &str, t: moxen_ui::Palette) -> El {
+    if let Some(mark) = moxen_ui::marks::mark(kind) {
+        return el()
+            .size(18., 18.)
+            .center()
+            .child(rune::icon(mark, 17.).color(moxen_ui::marks::color(kind, t)));
+    }
     let color = match kind {
-        "claude" => t.provider_claude,
-        "codex" | "chatgpt" => t.provider_codex,
-        "opencode" => t.provider_opencode,
+        "chatgpt" => t.provider_codex,
         _ => t.ink_3,
     };
-    let initial = kind
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_default();
+    let mono = moxen_ui::marks::monogram(kind).unwrap_or(kind);
     el().size(18., 18.)
         .center()
         .radius(5.)
         .fill(color)
-        .child(text(initial).font(type_::MICRO).color(t.surface_canvas))
+        .child(text(mono).font(type_::MICRO).color(t.surface_canvas))
 }
 
 fn plan_tag(plan: &str, t: moxen_ui::Palette) -> El {
@@ -607,7 +607,6 @@ fn plan_tag(plan: &str, t: moxen_ui::Palette) -> El {
         .child(text(plan).font(type_::MICRO).color(t.accent_ink))
 }
 
-/// The plan usage bars of one account, from the limits the server reports.
 /// The one-line meter an account row carries in its centre: the plan's
 /// primary window, how full it is, and when it resets.
 fn usage_meter(ui: &super::Ui, theme: Theme, instance: &str) -> El {

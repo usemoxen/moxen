@@ -326,20 +326,21 @@ fn nav_icon(section: &str, t: Palette) -> El {
     };
     if let Some(glyph) = glyph {
         icon(glyph, 15.).color(t.ink_2)
+    } else if let Some(kind) = section.strip_prefix("provider:") {
+        // A provider page: its brand mark, or the prototype's monogram for
+        // the providers without one.
+        if let Some(mark) = moxen_ui::marks::mark(kind) {
+            icon(mark, 15.).color(moxen_ui::marks::color(kind, t))
+        } else {
+            let mono = moxen_ui::marks::monogram(kind).unwrap_or(kind);
+            el().size(16., 16.)
+                .center()
+                .radius(4.)
+                .fill(t.overlay_selected)
+                .child(text(mono).font(type_::MICRO).color(t.ink_2))
+        }
     } else {
-        // A provider page: its initial in a small neutral tile, as the
-        // prototype's provider-mono marks the providers without logos.
-        let label = nav_label(section);
-        let initial = label
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_default();
         el().size(15., 15.)
-            .center()
-            .radius(3.)
-            .fill(t.ink_3)
-            .child(text(initial).font(type_::MICRO).color(t.surface_canvas))
     }
 }
 
