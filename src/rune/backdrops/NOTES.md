@@ -107,6 +107,12 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 - **Visual revision**: v1 ambient darkroom haze spread slightly wide across the center column, the mirrored floor reflection barely caught the bottom of the 3 rings, and light-theme plasma cores washed slightly pale. v2 tightened the cobalt/magenta ambient envelope, increased floor vertical reflection reach (`3.35x`) so all three interlocking rings shimmer cleanly across the obsidian floor, and gave light-theme cores crisp crimson ink contrast.
 - **Measured perf** (Apple M5, 1440×900@2x Standard): GPU 2.52–2.88 ms.
 
+### 12. Argon (`argon`) — Noble-Gas Plasma Globe
+- **Identity**: Serene noble-gas blue-violet plasma globe (415–420 nm violet `#854DFF`, periwinkle `#4794FF`, orchid `#C757FA`, incandescent white-lavender core) suspended in the upper-right inside a thin blown-glass containment sphere. A central metallic Tesla electrode radiates 10 sinuous branching plasma tendrils that flatten into glowing lilac-orchid corona kisses against the inner glass wall, while the pointer acts as an electrostatic palm touch bending nearby tendrils and igniting a luminous capacitive bloom.
+- **Techniques**: Analytic polar/projected multi-harmonic plasma tendrils with procedural noise sway and secondary forks, inner-wall flattened corona kisses, Fresnel blown-glass shell with curved specular crescent and opposite internal bounce glint, and HDR Dual-Kawase bloom.
+- **Visual revision**: v1 had a faint outer halo cutoff at `rn=1.18`, a round dot catchlight, and a slightly heavy uniform glass rim. v2 widened the outer halo fade cleanly to `rn=1.45` (keeping the 10-tendril loop strictly guarded inside `rn<1.04` for fast GPU time), sculpted a realistic curved upper-left glass specular crescent + lower-right bounce glint, flattened the orchid corona kisses along the inner glass circumference, and modulated the thin glass rim by light direction and corona proximity.
+- **Measured perf** (Apple M5, 1440×900@2x Standard): GPU ~2.3–2.9 ms.
+
 
 
 
