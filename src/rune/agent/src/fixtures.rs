@@ -42,11 +42,19 @@ pub struct Snapshot {
 pub trait ThreadSource {
     fn snapshot(&self) -> &Snapshot;
     fn submit(&mut self, draft: Draft) -> Result<(), String>;
+    /// The server-shaped source underneath: the one door the pickers, the
+    /// palette and the transcript reach the mock server through, so the app
+    /// holds a single source instead of one per screen.
+    fn server(&self) -> &dyn moxen_agent_data::model::ThreadSource;
+    /// The same door for the calls that change the server: a search, a
+    /// decision, a queued message.
+    fn server_mut(&mut self) -> &mut dyn moxen_agent_data::model::ThreadSource;
 }
 
 pub struct Fixtures {
     snapshot: Snapshot,
     pub submitted: Vec<Draft>,
+    server: moxen_agent_data::mock::MockSource,
 }
 
 impl Default for Fixtures {
@@ -280,6 +288,7 @@ impl Default for Fixtures {
         Self {
             snapshot,
             submitted: Vec::new(),
+            server: moxen_agent_data::mock::MockSource::preview(),
         }
     }
 }
@@ -292,5 +301,13 @@ impl ThreadSource for Fixtures {
     fn submit(&mut self, draft: Draft) -> Result<(), String> {
         self.submitted.push(draft);
         Ok(())
+    }
+
+    fn server(&self) -> &dyn moxen_agent_data::model::ThreadSource {
+        &self.server
+    }
+
+    fn server_mut(&mut self) -> &mut dyn moxen_agent_data::model::ThreadSource {
+        &mut self.server
     }
 }

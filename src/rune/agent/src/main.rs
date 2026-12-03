@@ -90,7 +90,7 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match &ev.key {
         Key::Text(letter) if letter == "k" => {
-            s.palette.toggle();
+            s.palette.toggle(s.source.server_mut());
             true
         }
         Key::Text(letter) if letter == "n" => {
@@ -419,7 +419,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(experience_view::servers::view(s, theme, w, h));
     }
     if s.palette.open {
-        root = root.child(s.palette.view(theme, w, h));
+        root = root.child(s.palette.view(s.source.server(), theme, w, h));
     }
     root
 }
@@ -452,6 +452,5 @@ fn main() {
         ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), initial, view)
     })
     .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18., 19.))
-    .compositor(moxen_backdrops::BackdropCompositor::default())
     .run();
 }

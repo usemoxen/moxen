@@ -113,21 +113,22 @@ impl Default for State {
         // until a settings table says otherwise.
         moxen_agent_data::language::apply(None, None);
         let screen = Screen::from_args();
-        let mut pickers = Pickers::default();
-        let mut palette = CommandPalette::default();
+        let mut source = Fixtures::default();
+        let mut pickers = Pickers::new(source.server());
+        let mut palette = CommandPalette::new(source.server());
         match screen {
             Screen::Picker(kind) => pickers.open(kind),
             Screen::Slash => pickers.draft(&arg_value("--draft").unwrap_or_else(|| "/".into())),
             Screen::Palette => {
-                palette.show();
+                palette.show(source.server_mut());
                 if let Some(query) = arg_value("--query") {
-                    palette.typed(&query);
+                    palette.typed(&query, source.server_mut());
                 }
             }
             Screen::Work | Screen::Thread => {}
         }
         Self {
-            source: Box::new(Fixtures::default()),
+            source: Box::new(source),
             settings: crate::settings::Ui::default(),
             inspector: crate::inspector::Ui::default(),
             stats: crate::stats_view::Ui::default(),

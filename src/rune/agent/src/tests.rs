@@ -93,8 +93,8 @@ fn footer_gear_opens_settings_and_palette_can_switch_theme() {
     assert!(rt.state.settings.open);
     rt.update(|s, _| {
         s.settings.close();
-        s.palette.show();
-        s.palette.typed("switch theme");
+        s.palette.show(s.source.server_mut());
+        s.palette.typed("switch theme", s.source.server_mut());
     });
     rt.frame(1. / 60.);
     press(&mut rt, Key::Enter, Mods::default());
