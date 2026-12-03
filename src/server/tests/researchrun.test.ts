@@ -15,7 +15,7 @@ const WAIT = { timeout: 10_000 };
 describe("full research runs", () => {
   it("keeps one researcher as the tool default, including an unattended full-run proposal", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     const ordinary = connection.subscribeShell({}, () => {}, () => {});
     const unrelated = connection.subscribeShell({ researchProposals: ["another-thread"] }, () => {}, () => {});
@@ -41,7 +41,7 @@ describe("full research runs", () => {
 
   it("creates no lead or roles for a model proposal, then runs the user's final size and models end to end", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config, shellPollMs: 10 });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config, shellPollMs: 10 });
     const store = await openThreadStore(harness.root);
     let unsubscribe = () => {};
     try {
@@ -84,7 +84,7 @@ describe("full research runs", () => {
 
   it.each(["single", "disconnect", "deadline"] as const)("falls back to one researcher on %s and rejects late answers", async (reason) => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     let unsubscribe = () => {};
     try {
@@ -116,7 +116,7 @@ describe("full research runs", () => {
   it("ends a user run only after lead and roles settle, restores tools, and starts a fresh run without losing the old one", async () => {
     const updates = new Map<string, readonly McpServerSpec[]>();
     const harness = await testHarness({ leaveTurnsRunning: true, onUpdateMcpServers: (id, servers) => updates.set(id, servers) });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     let unsubscribe = () => {};
     try {
       const own = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Parent", wait: false, threadEnvMode: "local" });
@@ -182,7 +182,7 @@ describe("full research runs", () => {
 
   it("keeps a completed user's report and end state after later turns", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     let unsubscribe = () => {};
     try {
       const own = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Parent", wait: true, threadEnvMode: "local" });
@@ -205,7 +205,7 @@ describe("full research runs", () => {
 
   it("offers the size picker for /research and the first prompt after switching to Research mode, with no answer deadline", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     let unsubscribe = () => {};
     const proposals = async (threadId: string) => await connection.query({ type: "research.proposals", threadId });
@@ -243,7 +243,7 @@ describe("full research runs", () => {
 
   it("marks a thread created in Research mode, so its first prompt asks the run size", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     let unsubscribe = () => {};
     const proposals = async (threadId: string) => await connection.query({ type: "research.proposals", threadId });
@@ -270,7 +270,7 @@ describe("full research runs", () => {
 
   it("never marks delegated children, research roles or handoffs, so they never ask", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     let unsubscribe = () => {};
     try {
@@ -297,7 +297,7 @@ describe("full research runs", () => {
 
   it("asks nothing while a full run is active, even on an idle lead", async () => {
     const harness = await testHarness({ leaveTurnsRunning: true });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     let unsubscribe = () => {};
     try {
@@ -329,7 +329,7 @@ describe("full research runs", () => {
 
   it("leaves the mark alone for maintenance sends, so the first real prompt still asks", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     let unsubscribe = () => {};
     const proposals = async (threadId: string) => await connection.query({ type: "research.proposals", threadId });
@@ -374,7 +374,7 @@ describe("full research runs", () => {
 
   it("does not propose research while busy and preserves mode-lock and delivery semantics", async () => {
     const harness = await testHarness({ leaveTurnsRunning: true });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     let unsubscribe = () => {};
     try {
       const own = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Busy", wait: false, threadEnvMode: "local" });
@@ -387,7 +387,7 @@ describe("full research runs", () => {
 
   it("parks the size question when a queued row is present instead of spending it", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     let unsubscribe = () => {};
     try {
@@ -415,7 +415,7 @@ describe("full research runs", () => {
 
   it("keeps the size question when no client listens yet, and asks once one does", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     let unsubscribe = () => {};
     try {
@@ -439,7 +439,7 @@ describe("full research runs", () => {
 
   it("still asks when the opt-in lands while the send waits for it", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     let unsubscribe = () => {};
     try {
@@ -460,7 +460,7 @@ describe("full research runs", () => {
 
   it.each([1, 8])("enforces %i total researchers atomically without orphans or reusing a settled slot", async (researchers) => {
     const harness = await testHarness({ leaveTurnsRunning: true });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const store = await openThreadStore(harness.root);
     try {
       const parent = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Parent", wait: false, threadEnvMode: "local" });
@@ -488,7 +488,7 @@ describe("full research runs", () => {
 
   it("enforces chosen critic size concurrently and rejects sizes outside the hard maximums", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       const parent = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Parent", wait: true, threadEnvMode: "local" });
       const request = { parentThreadId: parent.threadId, task: "Investigate", wait: true };
@@ -511,7 +511,7 @@ describe("full research runs", () => {
 
   it("scopes run messages to the calling role and gates finalization on every critic verdict", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       const parent = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Parent", wait: true, threadEnvMode: "local" });
       const lead = await connection.startResearchRun({ parentThreadId: parent.threadId, task: "Investigate", wait: true }, { researchers: 8, critics: 3 });
@@ -561,7 +561,7 @@ describe("full research runs", () => {
   it("offers role tools only to the lead and refuses forged calls from every other thread", async () => {
     const starts: Array<Record<string, unknown>> = [];
     const harness = await testHarness({ onStartSession: (input) => starts.push(input) });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       const parent = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Parent", wait: true, threadEnvMode: "local" });
       const lead = await connection.startResearchRun({ parentThreadId: parent.threadId, task: "Investigate", wait: true }, { researchers: 8, critics: 3 });
@@ -602,7 +602,7 @@ describe("full research runs", () => {
 
   it("never writes a lead or role record without its research field, so a shell poll can't lose it", async () => {
     const harness = await testHarness();
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const write = vi.spyOn(ThreadStore.prototype, "writeThreadRecord");
     try {
       const parent = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Parent", wait: true, threadEnvMode: "local" });
@@ -621,7 +621,7 @@ describe("full research runs", () => {
 
   it("persists roles across connections and reports only the lead to the orchestrator", async () => {
     const harness = await testHarness();
-    const options = { storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config, shellPollMs: 10 };
+    const options = { store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config, shellPollMs: 10 };
     let connection = new DirectConnection(options);
     const frames: ShellFrame[] = [];
     const errors: unknown[] = [];
@@ -654,7 +654,7 @@ describe("full research runs", () => {
 
   it("cancels a live role without settling the lead or notifying the orchestrator", async () => {
     const harness = await testHarness({ leaveTurnsRunning: true });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const ids: string[] = [];
     try {
       const parent = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "Parent", wait: false, threadEnvMode: "local" });

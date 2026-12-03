@@ -17,7 +17,7 @@ const at = (minute: number) => `2026-10-01T10:${String(minute).padStart(2, "0")}
 
 async function world() {
   const harness = await testHarness();
-  const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+  const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
   const { project } = await ensureStoredProject(process.env.MOXEN_STORE_ROOT!, { workspaceRoot: await realpath(harness.work) });
   const { project: elsewhere } = await ensureStoredProject(process.env.MOXEN_STORE_ROOT!, { workspaceRoot: harness.root });
   const selection = { instanceId: "claudeAgent", model: "claude-opus-5" };

@@ -137,7 +137,7 @@ async function harnessFor(options: Parameters<typeof testHarness>[0] = {}): Prom
   const harness = await testHarness(options);
   if (mode === "remote") {
     const endpoint = testEndpoint();
-    const api = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const api = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const server = await serve({ endpoint, api, onClose: () => api.close() });
     const connections: RemoteConnection[] = [];
     setClientFactory(async () => {

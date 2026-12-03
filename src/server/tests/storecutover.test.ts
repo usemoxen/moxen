@@ -1,0 +1,247 @@
+/**
+ * The cut-over (MXN-399): the daemon's store is SQLite by default — no
+ * development flag. A format-1 store is imported on open, in the worker like
+ * every JSONL import, and its marker is stamped format 2 only once that
+ * import verified, so a crash at any point leaves either the JSONL store
+ * intact at format 1 or a verified format-2 store, never a format-2 marker
+ * over a partial database. A marker or schema newer than this build refuses
+ * with `FORMAT_TOO_NEW` before anything is written; a foreign database
+ * refuses with `STORE_NOT_MOXEN`; the JSONL ledgers are never touched. It
+ * needs `bun:sqlite`: under Node it skips, and `bun run test:sqlite` runs it.
+ */
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { testHarness, type TestHarness } from "../../core/testing/harness.js";
+import { readStoreVersion, SQLITE_STORE_FORMAT_VERSION, writeStoreFormatVersion } from "../../core/threads/store.js";
+import { openStoreDatabaseReadOnly, storeDatabasePath, STORE_APPLICATION_ID } from "../../core/threads/sqlite/connection.js";
+import { importJsonlStore } from "../../core/threads/sqlite/import.js";
+import { SCHEMA_VERSION } from "../../core/threads/sqlite/migrations.js";
+import { rawForTest, underBun } from "../../core/threads/sqlite/tests/support.js";
+import { createThread } from "../../core/threads/threads.js";
+import { DirectConnection } from "../connection.js";
+
+const AT = "2026-12-02T10:20:30.000Z";
+const FAULTING = path.join(__dirname, "..", "..", "core", "threads", "sqlite", "tests", "fixtures", "cutover-fault-worker.ts");
+
+const connections: DirectConnection[] = [];
+afterEach(async () => {
+  for (const connection of connections.splice(0)) await connection.close();
+});
+
+function connect(harness: TestHarness, options: { readonly storeImportWorker?: string } = {}): DirectConnection {
+  const connection = new DirectConnection({
+    storeRoot: harness.root,
+    drivers: harness.drivers,
+    config: async () => harness.config,
+    builtinMcpServers: null,
+    shellPollMs: 20,
+    threadPollMs: 20,
+    ...options,
+  });
+  connections.push(connection);
+  return connection;
+}
+
+/** One thread with a finished turn and a message, plus a delegation naming a second. */
+async function source(): Promise<TestHarness> {
+  const harness = await testHarness();
+  await createThread(harness.store, {
+    id: "thread-1",
+    projectId: "project-1",
+    title: "title at the cutover",
+    modelSelection: { instanceId: "opencode", model: "gpt-5.6-sol" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    env: { mode: "local", path: harness.work, branch: "main" },
+  });
+  await harness.store.appendLedger("thread-1", "turns", {
+    id: "turn-1", threadId: "thread-1", messageId: "msg-1", status: "completed", delivery: "started", runtimeMode: "full-access", interactionMode: "default",
+    modelSelection: null, parentTurnId: null, error: null, usage: null, createdAt: AT, updatedAt: AT, completedAt: AT,
+  });
+  await harness.store.appendLedger("thread-1", "messages", { id: "msg-1", threadId: "thread-1", turnId: "turn-1", role: "user", createdAt: AT, text: "imported prompt" });
+  await harness.store.appendDelegation({
+    id: "deleg-1",
+    parentThreadId: "thread-1",
+    childThreadId: "thread-1",
+    prompt: "finish the job",
+    status: "completed",
+    createdAt: AT,
+    updatedAt: AT,
+  });
+  return harness;
+}
+
+/** Every byte of the legacy tree plus the marker: what the cutover must never touch or tear. */
+function snapshotTree(root: string): Map<string, string> {
+  const files = new Map<string, string>();
+  const walk = (folder: string, relative: string): void => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(path.join(folder, entry.name), `${relative}${entry.name}/`);
+      else files.set(`${relative}${entry.name}`, readFileSync(path.join(folder, entry.name), "base64"));
+    }
+  };
+  walk(root, "");
+  return files;
+}
+
+describe.skipIf(!underBun)("the store cut-over", () => {
+  it("imports a format-1 store on open, stamps it format 2, and reads exactly what the ledgers held", async () => {
+    const harness = await source();
+    const before = snapshotTree(harness.root);
+    const connection = connect(harness);
+    expect(await readStoreVersion(harness.root)).toBe(1);
+
+    // The first store use is the cut-over: import, verify, stamp, open.
+    const list = await connection.query({ type: "threads.list" });
+    expect(list.threads.map((thread) => thread.title)).toEqual(["title at the cutover"]);
+
+    expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: SQLITE_STORE_FORMAT_VERSION });
+    const db = openStoreDatabaseReadOnly(harness.root)!;
+    try {
+      expect(db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'import_state'").get()).toEqual({ value: "complete" });
+    } finally {
+      db.close();
+    }
+
+    // Identical reads: the reader answers what the JSONL engine's own world holds.
+    const transcript = await connection.query({ type: "store.dump", threadId: "thread-1" });
+    const fromLedgers = (await harness.store.readTranscript("thread-1"))!;
+    expect(transcript.thread).toEqual(fromLedgers.thread);
+    expect(transcript.turns).toEqual(fromLedgers.turns);
+    expect(transcript.messages).toEqual(fromLedgers.messages);
+    expect(transcript.activities).toEqual(fromLedgers.activities);
+    expect(transcript.checkpoints).toEqual(fromLedgers.checkpoints);
+    const delegations = await connection.query({ type: "store.dump-delegations" });
+    expect(delegations.delegations).toEqual(await harness.store.readDelegations());
+  });
+
+  it("leaves the legacy JSONL tree byte-identical once the store is cut over", async () => {
+    const harness = await source();
+    const before = snapshotTree(harness.root);
+    const connection = connect(harness);
+    await connection.dispatch({ type: "thread.settle", threadId: "thread-1" });
+
+    const after = snapshotTree(harness.root);
+    // store.json is the one file the cut-over rewrites; nothing else may differ.
+    expect(after.get("store.json")).not.toBe(before.get("store.json"));
+    expect(JSON.parse(Buffer.from(after.get("store.json")!, "base64").toString("utf8"))).toEqual({ formatVersion: 2 });
+    for (const [file, bytes] of before) {
+      if (file === "store.json") continue;
+      expect(after.get(file)).toBe(bytes);
+    }
+    // A write the daemon made after the cutover lives only in store.db.
+    const settled = await connection.query({ type: "thread.inspect", threadId: "thread-1" });
+    expect(settled.thread.settledAt).toEqual(expect.any(String));
+    expect((await harness.store.readThreadRecord("thread-1"))!.settledAt).toBeNull();
+  });
+
+  it("leaves the store at format 1 when the import faults, and a retry succeeds", async () => {
+    const harness = await source();
+    const marker = readFileSync(path.join(harness.root, "store.json"));
+    const ledgers = snapshotTree(harness.root);
+    const connection = connect(harness, { storeImportWorker: FAULTING });
+
+    await expect(connection.query({ type: "threads.list" })).rejects.toThrow(/the disk went away mid-import/);
+
+    // The marker still names the JSONL engine, byte for byte, and the ledgers
+    // are untouched: a re-import is idempotent, which is the whole rollback shape.
+    expect(readFileSync(path.join(harness.root, "store.json"))).toEqual(marker);
+    const after = snapshotTree(harness.root);
+    for (const [file, bytes] of ledgers) expect(after.get(file)).toBe(bytes);
+    await connection.close();
+
+    const retry = connect(harness);
+    const list = await retry.query({ type: "threads.list" });
+    expect(list.threads.map((thread) => thread.title)).toEqual(["title at the cutover"]);
+    expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 2 });
+  });
+
+  it("refuses a store.json newer than this build with FORMAT_TOO_NEW, writing nothing", async () => {
+    const harness = await source();
+    const newer = `${JSON.stringify({ formatVersion: SQLITE_STORE_FORMAT_VERSION + 1 })}\n`;
+    writeFileSync(path.join(harness.root, "store.json"), newer);
+    const connection = connect(harness);
+
+    await expect(connection.query({ type: "threads.list" })).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
+
+    expect(readFileSync(path.join(harness.root, "store.json"), "utf8")).toBe(newer);
+    // Nothing was created: no database, no import, no stamp.
+    expect(existsSync(storeDatabasePath(harness.root))).toBe(false);
+  });
+
+  it("refuses a database whose schema is newer than this build with FORMAT_TOO_NEW, changing nothing", async () => {
+    const harness = await source();
+    await importJsonlStore(harness.root);
+    await writeStoreFormatVersion(harness.root, SQLITE_STORE_FORMAT_VERSION);
+    const database = storeDatabasePath(harness.root);
+    const foreign = rawForTest(database);
+    foreign.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+    foreign.close();
+    const before = readFileSync(database);
+    const connection = connect(harness);
+
+    await expect(connection.query({ type: "threads.list" })).rejects.toMatchObject({ code: "FORMAT_TOO_NEW" });
+
+    expect(readFileSync(database)).toEqual(before);
+    expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 2 });
+  });
+
+  it("refuses a database this build did not create", async () => {
+    const harness = await source();
+    const database = storeDatabasePath(harness.root);
+    const foreign = rawForTest(database);
+    foreign.exec("CREATE TABLE someone_elses (value TEXT)");
+    foreign.exec(`PRAGMA application_id = ${STORE_APPLICATION_ID + 1}`);
+    foreign.close();
+    await writeStoreFormatVersion(harness.root, SQLITE_STORE_FORMAT_VERSION);
+    const connection = connect(harness);
+
+    await expect(connection.query({ type: "threads.list" })).rejects.toMatchObject({ code: "STORE_NOT_MOXEN" });
+  });
+
+  it("starts a brand-new store at format 2", async () => {
+    const harness = await testHarness();
+    // A root with nothing in it at all: no marker, no ledgers — the shape of
+    // a store the very first run creates.
+    const root = await mkdtemp(path.join(os.tmpdir(), "moxen-cutover-fresh-"));
+    const connection = new DirectConnection({
+      storeRoot: root,
+      drivers: harness.drivers,
+      config: async () => harness.config,
+      builtinMcpServers: null,
+    });
+    expect(existsSync(path.join(root, "store.json"))).toBe(false);
+
+    const list = await connection.query({ type: "threads.list" });
+    expect(list.threads).toEqual([]);
+    expect(JSON.parse(readFileSync(path.join(root, "store.json"), "utf8"))).toEqual({ formatVersion: 2 });
+    const db = openStoreDatabaseReadOnly(root)!;
+    try {
+      expect(db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'import_state'").get()).toEqual({ value: "complete" });
+    } finally {
+      db.close();
+    }
+    // Closed before its root is removed: Windows keeps a held file locked.
+    await connection.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("opens a store already at format 2 without importing again", async () => {
+    const harness = await source();
+    // The cutover, then a write only store.db can hold.
+    const first = connect(harness);
+    await first.dispatch({ type: "thread.settle", threadId: "thread-1" });
+    expect((await harness.store.readThreadRecord("thread-1"))!.settledAt).toBeNull();
+
+    const second = connect(harness);
+    const inspected = await second.query({ type: "thread.inspect", threadId: "thread-1" });
+    // The second daemon answers what the first wrote: no re-import replaced it.
+    expect(inspected.thread.settledAt).toEqual(expect.any(String));
+    expect(statSync(storeDatabasePath(harness.root)).size).toBeGreaterThan(0);
+  });
+});

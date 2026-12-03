@@ -23,6 +23,7 @@ async function connected(config: Record<string, unknown> = {}) {
   const starts: Array<Record<string, unknown>> = [];
   const harness = await testHarness({ onStartSession: (input) => starts.push(input) });
   const connection = new DirectConnection({
+    store: harness.store,
     storeRoot: harness.root,
     drivers: harness.drivers,
     config: async () => ({ ...harness.config, ...config }),
@@ -37,6 +38,7 @@ describe("MCP servers changed while a session lives", () => {
     const harness = await testHarness({ onUpdateMcpServers: (_threadId, servers) => seen.push(servers.map((server) => server.name).sort()) });
     let extra: Record<string, { command: string }> = {};
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       config: async () => ({ ...harness.config, mcpServers: extra }),
@@ -94,7 +96,7 @@ describe("project rule files edited while a Claude session lives", () => {
     const starts: Array<Record<string, unknown>> = [];
     const prompts: string[] = [];
     const harness = await testHarness({ onStartSession: (input) => starts.push(input), onSendTurn: (input) => prompts.push(input.prompt) });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config }) });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config }) });
     return { harness, starts, prompts, connection };
   }
   const send = (connection: DirectConnection, threadId: string, text: string) =>
@@ -163,7 +165,7 @@ describe("a change of instructions on a thread with history", () => {
     const harness = await testHarness({ onStartSession: (input) => starts.push(input), onSendTurn: (input) => prompts.push(input.prompt) });
     let instructions = "Rule A.";
     const open = () =>
-      new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config, instructions }) });
+      new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config, instructions }) });
     return { harness, starts, prompts, open, setInstructions: (value: string) => (instructions = value) };
   }
   const UPDATE = "<moxen-instructions-update>";
@@ -279,7 +281,7 @@ describe("Research and Orchestrate modes", () => {
   async function world() {
     const prompts: string[] = [];
     const harness = await testHarness({ onSendTurn: (input) => prompts.push(input.prompt) });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config }) });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config }) });
     return { harness, prompts, connection };
   }
   const send = (connection: DirectConnection, threadId: string, text: string) =>
@@ -444,7 +446,7 @@ describe("Moxen memory", () => {
     const prompts: string[] = [];
     const starts: Array<Record<string, unknown>> = [];
     const harness = await testHarness({ onStartSession: (input) => starts.push(input), onSendTurn: (input) => prompts.push(input.prompt) });
-    const open = () => new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config }) });
+    const open = () => new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config }) });
     const first = open();
     try {
       const seed = await first.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "seed", wait: true, threadEnvMode: "local", provider: "claudeAgent", model: "claude-opus-5" });
@@ -509,7 +511,7 @@ describe("Moxen memory", () => {
   it("never re-exposes memory in an update after the gate turns off", async () => {
     const prompts: string[] = [];
     const harness = await testHarness({ onStartSession: () => undefined, onSendTurn: (input) => prompts.push(input.prompt) });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config }) });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config }) });
     try {
       const seed = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "seed", wait: true, threadEnvMode: "local", provider: "claudeAgent", model: "claude-opus-5" });
       await connection.dispatch({ type: "memory.save", threadId: seed.threadId, name: "main", description: "Global essentials", memoryType: "user", body: "Global secret.", scope: "global" });
@@ -540,7 +542,7 @@ describe("Moxen memory", () => {
     const starts: Array<Record<string, unknown>> = [];
     const prompts: string[] = [];
     const harness = await testHarness({ onStartSession: (input) => starts.push(input), onSendTurn: (input) => prompts.push(input.prompt) });
-    const open = () => new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config }) });
+    const open = () => new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config }) });
     let id = "";
     const first = open();
     try {
@@ -598,7 +600,7 @@ describe("Moxen memory", () => {
   it("keeps each project's main note to that project, and adds nothing from another scope when it is missing", async () => {
     const starts: Array<Record<string, unknown>> = [];
     const harness = await testHarness({ onStartSession: (input) => starts.push(input) });
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config }) });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => ({ ...harness.config }) });
     try {
       const firstProject = await connection.dispatch({ type: "project.ensure", cwd: harness.work });
       const first = (await connection.dispatch({ type: "thread.create", projectId: firstProject.project.id })).threadId;
@@ -643,6 +645,7 @@ describe("Moxen memory", () => {
     const starts: Array<Record<string, unknown>> = [];
     const harness = await testHarness({ onStartSession: (input) => starts.push(input) });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       config: async () => ({ ...harness.config, ...(source === "provider" ? { providers: { claude: { memory: false } } } : {}) }),
@@ -1054,6 +1057,7 @@ describe("delegating with an idempotency key, and routing the shared entry per c
   async function sharedWorld() {
     const harness = await testHarness();
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       config: async () => ({ ...harness.config }),
@@ -1265,6 +1269,7 @@ describe("the acknowledgement of a runtime instructions update", () => {
     let instructions = "Rule A.";
     const open = () =>
       new DirectConnection({
+        store: harness.store,
         storeRoot: harness.root,
         drivers: { ...harness.drivers, claude: () => driver },
         config: async () => ({ ...harness.config, instructions }),

@@ -48,7 +48,7 @@ async function freePort(): Promise<number> {
 /** A server with remote access on loopback, and a client-side list of paired servers. */
 async function setup() {
   const harness = await testHarness();
-  const api = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+  const api = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
   const remote = new RemoteAccess({
     api,
     identity: async () => tlsIdentity(createTlsKey()),

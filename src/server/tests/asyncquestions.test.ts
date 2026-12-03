@@ -24,7 +24,7 @@ async function setup(failRequests: Record<string, string> = {}) {
   const transport = new FakeCodexTransport({ failRequests });
   const driver = new CodexDriver({ transport });
   const harness = await testHarness({ drivers: { codex: () => driver } });
-  const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+  const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
   connections.push(connection);
   const project = await ensureStoredProject(harness.root, { workspaceRoot: path.resolve(harness.work) });
   await connection.dispatch({ type: "thread.create", threadId: "thread", projectId: project.project.id, title: "Async question", modelSelection: { instanceId: "codex", model: "gpt-test" } });
@@ -63,7 +63,7 @@ describe("Codex asynchronous questions", () => {
         if (method === "turn/start") await delay(1500);
       } });
       driver = new CodexDriver({ transport });
-      connection = new DirectConnection({ storeRoot: current.harness.root, drivers: { codex: () => driver } });
+      connection = new DirectConnection({ store: current.harness.store, storeRoot: current.harness.root, drivers: { codex: () => driver } });
       connections.push(connection);
     }
     const requestId = "codex-async:codex-thread-1:question";

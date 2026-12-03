@@ -52,7 +52,7 @@ describe("--no-wait through the CLI entry", () => {
   it("returns at acceptance for threads create and threads send, with the turn still running", async () => {
     const harness = await testHarness({ leaveTurnsRunning: true });
     const endpoint = endpointFor("moxen-nowait");
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     // Says which config it runs on, as `runServer` does: the harness's, which the CLI asks for too.
     const server = await serve({ endpoint, api: connection, onClose: () => connection.close(), greeting: { configPath: defaultConfigPath() } });
     const env = { ...process.env, MOXEN_NO_CONFIG_MIGRATION: "1", MOXEN_SERVER: "daemon", MOXEN_SERVER_ENDPOINT: endpoint };

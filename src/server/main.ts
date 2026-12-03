@@ -22,6 +22,13 @@ export interface RunServerOptions {
   readonly endpoint?: string;
   /** Config source; defaults to re-reading the user's config per operation. */
   readonly config?: () => Promise<CliConfig>;
+  /**
+   * Tests: serve this connection instead of constructing the daemon's own.
+   * Production never sets it — the daemon opens the store's own engine,
+   * which since the cut-over (MXN-399) imports a format-1 store into
+   * `store.db` on first open; the harness injects the JSONL engine here.
+   */
+  readonly connection?: DirectConnection;
 }
 
 /**
@@ -36,7 +43,7 @@ const STORE_RETRY_POLL_MS = 100;
 export async function runServer(options: RunServerOptions = {}): Promise<ServerHandle> {
   // The server owns the config file, so it is the one to bring an old one over.
   if (!options.config) migrateLegacyConfig();
-  const connection = new DirectConnection(options.config ? { config: options.config } : {});
+  const connection = options.connection ?? new DirectConnection(options.config ? { config: options.config } : {});
   // The greeting is read per hello: an update lands while the server runs,
   // and clients connecting after it must hear that a restart is due.
   const own = buildIdentity();

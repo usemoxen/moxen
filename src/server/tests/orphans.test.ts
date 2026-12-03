@@ -25,7 +25,7 @@ async function deadPid(): Promise<number> {
 
 async function setup(options: TestHarnessOptions = {}) {
   const harness = await testHarness(options);
-  const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+  const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
   const done = await connection.dispatch({ type: "thread.handover", cwd: harness.work, prompt: "First", wait: true, threadEnvMode: "local" });
   const store = await openThreadStore(harness.root);
   /** A running turn as a process that died mid-turn left it: recorded, owned, never settled. */

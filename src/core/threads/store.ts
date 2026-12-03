@@ -47,23 +47,36 @@ export function resolveStoreRoot(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(appHomeDir(), "threads");
 }
 
-/** The thread store's format version: today's shape is version 1. */
-export const STORE_FORMAT_VERSION = FIRST_FORMAT_VERSION;
-
 /**
  * The format version whose marker says `store.db` is the store (the SQLite
- * engine), with the JSONL tree kept only as the rollback copy. No build
- * writes it yet — the cut-over (MXN-399) does — and `prune-legacy` refuses
- * while a store's marker names anything else.
+ * engine), with the JSONL tree kept only as the rollback copy. The cut-over
+ * (MXN-399) stamps it once the daemon's import of the JSONL store verified,
+ * and `prune-legacy` passes its first gate only on a store whose marker says
+ * this.
  */
 export const SQLITE_STORE_FORMAT_VERSION = 2;
 
 /**
- * How the store moves forward, one version at a time. Empty: no format
- * change has landed yet. A change that reshapes the store adds one entry per
- * version here (see `docs/contributing.md`).
+ * The thread store's format version: 2 says `store.db` is the store, 1 the
+ * JSONL ledgers. A missing marker reads as 1, so a store that predates
+ * markers is the JSONL engine's until the daemon opens and imports it.
  */
-export const STORE_MIGRATIONS: readonly FormatMigration[] = [];
+export const STORE_FORMAT_VERSION = SQLITE_STORE_FORMAT_VERSION;
+
+/**
+ * How the store moves forward, one version at a time. The 1→2 step is the
+ * cut-over: the marker's own shape does not change — the migration is the
+ * import the daemon runs before stamping the marker (docs/sqlite-store.md),
+ * so the step passes the marker through and the engines branch on the raw
+ * version a store's marker names.
+ */
+export const STORE_MIGRATIONS: readonly FormatMigration[] = [
+  {
+    from: FIRST_FORMAT_VERSION,
+    to: SQLITE_STORE_FORMAT_VERSION,
+    migrate: (data) => data,
+  },
+];
 
 /** The store's version marker: one file at the root, beside the ledgers it covers. */
 function storeVersionFile(root: string): string {
@@ -117,10 +130,25 @@ function parseStoreVersion(file: string, raw: string): number {
     throw error;
   }
   if (version > STORE_FORMAT_VERSION) throw formatTooNew("The thread store", version, STORE_FORMAT_VERSION);
-  // No migrations registered yet, so this passes the marker through — the
-  // call is the wiring the first format change will use.
+  // The registered steps run for their refusals (a store this build cannot
+  // move forward from fails here); the raw version is what the callers branch
+  // on, so a format-1 marker stays the JSONL engine's until the cut-over's
+  // import has verified and stamped it.
   migrateFormat(parsed, { what: "The thread store", from: version, current: STORE_FORMAT_VERSION, migrations: STORE_MIGRATIONS });
   return version;
+}
+
+/**
+ * Stamp the store's engine marker atomically (tmp file + rename). This is the
+ * cut-over's only write to the legacy tree's root: a crash leaves either the
+ * old marker or the new one, never a torn one, and the JSONL ledgers beside
+ * it are never touched.
+ */
+export async function writeStoreFormatVersion(root: string, version: number): Promise<void> {
+  const file = storeVersionFile(root);
+  const tmp = `${file}.tmp.${process.pid}.${randomUUID()}`;
+  await writeFile(tmp, `${JSON.stringify({ formatVersion: version })}\n`, "utf8");
+  await renameReplacing(tmp, file);
 }
 
 /**
@@ -308,16 +336,24 @@ export class ThreadStore {
 
   static async open(root: string, options: ThreadStoreOptions = {}): Promise<ThreadStore> {
     // The gate for a downgrade runs before anything is created: a refused
-    // open leaves the root untouched. A store that predates markers is
-    // stamped version 1 below, so the store carries a format version from today.
-    await readStoreVersion(root);
+    // open leaves the root untouched. A cut-over store (format 2) is not
+    // this engine's: `store.db` is the store and the JSONL ledgers beside it
+    // are the kept rollback copy, so opening it here would fork the two
+    // engines. A store that predates markers is stamped version 1 below: the
+    // JSONL engine is the format-1 engine.
+    const version = await readStoreVersion(root);
+    if (version === SQLITE_STORE_FORMAT_VERSION) {
+      throw new CliError(
+        "STORE_NOT_JSONL",
+        `The thread store at ${root} is format version 2, so store.db is the store and its JSONL ledgers are the kept rollback copy; the JSONL engine does not open it. Read it with "moxen store dump", or run the build that cut it over.`,
+        { details: { storeRoot: root, version } },
+      );
+    }
     await mkdir(path.join(root, "threads"), { recursive: true });
     try {
       await stat(storeVersionFile(root));
     } catch {
-      const tmp = `${storeVersionFile(root)}.tmp.${process.pid}.${randomUUID()}`;
-      await writeFile(tmp, `${JSON.stringify({ formatVersion: STORE_FORMAT_VERSION })}\n`, "utf8");
-      await renameReplacing(tmp, storeVersionFile(root));
+      await writeStoreFormatVersion(root, FIRST_FORMAT_VERSION);
     }
     return new ThreadStore(root, options);
   }
@@ -470,7 +506,11 @@ export class ThreadStore {
   /**
    * A build never writes data newer than it knows: every mutation re-reads
    * the store's marker (usually stamped at open), so a store that became
-   * newer under a running build refuses its writes. Reads stay lenient —
+   * newer under a running build refuses its writes — and the JSONL engine
+   * refuses a store whose marker was cut over to format 2 while it was open:
+   * `store.db` is the store now, and a ledger written beside it would fork
+   * the two engines. (The SQLite engine keeps the newer-or-invalid part of
+   * this gate and overrides the JSONL-engine part away.) Reads stay lenient —
    * one bad record warns rather than failing the whole store.
    *
    * Not a fence between writers: the re-read and the write are two steps,
@@ -480,7 +520,14 @@ export class ThreadStore {
    * for a swapped marker, not a fence.
    */
   protected async assertStoreWriteable(): Promise<void> {
-    await readStoreVersion(this.root);
+    const version = await readStoreVersion(this.root);
+    if (version === SQLITE_STORE_FORMAT_VERSION) {
+      throw new CliError(
+        "STORE_NOT_JSONL",
+        `The thread store at ${this.root} was cut over to store.db (format version 2), so this JSONL store refuses to write its ledgers: they are the kept rollback copy. The daemon owns the store now.`,
+        { details: { storeRoot: this.root, version } },
+      );
+    }
   }
 
   /**

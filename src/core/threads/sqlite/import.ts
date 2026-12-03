@@ -480,10 +480,12 @@ export async function importJsonlStore(storeRoot: string, options: ImportOptions
   // Data older than the 2026-11-06 baseline gets no migration: records that do
   // not have today's shape are quarantined below.
   const version = await readStoreVersion(root);
-  // Version 1 is the JSONL engine. Once a later version means `store.db` is the
-  // source of truth, importing the kept JSONL copy would overwrite newer data.
+  // Version 1 is the JSONL engine. Version 2 means the daemon already cut the
+  // store over: `store.db` is the store and the kept JSONL copy is the
+  // rollback, so importing it would replace newer data with the frozen
+  // ledgers.
   if (version !== FIRST_FORMAT_VERSION) {
-    throw new CliError("STORE_NOT_JSONL", `The thread store at ${root} is format version ${version}, not the JSONL format this imports. Nothing was changed.`, {
+    throw new CliError("STORE_NOT_JSONL", `The thread store at ${root} is format version ${version}, so store.db is already the store and the JSONL ledgers are the kept rollback copy: there is nothing to import. Nothing was changed.`, {
       details: { storeRoot: root, version },
     });
   }

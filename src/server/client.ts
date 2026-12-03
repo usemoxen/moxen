@@ -37,6 +37,7 @@ import { resolveOnPath } from "../core/infra/process.js";
 import type { CliConfig } from "../core/types.js";
 import type { ClientApi } from "./api.js";
 import { DirectConnection, type TurnDriverFactories } from "./connection.js";
+import type { ThreadStore } from "../core/threads/store.js";
 import { defaultEndpoint, probe } from "./transport/endpoint.js";
 import { RemoteConnection } from "./transport/remote.js";
 import { notPaired, PairedServers, type PairedServer } from "./transport/servers.js";
@@ -68,6 +69,8 @@ export interface OpenClientOptions {
   readonly configPath?: string;
   /** In-process only: driver factories (tests). */
   readonly drivers?: TurnDriverFactories;
+  /** In-process only: the store to serve over (tests; the daemon opens the store's own engine). */
+  readonly store?: ThreadStore;
 }
 
 const AUTOSTART_TIMEOUT_MS = 10_000;
@@ -81,6 +84,7 @@ export async function openClient(options: OpenClientOptions = {}): Promise<Clien
       ...(options.config ? { config: async () => options.config! } : {}),
       ...(options.configPath ? { configPath: options.configPath } : {}),
       ...(options.drivers ? { drivers: options.drivers } : {}),
+      ...(options.store ? { store: options.store } : {}),
     });
   }
   const endpoint = options.endpoint ?? defaultEndpoint();

@@ -31,6 +31,7 @@ const real = realpathSync.native;
 async function connect(config: Record<string, unknown> = {}) {
   const harness = await testHarness({});
   const connection = new DirectConnection({
+    store: harness.store,
     storeRoot: harness.root,
     drivers: harness.drivers,
     config: async () => ({ ...harness.config, ...config }),
@@ -498,7 +499,7 @@ describe("project_register: the server authorizes the calling thread, live", () 
   it("cannot sneak a write past a provider policy tightening: the settings write serializes with the registration", async () => {
     // File-backed config, so the settings write is what the gate reads next.
     const harness = await testHarness({});
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
     try {
       const ensured = await connection.dispatch({ type: "project.ensure", cwd: harness.work, projectPolicy: "create" });
       const parent = await connection.dispatch({ type: "thread.create", projectId: ensured.project.id, runtimeMode: "full-access" });
@@ -605,6 +606,7 @@ describe("project_register: the server authorizes the calling thread, live", () 
     // override is the provider it actually runs on.
     const harness = await testHarness({ leaveTurnsRunning: true });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       config: async () => ({ ...harness.config, providers: { opencode: { orchestration: false } } }),
@@ -688,6 +690,7 @@ describe("project_register: only the authenticated session's thread writes", () 
   it("refuses when the active turn ledger row is corrupt instead of falling back to the saved provider (LOCAL-035)", async () => {
     const harness = await testHarness({ leaveTurnsRunning: true });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       config: async () => ({ ...harness.config, providers: { opencode: { orchestration: false } } }),
@@ -723,6 +726,7 @@ describe("project_register: only the authenticated session's thread writes", () 
   it("refuses when a valid JSON running turn row omits modelSelection instead of falling back to the saved provider (LOCAL-035)", async () => {
     const harness = await testHarness({ leaveTurnsRunning: true });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       config: async () => ({ ...harness.config, providers: { opencode: { orchestration: false } } }),
@@ -765,6 +769,7 @@ describe("project_register: only the authenticated session's thread writes", () 
     let sharedForThread: string | null = null;
     opencodeDriver.entrySessionCount = (id) => (id === sharedForThread ? 2 : 1);
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: { ...harness.drivers, opencode: () => opencodeDriver },
       config: async () => harness.config,
@@ -844,6 +849,7 @@ describe("project_register: only the authenticated session's thread writes", () 
       settings: { binaryPath: "opencode" },
     });
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: { ...harness.drivers, opencode: () => realOpencode },
       config: async () => harness.config,

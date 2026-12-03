@@ -42,7 +42,7 @@ describe("agent queue relay", () => {
 
 async function setup(harnessOptions: Parameters<typeof testHarness>[0] = {}) {  const starts: Array<Record<string, unknown>> = [];
   const harness = await testHarness({ ...harnessOptions, onStartSession: (input) => starts.push(input) });
-  const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+  const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
   const parent = await connection.dispatch({
     type: "thread.handover",
     cwd: harness.work,
@@ -165,7 +165,7 @@ describe("moxen MCP server", () => {
 
   it("does not fall back to the checkout when the parent record has no branch but its checkout is on one", async () => {
     const harness = await testHarness({});
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       // The way the TUI creates one: `thread.create` sends no branch, so the record has none.
       const project = await connection.dispatch({ type: "project.ensure", cwd: harness.work });
@@ -182,7 +182,7 @@ describe("moxen MCP server", () => {
 
   it("delegates a no-project thread into a worktree of the repository it names (LOCAL-010)", async () => {
     const harness = await testHarness({});
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       // The way a thread without a folder starts: its own directory under no project.
       const parent = (await connection.dispatch({ type: "thread.create", scratch: true })).threadId;
@@ -264,7 +264,7 @@ describe("moxen MCP server", () => {
 
   it("caps each delegated task at the parent permission mode, per entry", async () => {
     const harness = await testHarness({});
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       const project = await connection.dispatch({ type: "project.ensure", cwd: harness.work });
       const parent = await connection.dispatch({ type: "thread.create", projectId: project.project.id, runtimeMode: "approval-required" });
@@ -298,7 +298,7 @@ describe("moxen MCP server", () => {
 
   it("starts the tasks that can start when one fails, and says the failed one plainly", async () => {
     const harness = await testHarness({});
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     try {
       // No git repository here, so no worktree to cut: that entry fails while the shared one still starts.
       const plain = path.join(harness.root, "plain");

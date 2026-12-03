@@ -1,9 +1,14 @@
 /**
- * `moxen store import` (MXN-393), through the real command, in-process and
- * over the wire. It writes `store.db`, so it needs `bun:sqlite`: under Node
- * it skips, and `bun run test:sqlite` runs it.
+ * `moxen store import` (MXN-399), through the real command, in-process and
+ * over the wire. Since the cut-over the command can only refuse: the server
+ * imports the JSONL ledgers into `store.db` when it opens the store, and
+ * re-importing would replace what has been written since. Running the
+ * command therefore performs the cut-over (the server opens the store to
+ * answer it) and then refuses with `STORE_IMPORT_REFUSED`. It writes
+ * `store.db`, so it needs `bun:sqlite`: under Node it skips, and
+ * `bun run test:sqlite` runs it.
  */
-import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -89,56 +94,37 @@ async function seeded(mode: "direct" | "remote") {
   return { harness, api };
 }
 
-const golden = path.join(__dirname, "envelopes", "store-import.json");
-
-/** The run-specific values: the temporary root, the times and the host's separator. */
-function normalize(text: string, root: string): string {
-  const envelope = JSON.parse(text) as { ok: boolean; data: Record<string, unknown> };
-  for (const key of ["storeRoot", "database"]) {
-    envelope.data[key] = String(envelope.data[key]).replace(realpathSync(root), "<root>").replace(path.resolve(root), "<root>").replaceAll("\\", "/");
-  }
-  expect(envelope.data.importedAt).toMatch(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/u);
-  expect(envelope.data.durationMs).toEqual(expect.any(Number));
-  envelope.data.importedAt = "<time>";
-  envelope.data.durationMs = "<ms>";
-  return `${JSON.stringify(envelope, null, 2)}\n`;
-}
-
 describe.skipIf(!underBun)("moxen store import", () => {
-  it.each(["direct", "remote"] as const)("prints the pinned --json envelope (%s)", async (mode) => {
+  it.each(["direct", "remote"] as const)("performs the cut-over, then refuses the re-import (%s)", async (mode) => {
     const { harness } = await seeded(mode);
     const result = await run(["--json", "store", "import"]);
-    expect(result).toMatchObject({ stderr: "", exitCode: 0 });
-    await expect(normalize(result.stdout, harness.root)).toMatchFileSnapshot(golden);
+    expect(result.stdout).toBe("");
+    expect(JSON.parse(result.stderr)).toMatchObject({ ok: false, error: { code: "STORE_IMPORT_REFUSED" } });
+    expect(result.exitCode).not.toBe(0);
+
+    // The command's dispatch opened the daemon's store, which is the
+    // cut-over: the ledgers were imported, verified and the marker stamped.
+    expect(JSON.parse(readFileSync(path.join(harness.root, "store.json"), "utf8"))).toEqual({ formatVersion: 2 });
     const db = openForTest(harness.root);
     expect(db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'import_state'").get()).toEqual({ value: "complete" });
+    expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM turns").get()).toEqual({ n: 1 });
+    // The torn line went to the database's quarantine table, as every import does.
+    expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM quarantine").get()).toEqual({ n: 1 });
   });
 
-  it("says in plain words what was imported and what was quarantined", async () => {
-    const { harness } = await seeded("direct");
-    const result = await run(["store", "import"]);
-    expect(result).toMatchObject({ stderr: "", exitCode: 0 });
-    expect(result.stdout).toContain("turns\t1 of 2 (1 quarantined)");
-    expect(result.stdout).toContain("1 record could not be imported");
-    expect(result.stdout).toContain("The JSONL store is unchanged");
-    expect(readFileSync(path.join(harness.root, "threads", "thread-existing", "turns.jsonl"), "utf8")).toMatch(/torn$/u);
-  });
+  it("refuses a re-import without re-importing anything the daemon has written since", async () => {
+    const { harness, api } = await seeded("direct");
+    await api.claimStore();
+    await api.dispatch({ type: "thread.settle", threadId: "thread-existing" });
+    const settled = (await api.query({ type: "thread.inspect", threadId: "thread-existing" })).thread.settledAt;
+    expect(settled).toEqual(expect.any(String));
 
-  it("reports a refusal as a --json error", async () => {
-    const { harness } = await seeded("direct");
-    // Opened by the first request, then made newer than this build, as a later build's cut-over would.
-    await run(["--json", "store", "import"]);
-    writeFileSync(path.join(harness.root, "store.json"), '{"formatVersion":2}\n');
     const result = await run(["--json", "store", "import"]);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr)).toMatchObject({ ok: false, error: { code: "FORMAT_TOO_NEW" } });
+    expect(JSON.parse(result.stderr)).toMatchObject({ ok: false, error: { code: "STORE_IMPORT_REFUSED" } });
     expect(result.exitCode).not.toBe(0);
-  });
 
-  it("gives a request that arrives during an import that run's report", async () => {
-    const { api } = await seeded("direct");
-    const [first, second] = await Promise.all([api.dispatch({ type: "store.import" }), api.dispatch({ type: "store.import" })]);
-    expect(second).toBe(first);
-    expect(await api.dispatch({ type: "store.import" })).not.toBe(first);
+    const db = openForTest(harness.root);
+    expect(db.query<{ settled_at: string | null }, []>("SELECT settled_at FROM threads WHERE id = 'thread-existing'").get()).toEqual({ settled_at: settled });
   });
 });

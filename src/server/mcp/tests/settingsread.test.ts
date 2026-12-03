@@ -67,7 +67,7 @@ async function world(
 ) {
   const harness = await testHarness();
   const config = configPatch(syntheticConfig(harness.config as unknown as Record<string, unknown>));
-  const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => config as unknown as CliConfig });
+  const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => config as unknown as CliConfig });
   const created = await connection.dispatch({
     type: "thread.handover",
     cwd: harness.work,
@@ -369,6 +369,7 @@ describe("settings_read", () => {
     let failLoad = false;
     const config = syntheticConfig(harness.config as unknown as Record<string, unknown>) as unknown as CliConfig;
     const connection = new DirectConnection({
+      store: harness.store,
       storeRoot: harness.root,
       drivers: harness.drivers,
       config: async () => {
@@ -415,7 +416,7 @@ describe("settings_read", () => {
         },
       },
     } as unknown as CliConfig;
-    const connection = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => config });
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => config });
     try {
       const created = await connection.dispatch({
         type: "thread.handover",

@@ -8,9 +8,9 @@
  * transferred through the same transaction API, with single-key lookups
  * answered from the schema v1 indexes. Whole-ledger rewrites are the one
  * operation this engine does not have, and they fail closed instead of
- * silently writing the JSONL ledgers. Only the server daemon opens
- * it, behind the `MOXEN_SQLITE_WRITES` development flag; until the cut-over
- * the JSONL store remains the default and the source of truth.
+ * silently writing the JSONL ledgers. It is the daemon's store since the
+ * cut-over (MXN-399): the daemon imports a format-1 store, stamps its marker
+ * format 2 once the import verified, and then opens this.
  *
  * The thread mutex, event bus, problem registry, run tracking, settle watches,
  * ids, clock and attachment files are inherited from `ThreadStore`. SQLite
@@ -185,12 +185,12 @@ export class SqliteThreadStore extends ThreadStore {
   }
 
   /**
-   * The daemon's store for SQLite writes mode: one writable connection to
-   * `store.db`, migrated to this build's schema. It fails closed without a
-   * finished import — probed read-only first, so a refusal creates nothing —
-   * because until the cut-over (MXN-399) the database only holds what
-   * `moxen store import` copied, and the import cannot run while writes are
-   * on: it would replace what the daemon wrote.
+   * The daemon's store: one writable connection to `store.db`, migrated to
+   * this build's schema. It fails closed without a finished import — probed
+   * read-only first, so a refusal creates nothing — because the daemon opens
+   * it only once the cut-over's import (or a format-2 marker's own past
+   * import) has verified: a database that holds less than a finished import
+   * is not a store to write on.
    */
   static async open(root: string, options: SqliteStoreOptions = {}): Promise<SqliteThreadStore> {
     // Match the JSONL store's format gate before probing or opening store.db:
@@ -437,9 +437,14 @@ export class SqliteThreadStore extends ThreadStore {
     return await super.withThreadLock(threadId, run);
   }
 
+  /**
+   * The SQLite engine keeps the marker gate's generic part — a newer or
+   * invalid marker refuses — but not the JSONL engine's own refusal of a
+   * cut-over store: format 2 is this engine's marker.
+   */
   protected override async assertStoreWriteable(): Promise<void> {
     this.requireOutsideWrite();
-    await super.assertStoreWriteable();
+    await readStoreVersion(this.root);
   }
 
   /**
@@ -935,11 +940,11 @@ export class SqliteThreadStore extends ThreadStore {
   }
 }
 
-/** The writes-mode refusal for a database with no finished import. */
+/** The writes refusal for a database with no finished import. */
 function notImported(database: string): CliError {
   return new CliError(
     "STORE_NOT_IMPORTED",
-    `SQLite writes are on, but ${database} holds no finished import of this store. Run \`moxen store import\` with MOXEN_SQLITE_WRITES off and the server restarted, or turn MOXEN_SQLITE_WRITES off.`,
+    `${database} holds no finished import of this store, so it cannot be opened for writing. The daemon imports the JSONL ledgers when it opens a store whose marker names the JSONL engine; restore store.db with its -wal and -shm sidecars beside it, or look at it with "moxen store check".`,
     { details: { database } },
   );
 }

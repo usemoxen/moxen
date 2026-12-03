@@ -26,7 +26,7 @@ it("rechecks Codex reserves before dispatch, then runs and reads a native image 
   let catalogFailed = false;
   const luna = (slug: string): ProviderSummary["models"][number] => ({ slug, name: slug, isDefault: false, isCustom: false, isHidden: false, efforts: [{ id: "effort", label: "Effort", currentValue: null, choices: ["none", "max", "low"].map((id) => ({ id, label: id, isDefault: id === "max" })) }] });
   const provider: ProviderSummary = { instanceId: "codex", driver: "codex", displayName: "Codex", enabled: true, installed: true, status: null, authStatus: "chatgpt", models: [luna("gpt-6-luna")], supportedRuntimeModes: null, usageLimits: null, skills: [] };
-  const connection = new DirectConnection({ storeRoot: harness.root, config: async () => harness.config, drivers: { ...harness.drivers, codex: () => codex }, providers: async () => { if (catalogFailed) throw new Error("unavailable"); return [provider]; }, builtinMcpServers: null, shellPollMs: 5 });
+  const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, config: async () => harness.config, drivers: { ...harness.drivers, codex: () => codex }, providers: async () => { if (catalogFailed) throw new Error("unavailable"); return [provider]; }, builtinMcpServers: null, shellPollMs: 5 });
   const frames: ShellFrame[] = [];
   const errors: unknown[] = [];
   const stop = connection.subscribeShell({}, (frame) => frames.push(frame), (error) => errors.push(error));
@@ -86,7 +86,7 @@ it("rechecks Codex reserves before dispatch, then runs and reads a native image 
     const ordinary = await connection.dispatch({ type: "thread.delegate", parentThreadId: parent.threadId, task: "Ordinary work", title: "Visible work", isolation: "shared", wait: true });
     expect((await harness.store.readThreadRecord(ordinary.task.taskId))?.hidden).toBeUndefined();
     // A new connection proves hiding is persisted, not just a filter cached in the caller.
-    const reopened = new DirectConnection({ storeRoot: harness.root, config: async () => harness.config, drivers: harness.drivers, builtinMcpServers: null });
+    const reopened = new DirectConnection({ store: harness.store, storeRoot: harness.root, config: async () => harness.config, drivers: harness.drivers, builtinMcpServers: null });
     const reopenedFrames: ShellFrame[] = [];
     const unsubscribe = reopened.subscribeShell({}, (frame) => reopenedFrames.push(frame), (error) => errors.push(error));
     try {

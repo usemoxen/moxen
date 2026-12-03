@@ -48,7 +48,7 @@ async function devices(): Promise<DeviceRegistry> {
 
 async function remoteAccess(connection: Partial<ConstructorParameters<typeof DirectConnection>[0]> = {}): Promise<{ remote: RemoteAccess; fingerprint: string }> {
   const harness = await testHarness();
-  const api = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config, ...connection });
+  const api = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config, ...connection });
   const identity = tlsIdentity(createTlsKey());
   const remote = new RemoteAccess({ api, identity: async () => identity, addresses: () => [LOOPBACK], devices: await devices() });
   teardown.push(() => api.close(), () => remote.close());
@@ -260,7 +260,7 @@ describe("remote access listener", () => {
   it("allows a paired device to protect a thread and read its protected state", async () => {
     const w = await testHarness();
     const thread = await createThread(w.store, { projectId: "p", title: "remote protected", modelSelection: { instanceId: "codex", model: "test" }, env: { mode: "local", path: w.work, branch: null } });
-    const { remote, fingerprint } = await remoteAccess({ storeRoot: w.root });
+    const { remote, fingerprint } = await remoteAccess({ store: w.store, storeRoot: w.root });
     const port = await freePort();
     await remote.apply({ enabled: true, port });
     const device = await paired(remote, port, fingerprint);
@@ -304,7 +304,7 @@ describe("remote access listener", () => {
 
   it("fails clearly when there is nothing to bind, leaving nothing listening", async () => {
     const harness = await testHarness();
-    const api = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const api = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const remote = new RemoteAccess({ api, identity: async () => tlsIdentity(createTlsKey()), addresses: () => [] });
     teardown.push(() => api.close(), () => remote.close());
     await expect(remote.apply({ enabled: true, interfaces: "tailscale" })).rejects.toMatchObject({ code: "REMOTE_NO_ADDRESS" });
@@ -313,7 +313,7 @@ describe("remote access listener", () => {
 
   it("leaves the local endpoint as it was", async () => {
     const harness = await testHarness();
-    const api = new DirectConnection({ storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
+    const api = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers, config: async () => harness.config });
     const endpoint = testEndpoint();
     const handle = await serve({ endpoint, api, onClose: () => api.close() });
     teardown.push(() => handle.close());

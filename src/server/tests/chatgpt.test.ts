@@ -19,6 +19,7 @@ import { managedAccountHomeDisplayPath } from "../../core/types.js";
 import { CodexDriver } from "../../core/providers/codex/driver.js";
 import { FakeCodexTransport } from "../../core/providers/codex/tests/fakes.js";
 import { resetUsageLimitsForTests, usageLimitsSnapshot } from "../../core/usage/limits.js";
+import { openThreadStore } from "../../core/threads/store.js";
 import { DirectConnection } from "../connection.js";
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -209,6 +210,7 @@ describe("Sign in with ChatGPT server flow, Codex companion verification, and st
     let probeEmail = "wrong@example.test";
 
     const conn = new DirectConnection({
+      store: await openThreadStore(path.join(dir, "store")),
       storeRoot: path.join(dir, "store"),
       configPath,
       builtinMcpServers: null,
@@ -311,6 +313,7 @@ describe("Sign in with ChatGPT server flow, Codex companion verification, and st
     });
     const codex = new CodexDriver({ transport });
     const conn = new DirectConnection({
+      store: await openThreadStore(path.join(dir, "store")),
       storeRoot: path.join(dir, "store"),
       configPath: path.join(dir, "config.json"),
       builtinMcpServers: null,
@@ -385,6 +388,7 @@ describe("Sign in with ChatGPT server flow, Codex companion verification, and st
     });
 
     const conn = new DirectConnection({
+      store: await openThreadStore(path.join(dir, "store")),
       storeRoot: path.join(dir, "store"),
       configPath: path.join(dir, "config.json"),
       builtinMcpServers: null,
@@ -447,6 +451,7 @@ describe("Sign in with ChatGPT server flow, Codex companion verification, and st
       }),
     );
     const conn = new DirectConnection({
+      store: await openThreadStore(path.join(dir, "store")),
       storeRoot: path.join(dir, "store"),
       configPath,
       builtinMcpServers: null,

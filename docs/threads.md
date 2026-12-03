@@ -46,7 +46,9 @@ another host is never judged. A running turn that a server shutdown stops
 is recorded interrupted with that reason, and so is one a settle ends, so a
 ledger never leaves an unexplained stop.
 
-With the development SQLite writer enabled, a start or steer appears with
+Since the store's cut-over to SQLite (MXN-399; the server imports the legacy
+JSONL ledgers into `store.db` on open and stamps `store.json` format 2), a
+start or steer appears with
 its message and activity together, and settling a turn records its outcome
 and any queue promotion together. A manual continue's queue move is one
 transaction too: the new thread's entries and the source's moved marks land
@@ -57,8 +59,9 @@ of that operation's edits. A crash after commit may lose a live update or a
 provider dispatch: clients rebuild their view from the store, a committed
 running turn with a dead owner is interrupted by orphan recovery, and a
 recorded steer without confirmation can be sent again. This is not a promise
-that the provider saw a prompt exactly once. The default JSONL store is
-unchanged.
+that the provider saw a prompt exactly once. The legacy JSONL tree stays
+beside the database as the kept rollback copy, untouched by the cut-over
+([The SQLite thread store](sqlite-store.md)).
 
 A stop for a restart drains first. The server takes no new turns while it
 waits — a send that would start one is refused with `SERVER_DRAINING`, and

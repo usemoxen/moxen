@@ -13,7 +13,7 @@
  * through `store.db` is never disturbed: WAL readers take no write lock.
  */
 import fs from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { Database } from "bun:sqlite";
@@ -59,7 +59,7 @@ export function storePaths(root: string): StorePaths {
 export interface StoreDaemonFacts {
   /** True whenever a command is being answered: a server runs to answer it, started when none was. */
   readonly running: boolean;
-  /** Whether that server writes threads through `store.db` (`MOXEN_SQLITE_WRITES`). */
+  /** Always true since the cut-over: the daemon writes threads through `store.db`. */
   readonly sqliteWrites: boolean;
   /** Whether an import job is running right now. */
   readonly importRunning: boolean;
@@ -397,7 +397,7 @@ export interface StorePrunePlan {
   readonly verified: boolean;
   readonly files: readonly LegacyLedgerFile[];
   readonly totalBytes: number;
-  /** Why the real run refuses, or null when it would proceed (never in this build). */
+  /** Why the real run refuses, or null when it would remove the listed files. */
   readonly reason: string | null;
 }
 
@@ -438,19 +438,34 @@ export async function pruneLegacyPlan(root: string): Promise<StorePrunePlan> {
 }
 
 /**
- * The real run. In this build it always refuses: the store's marker names
- * the JSONL engine (`readStoreVersion` refuses a newer format before this
- * returns), and removing the ledgers a store still runs on is exactly what
- * must not happen. The cut-over (MXN-399) is what makes `live` reachable;
- * until then there is no deletion code to reach.
+ * The real run: remove exactly the legacy ledger files the plan lists. The
+ * plan's gates are re-run first — the store's marker must say `store.db` is
+ * the store, and the importer's verification must still hold — so a store
+ * still running on its JSONL ledgers, or one whose counts no longer match,
+ * refuses with `STORE_PRUNE_REFUSED` and removes nothing. Only the ledger
+ * files go: attachments and the JSONL quarantine folder are never listed,
+ * and the thread folders themselves stay.
  */
-export async function pruneLegacyStore(root: string): Promise<never> {
+export async function pruneLegacyStore(root: string): Promise<StorePrunePlan> {
   const plan = await pruneLegacyPlan(root);
-  throw new CliError(
-    "STORE_PRUNE_REFUSED",
-    plan.reason ?? `This build does not remove the legacy ledgers at ${plan.storeRoot}. Nothing was removed.`,
-    { details: { storeRoot: plan.storeRoot, live: plan.live, verified: plan.verified } },
-  );
+  if (plan.reason !== null) {
+    throw new CliError("STORE_PRUNE_REFUSED", plan.reason, {
+      details: { storeRoot: plan.storeRoot, live: plan.live, verified: plan.verified },
+    });
+  }
+  for (const file of plan.files) {
+    // The plan's paths are root-relative with `/` on every platform.
+    try {
+      await rm(path.join(root, ...file.path.split("/")), { force: true });
+    } catch (error) {
+      throw new CliError(
+        "STORE_PRUNE_FAILED",
+        `Could not remove ${file.path}: ${error instanceof Error ? error.message : String(error)}. The files that were removed are gone; run "moxen store prune-legacy --yes" again for the rest.`,
+        { cause: error, details: { storeRoot: plan.storeRoot, file: file.path } },
+      );
+    }
+  }
+  return plan;
 }
 
 function assertCompleteImport(db: Database, database: string): void {

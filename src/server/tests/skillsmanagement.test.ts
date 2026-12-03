@@ -6,7 +6,7 @@ import { DirectConnection } from "../connection.js";
 
 it("keeps skill edits in the selected registered project and refuses a forged source or folder", async () => {
   const harness = await testHarness();
-  const connection = new DirectConnection({ storeRoot: harness.root, config: async () => harness.config, drivers: harness.drivers, builtinMcpServers: null });
+  const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, config: async () => harness.config, drivers: harness.drivers, builtinMcpServers: null });
   try {
     const { projectId } = await connection.dispatch({ type: "project.create", workspaceRoot: harness.work });
     const from = path.join(harness.root, "incoming");

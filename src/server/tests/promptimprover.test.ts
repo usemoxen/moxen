@@ -17,7 +17,7 @@ describe("prompt improvement through the server", () => {
     const driver = new ClaudeDriver({ transport });
     const h = await testHarness({ drivers: { claude: () => driver } });
     await writeFile(path.join(h.work, "AGENTS.md"), "Use the existing tests.");
-    const api = new DirectConnection({ storeRoot: h.root, drivers: h.drivers, config: async () => h.config });
+    const api = new DirectConnection({ store: h.store, storeRoot: h.root, drivers: h.drivers, config: async () => h.config });
     const server = wire ? await serve({ endpoint: testEndpoint(), api }) : null;
     const remote = server ? await RemoteConnection.connect(server.endpoint) : null;
     const client = remote ?? api;
@@ -40,7 +40,7 @@ describe("prompt improvement through the server", () => {
     const driver = new ClaudeDriver({ transport });
     const h = await testHarness({ drivers: { claude: () => driver } });
     const config = { ...h.config, promptImprover: { provider: "claudeAgent", model: "claude-opus-5" } };
-    const api = new DirectConnection({ storeRoot: h.root, drivers: h.drivers, config: async () => config });
+    const api = new DirectConnection({ store: h.store, storeRoot: h.root, drivers: h.drivers, config: async () => config });
     try {
       const result = await api.dispatch({ type: "prompt.improve", directory: h.work, prompt: "Fix it." });
       expect(result).toEqual({ provider: "claude", model: "claude-opus-5", text: "Use the configured model." });
@@ -59,7 +59,7 @@ describe("prompt improvement through the server", () => {
       return "Use the OpenCode model.";
     };
     const config = { ...h.config, promptImprover: { provider: "opencode/opencode", model: "opencode/muse" } };
-    const api = new DirectConnection({ storeRoot: h.root, drivers: { ...h.drivers, opencode: () => opencode }, config: async () => config });
+    const api = new DirectConnection({ store: h.store, storeRoot: h.root, drivers: { ...h.drivers, opencode: () => opencode }, config: async () => config });
     try {
       const result = await api.dispatch({ type: "prompt.improve", directory: h.work, prompt: "Fix it." });
       expect(result).toEqual({ provider: "opencode", model: "opencode/muse", text: "Use the OpenCode model." });
@@ -72,7 +72,7 @@ describe("prompt improvement through the server", () => {
   it("refuses a provider with no tool-free completion, naming the model and the setting", async () => {
     const h = await testHarness();
     const config = { ...h.config, promptImprover: { provider: "codex", model: "gpt-6.1-terra" } };
-    const api = new DirectConnection({ storeRoot: h.root, drivers: h.drivers, config: async () => config });
+    const api = new DirectConnection({ store: h.store, storeRoot: h.root, drivers: h.drivers, config: async () => config });
     try {
       const refused = api.dispatch({ type: "prompt.improve", directory: h.work, prompt: "Fix it." });
       await expect(refused).rejects.toThrow(/gpt-6\.1-terra.*promptImprover\.(model|provider)/s);

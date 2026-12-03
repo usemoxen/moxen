@@ -22,6 +22,7 @@ it("reads the live usage mode at promotion through the server's config loader", 
   const w = await testHarness({ leaveTurnsRunning: true, onSendTurn: (turn) => prompts.push(turn.prompt) });
   let mode: "notify" | "notify-user" = "notify";
   const api = new DirectConnection({
+    store: w.store,
     storeRoot: w.root, drivers: w.drivers, builtinMcpServers: null,
     config: async () => ({ ...w.config, usageProtection: mode }),
   });
@@ -58,7 +59,7 @@ it("reads the live usage mode at promotion through the server's config loader", 
 it("exposes forced protection and its durable waiting count through the server after reconnection", async () => {
   const w = await testHarness();
   const thread = await createThread(w.store, { projectId: "p", title: "Manual hold", modelSelection: { instanceId: "codex", model: "test" }, env: { mode: "local", path: w.work, branch: null } });
-  const first = new DirectConnection({ storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null });
+  const first = new DirectConnection({ store: w.store, storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null });
   try {
     expect(decodeCommand({ type: "thread.protect", threadId: thread.id })).toMatchObject({ type: "thread.protect", threadId: thread.id });
     await first.dispatch({ type: "thread.protect", threadId: thread.id });
@@ -66,7 +67,7 @@ it("exposes forced protection and its durable waiting count through the server a
     await first.dispatch({ type: "thread.turn.start", threadId: thread.id, message: { text: "scheduled request" }, scheduledFor: new Date(Date.now() + 3600_000).toISOString() });
     expect((await first.query({ type: "thread.inspect", threadId: thread.id })).thread.protection).toEqual({ protected: true, forced: true, waitingWakeUps: 2 });
   } finally { await first.close(); }
-  const second = new DirectConnection({ storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null });
+  const second = new DirectConnection({ store: w.store, storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null });
   try {
     expect((await second.query({ type: "thread.read", threadId: thread.id })).thread.protection).toEqual({ protected: true, forced: true, waitingWakeUps: 2 });
     const frames: ThreadFrame[] = [];
@@ -81,7 +82,7 @@ it("exposes forced protection and its durable waiting count through the server a
 
 it("routes detached core failures to the server log while the connection is open", async () => {
   const w = await testHarness();
-  const api = new DirectConnection({ storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null });
+  const api = new DirectConnection({ store: w.store, storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null });
   try {
     reportThreadFailure("driver event", "a subscriber for thread t1 threw: boom");
     const log = () => readFile(path.join(w.root, "server.log"), "utf8");
@@ -96,7 +97,7 @@ it("routes detached core failures to the server log while the connection is open
 
 it("logs each distinct scheduler failure once instead of silently retrying every two seconds", async () => {
   const w = await testHarness();
-  const api = new DirectConnection({ storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null });
+  const api = new DirectConnection({ store: w.store, storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null });
   const guard = Reflect.get(api, "usageProtection") as UsageProtection;
   const tick = vi.spyOn(guard, "tick").mockRejectedValue(new Error("first tick failure"));
   vi.useFakeTimers();
@@ -158,7 +159,7 @@ it("dispatches prompts held by the old Antigravity gate from idle threads on sta
   const batches = path.join(w.root, "task-notification-batches.json");
   await writeFile(batches, JSON.stringify({ [parent.id]: [child.id] }));
 
-  const options = { storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null };
+  const options = { store: w.store, storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null };
   const server = new DirectConnection(options);
   try {
     server.startScheduling();
@@ -231,7 +232,7 @@ it("starts no continuation at server start for an old held-hand-off notice, and 
   });
   const initialIds = [active.id, archived.id, deleted.id, resumed.id].sort();
 
-  const options = { storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null };
+  const options = { store: w.store, storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null };
   const api = new DirectConnection(options);
   try {
     api.startScheduling();
@@ -269,13 +270,13 @@ it("holds explicitly queued client input across reconnection and never accepts t
   const thread = await createThread(w.store, { projectId: "p", title: "Protected", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" }, env: { mode: "local", path: w.work, branch: null } });
   const started = await sendTurn(w.store, thread.id, { prompt: "Finish the work" });
   recordUsageWindows("codex", [{ id: "session", label: "Session", usedPercent: 96, exhausted: false, resetsAt: null }]);
-  const first = new DirectConnection({ storeRoot: w.root, drivers: w.drivers });
+  const first = new DirectConnection({ store: w.store, storeRoot: w.root, drivers: w.drivers });
   try {
     expect((await first.query({ type: "thread.inspect", threadId: thread.id })).thread.turnUsagePauses).toBeUndefined();
     await first.dispatch(decodeCommand({ type: "usage.wrap", provider: "codex" }));
     expect(await first.query(decodeQuery({ type: "usage.protection" }))).toMatchObject({ queue: [{ threadId: thread.id, phase: "pending" }] });
   } finally { await first.close(); }
-  const second = new DirectConnection({ storeRoot: w.root, drivers: w.drivers });
+  const second = new DirectConnection({ store: w.store, storeRoot: w.root, drivers: w.drivers });
   let unsubscribe: (() => void) | undefined;
   try {
     const expected = { [started.turn.id]: { provider: "codex", windows: [{ id: "session", kind: "session", label: "Session", resetsAt: null }], resetsAt: null, hasUncommittedChanges: false } };
@@ -302,7 +303,7 @@ it("accepts handoffs only for the bound request and ignores arbitrary final resp
   const summary = await sendTurn(w.store, thread.id, { prompt: "write summary" });
   const waiting = await sendTurn(w.store, thread.id, { prompt: "resume elsewhere", queue: parseQueuePolicy({ conditions: [], continuation: "model" }) });
   await w.store.updateTurn(thread.id, waiting.turn.id, { handoff: { requestId: "request-one", destinationThreadId: w.store.newId(), summaryTurnId: summary.turn.id } });
-  const api = new DirectConnection({ storeRoot: w.root, drivers: w.drivers, builtinMcpServers: null });
+  const api = new DirectConnection({ store: w.store, storeRoot: w.root, drivers: w.drivers, builtinMcpServers: null });
   try {
     const scoped: ClientApi = { ...api, query: (async (query) => query.type === "image-generation.availability" ? { available: false } : api.query(query)) as ClientApi["query"] } as unknown as ClientApi;
     expect((await availableMoxenTools(scoped, thread.id, {})).some((tool) => tool.name === "submit_handoff")).toBe(true);
@@ -335,7 +336,7 @@ it("reads the work queue from candidate threads without rereading idle history",
   }
   const busy = await createThread(w.store, { projectId: "p", title: "waiting work", modelSelection: { instanceId: "codex", model: "test" }, env: { mode: "local", path: w.work, branch: null } });
   const queued = await sendTurn(w.store, busy.id, { prompt: "waiting work", queue: parseQueuePolicy({ conditions: [] }) });
-  const api = new DirectConnection({ storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null });
+  const api = new DirectConnection({ store: w.store, storeRoot: w.root, config: async () => w.config, drivers: w.drivers, builtinMcpServers: null });
   try {
     expect((await api.query({ type: "queue.read" })).entries.some((entry) => entry.turnId === queued.turn.id)).toBe(true);
     const store = await (api as unknown as { store: () => Promise<typeof w.store> }).store();

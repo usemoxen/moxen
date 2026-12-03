@@ -10,8 +10,9 @@
  * reads walk a whole table (docs/sqlite-store.md, which `READ_QUERIES`'s plan
  * test holds them to). A transcript is read in one transaction.
  *
- * Nothing in production reads through it yet: the server does only behind the
- * `MOXEN_SQLITE_READS` development flag.
+ * Nothing else reads through it in production: the daemon reads what it
+ * writes through its own `SqliteThreadStore`, and the `store dump` commands
+ * read through a short-lived copy of this reader.
  */
 import { randomUUID } from "node:crypto";
 
@@ -229,7 +230,7 @@ export class SqliteThreadReader implements ThreadReads {
 function notImported(database: string): CliError {
   return new CliError(
     "STORE_NOT_IMPORTED",
-    `SQLite reads are on, but ${database} holds no finished import of this store. Run \`moxen store import\`, or turn MOXEN_SQLITE_READS off.`,
+    `${database} holds no finished import of this store, so there is nothing to read from it yet. The daemon imports the JSONL ledgers when it opens a store whose marker names the JSONL engine.`,
     { details: { database } },
   );
 }
