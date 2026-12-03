@@ -71,6 +71,8 @@ pub struct State {
     pub inspector: crate::inspector::Ui,
     /// The Stats screen's own state and mock data source.
     pub stats: crate::stats_view::Ui,
+    /// The work queue modal's own state and mock data source.
+    pub queue: crate::queue::Ui,
     pub screen: Screen,
     pub pickers: Pickers,
     pub palette: CommandPalette,
@@ -121,6 +123,7 @@ impl Default for State {
             settings: crate::settings::Ui::default(),
             inspector: crate::inspector::Ui::default(),
             stats: crate::stats_view::Ui::default(),
+            queue: crate::queue::Ui::default(),
             screen,
             pickers,
             palette,

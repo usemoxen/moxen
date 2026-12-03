@@ -7,6 +7,7 @@ mod look;
 mod new_thread;
 mod palette;
 mod pickers;
+mod queue;
 mod settings;
 mod sidebar;
 mod slash;
@@ -17,6 +18,7 @@ mod tests;
 mod words;
 
 use moxen_agent_data::language;
+use moxen_agent_data::model::ThreadSource as _;
 use moxen_ui::{
     controls::icon_button,
     icons,
@@ -46,6 +48,10 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.stats.open {
             s.stats.open = false;
+            return true;
+        }
+        if s.queue.open {
+            queue::close(s);
             return true;
         }
         return false;
@@ -116,6 +122,36 @@ fn initial() -> State {
     }
     if screen.as_deref() == Some("stats") {
         stats_view::open(&mut s, range.as_deref());
+    }
+    if screen.as_deref() == Some("queue") {
+        queue::open(&mut s);
+        // The stills cannot click: the first entry's conditions editor
+        // stands open, one condition drafted and one being authored.
+        let key = s
+            .queue
+            .source
+            .queued(0)
+            .first()
+            .map(|entry| entry.key.clone())
+            .unwrap_or_default();
+        s.queue
+            .conditions
+            .entry(key.clone())
+            .or_default()
+            .push(queue::Condition::At(
+                language::desktop("tomorrow at 09:00", "mañana a las 09:00").into(),
+            ));
+        s.queue.conditions_open = Some(key);
+        let mut minimum = rune::TextEdit::default();
+        minimum.text = "10".into();
+        s.queue.authoring = Some(queue::Authoring {
+            kind: "usage",
+            provider: 0,
+            all: false,
+            minimum,
+            when: rune::TextEdit::default(),
+            thread: 0,
+        });
     }
     if screen.as_deref() == Some("inspector") {
         // The panel belongs to an open thread. The stills of the agents
@@ -251,6 +287,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.settings.open {
         root = root.child(settings::view(s, theme, w, h));
+    }
+    if s.queue.open {
+        root = root.child(queue::view(s, theme, w, h));
     }
     if s.palette.open {
         root = root.child(s.palette.view(theme, w, h));
