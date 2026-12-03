@@ -172,3 +172,19 @@ fn every_fixtures_blocks_draw_in_both_appearances() {
         }
     }
 }
+
+/// The transcript opens on the newest row and follows it while the reader
+/// stays there; the pill is the way back once they leave.
+#[test]
+fn a_thread_opens_at_its_newest_row_and_the_pill_goes_back_there() {
+    let mut state = State {
+        thread: Thread::open("scroll"),
+        ..State::default()
+    };
+    assert!(state.thread.at_bottom, "the viewport sticks to its bottom");
+    assert!(!state.thread.far, "no pill while the newest row shows");
+    // A reader who wheeled up sees the pill; pressing it follows the end again.
+    state.thread.far = true;
+    latest(&mut state, &mut Tx::default());
+    assert!(!state.thread.far, "the pill hides once it is pressed");
+}

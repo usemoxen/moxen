@@ -28,7 +28,7 @@ use moxen_ui::{
     Theme, controls,
     tokens::{radius, type_},
 };
-use rune::{El, GrowthSpec, ScrollSpec, col, el, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
 
 use crate::state::State;
 
@@ -215,7 +215,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
 /// The scrolling conversation, with the jump-to-latest pill over its foot.
 fn transcript(s: &State, theme: Theme, column: f32) -> El {
     let count = s.thread.count();
-    let mut viewport = col()
+    let viewport = col()
         .key(TRANSCRIPT)
         .grow(1.)
         .min_h(0.)
@@ -250,10 +250,18 @@ fn transcript(s: &State, theme: Theme, column: f32) -> El {
             ),
         );
     let _ = theme;
+    // The pill sits over the viewport's foot rather than inside its scrolled
+    // content, so it stays where the eye expects it at any scroll offset.
+    let mut pane = col()
+        .key("thread-body")
+        .grow(1.)
+        .min_h(0.)
+        .w_full()
+        .child(viewport);
     if s.thread.far {
-        viewport = viewport.child(jump(theme));
+        pane = pane.child(jump(theme));
     }
-    viewport
+    pane
 }
 
 /// The pill that goes back to the newest row while the reader is above it.
@@ -274,13 +282,16 @@ fn jump(theme: Theme) -> El {
             .fill(t.surface_float)
             .border(1., t.line_2)
             .hover_fill(t.surface_raised_2)
-            .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
-                s.thread.far = false;
-                tx.scroll_to_bottom(TRANSCRIPT);
-            })
+            .on_press_tx(latest)
             .child(text(words::jump()).font(type_::UI_MEDIUM).color(t.ink_2))
             .child(rune::icon(&crate::glyphs::ARROW_DOWN, 13.).color(t.ink_3)),
         )
+}
+
+/// The pill's answer: follow the newest row again, gliding down to it.
+pub fn latest(s: &mut State, tx: &mut Tx) {
+    s.thread.far = false;
+    tx.scroll_to_bottom(TRANSCRIPT);
 }
 
 /// The empty thread and the loading skeleton, both centred over the composer.
