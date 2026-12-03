@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod experience_view;
 mod fixtures;
 mod glyphs;
 mod inspector;
@@ -60,6 +61,26 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             queue::close(s);
             return true;
         }
+        if s.experience.onboarding_open {
+            s.experience.onboarding_open = false;
+            return true;
+        }
+        if s.experience.update_open {
+            s.experience.update_open = false;
+            return true;
+        }
+        if s.experience.changelog_open {
+            s.experience.changelog_open = false;
+            return true;
+        }
+        if s.experience.doctor_open {
+            s.experience.doctor_open = false;
+            return true;
+        }
+        if s.experience.servers_open {
+            s.experience.servers_open = false;
+            return true;
+        }
         // The transcript has no overlay of its own: Escape never stops a
         // running turn, and a waiting approval needs an explicit answer.
         return matches!(s.screen, state::Screen::Thread) && thread::escape(s);
@@ -95,6 +116,7 @@ fn initial() -> State {
     let mut editor = None;
     let mut tab = None;
     let mut range = None;
+    let mut step = None;
     let mut at = 0;
     while at < args.len() {
         match args[at].as_str() {
@@ -118,6 +140,10 @@ fn initial() -> State {
                 at += 1;
                 range = args.get(at).cloned();
             }
+            "--step" => {
+                at += 1;
+                step = args.get(at).cloned();
+            }
             _ => {}
         }
         at += 1;
@@ -130,6 +156,25 @@ fn initial() -> State {
     }
     if screen.as_deref() == Some("stats") {
         stats_view::open(&mut s, range.as_deref());
+    }
+    if screen.as_deref() == Some("onboarding") {
+        experience_view::open_onboarding(&mut s, step.as_deref());
+    }
+    if screen.as_deref() == Some("update") {
+        experience_view::open_update(&mut s, range.as_deref());
+    }
+    if screen.as_deref() == Some("changelog") {
+        experience_view::open_changelog(&mut s);
+    }
+    if screen.as_deref() == Some("doctor") {
+        experience_view::open_doctor(&mut s);
+    }
+    if screen.as_deref() == Some("servers") {
+        experience_view::open_servers(&mut s);
+        // The stills cannot click: the remote answer and a pairing code
+        // are already there to read.
+        moxen_agent_data::model::ThreadSource::read_remote(&mut s.experience.servers);
+        s.experience.servers.pair_remote();
     }
     if screen.as_deref() == Some("research") {
         research_view::open(&mut s);
@@ -284,7 +329,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .on_press(|s: &mut State| s.inspector.toggle()),
         );
     }
-    let content = if s.research.open {
+    let content = if s.experience.onboarding_open {
+        experience_view::onboarding::view(
+            s,
+            theme,
+            w - if open { SIDEBAR } else { 0. },
+            h - TITLEBAR,
+        )
+    } else if s.research.open {
         research_view::view(s, theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
     } else if s.stats.open {
         stats_view::view(s, theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
@@ -353,6 +405,18 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.queue.open {
         root = root.child(queue::view(s, theme, w, h));
+    }
+    if s.experience.update_open {
+        root = root.child(experience_view::update::view(s, theme, w, h));
+    }
+    if s.experience.changelog_open {
+        root = root.child(experience_view::changelog::view(s, theme, w, h));
+    }
+    if s.experience.doctor_open {
+        root = root.child(experience_view::doctor::view(s, theme, w, h));
+    }
+    if s.experience.servers_open {
+        root = root.child(experience_view::servers::view(s, theme, w, h));
     }
     if s.palette.open {
         root = root.child(s.palette.view(theme, w, h));

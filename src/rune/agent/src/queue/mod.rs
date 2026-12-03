@@ -147,11 +147,6 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         list = list.child(entry_card(s, entry, theme));
     }
     body = body.child(list);
-    // The add row, or the composer when a message was taken back to edit.
-    body = body.child(composer(s, theme));
-    if let Some(notice) = &ui.notice {
-        body = body.child(field::inline_notice("queue-notice", notice, false, t));
-    }
     let modal = moxen_ui::tokens::Elevation::Modal.apply(
         col()
             .key("queue-modal")
@@ -199,6 +194,21 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                     .scroll(ScrollSpec::default())
                     .scroll_edge_fade(8.)
                     .child(col().w_full().px(20.).py(16.).gap(12.).child(body)),
+            )
+            .child(
+                col()
+                    .key("queue-footer")
+                    .w_full()
+                    .gap(8.)
+                    .px(20.)
+                    .py(14.)
+                    .border_sides([0., 1., 0., 0.], t.line_1)
+                    .child(composer(s, theme))
+                    .children(
+                        ui.notice
+                            .as_ref()
+                            .map(|notice| field::inline_notice("queue-notice", notice, false, t)),
+                    ),
             ),
         theme,
     );
@@ -219,7 +229,9 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
 
 /// A section label: the catalog's words, sentence case as the design reads.
 fn section_label(key: &str, label: &str, t: Palette) -> El {
-    text(language::capitalized(label))
+    // The catalog's own section strings shout; the design reads sentence
+    // case, so the view re-cases them.
+    text(language::capitalized(&label.to_lowercase()))
         .key(key)
         .font(type_::SMALL)
         .color(t.ink_3)
@@ -348,7 +360,7 @@ fn entry_card(s: &State, entry: &Queued, theme: Theme) -> El {
     let edit_key = key.clone();
     let edit_text = entry.text.clone();
     actions = actions.child(
-        field::link_button(
+        ghost_button(
             &format!("queue-edit-{key}"),
             language::desktop("Edit", "Editar"),
             t,
@@ -369,7 +381,7 @@ fn entry_card(s: &State, entry: &Queued, theme: Theme) -> El {
     let conditions_key = key.clone();
     let conditions_open = ui.conditions_open.as_deref() == Some(key.as_str());
     actions = actions.child(
-        field::link_button(
+        ghost_button(
             &format!("queue-conditions-{key}"),
             &language::capitalized(message("queue.action.conditions")),
             t,
@@ -417,6 +429,13 @@ fn entry_card(s: &State, entry: &Queued, theme: Theme) -> El {
         card = card.child(conditions_editor(s, &key, entry.text.trim(), theme));
     }
     card
+}
+
+/// A quiet text button with no glyph: Edit and Conditions carry no plus.
+fn ghost_button(key: &str, label: &str, t: Palette) -> El {
+    button(row().h(24.).px(8.).items_center().radius(6.), key, label, t)
+        .fill(Color::TRANSPARENT)
+        .child(text(label).font(type_::UI_MEDIUM).color(t.ink_2))
 }
 
 /// A small square move button, dimmed at the queue's edges.
@@ -619,36 +638,29 @@ fn authoring_fields(s: &State, key: &str, authoring: &Authoring, theme: Theme) -
                 .font(type_::SMALL)
                 .color(t.ink_3),
         );
-        line = line.child(
-            text_input(&authoring.minimum, type_::UI)
-                .key("queue-cond-minimum")
-                .w(64.)
-                .h(28.)
-                .single_line()
-                .placeholder("10", t.ink_3)
-                .caret(t.ink_1, t.accent_soft)
-                .fill(t.surface_sunk)
-                .radius(6.)
-                .border_sides([1., 1., 1., 1.], t.line_2),
-        );
+        line = line.child(field::one_line_field(
+            "queue-cond-minimum",
+            message("queue.minimum"),
+            &authoring.minimum,
+            64.,
+            false,
+            "10",
+            t,
+        ));
         line = line.child(text("%").font(type_::SMALL).color(t.ink_3));
         out = out.child(line);
     }
     // The time, for the scheduled send.
     if authoring.kind == "at" {
-        out = out.child(
-            text_input(&authoring.when, type_::UI)
-                .key("queue-cond-when")
-                .w(200.)
-                .h(28.)
-                .single_line()
-                .label(message("queue.cond.at.title"))
-                .placeholder("2026-12-04 09:00", t.ink_3)
-                .caret(t.ink_1, t.accent_soft)
-                .fill(t.surface_sunk)
-                .radius(6.)
-                .border_sides([1., 1., 1., 1.], t.line_2),
-        );
+        out = out.child(field::one_line_field(
+            "queue-cond-when",
+            message("queue.cond.at.title"),
+            &authoring.when,
+            200.,
+            false,
+            "2026-12-04 09:00",
+            t,
+        ));
     }
     // The thread, for the scheduled delegation.
     if authoring.kind == "thread" && !threads.is_empty() {
