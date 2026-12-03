@@ -16,6 +16,7 @@ mod state;
 mod stats_view;
 #[cfg(test)]
 mod tests;
+mod thread;
 mod words;
 
 use moxen_agent_data::language;
@@ -25,7 +26,7 @@ use moxen_ui::{
     icons,
     tokens::{self, type_},
 };
-use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, icon, row, text};
+use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, el, icon, row, text};
 use state::State;
 
 const SIDEBAR: f32 = 280.;
@@ -59,7 +60,9 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             queue::close(s);
             return true;
         }
-        return false;
+        // The transcript has no overlay of its own: Escape never stops a
+        // running turn, and a waiting approval needs an explicit answer.
+        return matches!(s.screen, state::Screen::Thread) && thread::escape(s);
     }
     if !ev.mods.primary() || ev.mods.shift || ev.mods.alt {
         return false;
@@ -241,15 +244,35 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         title.map_or("New thread".to_string(), |t| t.title.clone())
     };
-    bar = bar.child(
-        text(bar_title)
-            .font(type_::UI_MEDIUM)
-            .color(t.ink_1)
-            .grow(1.)
-            .min_w(0.),
-    );
+    if s.screen == state::Screen::Thread {
+        bar = bar
+            .child(
+                text(&s.thread.fixture.project)
+                    .font(type_::UI)
+                    .color(t.ink_3),
+            )
+            .child(text("/").font(type_::UI).color(t.ink_3))
+            .child(
+                text(&s.thread.fixture.title)
+                    .font(type_::UI_MEDIUM)
+                    .color(t.ink_1)
+                    .truncate(),
+            )
+            .child(el().grow(1.));
+        if let Some(pill) = thread::pill(s, theme) {
+            bar = bar.child(pill);
+        }
+    } else {
+        bar = bar.child(
+            text(bar_title)
+                .font(type_::UI_MEDIUM)
+                .color(t.ink_1)
+                .grow(1.)
+                .min_w(0.),
+        );
+    }
     // The inspector toggle: only an open thread has one to inspect.
-    if title.is_some() {
+    if title.is_some() || s.screen == state::Screen::Thread {
         bar = bar.child(rune::el().grow(1.)).child(
             icon_button(
                 "toggle-inspector",
@@ -268,6 +291,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
         s.pickers
             .screen(theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
+    } else if s.screen == state::Screen::Thread {
+        let main_w = w - if open { SIDEBAR } else { 0. };
+        if s.inspector.open {
+            row()
+                .grow(1.)
+                .min_w(0.)
+                .child(col().grow(1.).min_w(0.).child(thread::view(
+                    s,
+                    theme,
+                    main_w - inspector::WIDTH,
+                    h - TITLEBAR,
+                )))
+                .child(inspector::view(s, theme, h - TITLEBAR))
+        } else {
+            thread::view(s, theme, main_w, h - TITLEBAR)
+        }
     } else {
         match title {
             None => new_thread::view(

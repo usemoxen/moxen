@@ -20,6 +20,8 @@ pub enum Screen {
     Slash,
     /// The command palette over the app.
     Palette,
+    /// An open thread's transcript, over a fixture (`--fixture <name>`).
+    Thread,
 }
 
 pub const MODES: &[&str] = &["Build", "Research", "Orchestrate", "Review"];
@@ -78,6 +80,8 @@ pub struct State {
     pub screen: Screen,
     pub pickers: Pickers,
     pub palette: CommandPalette,
+    /// The open thread's transcript, its dock and its composer.
+    pub thread: crate::thread::Thread,
     pub theme: Option<Theme>,
     pub still_backdrop: bool,
     pub edit: TextEdit,
@@ -118,7 +122,7 @@ impl Default for State {
                     palette.typed(&query);
                 }
             }
-            Screen::Work => {}
+            Screen::Work | Screen::Thread => {}
         }
         Self {
             source: Box::new(Fixtures::default()),
@@ -128,6 +132,9 @@ impl Default for State {
             queue: crate::queue::Ui::default(),
             research: crate::research_view::Ui::default(),
             screen,
+            thread: crate::thread::Thread::open(
+                &arg_value("--fixture").unwrap_or_else(|| "long".into()),
+            ),
             pickers,
             palette,
             theme: None,
@@ -177,6 +184,7 @@ impl Screen {
             )),
             Some("slash") => Self::Slash,
             Some("palette") => Self::Palette,
+            Some("thread") => Self::Thread,
             _ => Self::Work,
         }
     }

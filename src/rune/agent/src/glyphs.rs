@@ -80,3 +80,33 @@ outline!(
     r#"<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>"#
 );
 outline!(BOLT, r#"<path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12z"/>"#);
+
+outline!(
+    FILE,
+    r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>"#
+);
+outline!(
+    FILE_PLUS,
+    r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-9"/><path d="M14 3v5h5"/><path d="M17 3v6h6M20 6h-6"/>"#
+);
+outline!(
+    SHIELD,
+    r#"<path d="M12 3.2 19 6v6c0 4.2-3 7.3-7 9-4-1.7-7-4.8-7-9V6z"/><path d="m9 12 2 2 4-4"/>"#
+);
+outline!(ARROW_DOWN, r#"<path d="M12 4v16m-7-7 7 7 7-7"/>"#);
+outline!(
+    STOP,
+    r#"<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>"#
+);
+outline!(
+    ROTATE,
+    r#"<path d="M4 10a8 8 0 0 1 13.5-3.5L20 9"/><path d="M20 4v5h-5"/><path d="M20 14a8 8 0 0 1-13.5 3.5L4 15"/><path d="M4 20v-5h5"/>"#
+);
+outline!(
+    CLOCK,
+    r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#
+);
+outline!(
+    BRANCH,
+    r#"<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-4 3-6 5"/>"#
+);

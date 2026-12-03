@@ -25,6 +25,7 @@ pub mod research;
 pub mod search;
 pub mod settings;
 pub mod stats;
+pub mod thread_fixtures;
 pub mod transcript;
 pub mod usage;
 pub mod wire;
