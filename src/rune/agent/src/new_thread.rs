@@ -283,13 +283,44 @@ fn editor(s: &State, theme: Theme) -> El {
         State::send,
     )
     .on_drop_files(|s: &mut State, paths, _| s.attachments.extend_from_slice(paths));
+    let meter_label = |label| {
+        text(label)
+            .font(type_::SMALL.features("'tnum' 1"))
+            .color(t.ink_3)
+    };
+    let context = row()
+        .items_center()
+        .gap(6.)
+        .child(
+            el().key("context-ring")
+                .size(12., 12.)
+                .radius(6.)
+                .conic_gradient(
+                    [0.5, 0.5],
+                    0.,
+                    [
+                        (0., t.ink_2),
+                        (0.31, t.ink_2),
+                        (0.31, t.line_2),
+                        (1., t.line_2),
+                    ],
+                )
+                .cutout_circle([6., 6.], 3.2, 3.6),
+        )
+        .child(meter_label("31% · 310k/1M"));
     let mut wrap = col().w_full().gap(7.).child(card).child(
-        row().w_full().justify_end().px(8.).child(
-            text("5h 47%   wk 23%")
-                .font(type_::SMALL.features("'tnum' 1"))
-                .color(t.ink_3)
-                .help("Mock plan usage"),
-        ),
+        row()
+            .key("draft-usage")
+            .w_full()
+            .justify_end()
+            .items_center()
+            .px(8.)
+            .gap(10.)
+            .help("Mock plan usage and context")
+            .child(meter_label("5h 47%"))
+            .child(meter_label("wk 23%"))
+            .child(el().size(1., 12.).fill(t.line_2))
+            .child(context),
     );
     if let Some(message) = &s.message {
         wrap = wrap.child(
