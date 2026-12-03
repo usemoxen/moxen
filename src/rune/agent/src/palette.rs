@@ -90,6 +90,7 @@ enum Action {
     Guide,
     Changelog,
     Update,
+    Theme,
 }
 
 /// One row of the palette, before it becomes an element.
@@ -331,6 +332,7 @@ impl Palette {
                 }
                 self.close();
             }
+            Action::Theme => self.close(),
             Action::Guide | Action::Changelog | Action::Update => {
                 self.notice = Some(words::not_connected().to_string());
                 self.close();
@@ -687,6 +689,20 @@ impl Palette {
             }
         }
 
+        push(Entry {
+            key: "switch-theme".into(),
+            label: moxen_agent_data::language::desktop("Switch theme", "Cambiar tema").into(),
+            group: words::settings_tab().into(),
+            kind: Kind::Setting,
+            lead: Lead::Glyph(&icons::THEME),
+            subtitle: None,
+            hint: None,
+            keys: None,
+            confirm: false,
+            action: Action::Theme,
+            keywords: "appearance light dark aspecto claro oscuro".into(),
+        });
+
         // Help.
         for (key, label, glyph, action) in [
             (
@@ -808,7 +824,10 @@ impl Palette {
                 item = item.tone(popover::Tone::Warn);
             }
             item = item.on_pick(move |state: &mut State, tx: &mut Tx| {
-                state.palette.pick(&key, action.clone(), confirm, tx)
+                state.palette.pick(&key, action.clone(), confirm, tx);
+                if action == Action::Theme {
+                    state.toggle_theme(theme, tx);
+                }
             });
             menu = menu.item(item);
         }
@@ -976,7 +995,7 @@ fn rank(query: &str, text: &str) -> usize {
             return 0;
         };
         run = if found == at { run + 1 } else { 1 };
-        let boundary = found == 0 || text[found - 1..].starts_with(' ');
+        let boundary = found == 0 || text[..found].ends_with(' ');
         total += run + usize::from(boundary) * 3;
         at = found + ch.len_utf8();
     }
@@ -1003,6 +1022,11 @@ mod tests {
         );
         assert!(rank("cmp", "Compact") > 0);
         assert_eq!(rank("cmpack", "Compact"), 0);
+    }
+
+    #[test]
+    fn ranking_a_letter_after_a_curly_apostrophe_does_not_split_utf8() {
+        assert!(rank("s new", "What’s new") > 0);
     }
 
     #[test]

@@ -496,11 +496,10 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                     ))
                     .child(
                         controls::icon_button("settings", "Settings", &icons::GEAR, t, true)
-                            .on_press(|s: &mut State| s.settings.toggle()),
-                    )
-                    .child(
-                        controls::icon_button("theme", "Switch theme", &icons::THEME, t, true)
-                            .on_press_tx(move |s: &mut State, tx| s.toggle_theme(theme, tx)),
+                            .on_press_tx(|s: &mut State, tx| {
+                                s.settings.toggle();
+                                tx.focus_when_shown("settings-search", false);
+                            }),
                     ),
             ),
         )
