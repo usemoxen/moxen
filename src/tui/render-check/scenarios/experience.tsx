@@ -21,7 +21,10 @@ import { testRender } from "../testrender.js";
 /** Pins first-run gating, real saves and setup that stays on the onboarding page. */
 export async function runExperience(): Promise<void> {
   let config: CliConfig = { ...DEFAULT_CONFIG, ui: { language: "en", backdrop: "off" } };
-  let state: ExperienceSnapshot = { version: APP_VERSION, releases: [...RELEASES, { ...RELEASES[0]!, version: "0.1.1", title: { en: "Earlier release", es: "Versión anterior" }, highlights: [], sections: [{ title: { en: "Fixes", es: "Correcciones" }, entries: [{ en: "An earlier detailed change.", es: "Un cambio detallado anterior." }] }] }], onboardingCompleted: false, seenReleases: [] };
+  // The viewer copy below is pinned to the 0.1.2 notes, so adding a newer shipped release does not change what this scenario reads.
+  const latest = RELEASES.find((release) => release.version === "0.1.2");
+  if (latest === undefined) fail("the 0.1.2 release notes this scenario reads are no longer shipped");
+  let state: ExperienceSnapshot = { version: APP_VERSION, releases: [latest!, { ...latest!, version: "0.1.1", title: { en: "Earlier release", es: "Versión anterior" }, highlights: [], sections: [{ title: { en: "Fixes", es: "Correcciones" }, entries: [{ en: "An earlier detailed change.", es: "Un cambio detallado anterior." }] }] }], onboardingCompleted: false, seenReleases: [] };
   const commands: Command[] = [];
   let refuseMemory = false;
   const embeddingsOn = () => config.memoryEmbeddings === true;
@@ -305,11 +308,11 @@ export async function runExperience(): Promise<void> {
   await see("An earlier detailed change.");
   await click("Mark read");
   await until(() => state.seenReleases.includes("0.1.1"), "older release was not acknowledged");
-  if (state.seenReleases.includes(RELEASES[0]!.version)) fail("reading an older release also acknowledged the latest one");
+  if (state.seenReleases.includes(latest!.version)) fail("reading an older release also acknowledged the latest one");
   await act(async () => setup.mockInput.pressKey("p", { ctrl: true }));
   await click("What’s new");
   await click("Mark read");
-  await until(() => state.seenReleases.includes(RELEASES[0]!.version), "release was not acknowledged");
+  await until(() => state.seenReleases.includes(latest!.version), "release was not acknowledged");
   setup.renderer.destroy();
 
   // Spanish and Off use the same controls; no scene is mounted behind translated text.
