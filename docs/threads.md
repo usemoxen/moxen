@@ -278,7 +278,7 @@ until that first prompt, not on every message of a thread that stays in
 Research mode. Clients that have not opted in keep the
 single-researcher behavior.
 
-A full-run lead's `thread.json` stores a
+A full-run lead's thread record stores a
 `researchRun`: the lead id, role thread ids with their role and question, state,
 and creation/update times. Role threads store `researchRole` with the lead id
 and role, and keep their own conversation, turn and usage ledgers. The existing
