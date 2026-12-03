@@ -1,14 +1,21 @@
 # Overview
 
 Moxen is a terminal UI and CLI for coding-agent threads. It drives provider
-CLIs directly — `claude`, `codex app-server`, `opencode` — instead of calling
-provider APIs itself. Provider CLIs own their own logins; Moxen never sees
-credentials, only whether a login exists.
+CLIs directly — Claude Code (`claude`), OpenCode (`opencode serve`), Codex
+(`codex app-server`), Antigravity (`agy`), Mistral Vibe (`vibe-app-server`),
+and any Agent Client Protocol v1 agent — and can also talk directly to
+configured endpoints through Moxen Harness or Sign in with ChatGPT. Provider
+CLIs own their own logins; Moxen never reads or stores their tokens, only
+observes credential presence. Keys Moxen itself needs (Moxen Harness API keys,
+ChatGPT OAuth tokens, MCP secrets, web-search keys, and remote-pairing keys)
+live in the OS keychain.
 
 ## Concepts
 
-- A **thread** is a task: one conversation with a provider, stored as
-  append-only JSONL under `~/.moxen` (`MOXEN_STORE_ROOT` overrides it).
+- A **thread** is a task: one conversation with a provider, stored in a
+  single SQLite database (`store.db`, WAL mode, format 2, schema 4) under
+  `~/.moxen/threads` (`MOXEN_STORE_ROOT` overrides the store root). See
+  [The SQLite thread store](sqlite-store.md).
 - A **turn** is one run of the provider within a thread: prompt in, settled
   outcome out. See [Threads and turns](threads.md).
 - A **project** maps folders to stored defaults (default model and more) in
@@ -169,8 +176,9 @@ has — under one heading per subject, and end with the user's own
 instructions. Every session normally gets the `moxen` MCP server with the
 tools it may use, unless it is removed or excluded. A top-level thread gets
 `delegate`, `task_status`, `task_cancel`, `task_settle`, `task_unsettle`,
-`task_snooze`, `task_send`, `task_ask`, `message_queue`, `models`,
-`context_usage` and `usage_status`, so an agent can hand work to a subagent
+`task_snooze`, `task_send`, `task_ask`, `message_queue`, `message_queue_list`,
+`message_queue_edit`, `message_queue_remove`, `models`, `context_usage` and
+`usage_status`, so an agent can hand work to a subagent
 thread in a worktree of its own, settle it, reopen it or take it out of the
 active set until a time or a condition, find and read other threads
 (`thread_search`, `thread_read`), consult the shipped [knowledge base](knowledge.md)
@@ -245,8 +253,10 @@ provider's own mechanism — a hook, a permission denial, a sandbox).
 
 Subscription windows belong to the account, not the thread: Claude and
 Codex report a five-hour session window and a weekly one (Codex reports a
-monthly allowance instead on some plans), and OpenCode Go reports a 5-hour,
-a weekly and a monthly window from the server Moxen already runs. The
+monthly allowance instead on some plans), OpenCode Go reports a 5-hour,
+a weekly and a monthly window from the server Moxen already runs, Antigravity
+reports its model quota pools, and Mistral Vibe reports its monthly budget
+when the account has one. The
 process owning the sessions keeps what drivers report in one record per
 account — per provider driver, and for OpenCode per instance, so Go's plan
 shows only on `opencode/opencode-go` — persisted next to the thread store, so
