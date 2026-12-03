@@ -1,7 +1,7 @@
 use moxen_ui::{
     Palette, Theme,
     controls::{self, Status},
-    icons,
+    icons, marks,
     tokens::{radius, type_},
 };
 use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
@@ -27,7 +27,12 @@ fn nav(
 ) -> El {
     let ink = if active { t.ink_1 } else { t.ink_2 };
     controls::button(
-        row().w_full().h(32.).px(10.).gap(10.).items_center(),
+        row()
+            .w_full()
+            .h(if key == "search" { 28. } else { 32. })
+            .px(10.)
+            .gap(10.)
+            .items_center(),
         key,
         title,
         t,
@@ -108,11 +113,114 @@ fn thread_row(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El 
     .on_press(move |s: &mut State| s.open_thread(&id))
 }
 
-fn thread_family(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El {
+fn rich_thread(s: &State, thread: &Thread, t: Palette) -> El {
+    let project = &s.source.snapshot().projects[thread.project];
+    let active = thread.status != Status::Done;
+    let mut status = row().items_center().gap(4.);
+    let (meta, ink) = match thread.status {
+        Status::Waiting => ("Needs you", t.state_wait_ink),
+        Status::Failed => ("Stopped", t.state_fail_ink),
+        Status::Running => (thread.age.as_str(), t.accent_ink),
+        Status::Done => (thread.age.as_str(), t.ink_3),
+    };
+    if active {
+        status = status.child(thread.status.glyph(12., t));
+    }
+    let header = row()
+        .key("project-state")
+        .w_full()
+        .h(16.)
+        .items_center()
+        .gap(6.)
+        .child(controls::project_badge(
+            &project.name,
+            16.,
+            project_color(thread.project, t),
+        ))
+        .child(
+            text(&project.name)
+                .font(type_::SMALL)
+                .color(t.ink_2)
+                .grow(1.)
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            status.child(
+                text(meta)
+                    .font(type_::SMALL.features("'tnum' 1"))
+                    .color(ink),
+            ),
+        );
+    let branch = row()
+        .key("branch-provider")
+        .w_full()
+        .h(16.)
+        .items_center()
+        .gap(5.)
+        .child(
+            icon(
+                if thread.worktree {
+                    &icons::WORKTREE
+                } else {
+                    &icons::GITBRANCH
+                },
+                12.,
+            )
+            .color(t.ink_3),
+        )
+        .child(
+            text(thread.branch)
+                .font(type_::CODE_UI)
+                .color(t.ink_3)
+                .grow(1.)
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            icon(
+                marks::mark(thread.provider).unwrap_or(&icons::PROVIDER),
+                12.,
+            )
+            .color(marks::color(thread.provider, t)),
+        );
+    let key = format!("thread-{}", thread.id);
+    let id = thread.id.clone();
+    let selected = s.selected.as_deref() == Some(&id);
+    controls::button(
+        col().w_full().h(79.).px(10.).pt(8.).gap(5.),
+        &key,
+        &thread.title,
+        t,
+    )
+    .checked(selected)
+    .fill(if selected {
+        t.overlay_selected
+    } else {
+        Color::TRANSPARENT
+    })
+    .help(format!("{} · {}", project.name, thread.detail))
+    .child(header)
+    .child(
+        text(&thread.title)
+            .font(rune::TextStyle::new(14., if active { 500. } else { 400. }).lh(19.))
+            .color(if active { t.ink_1 } else { t.ink_2 })
+            .w_full()
+            .truncate(),
+    )
+    .child(branch)
+    .on_press(move |s: &mut State| s.open_thread(&id))
+}
+
+fn thread_family(s: &State, thread: &Thread, t: Palette, rich: bool) -> El {
     let mut family = col()
         .w_full()
         .key(format!("family-{}", thread.id))
-        .child(thread_row(s, thread, t, show_project));
+        .child(if rich {
+            rich_thread(s, thread, t)
+        } else {
+            thread_row(s, thread, t, false)
+        });
     let children: Vec<_> = s
         .source
         .snapshot()
@@ -188,7 +296,7 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         .w_full()
         .items_center()
         .gap(3.)
-        .h(56.)
+        .h(58.)
         .border_sides([1., 0., 0., 0.], t.line_1);
     for (filter, name, key) in [
         (View::All, "All", "filter-all"),
@@ -219,7 +327,7 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         .grow(1.)
         .min_h(0.)
         .px(10.)
-        .pt(8.)
+        .pt(6.)
         .scroll(ScrollSpec::default())
         .gap(4.);
     let roots = || {

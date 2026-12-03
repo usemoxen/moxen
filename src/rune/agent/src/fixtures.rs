@@ -14,6 +14,9 @@ pub struct Thread {
     pub detail: String,
     pub age: String,
     pub status: Status,
+    pub branch: &'static str,
+    pub worktree: bool,
+    pub provider: &'static str,
     pub parent: Option<String>,
     pub settled: bool,
 }
@@ -60,7 +63,7 @@ impl Default for Fixtures {
             branch: branch.into(),
         })
         .collect();
-        let threads = [
+        let mut threads: Vec<_> = [
             (
                 "retry",
                 0,
@@ -211,11 +214,64 @@ impl Default for Fixtures {
                 detail: detail.into(),
                 age: age.into(),
                 status,
+                branch: match id {
+                    "retry" => "retry-backoff",
+                    "stream" => "sse-logs",
+                    "limit" => "rate-limit",
+                    "restore" => "window-restore",
+                    "keys" => "shortcuts-sheet",
+                    "csv" => "csv-import",
+                    "sink" => "sse-logs/handler",
+                    "events" => "sse-logs/use-logs",
+                    "tests" => "sse-logs/bench",
+                    _ => "main",
+                },
+                worktree: !settled && !matches!(id, "openapi" | "contrast"),
+                provider: if id == "events" { "codex" } else { "claude" },
                 parent: parent.map(str::to_owned),
                 settled,
             },
         )
         .collect();
+        threads.extend(
+            [
+                "Review tax rounding",
+                "Improve icon contrast",
+                "Build upload retries",
+                "Document checkout setup",
+                "Check account migration",
+                "Tighten tab navigation",
+                "Audit request timeouts",
+                "Add import totals",
+                "Normalize line endings",
+                "Fix upload cancellation",
+                "Review chart labels",
+                "Test window restoration",
+                "Move API examples",
+                "Update receipt export",
+                "Trim sidebar titles",
+                "Check chunk integrity",
+                "Explain opening balances",
+                "Polish empty states",
+                "Test token refresh",
+                "Deduplicate import rows",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| Thread {
+                id: format!("history-{i}"),
+                project: [2, 1, 0][i % 3],
+                title: title.into(),
+                detail: "Done".into(),
+                age: format!("{}d", 1 + i / 2),
+                status: Done,
+                branch: "main",
+                worktree: false,
+                provider: "claude",
+                parent: None,
+                settled: true,
+            }),
+        );
         let snapshot = Snapshot {
             projects,
             threads,
