@@ -15,6 +15,8 @@ pub enum Screen {
     #[default]
     Work,
     Picker(crate::pickers::Kind),
+    /// The composer with its `/` or `$` menu open at the draft in `--draft`.
+    Slash,
 }
 
 pub const MODES: &[&str] = &["Build", "Research", "Orchestrate", "Review"];
@@ -89,8 +91,10 @@ impl Default for State {
     fn default() -> Self {
         let screen = Screen::from_args();
         let mut pickers = Pickers::default();
-        if let Screen::Picker(kind) = screen {
-            pickers.open(kind);
+        match screen {
+            Screen::Picker(kind) => pickers.open(kind),
+            Screen::Slash => pickers.draft(&arg_value("--draft").unwrap_or_else(|| "/".into())),
+            Screen::Work => {}
         }
         Self {
             source: Box::new(Fixtures::default()),
@@ -126,19 +130,22 @@ impl Default for State {
     }
 }
 
+/// One Rune argument's value (`--screen picker` → `picker`).
+fn arg_value(name: &str) -> Option<String> {
+    let args = rune::extra_args();
+    let at = args.iter().position(|arg| arg == name)?;
+    args.get(at + 1).cloned()
+}
+
 impl Screen {
-    /// `--screen picker --kind model|effort|mode|permission`: the snapshot
-    /// flag the render harness passes through Rune's extra arguments.
+    /// `--screen palette|picker|slash [--kind ...] [--draft ...]`: the
+    /// snapshot flag the render harness passes through Rune's extra arguments.
     pub fn from_args() -> Self {
-        let args: Vec<String> = rune::extra_args().to_vec();
-        let flag = |name: &str| {
-            args.iter()
-                .position(|arg| arg == name)
-                .and_then(|at| args.get(at + 1))
-                .map(String::as_str)
-        };
-        match flag("--screen") {
-            Some("picker") => Self::Picker(crate::pickers::Kind::from_flag(flag("--kind"))),
+        match arg_value("--screen").as_deref() {
+            Some("picker") => Self::Picker(crate::pickers::Kind::from_flag(
+                arg_value("--kind").as_deref(),
+            )),
+            Some("slash") => Self::Slash,
             _ => Self::Work,
         }
     }

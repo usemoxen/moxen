@@ -7,6 +7,7 @@ mod look;
 mod new_thread;
 mod pickers;
 mod sidebar;
+mod slash;
 mod state;
 #[cfg(test)]
 mod tests;

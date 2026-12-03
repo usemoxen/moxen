@@ -135,3 +135,15 @@ pub fn copy_draft() -> &'static str {
 pub fn external_editor() -> &'static str {
     own("Open in external editor", "Abrir en el editor externo")
 }
+
+pub fn skills() -> &'static str {
+    own("Skills", "Habilidades")
+}
+
+pub fn commands() -> &'static str {
+    own("Commands", "Comandos")
+}
+
+pub fn no_matches() -> &'static str {
+    own("No matches for", "Sin resultados para")
+}

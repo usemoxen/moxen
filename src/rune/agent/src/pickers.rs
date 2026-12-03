@@ -17,7 +17,7 @@ use moxen_ui::{
 };
 use rune::{Align, Color, El, Side, TextEdit, auto_grow, col, el, icon, row, text, text_input};
 
-use crate::{glyphs, look, state::State, words};
+use crate::{glyphs, look, slash, state::State, words};
 
 pub const MODEL_CHIP: &str = "chip-model";
 pub const EFFORT_CHIP: &str = "chip-effort";
@@ -56,6 +56,7 @@ pub struct Pickers {
     pub cursor: usize,
     pub query: TextEdit,
     pub edit: TextEdit,
+    pub slash: slash::Slash,
     /// A tool approval waits, so Full access is out of reach until it is
     /// answered.
     pub approval_pending: bool,
@@ -91,6 +92,10 @@ impl Default for Pickers {
                 model: String::new(),
                 options: vec![],
             });
+        let inventory = source.skills(
+            &moxen_agent_data::composer_menu::Destination::Project(String::new()),
+            Some(&selection),
+        );
         Self {
             catalog,
             limits: source.limits(),
@@ -102,6 +107,7 @@ impl Default for Pickers {
             cursor: 0,
             query: TextEdit::default(),
             edit: TextEdit::default(),
+            slash: slash::Slash::new(inventory),
             approval_pending: false,
             notice: None,
         }
@@ -129,6 +135,14 @@ impl Pickers {
 
     pub fn close(&mut self) {
         self.open = None;
+    }
+
+    /// Puts a draft in the field with the caret at its end, for the snapshot
+    /// of the `/` and `$` menus.
+    pub fn draft(&mut self, text: &str) {
+        self.edit.text = text.to_string();
+        self.edit.focus = text.len();
+        self.edit.anchor = self.edit.focus;
     }
 
     pub fn model_name(&self) -> String {
@@ -223,6 +237,15 @@ impl Pickers {
             .iter()
             .find(|knob| catalog::is_effort(&knob.id))
             .and_then(|knob| catalog::knob_value(knob, &self.selection))
+    }
+
+    /// Whatever floats over the composer: an open picker, else the `/` or `$`
+    /// menu for the word under the caret.
+    pub fn overlay(&self, theme: Theme, width: f32) -> Option<El> {
+        match self.open {
+            Some(_) => self.menu(theme),
+            None => self.slash.menu(&self.edit, theme, width),
+        }
     }
 
     /// The picker, when one is open.
@@ -709,7 +732,7 @@ impl Pickers {
                         .child(el().grow(1.))
                         .child(self.usage_text(t)),
                 );
-        if let Some(menu) = self.menu(theme) {
+        if let Some(menu) = self.overlay(theme, column) {
             content = content.child(menu);
         }
         col()

@@ -46,3 +46,7 @@ outline!(
     FULL_ACCESS,
     r#"<path d="M12 3.2 19 6v6c0 4.2-3 7.3-7 9-4-1.7-7-4.8-7-9V6z"/><path d="M12 9v4"/><path d="M12 16h.01"/>"#
 );
+outline!(
+    COMMAND,
+    r#"<rect x="3" y="4" width="18" height="16" rx="4"/><path d="m9 10 2.5 2L9 14"/>"#
+);
