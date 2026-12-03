@@ -231,6 +231,7 @@ const GROUPS: [&str; 3] = ["Moxen", "Providers", "Extensions"];
 /// server's own label shows otherwise.
 pub fn nav_label(section: &str) -> &str {
     match section {
+        "providers" => message("settings.providers.heading"),
         "general" => "General",
         "defaults" => "New threads",
         "sessions" => "Sessions and usage",
