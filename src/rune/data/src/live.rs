@@ -96,7 +96,6 @@ pub fn project_badge(title: &str) -> String {
 
 // -- reading a snapshot -------------------------------------------------------
 
-#[allow(dead_code)]
 pub(crate) fn text<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
     let mut at = value;
     for key in path {

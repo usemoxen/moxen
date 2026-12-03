@@ -5,5 +5,7 @@
 //! (LOCAL-069); the GPUI app keeps its own copies until it is retired.
 
 pub mod client;
+pub mod git;
+pub mod language;
 pub mod live;
 pub mod wire;
