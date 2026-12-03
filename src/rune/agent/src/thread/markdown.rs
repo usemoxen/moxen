@@ -100,18 +100,13 @@ fn block(code: El, frame: &CodeFrame<'_>, theme: Theme) -> El {
         .child(code)
 }
 
-/// The provider's mark before the model name.
+/// The provider's mark before the model name: the same asterisk the composer
+/// picks a model with, in the provider's own tone. A brand mark is too dense to
+/// read at 13 points, so the transcript keeps the shared outline glyph; the
+/// settings surfaces still draw the brands at their tile size.
 pub fn provider_mark(theme: Theme, driver: &str, size: f32) -> El {
     let t = theme.palette();
-    match marks::mark(driver) {
-        Some(mark) => icon(mark, size).color(marks::color(driver, t)),
-        None => text(marks::monogram(driver).unwrap_or("·").to_string())
-            .font(TextStyle {
-                size,
-                ..type_::MICRO
-            })
-            .color(marks::color(driver, t)),
-    }
+    icon(&icons::PROVIDER, size).color(marks::color(driver, t))
 }
 
 /// The kit's tokens in Moxen's palette, with the type and spacing of the
