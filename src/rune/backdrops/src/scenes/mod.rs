@@ -4,6 +4,7 @@ pub mod astra;
 pub mod lepidoptera;
 pub mod luna;
 pub mod opus;
+pub mod sol;
 
 use rune::wgpu;
 
@@ -178,7 +179,7 @@ pub struct SceneRegistry {
     pub bg_prev: wgpu::BindGroup,
     opus: Option<opus::OpusPipeline>,
     sonnet: Option<FullscreenScene>,
-    sol: Option<FullscreenScene>,
+    sol: Option<sol::SolPipeline>,
     haiku: Option<FullscreenScene>,
     fable: Option<lepidoptera::LepidopteraPipeline>,
     mythos: Option<lepidoptera::LepidopteraPipeline>,
@@ -316,15 +317,10 @@ impl SceneRegistry {
                 pipe.draw(encoder, target, bg, ts);
             }
             SceneId::Sol => {
-                let pipe = self.sol.get_or_insert_with(|| {
-                    FullscreenScene::new(
-                        device,
-                        &self.bgl,
-                        "backdrop-sol",
-                        include_str!("../shaders/sol.wgsl"),
-                    )
-                });
-                pipe.draw(encoder, target, bg, ts);
+                let pipe = self
+                    .sol
+                    .get_or_insert_with(|| sol::SolPipeline::new(device, &self.bgl));
+                pipe.draw(encoder, target, bg, dark, quality, ts);
             }
             SceneId::Haiku => {
                 let pipe = self.haiku.get_or_insert_with(|| {
