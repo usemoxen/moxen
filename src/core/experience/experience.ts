@@ -22,7 +22,7 @@ export interface ReleaseNotes {
 /** Shipped with the build: release notes work offline and never advertise an uninstalled release. */
 export const RELEASES: readonly ReleaseNotes[] = [{
   version: "0.2.0",
-  title: { en: "SQLite store, desktop app and new providers", es: "Almacén SQLite, app de escritorio y nuevos proveedores" },
+  title: { en: "SQLite store, new providers and multi-account sign-in", es: "Almacén SQLite, nuevos proveedores e inicio de sesión con varias cuentas" },
   highlights: [
     {
       title: { en: "Transactional SQLite thread store", es: "Almacén de hilos en SQLite" },
@@ -32,10 +32,10 @@ export const RELEASES: readonly ReleaseNotes[] = [{
       },
     },
     {
-      title: { en: "Native desktop app", es: "App de escritorio nativa" },
+      title: { en: "Desktop app, in development", es: "App de escritorio, en desarrollo" },
       body: {
-        en: "The standalone Rust/GPUI desktop workspace connects directly to your Moxen server with live transcripts, model and effort pickers, inline permissions and questions, Git and Diff tabs, Cmd+K search, research runs and in-place Settings.",
-        es: "La app de escritorio en Rust/GPUI se conecta directo al servidor de Moxen con transcripciones en vivo, selector de modelo y esfuerzo, permisos y preguntas en línea, pestañas de Git y Diff, búsqueda con Cmd+K, investigaciones y Ajustes en el sitio.",
+        en: "A native Rust/GPUI desktop app is being built in the repository: live transcripts, model and effort pickers, inline permissions and questions, Git and Diff tabs, Cmd+K search, research runs and in-place Settings. It is not part of this download yet; the terminal app and the CLI are what this release ships.",
+        es: "Se está construyendo una app de escritorio nativa en Rust/GPUI en el repositorio: transcripciones en vivo, selector de modelo y esfuerzo, permisos y preguntas en línea, pestañas de Git y Diff, búsqueda con Cmd+K, investigaciones y Ajustes en el sitio. Todavía no forma parte de esta descarga; esta versión incluye la app de terminal y la CLI.",
       },
     },
     {
@@ -71,8 +71,8 @@ export const RELEASES: readonly ReleaseNotes[] = [{
           es: "Almacén de hilos en SQLite (store.db, formato 2) con importación automática de los archivos JSONL al arrancar y los comandos de solo lectura moxen store path|info|sql|dump|check|backup|prune-legacy.",
         },
         {
-          en: "Standalone Rust/GPUI desktop app (src/desktop) with live transcripts, model picker, inline permissions and questions, Git and Diff inspector tabs, work view, Cmd+K thread search, research runs and in-place Settings.",
-          es: "App de escritorio independiente en Rust/GPUI (src/desktop) con transcripciones en vivo, selector de modelos, permisos y preguntas en línea, inspector de Git y Diff, vista de trabajo, búsqueda Cmd+K, investigaciones y Ajustes en el sitio.",
+          en: "In development, not in this download: a standalone Rust/GPUI desktop app (src/desktop) with live transcripts, model picker, inline permissions and questions, Git and Diff inspector tabs, work view, Cmd+K thread search, research runs and in-place Settings.",
+          es: "En desarrollo, no incluida en esta descarga: una app de escritorio independiente en Rust/GPUI (src/desktop) con transcripciones en vivo, selector de modelos, permisos y preguntas en línea, inspector de Git y Diff, vista de trabajo, búsqueda Cmd+K, investigaciones y Ajustes en el sitio.",
         },
         {
           en: "Generic stdio JSON-RPC ACP v1 provider driver with registry discovery, background task tracking and stop/output, ask_question, steering, compaction, resume/fork and a lazy per-session MCP gateway.",
