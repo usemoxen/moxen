@@ -1,0 +1,42 @@
+# Moxen Rune Backdrops — Capability Spike & Scene Notes
+
+## Capability Spike (Step 1)
+
+Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under both Rune's default native Metal backend (`metal-backend`) and `RUNE_GPU_BACKEND=wgpu`, via executable GPU tests in `tests/capability_spike.rs`:
+
+| Capability | Result | Evidence (`tests/capability_spike.rs`) |
+| --- | --- | --- |
+| **(a) Multi-pass HDR (`Rgba16Float`), half-res bloom, temporal ping-pong, ACES tonemap, `El::effect` composite** | **PASS** (Metal + wgpu) | `spike_a_multipass_hdr_bloom_temporal_and_timestamps`: center `[255, 252, 226, 255]`, corner `[0, 0, 0, 255]` |
+| **GPU pass timing (`wgpu::Features::TIMESTAMP_QUERY`)** | **PASS** (Metal + wgpu) | `ts_supported=true`, measured ~24 µs (native Metal) / ~18 µs (wgpu) for the 3-pass spike |
+| **(b) Sampled textures with mipmaps (`mip_level_count: 4`) and trilinear filtering** | **PASS** (Metal + wgpu) | `spike_b_mipmapped_sampled_textures`: mip 0 reads `[255, 0, 0, 255]`, mip 2 reads `[0, 0, 255, 255]` |
+| **(c) Compute shaders writing storage buffers + `Rgba16Float` storage textures** | **PASS** (Metal + wgpu) | `spike_c_compute_storage_buffer_and_storage_texture`: compute writes particles + `texture_storage_2d<rgba16float, write>`, render pass reads both on same encoder (`[25, 217, 166, 255]`) |
+| **(d) Indexed mesh + vertex buffer + per-instance buffer + `Depth32Float` depth test** | **PASS** (Metal + wgpu) | `spike_d_mesh_vertex_instanced_and_depth`: front green instance (`z=0.2`) occludes back red instance (`z=0.8`) -> `[0, 255, 0, 255]` |
+| **(e) `NativeSurface` / `IOSurface` route** | **WORKS, NOT NEEDED** | `spike_e_native_surface_import` passes; macOS `PixelBuffer::from_iosurface` requires `unsafe` + CoreVideo/IOSurface + 8-bit BGRA/NV12 only, whereas `Compositor` already gives direct same-device `Rgba16Float` access with `#![forbid(unsafe_code)]` |
+
+### Limits & Quirks Noted in Rune `c56b9816`
+
+- Rune's native Metal backend (`crates/rune-gpu/src/metal/`) implements compute, storage buffers/textures, `Rgba16Float`, `Depth32Float`, mipmapped textures, instancing, and `TIMESTAMP_QUERY`, while deliberately omitting binding arrays, >4 MRT color attachments, render bundles, `Queue::write_buffer_with`, occlusion queries, and non-WGSL shaders. None of those omissions restrict our backdrop renderer.
+- Rune's vendored `wgpu` API uses `Option<VertexBufferLayout>`, `Option<bool>` / `Option<CompareFunction>` in `DepthStencilState`, and `Result<BufferView, MapRangeError>` from `BufferSlice::get_mapped_range()`.
+- `Frame::srgb_blend()` indicates whether the final UI render target expects sRGB-encoded premultiplied output (`true`) or linear premultiplied output (`false`). Our final composite pass converts accordingly and applies blue-noise / triangular dithering against 8-bit banding.
+- The native macOS host stops invoking `Compositor::render` when the window is hidden/occluded; clamping `dt` to `0.0..=0.05` prevents time catch-up jumps on resume.
+
+## Architecture Decision (Step 2)
+
+**Chosen route:** Direct Rune `Compositor<S>` + `El::effect` slot inside `moxen-backdrops` (`#![forbid(unsafe_code)]`), owning:
+
+1. **Catalog (`catalog.rs`)**: `SceneId` (all 13 models + sub-variants) and `scene_for_model(&str) -> SceneId` matching the TUI's `src/tui/ui/scenes/catalog.ts` family-word rules.
+2. **Backdrop Engine (`engine.rs`, `compositor.rs`)**:
+   - Shared procedural GPU textures built once per `DeviceKey`: tileable multi-octave value/Perlin+Worley FBM noise texture with mipmaps, 64×64 blue-noise / IGN dither texture, and shared bloom pyramid (`Rgba16Float` HDR scene buffer + half/quarter/eighth-res dual-filter Kawase bloom chain + ACES Filmic tonemapping + dithered final composite into Rune's `Renderer::draw_with`).
+   - GPU-side 1.1 s smoothstepped model-to-model camera/crossfade transition: renders outgoing and incoming scenes (or blends directly in the transition pass) with Opus↔other zoom/pan camera travel.
+   - Reduced-motion (`reduced_motion` / `--scene still`): renders one deterministic still frame at `STILL_POSE` and sets `animating = false`.
+   - Frame pacing & adaptive quality: caps live animation at 60 fps and drops to 30 fps after pointer idle (`IDLE_SECONDS = 3.0`), offers explicit `Quality::High | Standard | Low` tiers (Low disables bloom, compute, and cuts octaves/particles), and measures real GPU time via `TIMESTAMP_QUERY` + CPU p50/p99 to step down automatically if frames exceed the 4 ms budget.
+   - Upgrade path: ship clean, high-craft fragment+instanced GPU versions of all 13 scenes first, then upgrade hero scenes (`Opus`, `Sol`, `Haiku`, `Luna`, `Astra`, ...) with compute simulations, 3D/instanced geometry, and HDR bloom.
+
+## Assets & Licenses
+
+- Zero network calls at runtime.
+- Zero third-party art files; all textures (noise, blue noise, star fields, LUTs, flow fields) are procedurally generated at startup on CPU/GPU.
+
+## Scene Notes & Benchmarks
+
+*(Populated per scene as each scene is implemented, inspected in dark + light themes at multiple timestamps, revised, and benchmarked.)*

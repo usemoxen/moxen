@@ -1,5 +1,5 @@
 [workspace]
-members = ["ui", "agent"]
+members = ["ui", "backdrops", "agent"]
 resolver = "3"
 
 [workspace.package]
@@ -10,6 +10,7 @@ rust-version = "1.95"
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "c56b9816d8d158be506981168018cf5421a5a4db", default-features = false, features = ["accessibility", "metal-backend", "native-file-dialog", "svg", "tooling"] }
 moxen-ui = { path = "ui" }
+moxen-backdrops = { path = "backdrops" }
 
 # Patches in Rune's workspace do not carry over to consumers.
 [patch.crates-io]
