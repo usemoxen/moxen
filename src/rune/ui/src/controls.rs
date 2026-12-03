@@ -1,0 +1,205 @@
+use rune::{
+    Align, Color, El, Icon, Side, TextEdit, Tx, auto_grow, col, el, icon, row, text, text_input,
+};
+
+use crate::{
+    Palette, Theme, icons,
+    tokens::{Elevation, radius, type_},
+};
+
+pub fn button(node: El, key: &str, label: &str, t: Palette) -> El {
+    node.key(key)
+        .role("button")
+        .label(label)
+        .radius(radius::SM)
+        .hover_fill(t.overlay_hover)
+        .press_fill(t.overlay_pressed)
+        .focus_ring(2., -2., t.focus_ring)
+}
+
+pub fn icon_button(key: &str, label: &str, glyph: &'static Icon, t: Palette, active: bool) -> El {
+    button(row().size(28., 28.).center(), key, label, t)
+        .help(label)
+        .disabled(!active)
+        .child(icon(glyph, 16.).color(if active { t.ink_2 } else { t.ink_disabled }))
+}
+
+pub fn keycap(label: &str, t: Palette) -> El {
+    row()
+        .h(18.)
+        .min_w(18.)
+        .px(4.)
+        .center()
+        .radius(radius::XS)
+        .fill(t.overlay_hover)
+        .child(text(label).font(type_::MICRO).color(t.ink_3))
+}
+
+pub fn picker_chip(key: &str, label: &str, contents: El, t: Palette, open: bool) -> El {
+    button(row().h(26.).px(6.).items_center().gap(6.), key, label, t)
+        .expanded(open)
+        .child(contents)
+        .child(icon(&icons::DOWN, 12.).color(t.ink_3))
+}
+
+pub fn menu<S: 'static>(
+    anchor: &str,
+    label: &str,
+    width: f32,
+    align: Align,
+    theme: Theme,
+    dismiss: impl Fn(&mut S) + 'static,
+) -> El {
+    Elevation::Float.apply(
+        col()
+            .key("picker-popup")
+            .w(width)
+            .padding(4.)
+            .gap(2.)
+            .radius(radius::LG)
+            .role("dialog")
+            .label(label)
+            .fill(theme.palette().surface_float)
+            .anchored_fit(anchor, Side::Bottom, align, 8.)
+            .focus_return(anchor)
+            .modal(true, dismiss),
+        theme,
+    )
+}
+
+pub fn modal_item(key: &str, label: &str, current: bool, t: Palette) -> El {
+    button(
+        row().w_full().h(34.).px(10.).items_center().gap(8.),
+        key,
+        label,
+        t,
+    )
+    .checked(current)
+    .fill(if current {
+        t.overlay_selected
+    } else {
+        Color::TRANSPARENT
+    })
+    .child(text(label).font(type_::UI).color(t.ink_1).grow(1.))
+    .child(if current {
+        icon(&icons::CHECK, 14.).color(t.ink_2)
+    } else {
+        el().w(14.)
+    })
+}
+
+pub fn sidebar_row(
+    key: &str,
+    label: &str,
+    title: El,
+    detail: Option<El>,
+    t: Palette,
+    selected: bool,
+) -> El {
+    let h = if detail.is_some() { 56. } else { 34. };
+    let row = button(col().w_full().h(h).px(10.).py(7.).gap(3.), key, label, t)
+        .fill(if selected {
+            t.overlay_selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .checked(selected)
+        .child(title);
+    if let Some(detail) = detail {
+        row.child(detail)
+    } else {
+        row
+    }
+}
+
+pub fn composer<S: 'static>(
+    edit: &TextEdit,
+    theme: Theme,
+    header: El,
+    footer: El,
+    access: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
+    submit: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let t = theme.palette();
+    let field = text_input(edit, type_::BODY)
+        .key("message")
+        .w_full()
+        .label("Message")
+        .placeholder(
+            "What should change? Describe it, paste an error, or drop in files",
+            t.ink_3,
+        )
+        .caret(t.ink_1, t.accent_soft)
+        .on_edit(access)
+        .on_submit(submit);
+    Elevation::Float.apply(
+        col()
+            .key("composer")
+            .w_full()
+            .padding(8.)
+            .radius(radius::XL)
+            .gap(8.)
+            .fill(t.surface_raised)
+            .child(header)
+            .child(col().px(8.).py(8.).child(auto_grow(field, 1, 8)))
+            .child(footer),
+        theme,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Waiting,
+    Running,
+    Failed,
+    Done,
+}
+
+impl Status {
+    pub fn glyph(self, size: f32, t: Palette) -> El {
+        let glyph = |g, color| icon(g, size).color(color);
+        match self {
+            Self::Waiting => row()
+                .size(size, size)
+                .center()
+                .radius(radius::FULL)
+                .fill(t.state_wait_soft)
+                .child(
+                    el().size(size / 2., size / 2.)
+                        .radius(radius::FULL)
+                        .fill(t.state_wait),
+                ),
+            Self::Running => row()
+                .size(size, size)
+                .child(glyph(&icons::RING, t.line_2))
+                .child(glyph(&icons::ARC, t.state_run).absolute(0., 0.)),
+            Self::Failed => glyph(&icons::FAIL, t.state_fail),
+            Self::Done => glyph(&icons::CHECK, t.state_done),
+        }
+    }
+}
+
+pub fn project_badge(id: &str, size: f32, color: Color) -> El {
+    let seed = id.bytes().fold(0x811c9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x01000193)
+    });
+    let cell = size / 3.;
+    let mut tile = el().size(size, size).clip_rounded(3.).fill(color);
+    for i in 0..9 {
+        let drawing = if seed.rotate_left(i * 3) & 1 == 0 {
+            &icons::WEAVE_A
+        } else {
+            &icons::WEAVE_B
+        };
+        tile = tile.child(
+            icon(drawing, cell)
+                .color(Color::WHITE)
+                .absolute((i % 3) as f32 * cell, (i / 3) as f32 * cell),
+        );
+    }
+    tile.child(
+        el().size(size * 0.14, size * 0.14)
+            .absolute(size * 0.79, size * 0.18)
+            .fill(Color::WHITE),
+    )
+}

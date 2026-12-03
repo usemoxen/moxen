@@ -1,0 +1,395 @@
+use moxen_ui::{
+    Palette, Theme,
+    controls::{self, Status},
+    icons,
+    tokens::{radius, type_},
+};
+use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
+
+use crate::{
+    MOD, SIDEBAR,
+    fixtures::Thread,
+    state::{Picker, State, View},
+};
+
+pub fn project_color(index: usize, t: Palette) -> Color {
+    let colors = [t.label_1, t.label_2, t.label_3, t.label_4, t.label_5];
+    colors[index % colors.len()]
+}
+
+fn nav(
+    key: &str,
+    title: &str,
+    shortcut: &str,
+    glyph: &'static Icon,
+    t: Palette,
+    active: bool,
+) -> El {
+    let ink = if active { t.ink_1 } else { t.ink_2 };
+    controls::button(
+        row().w_full().h(32.).px(10.).gap(10.).items_center(),
+        key,
+        title,
+        t,
+    )
+    .fill(if active {
+        t.overlay_selected
+    } else {
+        Color::TRANSPARENT
+    })
+    .help(format!("{title} ({shortcut})"))
+    .child(icon(glyph, 16.).color(ink))
+    .child(text(title).font(type_::UI_MEDIUM).color(ink).grow(1.))
+}
+
+fn thread_row(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El {
+    let project = &s.source.snapshot().projects[thread.project];
+    let active = thread.status != Status::Done;
+    let mut title = row().w_full().items_center().gap(6.);
+    if show_project && !active {
+        title = title.child(controls::project_badge(
+            &project.name,
+            16.,
+            project_color(thread.project, t),
+        ));
+    } else {
+        title = title.child(thread.status.glyph(13., t));
+    }
+    let (meta, ink) = match thread.status {
+        Status::Waiting => ("Needs you", t.state_wait_ink),
+        Status::Failed => ("Stopped", t.state_fail_ink),
+        Status::Running => (thread.age.as_str(), t.accent_ink),
+        Status::Done => (thread.age.as_str(), t.ink_3),
+    };
+    title = title
+        .child(
+            text(&thread.title)
+                .font(if active { type_::UI_MEDIUM } else { type_::UI })
+                .color(if active { t.ink_1 } else { t.ink_2 })
+                .truncate()
+                .grow(1.)
+                .shrink(),
+        )
+        .child(
+            text(meta)
+                .font(type_::SMALL.features("'tnum' 1"))
+                .color(ink),
+        );
+    let detail = active.then(|| {
+        let mut line = row().w_full().gap(6.).items_center().pl(1.);
+        if show_project {
+            line = line.child(controls::project_badge(
+                &project.name,
+                13.,
+                project_color(thread.project, t),
+            ));
+        } else {
+            line = line.child(icon(&icons::PROVIDER, 12.).color(t.provider_claude));
+        }
+        line.child(
+            text(&thread.detail)
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .shrink()
+                .truncate(),
+        )
+    });
+    let key = format!("thread-{}", thread.id);
+    let id = thread.id.clone();
+    controls::sidebar_row(
+        &key,
+        &thread.title,
+        title,
+        detail,
+        t,
+        s.selected.as_deref() == Some(&id),
+    )
+    .help(format!("{} · {}", project.name, thread.detail))
+    .on_press(move |s: &mut State| s.open_thread(&id))
+}
+
+fn thread_family(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El {
+    let mut family = col()
+        .w_full()
+        .key(format!("family-{}", thread.id))
+        .child(thread_row(s, thread, t, show_project));
+    let children: Vec<_> = s
+        .source
+        .snapshot()
+        .threads
+        .iter()
+        .filter(|row| row.parent.as_deref() == Some(&thread.id))
+        .collect();
+    if children.is_empty() {
+        return family;
+    }
+    let open = s.delegated_open.contains(&thread.id);
+    let key = format!("delegated-{}", thread.id);
+    let label = format!("{} delegated", children.len());
+    let waiting = children
+        .iter()
+        .filter(|r| matches!(r.status, Status::Waiting | Status::Failed))
+        .count();
+    let running = children
+        .iter()
+        .filter(|r| r.status == Status::Running)
+        .count();
+    let (summary, tint, ink) = if waiting > 0 {
+        (
+            format!("{waiting} needs you"),
+            t.state_wait_soft,
+            t.state_wait_ink,
+        )
+    } else if running > 0 {
+        (format!("{running} running"), t.accent_soft, t.accent_ink)
+    } else {
+        (format!("{} done", children.len()), t.overlay_hover, t.ink_3)
+    };
+    let mut states = row().gap(1.).items_center();
+    for child in children.iter().take(3) {
+        states = states.child(child.status.glyph(12., t));
+    }
+    let id = thread.id.clone();
+    let toggle = controls::button(row().h(28.).px(9.).gap(7.).items_center(), &key, &label, t)
+        .border(1., t.line_1)
+        .expanded(open)
+        .child(states)
+        .child(text(label.clone()).font(type_::SMALL).color(t.ink_2))
+        .child(
+            row()
+                .px(5.)
+                .h(18.)
+                .center()
+                .radius(radius::FULL)
+                .fill(tint)
+                .child(text(summary).font(type_::MICRO).color(ink)),
+        )
+        .child(el().grow(1.))
+        .child(icon(if open { &icons::DOWN } else { &icons::RIGHT }, 12.).color(t.ink_3))
+        .on_press(move |s: &mut State| {
+            if !s.delegated_open.remove(&id) {
+                s.delegated_open.insert(id.clone());
+            }
+        });
+    let mut group = col().w_full().px(10.).pb(4.).child(toggle);
+    if open {
+        for child in children {
+            group = group.child(thread_row(s, child, t, false));
+        }
+    }
+    family = family.child(group);
+    family
+}
+
+pub fn view(s: &State, theme: Theme, leading: f32) -> El {
+    let t = theme.palette();
+    let snap = s.source.snapshot();
+    let mut tabs = row()
+        .w_full()
+        .items_center()
+        .gap(3.)
+        .h(56.)
+        .border_sides([1., 0., 0., 0.], t.line_1);
+    for (filter, name, key) in [
+        (View::All, "All", "filter-all"),
+        (View::Projects, "Projects", "filter-projects"),
+        (View::Current, "This project", "filter-current"),
+    ] {
+        let active = s.filter == filter;
+        let tab = controls::button(row().h(26.).px(10.).center(), key, name, t)
+            .role("tab")
+            .radius(radius::FULL)
+            .checked(active)
+            .fill(if active {
+                t.overlay_selected
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(
+                text(name)
+                    .font(type_::SMALL)
+                    .color(if active { t.ink_1 } else { t.ink_3 }),
+            )
+            .on_press(move |s: &mut State| s.filter = filter);
+        tabs = tabs.child(tab);
+    }
+    let mut list = col()
+        .key("sidebar-scroll")
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .px(10.)
+        .pt(8.)
+        .scroll(ScrollSpec::default())
+        .gap(4.);
+    let roots = || {
+        snap.threads
+            .iter()
+            .filter(|thread| thread.parent.is_none() && !thread.settled)
+    };
+    match s.filter {
+        View::All | View::Current => {
+            for thread in roots().filter(|th| s.filter == View::All || th.project == s.project) {
+                list = list.child(thread_family(s, thread, t, s.filter == View::All));
+            }
+        }
+        View::Projects => {
+            for (i, project) in snap.projects.iter().enumerate() {
+                let closed = s.projects_closed.contains(&i);
+                list = list.child(
+                    controls::button(
+                        row().h(30.).items_center().gap(6.).px(10.),
+                        &format!("group-{i}"),
+                        &project.name,
+                        t,
+                    )
+                    .expanded(!closed)
+                    .child(
+                        icon(if closed { &icons::RIGHT } else { &icons::DOWN }, 12.).color(t.ink_3),
+                    )
+                    .child(controls::project_badge(
+                        &project.name,
+                        16.,
+                        project_color(i, t),
+                    ))
+                    .child(text(&project.name).font(type_::UI_MEDIUM).color(t.ink_2))
+                    .on_press(move |s: &mut State| {
+                        if !s.projects_closed.remove(&i) {
+                            s.projects_closed.insert(i);
+                        }
+                    }),
+                );
+                if !closed {
+                    for thread in roots().filter(|thread| thread.project == i) {
+                        list = list.child(thread_family(s, thread, t, false));
+                    }
+                }
+            }
+        }
+    }
+    let settled_count = snap.threads.iter().filter(|th| th.settled).count();
+    let settled = controls::button(
+        row().grow(1.).items_center().h(32.).gap(8.).px(6.),
+        "settled",
+        "Settled",
+        t,
+    )
+    .expanded(s.settled_open)
+    .child(icon(&icons::ARCHIVE, 14.).color(t.ink_2))
+    .child(text("Settled").font(type_::UI).color(t.ink_2).grow(1.))
+    .child(
+        text(settled_count.to_string())
+            .font(type_::UI.features("'tnum' 1"))
+            .color(t.ink_3),
+    )
+    .child(
+        icon(
+            if s.settled_open {
+                &icons::DOWN
+            } else {
+                &icons::RIGHT
+            },
+            12.,
+        )
+        .color(t.ink_3),
+    )
+    .on_press(|s: &mut State| s.settled_open = !s.settled_open);
+    let mut footer = col().w_full().border_sides([1., 0., 0., 0.], t.line_1);
+    if s.settled_open {
+        let rows = snap
+            .threads
+            .iter()
+            .filter(|th| th.settled)
+            .map(|thread| thread_row(s, thread, t, true));
+        footer = footer.child(
+            col()
+                .w_full()
+                .max_h(180.)
+                .px(10.)
+                .scroll(ScrollSpec::default())
+                .children(rows),
+        );
+    }
+    col()
+        .key("sidebar")
+        .w(SIDEBAR)
+        .h_full()
+        .fill(t.surface_sidebar)
+        .border_sides([0., 1., 0., 0.], t.line_1)
+        .child(
+            row()
+                .w_full()
+                .h(52.)
+                .pl((leading + 10.).max(14.))
+                .pr(10.)
+                .gap(4.)
+                .items_center()
+                .window_drag()
+                .child(icon(&icons::MARK, 18.).color(t.ink_1))
+                .child(text("Moxen").font(type_::UI_MEDIUM).color(t.ink_1))
+                .child(text("Agent").font(type_::UI_MEDIUM).color(t.ink_3))
+                .child(el().grow(1.))
+                .child(
+                    controls::icon_button(
+                        "close-sidebar",
+                        "Hide sidebar",
+                        &icons::SIDEBAR,
+                        t,
+                        true,
+                    )
+                    .on_press(|s: &mut State| s.sidebar_open = Some(false)),
+                ),
+        )
+        .child(
+            col()
+                .px(10.)
+                .pt(4.)
+                .child(
+                    nav(
+                        "new-thread",
+                        "New thread",
+                        &format!("{MOD}N"),
+                        &icons::EDIT,
+                        t,
+                        s.selected.is_none(),
+                    )
+                    .on_press_tx(State::new_thread),
+                )
+                .child(
+                    nav(
+                        "search",
+                        "Search",
+                        &format!("{MOD}K"),
+                        &icons::SEARCH,
+                        t,
+                        false,
+                    )
+                    .on_press(|s: &mut State| s.toggle_picker(Picker::Search)),
+                )
+                .child(el().h(4.))
+                .child(tabs),
+        )
+        .child(list)
+        .child(
+            footer.child(
+                row()
+                    .h(43.)
+                    .w_full()
+                    .items_center()
+                    .gap(3.)
+                    .px(10.)
+                    .child(settled)
+                    .child(controls::icon_button(
+                        "stats",
+                        "Stats is not connected in this preview",
+                        &icons::CHART,
+                        t,
+                        false,
+                    ))
+                    .child(
+                        controls::icon_button("theme", "Switch theme", &icons::THEME, t, true)
+                            .on_press_tx(move |s: &mut State, tx| s.toggle_theme(theme, tx)),
+                    ),
+            ),
+        )
+}

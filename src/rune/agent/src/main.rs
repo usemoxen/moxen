@@ -1,34 +1,116 @@
 #![forbid(unsafe_code)]
 
-use moxen_ui::{Theme, tokens};
-use rune::{AppSpec, Cx, El, col, text};
+mod fixtures;
+mod new_thread;
+mod sidebar;
+mod state;
+#[cfg(test)]
+mod tests;
 
-fn view(_: &(), cx: &mut Cx<()>) -> El {
-    let theme = if cx.system_dark() {
-        Theme::Dark
-    } else {
-        Theme::Light
-    };
+use moxen_ui::{
+    controls::icon_button,
+    icons,
+    tokens::{self, type_},
+};
+use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, icon, row, text};
+use state::{Picker, State};
+
+const SIDEBAR: f32 = 280.;
+const TITLEBAR: f32 = 44.;
+const MOD: &str = if cfg!(target_os = "macos") {
+    "⌘"
+} else {
+    "Ctrl+"
+};
+
+fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !ev.mods.primary() || ev.mods.shift || ev.mods.alt {
+        return false;
+    }
+    match &ev.key {
+        Key::Text(letter) if letter == "k" => {
+            s.toggle_picker(Picker::Search);
+            true
+        }
+        Key::Text(letter) if letter == "n" => {
+            s.new_thread(tx);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let theme = s.theme(cx.system_dark());
     let t = theme.palette();
-    col()
+    cx.foreground(t.ink_1);
+    cx.focus_ring(2., -2., t.focus_ring);
+    cx.web_focus();
+    let chrome = cx.chrome_insets();
+    let (w, h) = cx.window_size();
+    let open = s.sidebar_open.unwrap_or(w >= 980.);
+    let title = s
+        .source
+        .snapshot()
+        .threads
+        .iter()
+        .find(|thread| s.selected.as_ref() == Some(&thread.id));
+    let mut bar = row()
+        .key("titlebar")
         .w_full()
-        .h_full()
-        .center()
-        .fill(t.surface_canvas)
-        .child(
-            text("Moxen Agent")
-                .font(tokens::type_::TITLE)
-                .color(t.ink_1),
-        )
+        .h(TITLEBAR)
+        .items_center()
+        .gap(10.)
+        .pr(chrome.trailing + 20.)
+        .pl(if open { 20. } else { chrome.leading + 12. })
+        .window_drag()
+        .border_sides([0., 0., 1., 0.], t.line_1);
+    if !open {
+        bar = bar
+            .child(
+                icon_button("open-sidebar", "Show sidebar", &icons::SIDEBAR, t, true)
+                    .on_press(|s: &mut State| s.sidebar_open = Some(true)),
+            )
+            .child(icon(&icons::MARK, 18.).color(t.ink_1));
+    }
+    bar = bar.child(
+        text(title.map_or("New thread", |t| &t.title))
+            .font(type_::UI_MEDIUM)
+            .color(t.ink_1),
+    );
+    let content = match title {
+        None => new_thread::view(s, theme, w - if open { SIDEBAR } else { 0. }, h),
+        Some(thread) => col()
+            .grow(1.)
+            .center()
+            .gap(12.)
+            .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
+            .child(
+                text("Mock thread · transcript not connected")
+                    .font(type_::UI)
+                    .color(t.ink_3),
+            ),
+    };
+    let mut root = row().w_full().h_full().fill(t.surface_canvas);
+    if open {
+        root = root.child(sidebar::view(s, theme, chrome.leading));
+    }
+    root = root.child(col().grow(1.).min_w(0.).h_full().child(bar).child(content));
+    if let Some(popup) = s.picker {
+        root = root.child(new_thread::popup(s, theme, popup, open));
+    }
+    root
 }
 
 fn main() {
     rune::App::new(AppSpec {
         fonts: tokens::FONTS,
         families: tokens::FAMILIES,
-        min_size: Some((960.0, 600.0)),
-        ..AppSpec::new("Moxen Agent", (1440.0, 900.0), || (), view)
+        min_size: Some((960., 600.)),
+        scenes: &[("evening", |s: &mut State| s.greeting = "Good evening")],
+        on_key: Some(key),
+        ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), State::default, view)
     })
-    .srgb_blend(true)
+    .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18., 19.))
     .run();
 }
