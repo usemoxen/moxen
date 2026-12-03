@@ -21,6 +21,7 @@ pub mod mock;
 pub mod mock_git;
 pub mod mock_settings;
 pub mod model;
+pub mod notify;
 pub mod pending;
 pub mod research;
 pub mod search;

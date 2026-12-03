@@ -6,6 +6,7 @@ mod glyphs;
 mod inspector;
 mod look;
 mod new_thread;
+mod notify;
 mod palette;
 mod pickers;
 mod queue;
@@ -115,10 +116,13 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// (and its thread) and drop the `preview` guard.
 fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     use moxen_agent_data::model::ThreadSource;
-    let source = &s.inspector.source;
-    if source.preview() {
+    if s.inspector.source.preview() {
         return false;
     }
+    // A thread that needs the person is worth a banner while another one has
+    // their attention, and a banner's click selects the thread it named.
+    notify::poll(s);
+    let source = &s.inspector.source;
     let Some(id) = s
         .selected
         .clone()

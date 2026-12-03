@@ -2114,6 +2114,15 @@ impl ThreadSource for ServerSource {
             queue: None,
         })
     }
+    fn thread_uuid(&self, id: ThreadId) -> Option<String> {
+        self.shared
+            .state
+            .lock()
+            .expect("live state")
+            .slots
+            .get(id)
+            .map(|slot| slot.uuid.clone())
+    }
     fn thread_at_uuid(&self, uuid: &str) -> Option<ThreadId> {
         self.shared
             .state

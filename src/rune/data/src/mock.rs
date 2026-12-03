@@ -2056,6 +2056,9 @@ impl ThreadSource for MockSource {
     fn search_state(&self) -> SearchState {
         self.search.clone()
     }
+    fn thread_uuid(&self, id: ThreadId) -> Option<String> {
+        self.threads.get(id).map(|_| format!("mock-{id}"))
+    }
     fn thread_at_uuid(&self, uuid: &str) -> Option<ThreadId> {
         uuid.strip_prefix("mock-")?
             .parse::<ThreadId>()

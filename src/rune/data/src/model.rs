@@ -853,6 +853,11 @@ pub trait ThreadSource {
     /// Takes a waiting message back and returns its text, to edit it.
     fn take_queued(&mut self, id: ThreadId, key: &str) -> Option<Prompt>;
     /// The thread the wire id names, for opening a search result.
+    /// The thread's id on the wire, for the things that leave the app: a
+    /// notification's click, a link, an export's own name.
+    fn thread_uuid(&self, _: ThreadId) -> Option<String> {
+        None
+    }
     fn thread_at_uuid(&self, _uuid: &str) -> Option<ThreadId> {
         None
     }
