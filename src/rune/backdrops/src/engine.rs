@@ -328,7 +328,7 @@ impl BackdropEngine {
             self.since_hdr_render = 0.0;
             self.last_render_key = Some(state_key);
 
-            let uniforms = SceneUniforms::from_input(
+            let mut uniforms = SceneUniforms::from_input(
                 width_pt,
                 height_pt,
                 input.scale,
@@ -338,6 +338,12 @@ impl BackdropEngine {
                 input.variant,
                 pointer,
             );
+            uniforms.extra = [
+                input.dt.clamp(0.0, 0.05),
+                if state_changed { 1.0 } else { 0.0 },
+                off_w as f32,
+                off_h as f32,
+            ];
             let ts = if record_timestamps {
                 gpu.query_set
                     .as_ref()

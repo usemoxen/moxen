@@ -20,6 +20,17 @@ struct SceneUniforms {
 @group(0) @binding(1) var noise_tex: texture_2d<f32>;
 @group(0) @binding(2) var smp_repeat: sampler;
 
+struct StarState {
+    pos_off: vec2f,
+    vel: vec2f,
+    energy: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+};
+
+@group(1) @binding(0) var<storage, read> star_sim: array<StarState>;
+
 const PI: f32 = 3.14159265;
 const TAU: f32 = 6.28318530;
 
@@ -254,9 +265,17 @@ struct StarOut {
         p = c + vec2f(ex * ct - ey * st, ex * st + ey * ct);
     }
 
+    // Apply compute-simulated gravitational deflection & orbital wake velocity
+    let sim = star_sim[id];
+    let use_sim = u.quality >= 0.5;
+    if use_sim {
+        p += sim.pos_off;
+    }
+
     let hero = select(0.0, 1.0, hash(seed + 7u) > 0.978 && r_norm > 0.25);
     let twinkle = 0.58 + 0.42 * sin(u.time * (1.0 + hash(seed + 8u) * 1.4) + hash(seed + 2u) * TAU);
-    let base_r = 0.95 + pow(max(hash(seed + 3u), 0.0), 3.6) * 2.5 + hero * 4.2;
+    let exc = select(0.0, sim.energy, use_sim);
+    let base_r = 0.95 + pow(max(hash(seed + 3u), 0.0), 3.6) * 2.5 + hero * 4.2 + exc * 1.35;
 
     let hue = hash(seed + 4u);
     let dark = u.dark > 0.5;
@@ -272,6 +291,9 @@ struct StarOut {
         if hero > 0.5 {
             tint_rgb *= 1.85;
         }
+        if exc > 0.02 {
+            tint_rgb = mix(tint_rgb, vec3f(0.95, 0.82, 0.68), exc * 0.65) * (1.0 + exc * 0.75);
+        }
     } else {
         if hue < 0.45 {
             tint_rgb = vec3f(0.32, 0.18, 0.14);
@@ -285,11 +307,22 @@ struct StarOut {
     let near = max(0.0, 1.0 - distance(p, u.pointer) / 145.0) * u.pointer_active;
     let core_att = smoothstep(0.06, 0.22, r_norm);
     let bg_att = select(1.0, 0.42, is_bg);
-    let alpha = clamp(((1.0 - r_norm * 0.55) * twinkle * core_att + near * 0.60) * bg_att, 0.0, 1.0)
+    let alpha = clamp(((1.0 - r_norm * 0.55) * twinkle * core_att + (near + exc * 0.5) * 0.55) * bg_att, 0.0, 1.0)
         * select(0.58, 0.85, dark);
 
     let q = QUAD[vi];
-    let world = p + q * base_r;
+    // Subtly elongate tidally-accelerated stars along their compute velocity vector
+    var local_world = q * base_r;
+    if use_sim {
+        let speed = length(sim.vel);
+        if speed > 8.0 {
+            let vdir = sim.vel / speed;
+            let vperp = vec2f(-vdir.y, vdir.x);
+            let stretch = 1.0 + min(speed * 0.022, 2.4);
+            local_world = vdir * (q.x * base_r * stretch) + vperp * (q.y * base_r);
+        }
+    }
+    let world = p + local_world;
     let ndc = vec2f(world.x / u.size.x * 2.0 - 1.0, 1.0 - world.y / u.size.y * 2.0);
     return StarOut(vec4f(ndc, 0.0, 1.0), q, vec4f(tint_rgb, alpha), hero);
 }
