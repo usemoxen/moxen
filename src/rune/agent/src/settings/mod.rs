@@ -16,7 +16,7 @@ use moxen_agent_data::{
     language::{self, message},
     mock::MockSource,
     model::ThreadSource,
-    settings::{SETTING_SECTIONS, Snapshot},
+    settings::{SETTING_SECTIONS, SettingKind, Snapshot},
 };
 use moxen_ui::{
     Palette, Theme,
@@ -190,7 +190,7 @@ impl Ui {
             self.source.read_updates();
         }
         match page {
-            "memory" => {
+            "memory-manager" => {
                 self.source.read_memories(None);
                 self.source.read_embeddings();
             }
@@ -249,6 +249,7 @@ pub fn nav_label(section: &str) -> &str {
         "provider:harness" => "Moxen Harness",
         "mcp" => "MCP servers",
         "skills" => "Skills",
+        "memory-manager" => "Memory manager",
         _ => SETTING_SECTIONS
             .iter()
             .find(|(id, _)| *id == section)
@@ -259,7 +260,10 @@ pub fn nav_label(section: &str) -> &str {
 fn group_of(section: &str) -> &'static str {
     match section {
         "providers" => "Providers",
-        "mcp" | "skills" => "Extensions",
+        "mcp" | "skills" | "memory-manager" => "Extensions",
+        // The harness and the ACP agents are extensions the server mounts,
+        // even though their settings live under provider: sections.
+        "provider:harness" | "provider:acp" => "Extensions",
         section if section.starts_with("provider:") => "Providers",
         _ => "Moxen",
     }
@@ -268,25 +272,35 @@ fn group_of(section: &str) -> &'static str {
 /// The pages the rail lists: the snapshot's own sections, plus the providers
 /// overview ahead of the per-provider pages, in the server's own order.
 pub fn rail_sections(snapshot: Option<&Snapshot>) -> Vec<String> {
+    let extensions = [
+        "provider:harness",
+        "provider:acp",
+        "mcp",
+        "skills",
+        "memory-manager",
+    ];
     let mut sections: Vec<String> = vec!["providers".into()];
-    if let Some(snapshot) = snapshot {
-        for section in snapshot.sections() {
-            if section == "skills" {
-                continue;
-            }
-            let owned = section.to_string();
-            if !sections.contains(&owned) {
-                sections.push(owned);
-            }
-        }
-        sections.push("skills".into());
+    let listed: Vec<String> = if let Some(snapshot) = snapshot {
+        snapshot
+            .sections()
+            .into_iter()
+            .map(|section| section.to_string())
+            .collect()
     } else {
-        for (id, _) in SETTING_SECTIONS {
-            if id != "skills" {
-                sections.push((*id).into());
-            }
+        SETTING_SECTIONS
+            .iter()
+            .map(|(id, _)| (*id).into())
+            .collect()
+    };
+    for section in &listed {
+        if !extensions.contains(&section.as_str()) && !sections.contains(section) {
+            sections.push(section.to_string());
         }
-        sections.push("skills".into());
+    }
+    for section in extensions {
+        if listed.iter().any(|known| known == section) || section == "memory-manager" {
+            sections.push(section.into());
+        }
     }
     sections
 }
@@ -303,6 +317,9 @@ fn nav_icon(section: &str, t: Palette) -> El {
         "git" => Some(&icons::GITBRANCH),
         "mcp" => Some(&icons::SERVER),
         "skills" => Some(&icons::PUZZLE),
+        "memory-manager" => Some(&icons::BRAIN),
+        "provider:harness" => Some(&icons::TERMINAL),
+        "provider:acp" => Some(&icons::BOT),
         "providers" => Some(&icons::PROVIDER),
         _ => None,
     };
@@ -578,4 +595,27 @@ fn title_style() -> rune::tok::TextStyle {
 pub fn open(s: &mut State, page: &str) {
     s.settings.open = true;
     s.settings.open_page(page);
+}
+
+/// Open the structured editor for one setting key (the snapshot `--editor`
+/// flag), so the editors can be rendered headlessly.
+pub fn open_editor(s: &mut State, key: &str) {
+    let Some(arc) = s.settings.snapshot() else {
+        return;
+    };
+    let Ok(snapshot) = arc.as_ref() else {
+        return;
+    };
+    let Some(view) = snapshot.settings.iter().find(|view| view.key == key) else {
+        return;
+    };
+    let editor = match &view.kind {
+        SettingKind::McpAccess => Editor::McpAccess(view.key.clone()),
+        SettingKind::WebOrder { .. } => Editor::WebOrder(view.key.clone()),
+        SettingKind::NativeTools { .. } => Editor::NativeTools(view.key.clone()),
+        SettingKind::ModelOverrides { .. } => Editor::ModelOverrides(view.key.clone()),
+        SettingKind::ModelPrices { .. } => Editor::ModelPrices(view.key.clone()),
+        _ => return,
+    };
+    s.settings.editor = Some(editor);
 }

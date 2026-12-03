@@ -62,6 +62,7 @@ fn initial() -> State {
     let args = rune::extra_args().to_vec();
     let mut screen = None;
     let mut page = None;
+    let mut editor = None;
     let mut at = 0;
     while at < args.len() {
         match args[at].as_str() {
@@ -73,12 +74,19 @@ fn initial() -> State {
                 at += 1;
                 page = args.get(at).cloned();
             }
+            "--editor" => {
+                at += 1;
+                editor = args.get(at).cloned();
+            }
             _ => {}
         }
         at += 1;
     }
     if screen.as_deref() == Some("settings") {
         settings::open(&mut s, page.as_deref().unwrap_or("general"));
+        if let Some(editor) = editor {
+            settings::open_editor(&mut s, &editor);
+        }
     }
     s
 }

@@ -19,7 +19,9 @@ pub fn view(s: &State, theme: Theme, snapshot: Option<&Snapshot>, width: f32) ->
         "providers" => return super::providers::overview(s, theme, snapshot, width),
         "mcp" => return super::listeditor::mcp_page(s, theme, snapshot, width),
         "skills" => return super::manager::skills(s, theme, snapshot, width),
-        "memory" => return super::manager::memory(s, theme, snapshot, width),
+        "memory-manager" => {
+            return super::manager::memory(s, theme, snapshot, width);
+        }
         page if page.starts_with("provider:") => {
             let mut out = super::providers::page(s, theme, snapshot, width);
             out.extend(generic(ui, snapshot, theme, width));
