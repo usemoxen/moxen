@@ -93,6 +93,9 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
+        // The TUI's own catalogs decide the words, from the system's locale
+        // until a settings table says otherwise.
+        moxen_agent_data::language::apply(None, None);
         let screen = Screen::from_args();
         let mut pickers = Pickers::default();
         let mut palette = CommandPalette::default();

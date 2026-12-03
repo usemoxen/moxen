@@ -517,8 +517,8 @@ impl<S: 'static> Menu<S> {
                     .min_h(0.)
                     .shrink()
                     .scroll(ScrollSpec::default())
-                    .scroll_edge_fade(8.)
-                    .scroll_margin(8.)
+                    .scroll_edge_fade(16.)
+                    .scroll_margin(16.)
                     .child(list),
             );
         }
