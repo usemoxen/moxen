@@ -86,6 +86,26 @@ fn message(id: &str, role: &str, text: &str, when: String) -> Value {
     json!({ "id": id, "role": role, "text": text, "createdAt": when, "turnId": format!("turn-{id}") })
 }
 
+/// The boundary row a compaction leaves: the provider's title, the summary it
+/// kept (wrapped in the tags it writes), why it happened and the counts.
+fn compacted(id: &str, secs: i64, before: i64, after: i64) -> Value {
+    let mut row = activity(
+        id,
+        "notice",
+        at(BASE, secs),
+        json!({
+            "notice": "compacted",
+            "provider": "claude",
+            "trigger": "auto",
+            "detail": "<analysis>The thread has run for 41 steps and the window is filling.\n</analysis><summary>The upload path only retries 429s, so a 503 from the storage edge is dropped. The attempts table is created but nothing writes to it yet, and the manifest is written before the last chunk lands.</summary>",
+            "before": before,
+            "after": after,
+        }),
+    );
+    row["summary"] = json!("Conversation compacted automatically");
+    row
+}
+
 /// A message the server wrote in place of a prompt: a hand-off summary.
 fn continued(id: &str, when: String) -> Value {
     let mut message = message(id, "user", "", when);
@@ -459,6 +479,8 @@ fn long() -> Fixture {
     )];
     activities.extend(read("r1", 20, "src/uploads/retry.ts", RETRY_TS));
     activities.extend(read("r2", 26, "src/uploads/client.ts", CLIENT_TS));
+    // The window filled mid-turn and the provider compacted on its own.
+    activities.push(compacted("k1", 46, 412_000, 96_000));
     activities.push(created("w1", 48, "src/uploads/retry.ts", RETRY_TS));
     activities.push(edit("e1", 60, "src/uploads/client.ts", CLIENT_DIFF));
     activities.push(created(

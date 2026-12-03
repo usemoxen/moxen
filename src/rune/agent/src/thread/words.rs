@@ -190,6 +190,36 @@ pub fn show_all(lines: usize) -> String {
     )
 }
 
+pub fn compacted_auto() -> &'static str {
+    own("the provider's own call", "lo decidió el proveedor")
+}
+
+pub fn compacted_asked() -> &'static str {
+    own("asked for", "a petición")
+}
+
+pub fn compacted_handoff() -> &'static str {
+    own("handed off", "traspasada")
+}
+
+pub fn compacted_tokens(before: &str, after: &str) -> String {
+    translate(
+        format!("{before} → {after} tokens"),
+        format!("{before} → {after} tokens"),
+    )
+}
+
+pub fn show_summary() -> &'static str {
+    own("Show all", "Mostrar todo")
+}
+
+pub fn compacted_open() -> &'static str {
+    own(
+        "Open the thread it carried on in",
+        "Abrir el hilo en el que siguió",
+    )
+}
+
 pub fn collapse() -> &'static str {
     own("Collapse", "Contraer")
 }

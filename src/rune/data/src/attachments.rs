@@ -185,6 +185,10 @@ pub struct Prompt {
     pub text: String,
     pub assets: Vec<Asset>,
     pub once: Option<String>,
+    /// Its place in the queue rather than for now: the conditions it waits on,
+    /// or the instant it goes out (`thread.turn.start`'s `queue` and
+    /// `scheduledFor`). `None` sends at once. Boxed so a draft stays small.
+    pub queue: Option<Box<crate::model::QueueSend>>,
 }
 
 impl From<String> for Prompt {
@@ -430,6 +434,7 @@ mod tests {
                 directory: false,
             }],
             once: None,
+            queue: None,
         }
         .wire();
         assert_eq!(

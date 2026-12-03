@@ -44,6 +44,24 @@ pub fn inline(body: &str, theme: Theme, width: f32) -> El {
         .w_full()
 }
 
+/// A boundary card's summary: inline markdown at the small size and a quiet
+/// ink, so a folded paragraph does not shout beside the reply it follows.
+pub fn inline_quiet(body: &str, theme: Theme, width: f32) -> El {
+    let t = theme.palette();
+    Markdown::new(body)
+        .style(
+            style(theme, width)
+                .paragraph_margin(0.0, 0.0)
+                .body_font(type_::SMALL)
+                .text(t.ink_2)
+                .muted(t.ink_3),
+        )
+        .selectable(true)
+        .build(&kit::kit(theme))
+        .key("inline")
+        .w_full()
+}
+
 /// The block that ends a reply still being written, as the prototype draws it.
 fn caret(theme: Theme, streaming: bool) -> El {
     let t = theme.palette();

@@ -181,7 +181,7 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
             );
         }
         // The compaction line: what the server says it will do, and the
-        // button that asks for it now (the mock carries no action).
+        // button that asks for it now.
         if let Some(threshold) = breakdown.threshold.filter(|value| *value > 0) {
             let line = language::fill("side.autoCompactsAt", &[("{at}", &tokens(threshold))]);
             out = out.child(
@@ -210,6 +210,9 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
                             t,
                         )
                         .fill(t.surface_raised_2)
+                        // The `/compact` maintenance turn: the thread's own
+                        // source carries it, and reads its rows back.
+                        .on_press(move |s: &mut State| s.inspector.source.compact(id))
                         .child(
                             text(language::desktop("Compact now", "Compactar ya"))
                                 .font(type_::SMALL)

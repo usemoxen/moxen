@@ -2111,6 +2111,7 @@ impl ThreadSource for ServerSource {
             text: queued.text,
             assets,
             once: None,
+            queue: None,
         })
     }
     fn thread_at_uuid(&self, uuid: &str) -> Option<ThreadId> {
@@ -2523,13 +2524,28 @@ impl ThreadSource for ServerSource {
             // A settled thread wakes on the send, as the TUI's does.
             "wakeSettled": true,
         });
-        if busy {
+        // A queued message carries the conditions it waits on and the instant
+        // it goes out, exactly as the TUI's `dispatchTurn` puts them on the
+        // same command. A scheduled send cannot steer, so it never carries
+        // `delivery` — the server queues it for its time.
+        let mut scheduled = false;
+        if let Some(queue) = &prompt.queue {
+            command["queue"] = queue.wire();
+            if let Some(at) = &queue.scheduled_for {
+                command["scheduledFor"] = at.clone().into();
+                scheduled = true;
+            }
+            if let Some(reason) = queue.schedule_reason {
+                command["scheduleReason"] = reason.wire().into();
+            }
+        }
+        if busy && !scheduled {
             command["delivery"] = match delivery {
                 Delivery::Steer => "steer",
                 Delivery::Queue => "queue",
             }
             .into();
-        } else if let Some(mode) = &prompt.once {
+        } else if !busy && let Some(mode) = &prompt.once {
             command["interactionMode"] = mode.clone().into();
         }
         background_result(&self.shared, move |wire, shared| {
@@ -2678,6 +2694,33 @@ impl ThreadSource for ServerSource {
         };
         background(&self.shared, move |wire| {
             wire.dispatch("thread.turn.interrupt", json!({ "threadId": uuid }))
+                .map(|_| ())
+                .map_err(|error| problem(&error, None))
+        });
+    }
+    fn compact(&mut self, id: ThreadId) {
+        let (uuid, busy) = {
+            let state = self.shared.state.lock().expect("live state");
+            let Some(slot) = state.slots.get(id) else {
+                return;
+            };
+            (
+                slot.uuid.clone(),
+                matches!(slot.thread.status, Status::Running | Status::Held),
+            )
+        };
+        // `/compact` rides the ordinary turn command: the server turns it into
+        // the provider's own compaction, and refuses it when it cannot. Mid-turn
+        // it waits its turn rather than steering (the TUI's `compactSession`).
+        let mut command = json!({
+            "threadId": uuid,
+            "message": { "text": "/compact" },
+        });
+        if busy {
+            command["delivery"] = "queue".into();
+        }
+        background(&self.shared, move |wire| {
+            wire.dispatch("thread.turn.start", command)
                 .map(|_| ())
                 .map_err(|error| problem(&error, None))
         });
@@ -7835,6 +7878,7 @@ mod tests {
             text: text.into(),
             assets: vec![asset.clone()],
             once: Some(once.into()),
+            queue: None,
         };
         source.send_message(0, with("inspect", "review"), Delivery::Queue);
         expect(
@@ -8384,6 +8428,93 @@ mod tests {
             )
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A queued message carries its conditions and its time on the very
+    /// command the TUI sends (`dispatchTurn` with `queue` and `scheduledFor`):
+    /// the whole policy, and no `delivery`, because a scheduled send cannot
+    /// steer.
+    #[cfg(unix)]
+    #[test]
+    fn a_queued_send_matches_the_tui_payload() {
+        let dir = std::env::temp_dir().join(format!("moxen-queue-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("s.sock");
+        let _ = std::fs::remove_file(&path);
+        let commands = fake_server(path.clone()).commands;
+        let mut source = ServerSource::connect(path.to_string_lossy().into_owned());
+        wait_for("the thread list", || !source.list_threads().is_empty());
+        source.focus(0);
+        let mut prompt: Prompt = "resume the migration".into();
+        prompt.queue = Some(Box::new(crate::model::QueueSend {
+            conditions: vec![crate::model::QueueCondition::Reset {
+                provider: "claude".into(),
+                window: crate::model::UsageWindow::Session,
+                resets_at: None,
+            }],
+            held: false,
+            order: 0,
+            sequential: true,
+            continuation: crate::model::Continuation::SameThread,
+            scheduled_for: Some("2026-09-25T12:00:00.000Z".into()),
+            schedule_reason: Some(crate::model::ScheduleReason::UsageReset),
+        }));
+        // The thread is running, and a scheduled send still never steers.
+        source.send_message(0, prompt, Delivery::Queue);
+        wait_for("the command", || !commands.lock().unwrap().is_empty());
+        let command = commands.lock().unwrap()[0].clone();
+        assert_eq!(
+            command,
+            json!({
+                "type": "thread.turn.start",
+                "threadId": "t1",
+                "message": { "text": "resume the migration" },
+                "wakeSettled": true,
+                "queue": {
+                    "conditions": [
+                        { "type": "reset", "provider": "claude", "window": "session", "resetsAt": null }
+                    ],
+                    "held": false,
+                    "order": 0,
+                    "sequential": true,
+                    "continuation": "same-thread",
+                },
+                "scheduledFor": "2026-09-25T12:00:00.000Z",
+                "scheduleReason": "usage-reset",
+            })
+        );
+        std::fs::remove_dir_all(&dir).expect("remove test socket");
+    }
+
+    /// Compaction is the TUI's: the ordinary turn command carrying
+    /// `/compact`, queued behind a running turn. There is no dedicated
+    /// command, and nothing wakes a settled thread to compact it.
+    #[cfg(unix)]
+    #[test]
+    fn compact_sends_the_maintenance_turn_the_tui_sends() {
+        let dir = std::env::temp_dir().join(format!("moxen-compact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("s.sock");
+        let _ = std::fs::remove_file(&path);
+        let commands = fake_server(path.clone()).commands;
+        let mut source = ServerSource::connect(path.to_string_lossy().into_owned());
+        wait_for("the thread list", || !source.list_threads().is_empty());
+        source.focus(0);
+        source.compact(0);
+        wait_for("the command", || !commands.lock().unwrap().is_empty());
+        let command = commands.lock().unwrap()[0].clone();
+        assert_eq!(
+            command,
+            json!({
+                "type": "thread.turn.start",
+                "threadId": "t1",
+                "message": { "text": "/compact" },
+                // The fixture's thread is running, so the maintenance turn
+                // waits its turn instead of steering into it.
+                "delivery": "queue",
+            })
+        );
+        std::fs::remove_dir_all(&dir).expect("remove test socket");
     }
 
     #[cfg(unix)]

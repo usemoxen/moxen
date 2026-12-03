@@ -21,7 +21,7 @@ mod thread;
 mod words;
 
 use moxen_agent_data::language;
-use moxen_agent_data::model::ThreadSource as _;
+use moxen_agent_data::model::{ThreadId, ThreadSource as Source};
 use moxen_ui::{
     controls::icon_button,
     icons,
@@ -104,6 +104,41 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => false,
     }
+}
+
+/// Runs before each frame: the transcript follows its source, appending what
+/// arrived since the last frame.
+///
+/// The panel's preview source is not a source to follow — the stills draw the
+/// fixture thread they were taken from — so this is the one line the
+/// app-integration pass changes: hand `follow` the source the app settles on
+/// (and its thread) and drop the `preview` guard.
+fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
+    use moxen_agent_data::model::ThreadSource;
+    let source = &s.inspector.source;
+    if source.preview() {
+        return false;
+    }
+    let Some(id) = s
+        .selected
+        .clone()
+        .and_then(|uuid| source.thread_at_uuid(&uuid))
+    else {
+        return false;
+    };
+    follow(&mut s.thread, source, id)
+}
+
+/// Points the transcript at a source's thread, and keeps it there: what the
+/// source holds now is appended to the rows on screen, so a group the reader
+/// unrolled stays unrolled and the viewport keeps its bottom while a reply
+/// grows. Returns whether the screen has to redraw.
+fn follow(thread: &mut thread::Thread, source: &dyn Source, id: ThreadId) -> bool {
+    if thread.origin == thread::Origin::Source && thread.source_id == id {
+        return thread.sync(source);
+    }
+    *thread = thread::Thread::from_source(source, id);
+    true
 }
 
 /// The state the app starts from, with the snapshot flags applied
@@ -448,6 +483,7 @@ fn main() {
                 s.model = 3;
             }),
         ],
+        poll: Some(poll),
         on_key: Some(key),
         ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), initial, view)
     })

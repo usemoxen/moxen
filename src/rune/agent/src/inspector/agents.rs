@@ -102,6 +102,44 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
             .px(10.)
             .py(8.);
         card = card.child(header);
+        // What it runs on: the provider's mark, its model and effort. A
+        // subagent can sit on a smaller model than the thread it serves.
+        if agent.model.is_some() {
+            let mut line = row().w_full().items_center().gap(6.);
+            if let Some(provider) = &agent.provider {
+                line = line.child(super::super::thread::markdown::provider_mark(
+                    theme, provider, 11.,
+                ));
+            }
+            if let Some(model) = &agent.model {
+                line = line.child(text(model).font(type_::SMALL).color(t.ink_2).wrap());
+            }
+            if let Some(effort) = &agent.effort {
+                line = line
+                    .child(text("·").font(type_::SMALL).color(t.ink_3))
+                    .child(text(effort).font(type_::SMALL).color(t.ink_3));
+            }
+            line = line.child(el().grow(1.));
+            if agent.stoppable {
+                let stop_id = agent.id.clone();
+                let stop = crate::words::own("Stop", "Detener");
+                line = line.child(
+                    button(
+                        row().h(22.).px(8.).items_center().gap(5.),
+                        &format!("agent-stop-{}", agent.id),
+                        stop,
+                        t,
+                    )
+                    .radius(5.)
+                    .fill(t.state_fail_soft)
+                    .hover_fill(t.state_fail_soft)
+                    .on_press(move |s: &mut State| s.inspector.source.stop_background(id, &stop_id))
+                    .child(icon(&crate::glyphs::STOP, 11.).color(t.state_fail_ink))
+                    .child(text(stop).font(type_::SMALL).color(t.state_fail_ink)),
+                );
+            }
+            card = card.child(line);
+        }
         if open {
             // The report: the agent's own transcript rows, under a rule.
             let body = report(s, id, &agent.id, t);

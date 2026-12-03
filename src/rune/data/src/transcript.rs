@@ -380,6 +380,41 @@ pub fn project(thread: &Value) -> Vec<Row> {
             ));
             continue;
         }
+        if kind == "notice" {
+            // Something the provider did to the session. A compaction is a
+            // boundary line; the other notices (a refused tool call, an MCP
+            // server that never came up) are not the transcript's business
+            // here. The summary arrives wrapped in `<analysis>` / `<summary>`
+            // tags, which the card never shows.
+            let payload = activity.get("payload");
+            let notice = payload.and_then(|payload| text(payload, &["notice"]));
+            if notice == Some("compacted") || notice == Some("compaction-stopped") {
+                rows.push((
+                    when,
+                    1_000_000 + n,
+                    Row {
+                        key: text(activity, &["id"]).unwrap_or_default().to_string(),
+                        message: compacted(
+                            text(activity, &["summary"]).unwrap_or("Conversation compacted"),
+                            payload
+                                .and_then(|payload| text(payload, &["detail"]))
+                                .and_then(compaction_summary),
+                            compact_reason(payload, text(activity, &["summary"]).unwrap_or("")),
+                            compact_tokens(payload),
+                            payload
+                                .and_then(|payload| {
+                                    ["toThreadId", "targetThreadId", "to"]
+                                        .iter()
+                                        .find_map(|key| text(payload, &[key]))
+                                })
+                                .map(str::to_string),
+                            clock(when),
+                        ),
+                    },
+                ));
+            }
+            continue;
+        }
         if kind != "reasoning" && !kind.starts_with("tool-call") {
             // The provider stopped the turn at its usage limit, or is wrapping
             // up before it does: the record of when it happened and when it
@@ -998,8 +1033,218 @@ fn parse_instructions_update_changes(
     }
 }
 
+/// The card a compaction leaves: its provider title, the summary it kept, why
+/// it happened, the counts when the source reports them, and where it went.
+fn compacted(
+    title: &str,
+    summary: Option<String>,
+    reason: crate::model::CompactReason,
+    tokens: Option<crate::model::Tokens>,
+    target: Option<String>,
+    at: String,
+) -> Message {
+    Message::Compacted {
+        title: crop(title, SUMMARY_CHARS),
+        summary: summary.map(|summary| crop(&summary, OUTPUT_CHARS)),
+        reason,
+        tokens,
+        target,
+        at,
+    }
+}
+
+/// Why a compaction happened: the payload's own `trigger` / `reason` when it
+/// says, then the title the provider wrote ("automatically" is the provider's
+/// own decision), and a manual `/compact` otherwise.
+fn compact_reason(payload: Option<&Value>, title: &str) -> crate::model::CompactReason {
+    use crate::model::CompactReason;
+    for key in ["reason", "trigger", "cause"] {
+        match payload.and_then(|payload| text(payload, &[key])) {
+            Some("auto" | "automatic") => return CompactReason::Auto,
+            Some("manual" | "user") => return CompactReason::Manual,
+            Some("handoff" | "hand-off" | "handover") => return CompactReason::Handoff,
+            _ => {}
+        }
+    }
+    let lower = title.to_ascii_lowercase();
+    if lower.contains("hand") {
+        CompactReason::Handoff
+    } else if lower.contains("automatically") || lower.contains("auto-compact") {
+        CompactReason::Auto
+    } else {
+        CompactReason::Manual
+    }
+}
+
+/// The conversation's size before and after, when the notice carries both.
+fn compact_tokens(payload: Option<&Value>) -> Option<crate::model::Tokens> {
+    let payload = payload?;
+    let read = |key: &str| -> Option<i64> {
+        payload
+            .get(key)
+            .and_then(Value::as_i64)
+            .or_else(|| payload.get("tokens")?.get(key).and_then(Value::as_i64))
+    };
+    let before = read("before")
+        .or_else(|| read("tokensBefore"))
+        .or_else(|| read("beforeTokens"))?;
+    let after = read("after")
+        .or_else(|| read("tokensAfter"))
+        .or_else(|| read("afterTokens"))?;
+    Some(crate::model::Tokens { before, after })
+}
+
+/// A compaction summary with the provider's own scaffolding taken out: the
+/// `<analysis>` it thought in, and everything after the `</summary>` close
+/// (`compactionSummary` in `src/tui/model/activity.ts`).
+pub fn compaction_summary(detail: &str) -> Option<String> {
+    let body = match detail.find("<summary>") {
+        Some(at) => {
+            let rest = &detail[at + "<summary>".len()..];
+            match rest.find("</summary>") {
+                Some(end) => &rest[..end],
+                None => rest,
+            }
+        }
+        None => {
+            // No `<summary>`: drop a leading `<analysis>` block if there is one.
+            let mut rest = detail;
+            if let Some(at) = detail.find("<analysis>") {
+                let after = &detail[at + "<analysis>".len()..];
+                rest = match after.find("</analysis>") {
+                    Some(end) => &after[end + "</analysis>".len()..],
+                    None => "",
+                };
+            }
+            rest
+        }
+    };
+    let cleaned = body
+        .replace("<analysis>", "")
+        .replace("</analysis>", "")
+        .replace("<summary>", "")
+        .replace("</summary>", "");
+    let cleaned = cleaned.trim();
+    (!cleaned.is_empty()).then(|| cleaned.to_string())
+}
+
+/// `text`, cut to `chars` characters with an ellipsis.
+fn crop(text: &str, chars: usize) -> String {
+    if text.chars().count() <= chars {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(chars.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// A compaction is a boundary row: the provider's title, what it kept (with
+    /// its own `<analysis>` scaffolding stripped), why it happened, and the
+    /// counts on either side. The other notices are not rows at all.
+    #[test]
+    fn a_compaction_is_one_boundary_row_and_other_notices_are_not_rows() {
+        let thread = json!({
+            "messages": [
+                {"id": "m1", "role": "user", "text": "go on", "turnId": "t1", "createdAt": "2026-11-16T10:00:00.000Z"},
+            ],
+            "activities": [
+                {
+                    "id": "k1", "kind": "notice", "tone": "info",
+                    "createdAt": "2026-11-16T10:05:00.000Z",
+                    "summary": "Conversation compacted automatically",
+                    "payload": {
+                        "notice": "compacted",
+                        "provider": "claude",
+                        "trigger": "auto",
+                        "detail": "<analysis>The window is filling.\n</analysis><summary>The retry policy and the failing 503 test are what matter.</summary>",
+                        "before": 412000,
+                        "after": 96000,
+                    },
+                },
+                {
+                    "id": "k2", "kind": "notice", "tone": "warn",
+                    "createdAt": "2026-11-16T10:06:00.000Z",
+                    "summary": "Auto mode refused a tool call",
+                    "payload": {"notice": "permission-denied", "detail": "bio"},
+                },
+                {
+                    "id": "k3", "kind": "notice", "tone": "info",
+                    "createdAt": "2026-11-16T10:07:00.000Z",
+                    "summary": "Conversation handed off",
+                    "payload": {"notice": "compacted", "trigger": "handoff", "toThreadId": "thread-9"},
+                },
+            ],
+        });
+        let rows = project(&thread);
+        let compacted: Vec<&Message> = rows
+            .iter()
+            .map(|row| &row.message)
+            .filter(|message| matches!(message, Message::Compacted { .. }))
+            .collect();
+        assert_eq!(compacted.len(), 2, "a refused call is not a compaction row");
+        let Message::Compacted {
+            title,
+            summary,
+            reason,
+            tokens,
+            target,
+            ..
+        } = compacted[0]
+        else {
+            unreachable!()
+        };
+        assert_eq!(title, "Conversation compacted automatically");
+        assert_eq!(
+            summary.as_deref(),
+            Some("The retry policy and the failing 503 test are what matter."),
+            "the analysis is the provider's own and never shown"
+        );
+        assert_eq!(*reason, crate::model::CompactReason::Auto);
+        assert_eq!(
+            *tokens,
+            Some(crate::model::Tokens {
+                before: 412_000,
+                after: 96_000,
+            })
+        );
+        assert!(target.is_none());
+        let Message::Compacted {
+            reason,
+            target,
+            tokens,
+            ..
+        } = compacted[1]
+        else {
+            unreachable!()
+        };
+        assert_eq!(*reason, crate::model::CompactReason::Handoff);
+        assert_eq!(target.as_deref(), Some("thread-9"));
+        assert!(tokens.is_none(), "a source without counts shows none");
+    }
+
+    /// The summary a compaction keeps, in the shapes providers wrap it in.
+    #[test]
+    fn a_compaction_summary_drops_the_providers_own_scaffolding() {
+        let summary = super::compaction_summary;
+        assert_eq!(
+            summary("<analysis>Thinking about it.</analysis><summary>Kept: the plan.</summary>")
+                .as_deref(),
+            Some("Kept: the plan.")
+        );
+        assert_eq!(
+            summary("<summary>Only a summary</summary>").as_deref(),
+            Some("Only a summary")
+        );
+        // Inline tags with no container still come out clean.
+        assert_eq!(
+            summary("Kept <analysis>this</analysis> and that.").as_deref(),
+            Some("and that.")
+        );
+        assert_eq!(summary("<analysis>Nothing kept.</analysis>"), None);
+        assert_eq!(summary("   "), None);
+    }
 
     #[test]
     fn a_message_that_has_not_run_waits_in_the_queue_not_the_transcript() {
@@ -1144,6 +1389,7 @@ mod tests {
                 Message::InstructionsUpdated { .. } => "instructions-updated".into(),
                 Message::UsageProtection { .. } => "usage-protection".into(),
                 Message::Continued { .. } => "continued".into(),
+                Message::Compacted { title, .. } => format!("compacted:{title}"),
             })
             .collect();
         // The empty finished reply (m3) and the context update have nothing to show.

@@ -15,7 +15,7 @@
 mod approval;
 mod blocks;
 mod composer;
-mod markdown;
+pub mod markdown;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -23,7 +23,11 @@ pub mod words;
 
 use std::collections::HashSet;
 
-use moxen_agent_data::thread_fixtures::{self, Fixture};
+use moxen_agent_data::{
+    model::{Message, Status, ThreadId, ThreadSource},
+    thread_fixtures::{self, Fixture},
+    transcript::Row,
+};
 use moxen_ui::{
     Theme, controls,
     tokens::{radius, type_},
@@ -36,16 +40,30 @@ pub use blocks::{Block, Decision};
 
 /// What the screen has to show: a conversation, a loading skeleton, or the
 /// empty state of a thread nobody has written in yet.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Loading,
     Empty,
     Ready,
 }
 
+/// Where a screen's rows came from: a fixture thread, or the source's own
+/// transcript for the open thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Fixture,
+    Source,
+}
+
 /// The open thread the transcript screen draws.
 pub struct Thread {
     pub fixture: Fixture,
+    /// The conversation the rows were projected from. A source's transcript
+    /// grows in place: what arrives is appended, never renumbered.
+    pub rows: Vec<Row>,
+    pub origin: Origin,
+    /// The thread's place in its source, when the rows came from one.
+    pub source_id: ThreadId,
     /// The rows grouped into what a reader scans.
     pub blocks: Vec<Block>,
     /// Groups and steps the reader unrolled, by key.
@@ -91,6 +109,9 @@ impl Thread {
         };
         Self {
             fixture,
+            rows,
+            origin: Origin::Fixture,
+            source_id: 0,
             blocks,
             open,
             full,
@@ -100,6 +121,60 @@ impl Thread {
             stage,
             opened: None,
         }
+    }
+
+    /// The open thread as its source holds it: the rows come from
+    /// `messages`, and the facts beside them from the source's own thread.
+    pub fn from_source(source: &dyn ThreadSource, id: ThreadId) -> Self {
+        let fixture = fact_fixture(source, id);
+        let rows = sourced(&source.messages(id));
+        let blocks = blocks::project(&rows, &fixture);
+        let (open, full) = unfolded(&blocks);
+        Self {
+            stage: if rows.is_empty() {
+                Stage::Empty
+            } else {
+                Stage::Ready
+            },
+            fixture,
+            rows,
+            origin: Origin::Source,
+            source_id: id,
+            blocks,
+            open,
+            full,
+            decision: None,
+            at_bottom: true,
+            far: false,
+            opened: None,
+        }
+    }
+
+    /// Applies what the source holds now, appending what is new. Rows never
+    /// move, so a group the reader unrolled stays unrolled and the viewport
+    /// keeps its place at the bottom while a reply grows.
+    ///
+    /// Returns whether anything changed, so the frame can skip the redraw.
+    pub fn sync(&mut self, source: &dyn ThreadSource) -> bool {
+        if self.origin != Origin::Source {
+            return false;
+        }
+        let messages = source.messages(self.source_id);
+        let arrived = sourced(&messages);
+        if arrived.len() == self.rows.len()
+            && arrived
+                .iter()
+                .zip(&self.rows)
+                .all(|(new, old)| new.message == old.message)
+        {
+            return false;
+        }
+        self.rows = arrived;
+        // The facts beside the rows move with them: a turn that started makes
+        // the reply stream and the status line say how long it has run.
+        self.fixture = fact_fixture(source, self.source_id);
+        self.blocks = blocks::project(&self.rows, &self.fixture);
+        true
     }
 
     /// The approval still waiting, if the dock shows one.
@@ -174,6 +249,78 @@ fn unfolded(blocks: &[Block]) -> (HashSet<String>, HashSet<String>) {
         }
     }
     (open, full)
+}
+
+/// The rows a source's transcript projects: keys are the row's place in the
+/// conversation, so an appended row never renumbers the ones before it and a
+/// group the reader unrolled stays unrolled.
+fn sourced(messages: &[Message]) -> Vec<Row> {
+    messages
+        .iter()
+        .enumerate()
+        .map(|(at, message)| Row {
+            key: format!("row-{at}"),
+            message: message.clone(),
+        })
+        .collect()
+}
+
+/// The facts beside a live thread's rows, read off the source: what its title
+/// bar, status line and composer show. Everything a still carries that a source
+/// does not report stays empty rather than invented.
+fn fact_fixture(source: &dyn ThreadSource, id: ThreadId) -> Fixture {
+    let threads = source.list_threads();
+    let thread = threads.get(id);
+    let usage = source.snapshot_usage(id);
+    let git = source.git(id);
+    let overview = git.overview.as_ref();
+    let changed = overview
+        .and_then(|overview| overview.status.as_ref())
+        .map(|status| (status.staged + status.unstaged + status.untracked) as usize)
+        .unwrap_or(0);
+    Fixture {
+        project: thread
+            .map(|thread| thread.project.clone())
+            .unwrap_or_default(),
+        title: thread
+            .map(|thread| thread.title.clone())
+            .unwrap_or_default(),
+        branch: overview
+            .and_then(|overview| overview.checked_out())
+            .unwrap_or_default()
+            .to_string(),
+        model: thread
+            .map(|thread| thread.model.clone())
+            .unwrap_or_default(),
+        driver: String::new(),
+        status: thread.map(|thread| thread.status).unwrap_or(Status::Idle),
+        uncommitted: changed,
+        elapsed: thread.and_then(|thread| {
+            thread
+                .started_at
+                .map(|started| started.elapsed().as_millis() as i64)
+        }),
+        meters: vec![],
+        context_percent: usage
+            .as_ref()
+            .and_then(|usage| {
+                usage
+                    .max
+                    .filter(|max| *max > 0)
+                    .map(|max| usage.used * 100 / max)
+            })
+            .unwrap_or(0),
+        context_used: usage.as_ref().map(|usage| usage.used).unwrap_or(0),
+        context_size: usage
+            .as_ref()
+            .and_then(|usage| usage.max)
+            .unwrap_or_default(),
+        thread: serde_json::json!({}),
+        // A source's waiting permissions arrive with its transcript's notices;
+        // the permission itself comes from the events, not the envelope.
+        permissions: vec![],
+        asks: vec![],
+    }
 }
 
 /// The screen: the conversation, the dock, the composer and the status line.

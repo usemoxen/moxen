@@ -129,7 +129,7 @@ impl Default for State {
         Self {
             source: Box::new(Fixtures::default()),
             settings: crate::settings::Ui::default(),
-            inspector: crate::inspector::Ui::default(),
+            inspector: crate::inspector::Ui::fixture(),
             stats: crate::stats_view::Ui::default(),
             queue: crate::queue::Ui::default(),
             research: crate::research_view::Ui::default(),

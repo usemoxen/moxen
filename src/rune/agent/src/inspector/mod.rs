@@ -92,6 +92,18 @@ pub struct Ui {
 }
 
 impl Ui {
+    /// The panel's own preview source: the fixture thread that orchestrates
+    /// work, with its plan, subagents, background tasks and git, so every tab
+    /// has something to draw before the app's real source is wired in.
+    pub fn fixture() -> Self {
+        Self {
+            source: MockSource::preview(),
+            ..Self::default()
+        }
+    }
+}
+
+impl Ui {
     pub fn toggle(&mut self) {
         self.open = !self.open;
     }

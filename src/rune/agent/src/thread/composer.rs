@@ -103,7 +103,7 @@ pub fn status(s: &State, theme: Theme, _column: f32) -> El {
 }
 
 /// `310k`, `1M`: a token count as the status line reads it.
-fn tokens(count: i64) -> String {
+pub fn tokens(count: i64) -> String {
     if count >= 1_000_000 && count % 1_000_000 == 0 {
         format!("{}M", count / 1_000_000)
     } else {
