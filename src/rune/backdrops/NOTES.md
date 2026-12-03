@@ -59,5 +59,13 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 - **Measured perf** (Apple M5, 1440×900@2x Standard): CPU p50 ~0.34 ms / p99 ~0.42 ms; cold single-frame GPU 2.08 ms.
 - **Planned upgrade**: Compute-simulated 3D solar-wind particle stream interacting dynamically with the pointer planet's magnetosphere.
 
+### 4. Haiku (`haiku`) — Lacquer Branch & Autumn Pond
+- **Identity**: Black lacquer with maki-e gold ink (dark) / sumi-e on washi paper (light). A single curved calligraphic branch reaches from the top-right with dry-brush *kasure* texture; a still pond along the bottom reflects the branch with refracted ripples from Bashō's unseen frog splashes (*kireji*); seasonal *kigo* supports autumn maple leaves (default), spring sakura petals, summer bioluminescent fireflies, and winter snow; a vermillion hanko chop sits at the right shoreline; pointer creates pond ripples or nudges falling leaves.
+- **Techniques**: Analytic curved-arc calligraphic branch SDF with procedural dry-brush noise, perspective-foreshortened elliptical ripple wave solver with refracted reflection sampling, rotated leaf-and-midrib SDF, and HDR bloom on summer fireflies.
+- **Visual revision**: v1 used straight stick segments with abrupt angles, thick pond rings, and a visible halo cutoff on summer fireflies. v2 replaced segments with smooth parabolically bowed arcs at organic acute branching angles, narrowed ripple rings (`2.0 pt`) for delicate silver speculars, and widened firefly halo falloff (`52 pt`) with smooth fade.
+- **Measured perf** (Apple M5, 1440×900@2x Standard): CPU p50 ~0.34 ms / p99 ~0.48 ms; GPU 1.18 ms.
+- **Planned upgrade**: Compute-simulated 2D shallow-water heightfield (`Rgba16Float` ping-pong) for persistent interactive ripples and real refracted reflections.
+
+
 
 

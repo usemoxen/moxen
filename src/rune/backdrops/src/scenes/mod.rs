@@ -177,6 +177,7 @@ pub struct SceneRegistry {
     opus: Option<opus::OpusPipeline>,
     sonnet: Option<FullscreenScene>,
     sol: Option<FullscreenScene>,
+    haiku: Option<FullscreenScene>,
 }
 
 impl SceneRegistry {
@@ -253,6 +254,7 @@ impl SceneRegistry {
             opus: None,
             sonnet: None,
             sol: None,
+            haiku: None,
         }
     }
 
@@ -300,6 +302,17 @@ impl SceneRegistry {
                         &self.bgl,
                         "backdrop-sol",
                         include_str!("../shaders/sol.wgsl"),
+                    )
+                });
+                pipe.draw(encoder, target, bg, ts);
+            }
+            SceneId::Haiku => {
+                let pipe = self.haiku.get_or_insert_with(|| {
+                    FullscreenScene::new(
+                        device,
+                        &self.bgl,
+                        "backdrop-haiku",
+                        include_str!("../shaders/haiku.wgsl"),
                     )
                 });
                 pipe.draw(encoder, target, bg, ts);
