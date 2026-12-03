@@ -3598,6 +3598,18 @@ function drainTransferSteps(steps: StoreSteps<unknown>): void {
 }
 
 /**
+ * The transfer's own refusal, thrown inside its transaction and caught just
+ * outside it: one stuck candidate rolls the whole move back, so the ids it
+ * carries are the candidates that could not move — and nothing else moved
+ * either. Internal to this pair of functions.
+ */
+class TransferStuck extends Error {
+  constructor(readonly stuck: ReadonlySet<string>) {
+    super("A queued message could not move, so nothing did.");
+  }
+}
+
+/**
  * SQLite: the manual-continue queue transfer as ONE transaction (MXN-397).
  * The destination's entry, message and activity rows and the source's moved
  * marks and interruption activity commit together or not at all, so no claim
@@ -3605,6 +3617,11 @@ function drainTransferSteps(steps: StoreSteps<unknown>): void {
  * or crash before the commit leaves both threads exactly as they were — the
  * source's queue untouched and still runnable there — and a retry moves
  * everything exactly once, each moved row keeping its source id.
+ *
+ * One stuck candidate refuses the whole move, never a partial one: the
+ * transaction throws before its first commit, so no row, timer or event of
+ * the candidates that could have moved escapes it (the JSONL engine's staged
+ * protocol had its own all-or-nothing migration for the same reason).
  *
  * The caller holds the queue admission lock (the manual continue takes it
  * around this call). This takes the source and destination thread locks, in
@@ -3638,8 +3655,14 @@ export async function transferQueuedMessages(
   const stuck = new Set<string>();
   if (store.transaction === undefined) return stuck;
   await withThreadLocks(store, [sourceId, destinationId], async () => {
-    const landed = store.transaction!((tx) => transferQueuedMessagesTx(tx, store, sourceId, destinationId, claim));
-    for (const id of landed.stuck) stuck.add(id);
+    try {
+      store.transaction!((tx) => transferQueuedMessagesTx(tx, store, sourceId, destinationId, claim));
+    } catch (error) {
+      // The sentinel is the refused move, not a fault: the transaction is
+      // already rolled back, and the caller answers with the stuck ids.
+      if (!(error instanceof TransferStuck)) throw error;
+      for (const id of error.stuck) stuck.add(id);
+    }
   });
   return stuck;
 }
@@ -3651,7 +3674,7 @@ function transferQueuedMessagesTx(
   sourceId: string,
   destinationId: string,
   claim: StageClaim | null,
-): { readonly stuck: ReadonlySet<string>; readonly moved: number } {
+): { readonly moved: number } {
   const stuck = new Set<string>();
   const turns = tx.readTurns(sourceId);
   const messages = tx.readMessages(sourceId);
@@ -3683,7 +3706,7 @@ function transferQueuedMessagesTx(
     // Moved entries land in their queue order, like the migration's staged
     // loop: it is what the Work queue shows and the user can reorder.
     .sort((left, right) => (left.queue?.order ?? Date.parse(left.createdAt)) - (right.queue?.order ?? Date.parse(right.createdAt)) || order(left, right));
-  if (movable.length === 0) return { stuck, moved: 0 };
+  if (movable.length === 0) return { moved: 0 };
   const destination = tx.readThreadRecord(destinationId);
   const existing = destination === null ? [] : tx.readTurns(destinationId);
   // The handoff turn stays first: moved entries wait on it even when the
@@ -3691,7 +3714,7 @@ function transferQueuedMessagesTx(
   const handoffTurn = [...existing].sort(order).find((turn) => !isTransferDestinationRequestId(turn.queue?.requestId)) ?? null;
   if (destination === null || handoffTurn === null) {
     for (const turn of movable) stuck.add(turn.id);
-    return { stuck, moved: 0 };
+    throw new TransferStuck(stuck);
   }
   const destinationMessages = tx.readMessages(destinationId);
   const destinationActivities = tx.readActivities(destinationId);
@@ -3741,13 +3764,17 @@ function transferQueuedMessagesTx(
     drainTransferSteps(markTransferMoved(tx, sourceId, sourceTurn, destinationId, target.id, now));
     moved += 1;
   }
+  // One stuck candidate refuses the whole move: throwing here rolls the
+  // transaction back, so the candidates that could have moved keep their
+  // rows, timers and events on the source — never a partial move.
+  if (stuck.size > 0) throw new TransferStuck(stuck);
   if (moved > 0) {
     tx.defer(() => {
       store.emit(destinationId, "turn-queued");
       store.emit(sourceId, "queue-changed");
     });
   }
-  return { stuck, moved };
+  return { moved };
 }
 
 /**

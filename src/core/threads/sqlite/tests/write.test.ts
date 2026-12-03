@@ -18,7 +18,7 @@ import { DEFAULT_CONFIG } from "../../../config.js";
 import type { BackendEvent } from "../../../events/bus.js";
 import { driverKey, executeTurn, runPromotedTurn, type TurnDriver } from "../../execute.js";
 import { beginResearchRun, continueThread, delegate, editWorkQueue, revertThread, runDueScheduledTurn, transferQueuedMessages, type OperationContext } from "../../operations.js";
-import { parseQueuePolicy, transferDestinationRequestId } from "../../queue.js";
+import { parseQueuePolicy, transferDestinationRequestId, transferRequestId } from "../../queue.js";
 import { completeTurn, createThread, holdPromotedTurn, interruptTurn, redeliverUnconfirmedSteers, requeueHeldDispatch, sendTurn, settleThread, unsettleThread } from "../../threads.js";
 import { openThreadStore, writeStoreFormatVersion, type StoreTransaction, type ThreadStore } from "../../store.js";
 import type { StoredActivity, StoredCheckpoint, StoredDelegation, StoredMessage, StoredThread, StoredTurn } from "../../types.js";
@@ -647,6 +647,43 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
     // moves also prove the transaction itself acquires nothing.
     expect(await sqlite.readTurns("thread-1")).toHaveLength(1);
     expect(await sqlite.readTurns("thread-2")).toHaveLength(0);
+  });
+
+  it("moves nothing when one candidate is stuck, whatever the others could have moved", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const ctx = { store: sqlite, storeRoot: sqliteRoot, config: DEFAULT_CONFIG, driverFor: () => { throw new Error("must not touch the provider"); } };
+    // The destination: a thread whose finished opener the moved entries wait on.
+    await createThread(sqlite, {
+      id: "thread-3", projectId: "project-1", title: "Destination", modelSelection: { ...MODEL },
+      runtimeMode: "full-access", interactionMode: "default", env: { mode: "local", path: sqliteRoot, branch: "main" },
+    });
+    const opener = await sendTurn(sqlite, "thread-3", { prompt: "handoff opener" });
+    await completeTurn(sqlite, "thread-3", opener.turn.id);
+    // A valid candidate, and an imported staged claim whose primary message
+    // never made it into the store: the claim cannot move, and everything
+    // moves together or nothing does (Neon review, MXN-399).
+    const valid = await sendTurn(sqlite, "thread-1", { prompt: "Move me", queue: { ...parseQueuePolicy({ conditions: [], order: 5 }), held: true } });
+    await sqlite.appendLedger("thread-1", "turns", {
+      ...turn("staged-claim", "thread-1", "queued"),
+      delivery: "queued",
+      completedAt: null,
+      queue: { ...parseQueuePolicy({ conditions: [], order: 6 }), held: true },
+      handoff: { requestId: transferRequestId("staged-claim"), destinationThreadId: "thread-3" },
+    } satisfies StoredTurn);
+    const events: BackendEvent[] = [];
+    sqlite.subscribe((event) => events.push(event));
+
+    const stuck = await transferQueuedMessages(ctx, "thread-1", "thread-3", null);
+    expect([...stuck]).toEqual(["staged-claim"]);
+    // The valid candidate never moved: still queued on the source, no
+    // interruption activity, no entry or message on the destination, and no
+    // event of a move that did not happen.
+    expect((await sqlite.readTurns("thread-1")).find((row) => row.id === valid.turn.id)).toMatchObject({ status: "queued" });
+    expect((await sqlite.readTurns("thread-1")).find((row) => row.id === "staged-claim")).toMatchObject({ status: "queued" });
+    expect((await sqlite.readActivities("thread-1")).some((row) => row.kind === "turn.interrupted" && row.turnId === valid.turn.id)).toBe(false);
+    expect((await sqlite.readTurns("thread-3")).some((row) => row.queue?.requestId === transferDestinationRequestId(valid.turn.id))).toBe(false);
+    expect((await sqlite.readMessages("thread-3")).some((row) => row.id === valid.turn.messageId)).toBe(false);
+    expect(events).toEqual([]);
   });
 
   it("rolls back a revert if one ledger deletion fails", async () => {
