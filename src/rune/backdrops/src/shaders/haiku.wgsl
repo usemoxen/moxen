@@ -21,6 +21,9 @@ struct SceneUniforms {
 @group(0) @binding(1) var noise_tex: texture_2d<f32>;
 @group(0) @binding(2) var smp_repeat: sampler;
 
+@group(1) @binding(0) var pond_tex: texture_2d<f32>;
+@group(1) @binding(1) var pond_smp: sampler;
+
 const PI: f32 = 3.14159265;
 const TAU: f32 = 6.28318530;
 
@@ -195,10 +198,12 @@ fn leaf_eval(local: vec2f, size: f32) -> vec2f {
     );
 
     if in.pt.y < water_y {
-        // Above water: calligraphic branch
-        let br = eval_branch(in.pt, w, h, t);
-        if br > 0.002 {
-            col = mix(col, ink_col, clamp(br * 0.88, 0.0, 0.92));
+        // Above water: calligraphic branch (bounded strictly to top-right quadrant)
+        if in.pt.x > w * 0.62 && in.pt.y < h * 0.34 {
+            let br = eval_branch(in.pt, w, h, t);
+            if br > 0.002 {
+                col = mix(col, ink_col, clamp(br * 0.88, 0.0, 0.92));
+            }
         }
 
         // Subtle blossoms / buds clinging to branch twigs in spring & winter
@@ -240,8 +245,10 @@ fn leaf_eval(local: vec2f, size: f32) -> vec2f {
             col = mix(col, hanko_red * stamp_k, in_seal * 0.92);
         }
     } else {
-        // Still pond surface: dark ink-indigo reflection + refracted ripples + wavering branch
+        // Still pond surface: dark ink-indigo reflection + GPU wave-equation heightfield refraction
         let depth = clamp((in.pt.y - water_y) / max(h - water_y, 1.0), 0.0, 1.0);
+        let pond_uv = vec2f(clamp(in.pt.x / w, 0.0, 1.0), depth);
+        let pde = select(vec4f(0.0), textureSampleLevel(pond_tex, pond_smp, pond_uv, 0.0), u.quality >= 0.5);
         let rip = eval_ripples(in.pt, water_y, w, t);
         let water_n = textureSampleLevel(
             noise_tex,
@@ -259,26 +266,29 @@ fn leaf_eval(local: vec2f, size: f32) -> vec2f {
         let shore_band = exp(-depth * 3.8);
         col = mix(col, pond_tint, (0.28 + 0.34 * shore_band) * select(0.55, 0.85, dark));
 
-        // Refracted, wavering reflection of the gold branch on the pond
-        let distort_x = (water_n.r - 0.5) * 18.0 + rip.y * 14.0;
-        let distort_y = (water_n.g - 0.5) * 8.0 + rip.x * 9.0;
+        // Refracted, wavering reflection of the gold branch driven by real PDE surface normals (dh/dx, dh/dy)
+        let distort_x = (water_n.r - 0.5) * 16.0 + rip.y * 8.0 + pde.b * 18.0;
+        let distort_y = (water_n.g - 0.5) * 7.0 + rip.x * 5.0 + pde.a * 11.0;
         let refl_pt = vec2f(in.pt.x + distort_x, water_y - (in.pt.y - water_y) * 2.4 + distort_y);
-        let br_refl = eval_branch(refl_pt, w, h, t) * (1.0 - depth * 0.75) * 0.34;
-        if br_refl > 0.002 {
-            col = mix(col, ink_col, br_refl);
+        if refl_pt.x > w * 0.62 && refl_pt.y < h * 0.34 {
+            let br_refl = eval_branch(refl_pt, w, h, t) * (1.0 - depth * 0.75) * 0.38;
+            if br_refl > 0.002 {
+                col = mix(col, ink_col, br_refl);
+            }
         }
 
-        // Crisp silver-blue specular highlights on expanding concentric pond ripples
+        // Crisp silver-blue specular highlights on real shallow-water wave slopes + concentric ripples
         let spec_c = select(
             srgb_to_linear(vec3f(0.24, 0.38, 0.60)),
-            srgb_to_linear(vec3f(0.72, 0.82, 0.96)),
+            srgb_to_linear(vec3f(0.74, 0.84, 0.98)),
             dark,
         );
-        let ripple_spec = clamp(rip.x * 0.42 + max(rip.y, 0.0) * 0.25, 0.0, 0.75);
+        let pde_spec = max(pde.a * 0.24 + pde.b * 0.10, 0.0) + abs(pde.r) * 0.08;
+        let ripple_spec = clamp(rip.x * 0.34 + max(rip.y, 0.0) * 0.18 + pde_spec * 0.55, 0.0, 0.62);
         if dark {
-            col += spec_c * ripple_spec * (1.0 - depth * 0.45);
+            col += spec_c * ripple_spec * (1.0 - depth * 0.42);
         } else {
-            col = mix(col, spec_c, ripple_spec * 0.42);
+            col = mix(col, spec_c, ripple_spec * 0.38);
         }
 
         // Delicate shoreline meniscus line

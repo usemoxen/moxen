@@ -1,6 +1,7 @@
 //! Scene uniform layout and lazy pipeline registry for all 13 model scenes.
 
 pub mod astra;
+pub mod haiku;
 pub mod lepidoptera;
 pub mod luna;
 pub mod opus;
@@ -180,7 +181,7 @@ pub struct SceneRegistry {
     opus: Option<opus::OpusPipeline>,
     sonnet: Option<FullscreenScene>,
     sol: Option<sol::SolPipeline>,
-    haiku: Option<FullscreenScene>,
+    haiku: Option<haiku::HaikuPipeline>,
     fable: Option<lepidoptera::LepidopteraPipeline>,
     mythos: Option<lepidoptera::LepidopteraPipeline>,
     astra: Option<astra::AstraPipeline>,
@@ -323,15 +324,10 @@ impl SceneRegistry {
                 pipe.draw(encoder, target, bg, dark, quality, ts);
             }
             SceneId::Haiku => {
-                let pipe = self.haiku.get_or_insert_with(|| {
-                    FullscreenScene::new(
-                        device,
-                        &self.bgl,
-                        "backdrop-haiku",
-                        include_str!("../shaders/haiku.wgsl"),
-                    )
-                });
-                pipe.draw(encoder, target, bg, ts);
+                let pipe = self
+                    .haiku
+                    .get_or_insert_with(|| haiku::HaikuPipeline::new(device, &self.bgl));
+                pipe.draw(encoder, target, bg, quality, ts);
             }
             SceneId::Fable => {
                 let pipe = self.fable.get_or_insert_with(|| {
