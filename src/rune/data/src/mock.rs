@@ -548,15 +548,16 @@ impl MockSource {
         }
         source.agents = work::agents(&json!({"subagentRows": [
             { "agentId": "explore", "agentType": "Explore", "description": "Trace keyboard focus",
-              "running": false, "lastMessage": "The picker restores focus on close." },
+              "running": false, "startedAt": past_iso(600),
+              "lastMessage": "The picker restores focus on close." },
             { "agentId": "review", "agentType": "Review", "description": "Review the reconnect path",
-              "running": true, "stoppable": true },
+              "running": true, "stoppable": true, "startedAt": past_iso(120) },
         ]}));
         source.background = Background::read(&json!({"live": true, "tasks": [
             { "taskId": "desktop-checks", "description": "Desktop checks", "toolName": "Bash",
-              "command": "cargo test" },
+              "command": "cargo test", "startedAt": past_iso(420) },
             { "taskId": "reconnect-watch", "description": "Watch reconnect events", "toolName": "Monitor",
-              "command": "watch reconnect", "stoppable": false },
+              "command": "watch reconnect", "startedAt": past_iso(90), "stoppable": false },
         ]})).tasks;
         // A tool approval, two questions and a proposed plan, one thread each.
         source.permissions[2] = Some(Permission {

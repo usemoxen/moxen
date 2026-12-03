@@ -423,7 +423,14 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         ));
     rail = if has_query {
         let hits = search_hits(ui, snapshot_ref);
-        let mut list = col().key("settings-results").gap(2.).grow(1.).min_h(0.);
+        let mut list = col()
+            .key("settings-results")
+            .gap(2.)
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .scroll(ScrollSpec::default())
+            .scroll_edge_fade(8.);
         if hits.is_empty() {
             list = list.child(
                 text(language::fill(
@@ -511,11 +518,17 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
             }
             nav = nav.child(group_el);
         }
+        // The nav list scrolls inside the rail; the heading and the
+        // search field stay fixed above it, and the faded edge shows the
+        // list continues past the modal's foot.
         rail.child(
             col()
-                .scroll(ScrollSpec::default())
+                .key("settings-rail-scroll")
+                .w_full()
                 .grow(1.)
                 .min_h(0.)
+                .scroll(ScrollSpec::default())
+                .scroll_edge_fade(8.)
                 .child(nav),
         )
     };

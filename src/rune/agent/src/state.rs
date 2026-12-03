@@ -67,6 +67,8 @@ pub struct State {
     pub source: Box<dyn ThreadSource>,
     /// The settings window's own state and mock data source.
     pub settings: crate::settings::Ui,
+    /// The thread inspector's own state.
+    pub inspector: crate::inspector::Ui,
     pub screen: Screen,
     pub pickers: Pickers,
     pub palette: CommandPalette,
@@ -115,6 +117,7 @@ impl Default for State {
         Self {
             source: Box::new(Fixtures::default()),
             settings: crate::settings::Ui::default(),
+            inspector: crate::inspector::Ui::default(),
             screen,
             pickers,
             palette,
