@@ -143,6 +143,6 @@ See [`docs/cli.md`](cli.md) for the full command and flag reference.
 
 ## Where data lives
 
-- **Thread store**: `~/.moxen/store.db` (SQLite in WAL mode; override the store root with `MOXEN_STORE_ROOT`). Inspect, check, or back up the store with `moxen store info`, `moxen store check`, and `moxen store backup <file>`.
+- **Thread store**: `~/.moxen/threads/store.db` (SQLite in WAL mode; override the store root with `MOXEN_STORE_ROOT`). Inspect, check, or back up the store with `moxen store info`, `moxen store check`, and `moxen store backup <file>`.
 - **Configuration**: `~/.moxen/config.json` (override with `MOXEN_CONFIG` or `--config <file>`).
 - **Credentials and secrets**: Provider CLIs (Claude Code, OpenCode, Codex, Antigravity, Mistral Vibe, ACP) and forge CLIs (`gh`, `glab`) own their own logins; Moxen never reads, copies, or stores their tokens and only observes credential presence for status display. Keys that Moxen itself needs — Moxen Harness profile API keys, MCP server `env` and `headers` secrets, web-search keys, and remote-pairing device tokens and TLS keys — are stored in the OS keychain (macOS Keychain, Windows Credential Manager, or libsecret). Config files store only a `keychain:<name>` reference or an environment variable name, never the secret value.
