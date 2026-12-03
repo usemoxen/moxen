@@ -12,8 +12,10 @@
  * On the JSONL engine these writes take `!delegations`, which is only ever
  * taken outside a thread lock: never call the store methods while holding a
  * thread's lock. On the SQLite engine the settle's transaction carries the
- * row write instead (`markDelegationSettleSteps` inside the mutation), so
- * the terminal turn and its notice marker commit together.
+ * row write instead (`markDelegationSettleSteps` inside the mutation, in a
+ * savepoint), so the terminal turn and its notice marker commit together —
+ * and a fault on the row write rolls back only the marker, leaving the
+ * settle written and the fault recorded as a store problem.
  */
 import { isMaintenanceTurn } from "./maintenance.js";
 import { storeStep, type MutationStore, type StoreSteps } from "./mutation.js";

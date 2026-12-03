@@ -868,17 +868,13 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
     }))).toBeNull();
   });
 
-  it.each([
-    ["the delegation write", "CREATE TRIGGER reject_delegation_settle BEFORE UPDATE ON delegations WHEN new.id = 'delegation' BEGIN SELECT RAISE(ABORT, 'delegation settle fault'); END"],
-    ["the terminal turn write", "CREATE TRIGGER reject_turn_settle BEFORE UPDATE ON turns WHEN new.status = 'completed' BEGIN SELECT RAISE(ABORT, 'turn settle fault'); END"],
-  ] as const)("leaves the whole settle unwritten when %s faults", async (_name, trigger) => {
+  it("leaves the whole settle unwritten when the terminal turn write faults", async () => {
     const { sqlite, sqliteRoot } = await engines();
     const db = rawForTest(storeDatabasePath(sqliteRoot));
     db.query("INSERT INTO delegations (id, parent_thread_id, child_thread_id, status, notify, prompt, created_at, updated_at, rest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run("delegation", "thread-1", "thread-2", "running", 1, "do it", AT, AT, "{}");
     const started = await sendTurn(sqlite, "thread-2", { prompt: "work", parentNotice: true });
-    db.exec(trigger);
-    const triggerName = trigger.split(" ")[2]!;
+    db.exec("CREATE TRIGGER reject_turn_settle BEFORE UPDATE ON turns WHEN new.status = 'completed' BEGIN SELECT RAISE(ABORT, 'turn settle fault'); END");
     // The baseline is taken with the trigger in place, so the version token
     // names the store as it is from here on: only this store's own writes
     // can move it.
@@ -894,12 +890,65 @@ describe.skipIf(!underBun)("the SQLite write half", () => {
       expect(await sqlite.readDelegations()).toEqual(before);
       expect(await sqlite.threadVersion("thread-2")).toBe(version);
     } finally {
-      db.exec(`DROP TRIGGER ${triggerName}`);
+      db.exec("DROP TRIGGER reject_turn_settle");
     }
     // The store still works: the settle retries whole.
     await completeTurn(sqlite, "thread-2", started.turn.id, { text: "done" });
     expect((await sqlite.readTurns("thread-2")).find((turn) => turn.id === started.turn.id)).toMatchObject({ status: "completed" });
     expect((await sqlite.readDelegations()).find((row) => row.id === "delegation")).toMatchObject({ settleGeneration: 1, status: "running" });
+  });
+
+  it("settles the turn and records a problem when the delegation bookkeeping faults, then a retry marks the row", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.query("INSERT INTO delegations (id, parent_thread_id, child_thread_id, status, notify, prompt, created_at, updated_at, rest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("delegation", "thread-1", "thread-2", "running", 1, "do it", AT, AT, "{}");
+    const started = await sendTurn(sqlite, "thread-2", { prompt: "work", parentNotice: true });
+    // A transient fault on the delegation write: before the savepoint, the
+    // whole settle rolled back and left a running turn this process owned
+    // but no longer tracked — wedged, because the orphan reconcile refuses
+    // to touch its own pid. The bookkeeping now rolls back alone.
+    db.exec("CREATE TRIGGER reject_delegation_settle BEFORE UPDATE ON delegations WHEN new.id = 'delegation' BEGIN SELECT RAISE(ABORT, 'delegation settle fault'); END");
+    await completeTurn(sqlite, "thread-2", started.turn.id, { text: "done" });
+    expect((await sqlite.readTurns("thread-2")).find((turn) => turn.id === started.turn.id)).toMatchObject({ status: "completed" });
+    expect((await sqlite.readActivities("thread-2")).some((row) => row.kind === "turn.completed")).toBe(true);
+    // The delegation row kept exactly what it had: the faulted write is gone.
+    const unmarked = (await sqlite.readDelegations()).find((row) => row.id === "delegation");
+    expect(unmarked?.status).toBe("running");
+    expect(unmarked?.settleGeneration).toBeUndefined();
+    // The fault is a store problem the user can see, not a silent loss.
+    expect(sqlite.storeProblems().some((problem) => problem.kind === "delegation-write")).toBe(true);
+    db.exec("DROP TRIGGER reject_delegation_settle");
+    // The fault gone, the next settle's bookkeeping lands in its own commit.
+    const second = await sendTurn(sqlite, "thread-2", { prompt: "more work", parentNotice: true });
+    await completeTurn(sqlite, "thread-2", second.turn.id, { text: "done again" });
+    expect((await sqlite.readDelegations()).find((row) => row.id === "delegation")).toMatchObject({ settleGeneration: 1, status: "running" });
+  });
+
+  it("settles and stops turns while the delegation write is persistently broken", async () => {
+    const { sqlite, sqliteRoot } = await engines();
+    const db = rawForTest(storeDatabasePath(sqliteRoot));
+    db.query("INSERT INTO delegations (id, parent_thread_id, child_thread_id, status, notify, prompt, created_at, updated_at, rest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("delegation", "thread-1", "thread-2", "running", 1, "do it", AT, AT, "{}");
+    const started = await sendTurn(sqlite, "thread-2", { prompt: "work", parentNotice: true });
+    db.exec("CREATE TRIGGER reject_every_delegation_update BEFORE UPDATE ON delegations BEGIN SELECT RAISE(ABORT, 'delegation write fault'); END");
+    // The turn settles anyway — the terminal row is never hostage to the
+    // delegation ledger — and the fault is recorded once.
+    await completeTurn(sqlite, "thread-2", started.turn.id, { text: "done" });
+    expect((await sqlite.readTurns("thread-2")).find((turn) => turn.id === started.turn.id)).toMatchObject({ status: "completed" });
+    const problems = sqlite.storeProblems().filter((problem) => problem.kind === "delegation-write");
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatchObject({ threadId: "thread-2" });
+    // A running turn can still be stopped: the interrupt's bookkeeping is
+    // swallowed the same way, so no fault can wedge a turn this process runs.
+    const running = await sendTurn(sqlite, "thread-2", { prompt: "more work", parentNotice: true });
+    const interrupted = await interruptTurn(sqlite, "thread-2", running.turn.id);
+    expect(interrupted.interrupted).toBe(true);
+    expect((await sqlite.readTurns("thread-2")).find((turn) => turn.id === running.turn.id)).toMatchObject({ status: "interrupted" });
+    // The delegation row never moved under the persistent fault.
+    const unmarked = (await sqlite.readDelegations()).find((row) => row.id === "delegation");
+    expect(unmarked?.status).toBe("running");
+    expect(unmarked?.settleGeneration).toBeUndefined();
   });
 
   it("settles a turn even when its delegation row cannot be decoded, and reports the bad row", async () => {

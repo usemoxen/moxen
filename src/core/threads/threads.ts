@@ -20,7 +20,7 @@ import { isMaintenanceTurn } from "./maintenance.js";
 import { isDraining, serverDrainingError } from "./drain.js";
 import { driverKindOfInstance, type InteractionMode, type ModelSelection, type RuntimeMode } from "../types.js";
 import { ThreadStore, type ThreadReads } from "./store.js";
-import { afterStoreCommit, runStoreSteps, storeStep, type MutationStore, type StoreSteps } from "./mutation.js";
+import { afterStoreCommit, runStoreSteps, runStoreStepsSync, storeStep, type MutationStore, type StoreSteps } from "./mutation.js";
 import { isKnownTurnStatus, type StoreProblem } from "./problems.js";
 import { ranTurns } from "./project.js";
 import { commitReviewDecision, commitReviewDecisionSteps, settleReviewDecision } from "./reviewtask.js";
@@ -844,13 +844,15 @@ async function thenDelegationWrites<T>(locked: (writes: DelegationWrites) => Pro
 /**
  * Queue what a settled turn owes its delegation: the review decision it wrote,
  * and, for `settled`, the notice obligation. On the SQLite writer the writes
- * run inside the settle's own transaction, so the terminal turn row, the
- * delegation row and its notice marker commit together — a fault on the
- * delegation write leaves the turn unsettled and nothing half-written. On the
- * JSONL engine they queue instead, to run once the thread lock is released
- * under the delegation ledger's own lock. Called under the thread lock before
- * the settle is announced, so a watcher the announcement releases still
- * counts as waiting on it.
+ * run inside the settle's own transaction — but in a savepoint, so a fault on
+ * the delegation write rolls back only the bookkeeping and is recorded as a
+ * store problem: the terminal turn row still commits, because a settle that
+ * rolls back whole leaves a running turn this process owns but no longer
+ * tracks, with an owner the orphan reconcile refuses to touch (Neon review,
+ * MXN-399). On the JSONL engine they queue instead, to run once the thread
+ * lock is released under the delegation ledger's own lock. Called under the
+ * thread lock before the settle is announced, so a watcher the announcement
+ * releases still counts as waiting on it.
  */
 function* queueDelegationWrites(
   io: MutationStore,
@@ -862,9 +864,16 @@ function* queueDelegationWrites(
 ): StoreSteps<void> {
   const watched = store.hasSettleWatch(threadId);
   if (review === null && settled === null) return;
-  if ("defer" in io) {
+  function* bookkeeping(): StoreSteps<void> {
     if (review !== null) yield* commitReviewDecisionSteps(io, review.rowId, threadId);
     if (settled !== null) yield* markDelegationSettleSteps(io, threadId, settled, watched);
+  }
+  if ("defer" in io) {
+    try {
+      io.attempt(() => runStoreStepsSync(bookkeeping()));
+    } catch (cause) {
+      store.noteDelegationWriteFailed(cause, threadId);
+    }
     return;
   }
   if (review !== null) writes.push({ store, threadId, run: () => commitReviewDecision(store, review.rowId, threadId) });

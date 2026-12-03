@@ -553,7 +553,9 @@ checkpoint and queue promotion, family settle or unsettle, a promotion put
 back on hold, the Work queue's edit and cancellation record, the conversation
 cut on revert, and quarantine commit their related edits together. A settle
 also commits the delegation rows it owes in the same transaction (MXN-398):
-the review decision and the notice marker ride the terminal turn's commit.
+the review decision and the notice marker ride the terminal turn's commit —
+in a savepoint, so a fault on those writes rolls back alone and the terminal
+turn still settles.
 Streaming appends
 still commit individually. The manual-continue queue transfer is one
 transaction (MXN-397): the destination's entry, message and activity rows and
@@ -627,9 +629,14 @@ performs. Single-key lookups (`id`, child, parent, idempotency key scoped to a
 lineage) are store methods answered from the schema v1 indexes here; the JSONL
 engine scans the ledger as the callers always did. A settle's delegation row
 and its notice marker ride the settle's own transaction (`queueDelegationWrites`
-writes inline there), so a fault on either the terminal turn or the delegation
-row leaves the turn unsettled and nothing half-written; on JSONL the same
-writes still run after the thread lock is released, under `!delegations`. A
+writes inline there), inside a savepoint: when nothing faults, the terminal
+turn, the delegation row and its notice marker still commit together, but a
+fault on the delegation write rolls back only the savepoint — the terminal
+turn commits, and the fault is recorded as a `delegation-write` store problem
+the user can see and clear. Without the savepoint, the whole settle rolled
+back and left a running turn its own process owned but no longer tracked,
+which no reconcile would touch; on JSONL the same writes still run after the
+thread lock is released, under `!delegations`. A
 delegated task's creation commits its child record, its delegation row and a
 research run's new membership together, so a fault leaves no untracked child
 and an idempotent retry is exactly-once. Research run record updates

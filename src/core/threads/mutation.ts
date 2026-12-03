@@ -11,14 +11,7 @@ export function* storeStep<T>(result: T | Promise<T>): StoreSteps<T> {
 /** Caller takes any thread locks first. JSONL keeps its existing write/effect order. */
 export async function runStoreSteps<T>(store: ThreadStore, run: (io: MutationStore) => StoreSteps<T>): Promise<T> {
   if (store.transaction) {
-    return store.transaction((tx) => {
-      const result = run(tx).next();
-      if (!result.done) {
-        void result.value.catch(() => undefined);
-        throw new Error("SQLite store mutation attempted to wait for asynchronous work.");
-      }
-      return result.value;
-    });
+    return store.transaction((tx) => runStoreStepsSync(run(tx)));
   }
   const steps = run(store);
   let step = steps.next();
@@ -31,6 +24,20 @@ export async function runStoreSteps<T>(store: ThreadStore, run: (io: MutationSto
       continue;
     }
     step = steps.next(value);
+  }
+  return step.value;
+}
+
+/**
+ * Run a store-steps generator to completion, refusing any step that waits
+ * for asynchronous work: a SQLite transaction is synchronous, so a pending
+ * promise inside one is a bug, and its rejection must not escape unobserved.
+ */
+export function runStoreStepsSync<T>(steps: StoreSteps<T>): T {
+  let step = steps.next();
+  while (!step.done) {
+    void Promise.resolve(step.value).catch(() => undefined);
+    throw new Error("SQLite store mutation attempted to wait for asynchronous work.");
   }
   return step.value;
 }
