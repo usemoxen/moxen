@@ -12,5 +12,5 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "6"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 regex = "1"
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 uuid = { version = "1", features = ["v4"] }
