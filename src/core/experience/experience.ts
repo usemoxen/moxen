@@ -21,6 +21,46 @@ export interface ReleaseNotes {
 
 /** Shipped with the build: release notes work offline and never advertise an uninstalled release. */
 export const RELEASES: readonly ReleaseNotes[] = [{
+  version: "0.2.1",
+  title: { en: "Web order for ChatGPT and Antigravity", es: "Orden web para ChatGPT y Antigravity" },
+  highlights: [
+    {
+      title: { en: "Web search and fetch order for ChatGPT and Antigravity", es: "Orden de búsqueda y descarga web para ChatGPT y Antigravity" },
+      body: {
+        en: "Choose which web tools the model should try first with providers.chatgpt and providers.antigravity webSearchOrder and webFetchOrder, as for the other providers. Sign in with ChatGPT can also switch its built-in tools off with disabledNativeTools.",
+        es: "Elige qué herramientas web debe probar primero el modelo con webSearchOrder y webFetchOrder de providers.chatgpt y providers.antigravity, como en los demás proveedores. Iniciar sesión con ChatGPT también puede apagar sus herramientas integradas con disabledNativeTools.",
+      },
+    },
+  ],
+  sections: [
+    {
+      title: { en: "Added", es: "Novedades" },
+      entries: [
+        {
+          en: "webSearchOrder and webFetchOrder for Sign in with ChatGPT and Antigravity. Antigravity has a native search but no native fetch, so its fetch order offers Moxen's web_fetch and Exa.",
+          es: "webSearchOrder y webFetchOrder para Iniciar sesión con ChatGPT y Antigravity. Antigravity tiene búsqueda nativa pero no descarga nativa, así que su orden de descarga ofrece web_fetch de Moxen y Exa.",
+        },
+        {
+          en: "disabledNativeTools for Sign in with ChatGPT removes the listed built-in tools from the model's list when a session starts.",
+          es: "disabledNativeTools para Iniciar sesión con ChatGPT quita de la lista del modelo las herramientas integradas indicadas al empezar una sesión.",
+        },
+      ],
+    },
+    {
+      title: { en: "Improved", es: "Mejoras" },
+      entries: [
+        {
+          en: "In Settings, the Moxen update card stays above the scrolling list, and the content leaves a column free for the scrollbar.",
+          es: "En Ajustes, la tarjeta de actualización de Moxen se queda sobre la lista con desplazamiento, y el contenido deja libre una columna para la barra de desplazamiento.",
+        },
+        {
+          en: "Release builds now have 45 minutes instead of 30, so a slow Windows runner is not cancelled.",
+          es: "Las compilaciones de versión tienen ahora 45 minutos en lugar de 30, para que un ejecutor lento de Windows no se cancele.",
+        },
+      ],
+    },
+  ],
+}, {
   version: "0.2.0",
   title: { en: "SQLite store, new providers and multi-account sign-in", es: "Almacén SQLite, nuevos proveedores e inicio de sesión con varias cuentas" },
   highlights: [
