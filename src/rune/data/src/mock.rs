@@ -852,10 +852,16 @@ impl ThreadSource for MockSource {
                 key: at.to_string(),
                 text: prompt.text.clone(),
                 images: vec![],
-                held: false,
+                held: prompt.queue.as_ref().is_some_and(|queue| queue.held),
                 agent: false,
-                scheduled: None,
-                condition_count: 0,
+                scheduled: prompt
+                    .queue
+                    .as_ref()
+                    .and_then(|queue| queue.scheduled_for.clone()),
+                condition_count: prompt
+                    .queue
+                    .as_ref()
+                    .map_or(0, |queue| queue.conditions.len()),
                 blocked: vec![],
                 earlier: at,
                 later: last - at,
@@ -1186,7 +1192,9 @@ impl ThreadSource for MockSource {
                 .entry(id)
                 .or_insert_with(|| Self::proposal_for(id, self.threads[id].title.clone()));
         }
-        if self.threads[id].status == Status::Running {
+        // A message with a place in the queue — conditions it waits on, or a
+        // time to go out — waits for it, running turn or not.
+        if self.threads[id].status == Status::Running || prompt.queue.is_some() {
             self.queues[id].push(prompt);
             return None;
         }
@@ -2317,6 +2325,66 @@ impl MockSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A queued send waits with its conditions even when the thread is idle,
+    /// and the queue reports them: what the queue modal draws.
+    #[test]
+    fn a_queued_send_waits_with_its_conditions() {
+        use crate::model::ThreadSource;
+        let mut source = MockSource::default();
+        // Thread 1 is idle in the fixtures.
+        source.focus(1);
+        let mut prompt: Prompt = "after the reset".into();
+        prompt.queue = Some(Box::new(QueueSend {
+            conditions: vec![
+                QueueCondition::Reset {
+                    provider: "claude".into(),
+                    window: UsageWindow::Session,
+                    resets_at: None,
+                },
+                QueueCondition::Thread {
+                    thread_id: "other".into(),
+                },
+            ],
+            held: true,
+            order: 0,
+            sequential: true,
+            continuation: Continuation::SameThread,
+            scheduled_for: None,
+            schedule_reason: None,
+        }));
+        source.send_message(1, prompt, Delivery::Queue);
+        let queued = source.queued(1);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].text, "after the reset");
+        assert_eq!(queued[0].condition_count, 2);
+        assert!(queued[0].held);
+        assert_eq!(queued[0].scheduled, None);
+        // The message waited: the thread did not start.
+        assert_ne!(source.list_threads()[1].status, Status::Running);
+    }
+
+    /// A scheduled send reports its instant, and is not held by default.
+    #[test]
+    fn a_scheduled_send_reports_when_it_goes_out() {
+        use crate::model::ThreadSource;
+        let mut source = MockSource::default();
+        let mut prompt: Prompt = "at noon".into();
+        prompt.queue = Some(Box::new(QueueSend {
+            scheduled_for: Some("2026-09-25T12:00:00.000Z".into()),
+            schedule_reason: Some(ScheduleReason::User),
+            sequential: true,
+            ..QueueSend::default()
+        }));
+        source.send_message(1, prompt, Delivery::Queue);
+        let queued = source.queued(1);
+        assert_eq!(
+            queued[0].scheduled.as_deref(),
+            Some("2026-09-25T12:00:00.000Z")
+        );
+        assert_eq!(queued[0].condition_count, 0);
+        assert!(!queued[0].held);
+    }
+
     /// Compacting a simulated thread leaves the boundary row the server's
     /// `/compact` turn would, with the counts on either side.
     #[test]

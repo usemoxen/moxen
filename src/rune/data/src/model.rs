@@ -20,6 +20,7 @@ use crate::{
     attachments::{Image, Picture, Prompt, Thumbnail},
     composer_menu::{Destination, Improvement, Inventory},
 };
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub type ThreadId = usize;
@@ -346,6 +347,220 @@ pub enum Delivery {
     Steer,
     /// Waits and runs once the turn ends.
     Queue,
+}
+
+/// A message's place in the queue rather than for now: what it waits for, or
+/// the instant it goes out. The TUI sends both on `thread.turn.start` (`queue`
+/// and `scheduledFor`), judged by the server's own admission pass.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QueueSend {
+    /// The conditions the admission pass judges, in the order they were added.
+    pub conditions: Vec<QueueCondition>,
+    /// Held back until someone releases it, whatever the conditions say.
+    pub held: bool,
+    /// Where in line; 0 keeps the order messages arrived in.
+    pub order: i64,
+    /// Run the thread again once this message finishes.
+    pub sequential: bool,
+    /// What follows the message when it is done.
+    pub continuation: Continuation,
+    /// The instant it goes out instead of waiting on conditions (`scheduledFor`).
+    pub scheduled_for: Option<String>,
+    /// Why it is scheduled: `usage-reset` marks a continue after a limit.
+    pub schedule_reason: Option<ScheduleReason>,
+}
+
+impl QueueSend {
+    /// The `queue` object the server reads, and the two scheduling fields
+    /// beside it — the TUI's own shape.
+    pub fn wire(&self) -> Value {
+        let mut queue = json!({
+            "conditions": self
+                .conditions
+                .iter()
+                .map(QueueCondition::wire)
+                .collect::<Vec<_>>(),
+            "held": self.held,
+            "order": self.order,
+            "sequential": self.sequential,
+            "continuation": self.continuation.wire(),
+        });
+        if self.conditions.is_empty() {
+            queue["conditions"] = json!([]);
+        }
+        queue
+    }
+
+    /// Whether a scheduled send replaces `delivery` on the wire: a message with
+    /// a time waits in the queue for it, and cannot steer.
+    pub fn scheduled(&self) -> bool {
+        self.scheduled_for.is_some()
+    }
+}
+
+/// One thing a queued message waits for (`QueueCondition` in
+/// `src/core/threads/queue.ts`, judged by the server's admission pass).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueCondition {
+    /// Not before this instant.
+    At { at: String },
+    /// Not until the window has at least `minimum` percent left.
+    Usage {
+        provider: String,
+        window: UsageWindow,
+        minimum: i64,
+    },
+    /// Not until the window resets.
+    Reset {
+        provider: String,
+        window: UsageWindow,
+        resets_at: Option<String>,
+    },
+    /// Not until a provider is exhausted or under protection.
+    Provider {
+        provider: String,
+        state: ProviderState,
+        mode: WaitMode,
+    },
+    /// Not until this thread is idle.
+    Thread { thread_id: String },
+    /// Not until a queued turn of this thread has run.
+    Entry { thread_id: String, turn_id: String },
+}
+
+impl QueueCondition {
+    pub fn wire(&self) -> Value {
+        match self {
+            Self::At { at } => json!({ "type": "at", "at": at }),
+            Self::Usage {
+                provider,
+                window,
+                minimum,
+            } => json!({
+                "type": "usage",
+                "provider": provider,
+                "window": window.wire(),
+                "minimum": minimum,
+            }),
+            Self::Reset {
+                provider,
+                window,
+                resets_at,
+            } => json!({
+                "type": "reset",
+                "provider": provider,
+                "window": window.wire(),
+                "resetsAt": resets_at,
+            }),
+            Self::Provider {
+                provider,
+                state,
+                mode,
+            } => json!({
+                "type": "provider",
+                "provider": provider,
+                "state": state.wire(),
+                "mode": mode.wire(),
+            }),
+            Self::Thread { thread_id } => json!({ "type": "thread", "threadId": thread_id }),
+            Self::Entry { thread_id, turn_id } => {
+                json!({ "type": "entry", "threadId": thread_id, "turnId": turn_id })
+            }
+        }
+    }
+}
+
+/// The usage window a condition watches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsageWindow {
+    Session,
+    Weekly,
+    /// Every reported window, so the latest reset of them all releases it.
+    All,
+}
+
+impl UsageWindow {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::Weekly => "weekly",
+            Self::All => "all",
+        }
+    }
+}
+
+/// The state of a provider a condition waits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderState {
+    Exhausted,
+    Protected,
+}
+
+impl ProviderState {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Exhausted => "exhausted",
+            Self::Protected => "protected",
+        }
+    }
+}
+
+/// Whether a provider condition waits for the state or for it to pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitMode {
+    After,
+    While,
+}
+
+impl WaitMode {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::After => "after",
+            Self::While => "while",
+        }
+    }
+}
+
+/// What follows a queued message once it has run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Continuation {
+    #[default]
+    SameThread,
+    /// The thread's stored conversation.
+    Stored,
+    /// The model's own choice of continuation.
+    Model,
+}
+
+impl Continuation {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::SameThread => "same-thread",
+            Self::Stored => "stored",
+            Self::Model => "model",
+        }
+    }
+}
+
+/// Why a message was scheduled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleReason {
+    /// Someone picked the time.
+    User,
+    /// A continue after a usage limit, sent when the window resets.
+    UsageReset,
+    /// A wake-up persisted while protection held the thread.
+    UsageHold,
+}
+
+impl ScheduleReason {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::UsageReset => "usage-reset",
+            Self::UsageHold => "usage-hold",
+        }
+    }
 }
 
 /// One message waiting for its turn, in the order it will run.
