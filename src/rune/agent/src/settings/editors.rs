@@ -1040,7 +1040,7 @@ fn model_prices(
     let footer = if set == 0 {
         message("mp.shippedSummary").to_string()
     } else {
-        language::fill("settings.models", &[("count", &set.to_string())])
+        language::fill("settings.models.other", &[("count", &set.to_string())])
     };
     let _ = (s, width);
     col()

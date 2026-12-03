@@ -126,7 +126,11 @@ pub fn closed_summary(view: &SettingView, snapshot: &Snapshot) -> String {
             if set == 0 {
                 message("settings.noneAny").into()
             } else {
-                fill("settings.models", &[("count", &set.to_string())])
+                if set == 1 {
+                    fill("settings.models.one", &[("count", "1")])
+                } else {
+                    fill("settings.models.other", &[("count", &set.to_string())])
+                }
             }
         }
         SettingKind::ModelPrices { .. } => {
@@ -134,7 +138,11 @@ pub fn closed_summary(view: &SettingView, snapshot: &Snapshot) -> String {
             if set == 0 {
                 message("mp.shippedSummary").into()
             } else {
-                fill("settings.models", &[("count", &set.to_string())])
+                if set == 1 {
+                    fill("settings.models.one", &[("count", "1")])
+                } else {
+                    fill("settings.models.other", &[("count", &set.to_string())])
+                }
             }
         }
         SettingKind::List(schema) => {
@@ -185,7 +193,20 @@ pub fn setting_row(
         description.push(' ');
         description.push_str(in_force);
     }
-    let (control, stack) = control(ui, snapshot, view, theme, width);
+    let (control, stack) = if let Some(reason) = &view.unavailable {
+        // The server says this setting can do nothing right now: the row
+        // says why instead of showing a control, as the TUI's card does.
+        (
+            text(reason)
+                .font(type_::SMALL)
+                .color(t.ink_disabled)
+                .w_full()
+                .wrap(),
+            false,
+        )
+    } else {
+        control(ui, snapshot, view, theme, width)
+    };
     let mut rows = vec![field::set_row(
         &row_key(&view.key),
         &view.label,
@@ -792,7 +813,7 @@ fn secret_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32) -> El {
         s.settings.drafts.remove(&key_for_save);
     })
     .child(
-        text(message("ui.save"))
+        text(language::desktop("Save", "Guardar"))
             .font(type_::UI_MEDIUM)
             .color(t.ink_inverse),
     );
@@ -833,7 +854,7 @@ fn open_editor_control(ui: &Ui, view: &SettingView, theme: Theme, summary: &str)
     }
     .child(icon(&icons::EDIT, 13.).color(t.ink_2))
     .child(
-        text(message("ui.edit"))
+        text(message("skills.edit"))
             .font(type_::UI_MEDIUM)
             .color(t.ink_1),
     );
@@ -882,7 +903,7 @@ fn list_control(ui: &Ui, view: &SettingView, schema: &ListSchema, theme: Theme) 
     })
     .child(icon(&icons::EDIT, 13.).color(t.ink_2))
     .child(
-        text(message("ui.edit"))
+        text(message("skills.edit"))
             .font(type_::UI_MEDIUM)
             .color(t.ink_1),
     );

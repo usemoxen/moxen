@@ -22,14 +22,14 @@ use moxen_ui::{
     Palette, Theme,
     controls::button,
     field, icons,
-    tokens::{radius, type_},
+    tokens::{Elevation, radius, type_},
 };
 use rune::{El, ScrollSpec, TextEdit, col, el, icon, row, text};
 
 use crate::State;
 
 /// How wide the rail is, in points.
-pub const RAIL: f32 = 248.;
+pub const RAIL: f32 = 260.;
 /// The page column never runs wider than this.
 pub const PAGE: f32 = 720.;
 
@@ -231,6 +231,7 @@ const GROUPS: [&str; 3] = ["Moxen", "Providers", "Extensions"];
 /// server's own label shows otherwise.
 pub fn nav_label(section: &str) -> &str {
     match section {
+        "providers" => message("settings.providers.heading"),
         "general" => "General",
         "defaults" => "New threads",
         "sessions" => "Sessions and usage",
@@ -325,20 +326,21 @@ fn nav_icon(section: &str, t: Palette) -> El {
     };
     if let Some(glyph) = glyph {
         icon(glyph, 15.).color(t.ink_2)
+    } else if let Some(kind) = section.strip_prefix("provider:") {
+        // A provider page: its brand mark, or the prototype's monogram for
+        // the providers without one.
+        if let Some(mark) = moxen_ui::marks::mark(kind) {
+            icon(mark, 15.).color(moxen_ui::marks::color(kind, t))
+        } else {
+            let mono = moxen_ui::marks::monogram(kind).unwrap_or(kind);
+            el().size(16., 16.)
+                .center()
+                .radius(4.)
+                .fill(t.overlay_selected)
+                .child(text(mono).font(type_::MICRO).color(t.ink_2))
+        }
     } else {
-        // A provider page: its initial in a small neutral tile, as the
-        // prototype's provider-mono marks the providers without logos.
-        let label = nav_label(section);
-        let initial = label
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_default();
         el().size(15., 15.)
-            .center()
-            .radius(3.)
-            .fill(t.ink_3)
-            .child(text(initial).font(type_::MICRO).color(t.surface_canvas))
     }
 }
 
@@ -401,11 +403,17 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         .key("settings-rail")
         .w(RAIL)
         .min_h(0.)
-        .gap(12.)
-        .px(10.)
-        .py(12.)
-        .fill(t.surface_panel)
-        .border_sides([0., 0., 1., 0.], t.line_1)
+        .h_full()
+        .gap(10.)
+        .px(12.)
+        .py(16.)
+        .border_sides([0., 1., 0., 0.], t.line_1)
+        .child(
+            text(message("settings.title"))
+                .font(type_::TITLE)
+                .color(t.ink_1)
+                .pl(8.),
+        )
         .child(field::search_field(
             "settings-search",
             "Search settings",
@@ -511,29 +519,26 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 .child(nav),
         )
     };
-    let page_width = width - RAIL;
-    let mut page = col()
-        .key("settings-page")
-        .grow(1.)
-        .min_w(0.)
-        .fill(t.surface_canvas);
-    let mut inner = col()
-        .key("settings-page-inner")
-        .max_w(PAGE)
-        .w_full()
-        .self_center()
-        .gap(4.)
-        .px(28.)
-        .pt(24.)
-        .pb(40.);
+    // The modal: about 1000 wide and 88% of the window below the title
+    // bar, centred over the app, which stays visible and dimmed behind it.
+    let margin = 24.;
+    let modal_w = (width - 2. * margin).min(1000.);
+    let below_bar = (height - crate::TITLEBAR).max(200.);
+    let modal_h = below_bar * 0.88;
+    let modal_x = ((width - modal_w) / 2.).max(margin);
+    let modal_y = crate::TITLEBAR + ((below_bar - modal_h) / 2.).max(0.);
+    let page_width = modal_w - RAIL;
+    let mut page = col().key("settings-page").grow(1.).min_w(0.).min_h(0.);
     let title = nav_label(&ui.page).to_string();
-    inner = inner.child(
+    page = page.child(
         row()
             .key("settings-head")
             .w_full()
             .items_center()
             .justify_between()
-            .pb(12.)
+            .px(28.)
+            .pt(20.)
+            .pb(10.)
             .child(text(title).font(title_style()).color(t.ink_1))
             .child(
                 button(
@@ -546,9 +551,17 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 .child(icon(&icons::CLOSE, 15.).color(t.ink_2)),
             ),
     );
+    let mut inner = col()
+        .key("settings-page-inner")
+        .max_w(PAGE)
+        .w_full()
+        .self_center()
+        .gap(12.)
+        .px(28.)
+        .pb(40.);
     if ui.snapshot().is_none() {
         inner = inner.child(
-            text(message("settings.loading"))
+            text(message("settings.reading"))
                 .font(type_::UI)
                 .color(t.ink_3),
         );
@@ -575,14 +588,35 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
             .clip_fade(0., 8., 0., 24.)
             .child(inner),
     );
-    let mut root = row()
-        .key("settings")
+    let modal = Elevation::Modal.apply(
+        row()
+            .key("settings-modal")
+            .role("dialog")
+            .label(message("settings.title"))
+            .absolute(modal_x, modal_y)
+            .w(modal_w)
+            .h(modal_h)
+            .radius(16.)
+            .fill(t.surface_canvas)
+            .clip_rounded(16.)
+            .modal(true, |s: &mut State| s.settings.close())
+            .child(rail)
+            .child(page),
+        theme,
+    );
+    let scrim = el()
+        .key("settings-scrim")
+        .absolute(0., 0.)
         .w_full()
         .h_full()
-        .fill(t.surface_canvas);
-    let _ = height;
-    root = root.child(rail).child(page);
-    root
+        .fill(t.scrim)
+        .on_press(|s: &mut State| s.settings.close());
+    el().key("settings-overlay")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .child(scrim)
+        .child(modal)
 }
 
 fn title_style() -> rune::tok::TextStyle {

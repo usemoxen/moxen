@@ -254,7 +254,7 @@ pub fn memory(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
         "memory-filter",
         "Filter memories",
         &ui.manager.memory_query,
-        message("mem.filter"),
+        language::desktop("Filter memories", "Filtrar recuerdos"),
         t,
     )));
     match memories {

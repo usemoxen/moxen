@@ -260,9 +260,8 @@ fn account_block(s: &State, theme: Theme, account: &ProviderAccountSummary, widt
     let ui = &s.settings;
     let t = theme.palette();
     let key = format!("account-{}", account.instance_id.replace(['/', '.'], "-"));
-    let mut head = row().w_full().items_center().gap(8.).flex_wrap();
-    head = head.child(provider_tile(&account.kind, t));
-    head = head.child(
+    // The name column: the account's mark, its name, its plan chip.
+    let mut name_col = col().gap(2.).child(
         text(if let Some(email) = &account.email {
             email.clone()
         } else {
@@ -271,27 +270,36 @@ fn account_block(s: &State, theme: Theme, account: &ProviderAccountSummary, widt
         .font(type_::UI_MEDIUM)
         .color(t.ink_1),
     );
-    if let Some(plan) = &account.plan_type {
-        head = head.child(plan_tag(plan, t));
-    }
     if let Some(reason) = &account.disabled_reason {
-        head = head.child(text(reason).font(type_::SMALL).color(t.state_fail_ink));
+        name_col = name_col.child(text(reason).font(type_::SMALL).color(t.state_fail_ink));
     } else if account.signed_in == Some(false) {
-        head = head.child(
+        name_col = name_col.child(
             text(message("settings.providers.notSignedIn"))
                 .font(type_::SMALL)
                 .color(t.ink_3),
         );
-    }
-    head = head.child(el().grow(1.));
-    if ui.accounts.login.as_deref() == Some(account.instance_id.as_str()) {
-        head = head.child(
+    } else if ui.accounts.login.as_deref() == Some(account.instance_id.as_str()) {
+        name_col = name_col.child(
             text(message("settings.providers.signingIn"))
                 .font(type_::SMALL)
                 .color(t.state_wait_ink),
         );
-    } else if account.enabled && account.disabled_reason.is_none() {
-        head = head.child(
+    }
+    let mut left = row()
+        .items_center()
+        .gap(10.)
+        .child(provider_tile(&account.kind, t));
+    if let Some(plan) = &account.plan_type {
+        left = left.child(name_col).child(plan_tag(plan, t));
+    } else {
+        left = left.child(name_col);
+    }
+    // The centre: the plan's meter and how long until it resets.
+    let centre = usage_meter(ui, theme, &account.instance_id);
+    // The actions: in-use mark or switch, and the settings disclosure.
+    let mut actions = row().items_center().gap(8.);
+    if account.enabled && account.disabled_reason.is_none() {
+        actions = actions.child(
             row()
                 .items_center()
                 .gap(5.)
@@ -302,55 +310,62 @@ fn account_block(s: &State, theme: Theme, account: &ProviderAccountSummary, widt
                         .color(t.ink_2),
                 ),
         );
-    } else {
+    } else if account.disabled_reason.is_none() {
         let (kind, id) = (account.kind.clone(), account.id.clone());
-        head = head.child(
-            button(
-                row().h(24.).px(8.).items_center().radius(radius::SM),
+        actions = actions.child(
+            field::secondary_button(
                 &format!("{key}-switch"),
-                &format!("Switch to {}", account.label),
-                t,
+                message("settings.providers.switchAccount"),
+                theme,
             )
-            .fill(t.surface_raised_2)
             .on_press(move |s: &mut State| {
                 s.settings.source.toggle_provider_account(&kind, &id, true);
-            })
-            .child(
-                text(message("settings.providers.switchAccount"))
-                    .font(type_::SMALL)
-                    .color(t.ink_1),
-            ),
+            }),
         );
     }
-    let mut block = col().key(&key).w_full().gap(8.);
+    let instance = account.instance_id.clone();
+    let open = ui.accounts.open.as_deref() == Some(account.instance_id.as_str());
+    actions = actions.child(
+        button(
+            row().size(24., 24.).center(),
+            &format!("{key}-toggle"),
+            &format!("Settings of {}", account.label),
+            t,
+        )
+        .fill(if open {
+            t.overlay_selected
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .on_press(move |s: &mut State| {
+            s.settings.accounts.open = Some(instance.clone());
+        })
+        .child(icon(&icons::SLIDERS, 13.).color(if open { t.ink_1 } else { t.ink_2 })),
+    );
+    let mut block = col().key(&key).w_full();
     if ui.hit.as_deref() == Some(account.label.as_str()) {
         block = block.fill(t.accent_soft);
     }
-    block = block.child(head);
-    block = block.child(usage_bars(ui, theme, &account.instance_id, width));
-    if ui.accounts.open.as_deref() == Some(account.instance_id.as_str()) {
-        block = block.child(login_flow(s, theme, account));
-        block = block.child(account_actions(s, theme, account));
-    } else {
-        let instance = account.instance_id.clone();
-        block = block.child(
-            row().child(
-                button(
-                    row().h(24.).px(8.).items_center().radius(radius::SM),
-                    &format!("{key}-toggle"),
-                    &format!("Settings of {}", account.label),
-                    t,
-                )
-                .on_press(move |s: &mut State| {
-                    s.settings.accounts.open = Some(instance.clone());
-                })
-                .child(
-                    text(language::desktop("Settings", "Ajustes"))
-                        .font(type_::SMALL)
-                        .color(t.accent_ink),
-                ),
-            ),
-        );
+    block = block.child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(12.)
+            .px(16.)
+            .py(8.)
+            .min_h(44.)
+            .child(left)
+            .child(centre)
+            .child(actions),
+    );
+    if open {
+        // Everything the disclosure holds sits in a padded inset under the
+        // row: the full usage breakdown, the sign-in flow, the actions.
+        let mut inset = col().gap(10.).px(16.).py(12.);
+        inset = inset.child(usage_bars(ui, theme, &account.instance_id, width));
+        inset = inset.child(login_flow(s, theme, account));
+        inset = inset.child(account_actions(s, theme, account));
+        block = block.child(el().w_full().fill(t.surface_sunk).py(1.).child(inset));
     }
     block
 }
@@ -565,22 +580,22 @@ fn quiet_action<S: 'static>(
 }
 
 fn provider_tile(kind: &str, t: moxen_ui::Palette) -> El {
+    if let Some(mark) = moxen_ui::marks::mark(kind) {
+        return el()
+            .size(18., 18.)
+            .center()
+            .child(rune::icon(mark, 17.).color(moxen_ui::marks::color(kind, t)));
+    }
     let color = match kind {
-        "claude" => t.provider_claude,
-        "codex" | "chatgpt" => t.provider_codex,
-        "opencode" => t.provider_opencode,
+        "chatgpt" => t.provider_codex,
         _ => t.ink_3,
     };
-    let initial = kind
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_default();
+    let mono = moxen_ui::marks::monogram(kind).unwrap_or(kind);
     el().size(18., 18.)
         .center()
         .radius(5.)
         .fill(color)
-        .child(text(initial).font(type_::MICRO).color(t.surface_canvas))
+        .child(text(mono).font(type_::MICRO).color(t.surface_canvas))
 }
 
 fn plan_tag(plan: &str, t: moxen_ui::Palette) -> El {
@@ -592,7 +607,59 @@ fn plan_tag(plan: &str, t: moxen_ui::Palette) -> El {
         .child(text(plan).font(type_::MICRO).color(t.accent_ink))
 }
 
-/// The plan usage bars of one account, from the limits the server reports.
+/// The one-line meter an account row carries in its centre: the plan's
+/// primary window, how full it is, and when it resets.
+fn usage_meter(ui: &super::Ui, theme: Theme, instance: &str) -> El {
+    let t = theme.palette();
+    let limits: Option<std::sync::Arc<moxen_agent_data::usage::LimitsData>> = ui.source.limits();
+    let catalog = match ui.source.catalog() {
+        moxen_agent_data::catalog::CatalogState::Ready(catalog) => Some(catalog),
+        _ => None,
+    };
+    let Some(provider) = provider_limits(limits.as_deref(), catalog.as_deref(), instance) else {
+        return row().grow(1.);
+    };
+    let groups = plan_usage_groups(&provider.windows);
+    let Some(usage_row) = groups.first().and_then(|group| group.rows.first()) else {
+        return row().grow(1.);
+    };
+    let percent = (usage_row.used_percent.clamp(0., 100.) / 100.).min(1.);
+    let high = usage_row.used_percent > 55.;
+    row()
+        .grow(1.)
+        .min_w(0.)
+        .max_w(280.)
+        .items_center()
+        .gap(8.)
+        .child(
+            row()
+                .grow(1.)
+                .min_w(0.)
+                .h(4.)
+                .radius(radius::FULL)
+                .fill(t.overlay_pressed)
+                .child(
+                    el().h(4.)
+                        .w((160. * percent as f32).max(4.))
+                        .radius(radius::FULL)
+                        .fill(if high { t.state_wait } else { t.accent }),
+                ),
+        )
+        .child(
+            text(format!("{}%", usage_row.used_percent.round()))
+                .font(type_::SMALL)
+                .color(if high { t.state_wait_ink } else { t.ink_2 })
+                .w(32.),
+        )
+        .children(usage_row.resets_at.as_deref().map(|reset| {
+            row()
+                .items_center()
+                .gap(4.)
+                .child(icon(&icons::REFRESH, 11.).color(t.ink_3))
+                .child(text(remaining(reset)).font(type_::SMALL).color(t.ink_3))
+        }))
+}
+
 fn usage_bars(ui: &super::Ui, theme: Theme, instance: &str, width: f32) -> El {
     let t = theme.palette();
     let limits: Option<std::sync::Arc<moxen_agent_data::usage::LimitsData>> = ui.source.limits();
@@ -704,12 +771,26 @@ fn updates_group(s: &State, theme: Theme) -> El {
                     .key(format!("update-{}", provider.id))
                     .w_full()
                     .items_center()
-                    .gap(8.)
-                    .child(text(name).font(type_::UI_MEDIUM).color(t.ink_1))
+                    .gap(12.)
+                    .px(16.)
+                    .py(8.)
+                    .min_h(44.)
                     .child(
-                        text(latest.as_deref().unwrap_or("—"))
-                            .font(type_::SMALL)
-                            .color(t.ink_3),
+                        col()
+                            .gap(2.)
+                            .child(text(name).font(type_::UI_MEDIUM).color(t.ink_1))
+                            .child(
+                                text(if let Some(latest) = latest.as_deref() {
+                                    language::fill(
+                                        "settings.update.available",
+                                        &[("{latest}", latest), ("{channel}", "")],
+                                    )
+                                } else {
+                                    message("settings.update.checkingLatest").to_string()
+                                })
+                                .font(type_::SMALL)
+                                .color(t.ink_3),
+                            ),
                     )
                     .child(el().grow(1.))
                     .child(
@@ -727,7 +808,7 @@ fn updates_group(s: &State, theme: Theme) -> El {
         }
         if !state.providers.is_empty() {
             rows.push(
-                row().w_full().justify_end().child(
+                row().w_full().justify_end().px(16.).py(10.).child(
                     field::primary_button(
                         "update-all",
                         message("settings.providers.updateAllButton"),
@@ -741,22 +822,14 @@ fn updates_group(s: &State, theme: Theme) -> El {
             );
         }
     }
-    rows.push(
-        row().w_full().items_center().gap(8.).child(
-            text(
-                updates
-                    .as_ref()
-                    .map(UpdateState::line)
-                    .unwrap_or_else(|| message("settings.update.checking").to_string()),
-            )
-            .font(type_::SMALL)
-            .color(t.ink_3),
-        ),
-    );
+    let note = updates
+        .as_ref()
+        .map(UpdateState::line)
+        .unwrap_or_else(|| message("settings.update.checking").to_string());
     field::group(
         "providers-updates",
         Some(language::desktop("Updates", "Actualizaciones")),
-        None,
+        Some(&note),
         rows,
         theme,
     )
