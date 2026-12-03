@@ -18,7 +18,13 @@ use crate::State;
 pub fn state(s: &State, id: ThreadId) -> DiffState {
     match s.inspector.source.tree_patch(id) {
         Some(Patch::Ready(files)) if !files.is_empty() => {
-            DiffState::new(rune_kit::diff::parse(&patch_text(&files)))
+            let mut state = DiffState::new(rune_kit::diff::parse(&patch_text(&files)));
+            // The first file stands open; the rest wait collapsed behind
+            // their summary rows, the way the review surface reads a patch.
+            for at in 1..files.len() {
+                state.set_collapsed(at, true);
+            }
+            state
         }
         _ => DiffState::new(Vec::new()),
     }
@@ -132,4 +138,31 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
 
 fn message_files(count: usize) -> &'static str {
     if count == 1 { "file" } else { "files" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rebuilt_patch_parses_to_every_file() {
+        let s = crate::State::default();
+        let id = s.inspector.thread;
+        let Some(Patch::Ready(files)) = s.inspector.source.tree_patch(id) else {
+            panic!("the mock has a patch");
+        };
+        let parsed = rune_kit::diff::parse(&patch_text(&files));
+        let names: Vec<String> = parsed
+            .iter()
+            .map(|f| f.new_path.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            names,
+            ["tests/picker.rs", "src/model_picker.rs", "src/workspace.rs"],
+            "every fixture file must survive the rebuild"
+        );
+        let state = state(&s, id);
+        assert!(!state.collapsed(0));
+        assert!(state.collapsed(1) && state.collapsed(2));
+    }
 }
