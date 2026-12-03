@@ -325,6 +325,25 @@ describe.skipIf(!underBun)("the store cut-over", () => {
     }
   });
 
+  it("starts no import on a connection that is closed, or that closes while its open is in flight", async () => {
+    const harness = await source();
+    const marker = readFileSync(path.join(harness.root, "store.json"));
+    const closed = connect(harness);
+    await closed.claimStore();
+    await closed.close();
+    await expect(closed.openStore()).rejects.toMatchObject({ code: "CONNECTION_CLOSED" });
+    const racing = connect(harness);
+    await racing.claimStore();
+    const opening = racing.openStore();
+    const refused = opening.then(() => null, (error: unknown) => error);
+    await racing.close();
+    expect(await refused).toMatchObject({ code: "CONNECTION_CLOSED" });
+    // Nothing was imported or stamped, and the claim is released.
+    expect(existsSync(path.join(harness.root, "server.lock"))).toBe(false);
+    expect(existsSync(path.join(harness.root, "store.db"))).toBe(false);
+    expect(readFileSync(path.join(harness.root, "store.json"))).toEqual(marker);
+  });
+
   it("never stamps the marker over an incomplete import, leaving the store recoverable", async () => {
     const harness = await source();
     const marker = readFileSync(path.join(harness.root, "store.json"));

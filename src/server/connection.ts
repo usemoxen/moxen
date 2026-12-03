@@ -1162,7 +1162,11 @@ export class DirectConnection implements ClientApi {
    * refuses with `FORMAT_TOO_NEW` before anything is created or imported.
    */
   private async openSqliteStore(): Promise<SqliteThreadStore> {
+    // A closed connection has released the claim: it must not start a worker
+    // or open the database against a store another server may now own.
+    if (this.closed) throw connectionClosed();
     const version = await readStoreVersion(this.storeRoot);
+    if (this.closed) throw connectionClosed();
     if (version !== SQLITE_STORE_FORMAT_VERSION) {
       await this.importJsonlLedgers();
       // The stamp is the last write, and only for a complete import: the
@@ -4313,6 +4317,10 @@ export class DirectConnection implements ClientApi {
     // An import closes its database and its worker exits before the store is
     // handed on; it stays marked unfinished, and running it again completes it.
     await importing?.report.catch(() => undefined);
+    // An open still in flight settles (it refuses once closed) before the
+    // handle is closed and the claim released, so it cannot start a worker
+    // or open the database after the lock is gone.
+    await this.storePromise?.catch(() => undefined);
     // The SQLite store's connection closes last, after every driver has
     // stopped writing through it; Windows keeps the file locked otherwise.
     this.sqliteStore?.close();

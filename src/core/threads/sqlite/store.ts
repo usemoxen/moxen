@@ -418,6 +418,7 @@ export class SqliteThreadStore extends ThreadStore {
       // caller's; the statements interpolate nothing else.
       attempt: checked((run) => {
         const name = `moxen_attempt_${(savepoints += 1)}`;
+        const effectsBefore = effects.length;
         this.db.exec(`SAVEPOINT ${name}`);
         let fault: unknown;
         let failed = false;
@@ -427,6 +428,8 @@ export class SqliteThreadStore extends ThreadStore {
         } catch (error) {
           fault = error;
           failed = true;
+          // Effects queued inside the rolled-back savepoint must not fire.
+          effects.length = effectsBefore;
           try {
             this.db.exec(`ROLLBACK TO SAVEPOINT ${name}`);
             this.db.exec(`RELEASE SAVEPOINT ${name}`);
