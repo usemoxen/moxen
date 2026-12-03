@@ -32,7 +32,8 @@ read-only here. Manage their original locations instead. Provider/system
 bundles and obsolete Moxen-managed copies are not editable inventory.
 
 Use `.agents/skills` for shared skills; Codex discovers that location natively,
-Claude's Moxen skill bridge exposes it, and the Harness reads it. A provider's
+Claude's Moxen skill bridge exposes it, and the Harness, Antigravity and ACP
+drivers read it. A provider's
 own discovery rules and duplicate-name precedence still apply. The page does
 not promise that every stored package is offered by every provider.
 
