@@ -180,7 +180,7 @@ A bad thread record reads as missing, a bad ledger line is skipped with its file
 
 The settings page files every key under General, Defaults, Sessions, Long threads, Agent context, Interface, Git and forges, one tab per provider (each in the same order: Defaults, Tools, Long threads, Sessions, Model prices, Setup, then what is particular to it), and MCP servers. Where a setting lives on the page never changes its key.
 
-**Model prices.** `providers.<claude|codex|opencode|antigravity|acp|harness>.model{Input,Output,CacheRead,CacheWrite}Prices` value a model's tokens in USD per million, as `model=price` pairs, one per line or comma-separated:
+**Model prices.** `providers.<claude|codex|chatgpt|opencode|antigravity|vibe|acp|harness>.model{Input,Output,CacheRead,CacheWrite}Prices` value a model's tokens in USD per million, as `model=price` pairs, one per line or comma-separated:
 
 ```bash
 moxen config set providers.opencode.modelInputPrices 'opencode-go/muse-spark-1.3-contributor=2'
@@ -226,8 +226,7 @@ Exa Search…) asks for its key and fills in the command; `mcpRunner` (`npx` by 
 `pnpm`, `yarn`) is what starts the npm ones. Exa uses its hosted server, so it installs nothing and takes the
 key as the `x-api-key` header.
 
-Which provider gets which server is set on the provider's own page (Settings → Claude Code,
-OpenCode or Moxen Harness → MCP servers), or with `providers.<claude|opencode|codex|harness>.mcpExclude`:
+Which provider gets which server is set on the provider's own page (Settings → provider tab → MCP servers), or with `providers.<claude|opencode|codex|chatgpt|antigravity|vibe|acp|harness>.mcpExclude`:
 the names of servers that provider does not get, comma-separated. Every server is on by default, so a
 server added later reaches every provider until switched off. A server switched off on its own entry
 (`disabled`) or limited by an older `providers` list on it stays out either way.
@@ -285,7 +284,7 @@ moxen skills providers --source agents --folder diagrams --providers all [--proj
 ```
 
 Omit `--project` for global packages. Sources are `agents` and `claude`; provider kinds are
-`claude`, `codex`, `opencode` and `harness`, not individual model or profile IDs. Each package's
+`claude`, `codex`, `opencode`, `harness`, `acp`, `antigravity` and `vibe`, not individual model or profile IDs. Each package's
 `.moxen-skill-routing.json` holds `{ "providers": ["codex", "harness"] }`. A missing or empty
 list means every provider that discovers the package, preserving existing skills. The choice stays
 with the package when it is disabled, imported or recovered from removal. It applies to new provider
@@ -370,11 +369,13 @@ moxen remote pair <address> <code>
 moxen --server <name> <command>
 moxen --json doctor
 moxen config path|show|set|get|list
-moxen store import
+moxen store path|info|sql|dump|check|backup|prune-legacy
 moxen projects list
 moxen projects resolve --cwd .
 moxen projects ensure --cwd . --project-policy create
 moxen providers list
+moxen providers accounts list|save|enable|disable|remove|login
+moxen providers chatgpt login|logout|pair-codex|status
 moxen models list --provider claudeAgent
 moxen models hide --provider opencode --model opencode/muse-spark-1.3-contributor-free
 moxen models show --provider opencode --model opencode/muse-spark-1.3-contributor-free
@@ -482,8 +483,9 @@ turns; `path` and `check` answer before any import exists (nothing else does):
 `--open` is accepted everywhere for script compatibility, but there is no desktop app to deep-link into: `opened.kind` is always `none`. The TUI (`moxen tui`) is the interactive interface; use `--open none` for headless runs.
 
 Provider updates run on the server machine: `moxen update claude`,
-`moxen update opencode`, or `moxen update codex`. They use each provider’s
-own updater and report the version before and after.
+`moxen update opencode`, `moxen update codex`, `moxen update antigravity`,
+`moxen update vibe`, or `moxen update --all` (all provider CLIs in parallel).
+They use each provider’s own updater and report the version before and after.
 
 `moxen self-update --check` says which Moxen the server is: its version, whether
 it is a `release` install (unpacked from a release archive, which carries a
