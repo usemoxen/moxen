@@ -11,10 +11,12 @@ mod settings;
 mod sidebar;
 mod slash;
 mod state;
+mod stats_view;
 #[cfg(test)]
 mod tests;
 mod words;
 
+use moxen_agent_data::language;
 use moxen_ui::{
     controls::icon_button,
     icons,
@@ -40,6 +42,10 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.settings.open {
             s.settings.close();
+            return true;
+        }
+        if s.stats.open {
+            s.stats.open = false;
             return true;
         }
         return false;
@@ -74,6 +80,7 @@ fn initial() -> State {
     let mut page = None;
     let mut editor = None;
     let mut tab = None;
+    let mut range = None;
     let mut at = 0;
     while at < args.len() {
         match args[at].as_str() {
@@ -93,6 +100,10 @@ fn initial() -> State {
                 at += 1;
                 tab = args.get(at).cloned();
             }
+            "--range" => {
+                at += 1;
+                range = args.get(at).cloned();
+            }
             _ => {}
         }
         at += 1;
@@ -102,6 +113,9 @@ fn initial() -> State {
         if let Some(editor) = editor {
             settings::open_editor(&mut s, &editor);
         }
+    }
+    if screen.as_deref() == Some("stats") {
+        stats_view::open(&mut s, range.as_deref());
     }
     if screen.as_deref() == Some("inspector") {
         // The panel belongs to an open thread. The stills of the agents
@@ -164,10 +178,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             )
             .child(icon(&icons::MARK, 18.).color(t.ink_1));
     }
+    let bar_title = if s.stats.open {
+        language::desktop("Stats", "Estadísticas").to_string()
+    } else {
+        title.map_or("New thread".to_string(), |t| t.title.clone())
+    };
     bar = bar.child(
-        text(title.map_or("New thread", |t| &t.title))
+        text(bar_title)
             .font(type_::UI_MEDIUM)
-            .color(t.ink_1),
+            .color(t.ink_1)
+            .grow(1.)
+            .min_w(0.),
     );
     // The inspector toggle: only an open thread has one to inspect.
     if title.is_some() {
@@ -182,7 +203,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .on_press(|s: &mut State| s.inspector.toggle()),
         );
     }
-    let content = if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
+    let content = if s.stats.open {
+        stats_view::view(s, theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
+    } else if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
         s.pickers
             .screen(theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
     } else {
