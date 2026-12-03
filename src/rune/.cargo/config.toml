@@ -1,0 +1,2 @@
+[alias]
+shot = ["run", "--locked", "-p", "moxen-agent", "--", "--size", "1440x900", "--scale", "2", "--snap"]

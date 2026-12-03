@@ -1,26 +1,45 @@
 # Moxen Agent — Rune desktop
 
-This standalone workspace does not connect to a Moxen server. The first
-checkpoint verifies the Rune revision, restores the Instrument tokens and
-bundles the Inter and JetBrains Mono variable fonts (SIL OFL 1.1; notices in
-`ui/fonts/`). The existing desktop remains in `src/desktop`.
+The standalone, fixture-only New thread preview. It does not read or connect to
+Moxen's server or settings, and submissions are kept only in memory. The existing
+client stays in `src/desktop`.
 
-Run from this directory with Rust and Cargo 1.95 or later:
+## Run and check
+
+From `src/rune`, with Rust and Cargo 1.95:
 
 ```sh
-cargo run -p moxen-agent
+cargo run --locked -p moxen-agent -- --theme dark --size 1440x900
 cargo fmt --check
-cargo clippy -- -D warnings
-cargo test
+cargo clippy --locked -- -D warnings
+cargo test --locked
 ```
 
-Rune's headless renderer needs a GPU but never opens or activates a window.
-To capture a 1440 × 900 point view at 2×:
+Omit `--theme` to follow the system appearance. The sidebar's appearance button
+switches between light and dark. Cmd/Ctrl+K opens fixture search, and Cmd/Ctrl+N
+returns to the draft. Enter sends to the fixture; Shift+Enter inserts a newline.
+
+The macOS prototype is the only desktop target exercised so far. A separate
+macOS CI job can run the three Rust checks from this workspace with Rust 1.95 and
+fetch the pinned Git dependency. A GPU is required for the screenshot path, not
+for the unit tests.
+
+## Off-screen snapshots
+
+Rune renders without creating or activating a window. The alias sets 1440 × 900
+points and a 2× scale (2880 × 1800 pixels):
 
 ```sh
 mkdir -p .private
-cargo run -p moxen-agent -- --snap .private/dark.png --theme dark --size 1440x900 --scale 2
+cargo shot .private/dark.png --theme dark --scene evening --at 1.2
+cargo shot .private/light.png --theme light --scene evening --at 1.2
+cargo run --locked -p moxen-agent -- --snap .private/small.png --theme dark --scene evening --size 1280x800 --scale 2
 ```
 
-`Cargo.toml` pins Rune and all nine upstream patches to one Git revision.
-When updating the pin, update the patches and lockfile together.
+`--scene still` fixes both the greeting and the Opus animation. Rune also offers
+`--tree <file>` for inspecting layout and `--chrome` for a diagnostic overlay of
+native window controls. Keep snapshots in `.private/` and out of Git.
+
+`Cargo.toml` pins Rune and all nine upstream patches to one Git revision. Update
+the patches and lockfile together. Inter and JetBrains Mono are bundled from
+Google Fonts under SIL OFL 1.1; the notices are in `ui/fonts/`.

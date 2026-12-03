@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod fixtures;
+mod galaxy;
 mod new_thread;
 mod sidebar;
 mod state;
@@ -79,7 +80,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .color(t.ink_1),
     );
     let content = match title {
-        None => new_thread::view(s, theme, w - if open { SIDEBAR } else { 0. }, h),
+        None => new_thread::view(
+            s,
+            theme,
+            w - if open { SIDEBAR } else { 0. },
+            h,
+            cx.is_reduced_motion(),
+        ),
         Some(thread) => col()
             .grow(1.)
             .center()
@@ -107,10 +114,29 @@ fn main() {
         fonts: tokens::FONTS,
         families: tokens::FAMILIES,
         min_size: Some((960., 600.)),
-        scenes: &[("evening", |s: &mut State| s.greeting = "Good evening")],
+        scenes: &[
+            ("evening", |s: &mut State| s.greeting = "Good evening"),
+            ("still", |s: &mut State| {
+                s.greeting = "Good evening";
+                s.still_backdrop = true;
+            }),
+            ("sonnet", |s: &mut State| {
+                s.greeting = "Good evening";
+                s.model = 1;
+            }),
+            ("sol", |s: &mut State| {
+                s.greeting = "Good evening";
+                s.model = 2;
+            }),
+            ("haiku", |s: &mut State| {
+                s.greeting = "Good evening";
+                s.model = 3;
+            }),
+        ],
         on_key: Some(key),
         ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), State::default, view)
     })
     .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18., 19.))
+    .compositor(galaxy::Galaxy::default())
     .run();
 }

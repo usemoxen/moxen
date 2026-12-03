@@ -359,7 +359,7 @@ fn recent(s: &State, t: Palette, narrow: bool) -> El {
     list
 }
 
-pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
+pub fn view(s: &State, theme: Theme, width: f32, height: f32, reduced_motion: bool) -> El {
     let t = theme.palette();
     let content_width = (width - 64.).clamp(0., 672.);
     let top = (height * 0.145 - 3.).max(64.);
@@ -380,6 +380,18 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         .grow(1.)
         .min_h(0.)
         .w_full()
+        .child(
+            rune::effect(crate::galaxy::SLOT)
+                .key("opus-backdrop")
+                .absolute(0., 0.)
+                .size(width, height - TITLEBAR)
+                .effect_data([
+                    f32::from(theme == Theme::Dark),
+                    f32::from(reduced_motion || s.still_backdrop),
+                    f32::from(s.model == 0),
+                    0.,
+                ]),
+        )
         .child(
             col()
                 .key("hero-scroll")

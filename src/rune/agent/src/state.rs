@@ -49,6 +49,7 @@ pub enum View {
 pub struct State {
     pub source: Box<dyn ThreadSource>,
     pub theme: Option<Theme>,
+    pub still_backdrop: bool,
     pub edit: TextEdit,
     pub query: TextEdit,
     pub attachments: Vec<PathBuf>,
@@ -75,6 +76,7 @@ impl Default for State {
         Self {
             source: Box::new(Fixtures::default()),
             theme: None,
+            still_backdrop: false,
             edit: TextEdit::default(),
             query: TextEdit::default(),
             attachments: Vec::new(),
