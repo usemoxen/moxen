@@ -41,16 +41,32 @@ impl ImageFormat {
 }
 
 /// An attachment's pixels: plain bytes plus the format tag. The UI crate
-/// turns these into whatever its framework renders.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// turns these into whatever its framework renders. `id` numbers each
+/// image as the GPUI app's `gpui::Image` used to, so a mock's `Picture`
+/// keys stay stable.
+#[derive(Clone, Debug, Eq)]
 pub struct Image {
+    pub id: u64,
     pub format: ImageFormat,
     pub bytes: Vec<u8>,
 }
 
+impl PartialEq for Image {
+    /// Two images match on their pixels and format, never on the `id` that
+    /// merely numbers them: `gpui::Image` compared the same way.
+    fn eq(&self, other: &Self) -> bool {
+        self.format == other.format && self.bytes == other.bytes
+    }
+}
+
 impl Image {
     pub fn from_bytes(format: ImageFormat, bytes: Vec<u8>) -> Self {
-        Self { format, bytes }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            format,
+            bytes,
+        }
     }
 }
 

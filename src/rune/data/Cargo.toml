@@ -6,6 +6,10 @@ rust-version = "1.95"
 license = "AGPL-3.0-only"
 publish = false
 
+[features]
+# Kept for parity with the GPUI crate: nothing in this crate renders.
+render-harness = []
+
 [dependencies]
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
