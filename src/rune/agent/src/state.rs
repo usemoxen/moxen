@@ -3,7 +3,24 @@ use std::{collections::HashSet, path::PathBuf};
 use moxen_ui::Theme;
 use rune::{ColorScheme, TextEdit, Tx};
 
-use crate::fixtures::{Draft, Fixtures, ThreadSource};
+use crate::{
+    fixtures::{Draft, Fixtures, ThreadSource},
+    palette::Palette as CommandPalette,
+    pickers::Pickers,
+};
+
+/// Which screen a run starts on: the app itself, or one of the snapshot-only
+/// screens the render harness asks for with `--screen`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Screen {
+    #[default]
+    Work,
+    Picker(crate::pickers::Kind),
+    /// The composer with its `/` or `$` menu open at the draft in `--draft`.
+    Slash,
+    /// The command palette over the app.
+    Palette,
+}
 
 pub const MODES: &[&str] = &["Build", "Research", "Orchestrate", "Review"];
 pub const MODELS: &[&str] = &["Opus 5.5", "Sonnet 5.5", "GPT-6.2-Sol", "Haiku 4.5"];
@@ -50,6 +67,9 @@ pub struct State {
     pub source: Box<dyn ThreadSource>,
     /// The settings window's own state and mock data source.
     pub settings: crate::settings::Ui,
+    pub screen: Screen,
+    pub pickers: Pickers,
+    pub palette: CommandPalette,
     pub theme: Option<Theme>,
     pub still_backdrop: bool,
     pub edit: TextEdit,
@@ -75,9 +95,29 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
+        // The TUI's own catalogs decide the words, from the system's locale
+        // until a settings table says otherwise.
+        moxen_agent_data::language::apply(None, None);
+        let screen = Screen::from_args();
+        let mut pickers = Pickers::default();
+        let mut palette = CommandPalette::default();
+        match screen {
+            Screen::Picker(kind) => pickers.open(kind),
+            Screen::Slash => pickers.draft(&arg_value("--draft").unwrap_or_else(|| "/".into())),
+            Screen::Palette => {
+                palette.show();
+                if let Some(query) = arg_value("--query") {
+                    palette.typed(&query);
+                }
+            }
+            Screen::Work => {}
+        }
         Self {
             source: Box::new(Fixtures::default()),
             settings: crate::settings::Ui::default(),
+            screen,
+            pickers,
+            palette,
             theme: None,
             still_backdrop: false,
             edit: TextEdit::default(),
@@ -104,6 +144,28 @@ impl Default for State {
                 12..=17 => "Good afternoon",
                 _ => "Good evening",
             },
+        }
+    }
+}
+
+/// One Rune argument's value (`--screen picker` → `picker`).
+fn arg_value(name: &str) -> Option<String> {
+    let args = rune::extra_args();
+    let at = args.iter().position(|arg| arg == name)?;
+    args.get(at + 1).cloned()
+}
+
+impl Screen {
+    /// `--screen palette|picker|slash [--kind ...] [--draft ...]`: the
+    /// snapshot flag the render harness passes through Rune's extra arguments.
+    pub fn from_args() -> Self {
+        match arg_value("--screen").as_deref() {
+            Some("picker") => Self::Picker(crate::pickers::Kind::from_flag(
+                arg_value("--kind").as_deref(),
+            )),
+            Some("slash") => Self::Slash,
+            Some("palette") => Self::Palette,
+            _ => Self::Work,
         }
     }
 }

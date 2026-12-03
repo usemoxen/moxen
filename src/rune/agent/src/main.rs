@@ -1,12 +1,18 @@
 #![forbid(unsafe_code)]
 
 mod fixtures;
+mod glyphs;
+mod look;
 mod new_thread;
+mod palette;
+mod pickers;
 mod settings;
 mod sidebar;
+mod slash;
 mod state;
 #[cfg(test)]
 mod tests;
+mod words;
 
 use moxen_ui::{
     controls::icon_button,
@@ -14,7 +20,7 @@ use moxen_ui::{
     tokens::{self, type_},
 };
 use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, icon, row, text};
-use state::{Picker, State};
+use state::State;
 
 const SIDEBAR: f32 = 280.;
 pub(crate) const TITLEBAR: f32 = 44.;
@@ -26,7 +32,11 @@ const MOD: &str = if cfg!(target_os = "macos") {
 
 fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
-        // Escape closes the settings window; it never stops a running turn.
+        // Escape closes the topmost overlay; it never stops a running turn.
+        if s.pickers.open.is_some() {
+            s.pickers.close();
+            return true;
+        }
         if s.settings.open {
             s.settings.close();
             return true;
@@ -38,7 +48,7 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match &ev.key {
         Key::Text(letter) if letter == "k" => {
-            s.toggle_picker(Picker::Search);
+            s.palette.toggle();
             true
         }
         Key::Text(letter) if letter == "n" => {
@@ -128,24 +138,29 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .font(type_::UI_MEDIUM)
             .color(t.ink_1),
     );
-    let content = match title {
-        None => new_thread::view(
-            s,
-            theme,
-            w - if open { SIDEBAR } else { 0. },
-            h,
-            cx.is_reduced_motion(),
-        ),
-        Some(thread) => col()
-            .grow(1.)
-            .center()
-            .gap(12.)
-            .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
-            .child(
-                text("Mock thread · transcript not connected")
-                    .font(type_::UI)
-                    .color(t.ink_3),
+    let content = if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
+        s.pickers
+            .screen(theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
+    } else {
+        match title {
+            None => new_thread::view(
+                s,
+                theme,
+                w - if open { SIDEBAR } else { 0. },
+                h,
+                cx.is_reduced_motion(),
             ),
+            Some(thread) => col()
+                .grow(1.)
+                .center()
+                .gap(12.)
+                .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
+                .child(
+                    text("Mock thread · transcript not connected")
+                        .font(type_::UI)
+                        .color(t.ink_3),
+                ),
+        }
     };
     let mut root = row().w_full().h_full().fill(t.surface_canvas);
     if open {
@@ -157,6 +172,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.settings.open {
         root = root.child(settings::view(s, theme, w, h));
+    }
+    if s.palette.open {
+        root = root.child(s.palette.view(theme, w, h));
     }
     root
 }

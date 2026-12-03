@@ -36,6 +36,18 @@ cargo shot .private/light.png --theme light --scene evening --at 1.2
 cargo run --locked -p moxen-agent -- --snap .private/small.png --theme dark --scene evening --size 1280x800 --scale 2
 ```
 
+The screens this slice adds snapshot the same way, reading a fixture source
+(never a server):
+
+```sh
+cargo run --locked -p moxen-agent -- --snap .private/palette.png --theme dark --screen palette
+cargo run --locked -p moxen-agent -- --snap .private/picker.png --theme dark --screen picker --kind model
+cargo run --locked -p moxen-agent -- --snap .private/slash.png --theme dark --screen slash --draft "/comp"
+```
+
+`--screen palette` takes `--query`, `--screen picker` takes
+`--kind model|effort|mode|permission`, and `--screen slash` takes `--draft`.
+
 `--scene still` fixes both the greeting and the Opus animation. Rune also offers
 `--tree <file>` for inspecting layout and `--chrome` for a diagnostic overlay of
 native window controls. Keep snapshots in `.private/` and out of Git.

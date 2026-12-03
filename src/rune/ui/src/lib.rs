@@ -6,6 +6,7 @@ pub mod icons;
 pub mod kit;
 pub mod marks;
 mod palette;
+pub mod popover;
 pub mod tokens;
 
 pub use palette::{Palette, Theme};
