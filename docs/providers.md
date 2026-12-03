@@ -16,7 +16,7 @@ but never reaches upward into the server or a client
 |---|---|---|---|
 | 1 | Claude Code | Official `claude` CLI via the Agent SDK | Inherited CLI login (Pro/Max), API key, Bedrock |
 | 2 | OpenCode | OpenCode v2 (2.0+): `opencode serve` plus the generated client | API keys; ChatGPT Pro/Plus and SuperGrok logins are built into v2 (`opencode auth login`) |
-| 3 | Codex / Sign in with ChatGPT | Sign in with ChatGPT (`chatgpt/<id>`) over Moxen Harness (Responses HTTP/WebSocket); `codex app-server` over stdio JSON-RPC (tested on 0.166.0) as a paired companion for live usage windows and locked-down `image_generation` | ChatGPT OAuth 2.0 PKCE + OIDC tokens in the OS keychain; paired Codex companion inherits `codex login` |
+| 3 | [Sign in with ChatGPT](#sign-in-with-chatgpt) | Moxen Harness (Responses HTTP/WebSocket); [paired Codex companion](#codex) over stdio JSON-RPC (tested on 0.166.0) for live usage windows and locked-down `image_generation` | ChatGPT OAuth 2.0 PKCE + OIDC tokens in the OS keychain; paired Codex companion inherits `codex login` |
 | 4 | Moxen Harness | Our own agent loop over an endpoint you configure (`providers.harness.profiles`): OpenAI Chat Completions, OpenAI Responses or Anthropic Messages | A key kept in the OS keychain, or read from the environment variable a profile names; never in the config file |
 | 5 | Antigravity | Official `agy` CLI unmodified (`agy acp`) over pinned ACP v1 (`protocolVersion: 1`) | Inherited `agy` login; Moxen never reads or stores credentials |
 | 6 | Mistral Vibe | Official `vibe-app-server` over stdio JSON-RPC 2.0 (tested on 3.1.4) | Inherited `vibe` login (OS keyring or `~/.vibe/.env`); Moxen never reads or stores credentials |
@@ -58,7 +58,7 @@ answers `MODEL_REQUIRED_FOR_PROVIDER`, so name a model explicitly. The catalog
 finds OpenCode with the same executable the driver starts
 (`providers.opencode.binaryPath`), on PATH or not.
 
-GPT models can run through native Codex, OpenCode, or Sign in with ChatGPT
+GPT models can run through OpenCode or [Sign in with ChatGPT](#sign-in-with-chatgpt)
 via Moxen Harness. When a ChatGPT attachment or tool image exceeds OpenAI's
 30,000-patch limit at full resolution, Moxen asks OpenAI to resize it using
 high detail. The original image stays unchanged, and smaller images keep the
@@ -66,9 +66,9 @@ model's default detail.
 
 Grok (SuperGrok) models run through OpenCode; there is no native Grok driver.
 
-Subscription windows are reported per account and shown per instance: Claude
-and Codex report for the whole driver, while OpenCode's `opencode-go` plan
-belongs to that instance alone and is read from the server's experimental
+Subscription windows are reported per account and shown per instance. A
+paired Codex companion reports windows for its ChatGPT account. OpenCode's
+`opencode-go` plan belongs to that instance alone and is read from the server's experimental
 `/api/experimental/usage/limits` route (the same server the thread runs on)
 when a Go session starts and after its turns, at most once a minute. Every
 other OpenCode provider reports no plan windows; when the route has nothing
@@ -314,22 +314,33 @@ the default outright.
   SDK's own error kind and the HTTP status alone ("Claude is rate limited
   (HTTP 429)"), never as the model's answer.
 
+## Sign in with ChatGPT
+
+In Settings → Providers, choose Sign in with ChatGPT, or run
+`moxen providers chatgpt login <id>` with an account slug such as `personal`.
+Sign in in your browser, then pick a model under `chatgpt/<id>`. The account
+runs through Moxen Harness over the Responses API (HTTP or WebSocket); model
+turns do not require Codex. Moxen verifies the account identity with OpenID
+Connect and keeps its OAuth tokens and issued client ID in the OS keychain.
+The config file holds only a keychain reference for those credentials.
+
+Pair a verified [Codex companion](#codex) to read the account's live Codex
+subscription windows and enable native image generation when available.
+
 ## Codex
 
-Standalone `codex` is retired from user-facing provider lists: GPT models run
-through **Sign in with ChatGPT** (`chatgpt/<id>`, via `moxen providers chatgpt login`
-or Settings → Providers) or OpenCode, and `codex app-server` serves as a verified
-companion paired to a ChatGPT account (`moxen providers chatgpt pair-codex`) for
-live usage windows and locked-down `image_generation`. The `CodexDriver`
-implementation and `providers.codex.*` settings remain for that companion and
-existing threads.
+Standalone `codex` is retired from user-facing provider lists. Install Codex
+and run `codex login` on the machine running Moxen's server, then run
+`moxen providers chatgpt pair-codex <id>` to pair that login with your ChatGPT
+account. Moxen checks the account and workspace metadata reported by
+`codex app-server` against the signed-in identity. If it cannot confirm the
+workspace automatically, it can ask for explicit confirmation. Moxen never
+reads or copies Codex credentials.
 
-Install Codex and run `codex login` on the machine running Moxen's server.
-The model and effort choices come from
-`model/list`, including all pages, with the CLI's current default marked.
+The `CodexDriver` implementation and `providers.codex.*` settings remain for
+companion operations and existing Codex threads. The native integration below
+applies to those threads and companion operations, not to ChatGPT model turns.
 Existing `codex-default` selections still mean the CLI's configured default.
-Moxen never reads or copies Codex credentials. Catalog and skill scans start
-only a short-lived protocol connection; they create no Codex threads.
 
 The Codex settings tab uses the same table as the CLI: `providers.codex.*`.
 It includes executable and configuration directory, extra launch arguments,
