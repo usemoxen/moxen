@@ -1,7 +1,8 @@
 # Providers
 
 Moxen drives provider runtimes through their own CLIs (Claude Code, OpenCode,
-Codex, Antigravity, and configured ACP agents), and runs Moxen Harness itself.
+Codex, Antigravity, Mistral Vibe, and configured ACP agents), and runs Moxen
+Harness (including Sign in with ChatGPT) itself.
 Each driver is a thin adapter over one runtime implementing the shared
 `ProviderAdapter` contract (`core/providers/spi.ts` — the contract itself
 imports only our own root types plus type-level `effect` modules, without the
@@ -15,7 +16,7 @@ but never reaches upward into the server or a client
 |---|---|---|---|
 | 1 | Claude Code | Official `claude` CLI via the Agent SDK | Inherited CLI login (Pro/Max), API key, Bedrock |
 | 2 | OpenCode | OpenCode v2 (2.0+): `opencode serve` plus the generated client | API keys; ChatGPT Pro/Plus and SuperGrok logins are built into v2 (`opencode auth login`) |
-| 3 | Codex | `codex app-server` over stdio JSON-RPC (tested on 0.166.0) | Inherited `codex login`; the CLI owns authentication |
+| 3 | Codex / Sign in with ChatGPT | Sign in with ChatGPT (`chatgpt/<id>`) over Moxen Harness (Responses HTTP/WebSocket); `codex app-server` over stdio JSON-RPC (tested on 0.166.0) as a paired companion for live usage windows and locked-down `image_generation` | ChatGPT OAuth 2.0 PKCE + OIDC tokens in the OS keychain; paired Codex companion inherits `codex login` |
 | 4 | Moxen Harness | Our own agent loop over an endpoint you configure (`providers.harness.profiles`): OpenAI Chat Completions, OpenAI Responses or Anthropic Messages | A key kept in the OS keychain, or read from the environment variable a profile names; never in the config file |
 | 5 | Antigravity | Official `agy` CLI unmodified (`agy acp`) over pinned ACP v1 (`protocolVersion: 1`) | Inherited `agy` login; Moxen never reads or stores credentials |
 | 6 | Mistral Vibe | Official `vibe-app-server` over stdio JSON-RPC 2.0 (tested on 3.1.4) | Inherited `vibe` login (OS keyring or `~/.vibe/.env`); Moxen never reads or stores credentials |
@@ -23,8 +24,9 @@ but never reaches upward into the server or a client
 
 Credentials live with the provider CLIs (OpenCode keeps them in its own
 SQLite, read only as provider type). This CLI never handles their tokens; the
-only keys Moxen holds are a harness profile's and a search key, in the OS
-keychain. Moxen reads OpenCode's credential list to know which providers are
+keys Moxen itself holds — Moxen Harness profile API keys, Sign in with ChatGPT
+OAuth tokens, MCP `env`/`headers` secrets, web-search keys, and remote-pairing
+device tokens and TLS keys — live in the OS keychain. Moxen reads OpenCode's credential list to know which providers are
 connected. When that read does not answer, a provider read once before keeps
 its models and stays usable, with its auth state reported `unverified` (the
 answer is no longer current); with nothing ever read it is `unknown`, and
@@ -314,10 +316,16 @@ the default outright.
 
 ## Codex
 
+Standalone `codex` is retired from user-facing provider lists: GPT models run
+through **Sign in with ChatGPT** (`chatgpt/<id>`, via `moxen providers chatgpt login`
+or Settings → Providers) or OpenCode, and `codex app-server` serves as a verified
+companion paired to a ChatGPT account (`moxen providers chatgpt pair-codex`) for
+live usage windows and locked-down `image_generation`. The `CodexDriver`
+implementation and `providers.codex.*` settings remain for that companion and
+existing threads.
+
 Install Codex and run `codex login` on the machine running Moxen's server.
-Select **Codex** in the model picker, or set `provider` to `codex` with
-`moxen config set provider codex` and
-`moxen config set providers.codex.model codex-default`. The model and effort choices come from
+The model and effort choices come from
 `model/list`, including all pages, with the CLI's current default marked.
 Existing `codex-default` selections still mean the CLI's configured default.
 Moxen never reads or copies Codex credentials. Catalog and skill scans start
