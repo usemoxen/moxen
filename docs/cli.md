@@ -457,9 +457,12 @@ turns; `path` and `check` answer before any import exists (nothing else does):
   store's `user_version` and `application_id`.
 - `moxen store prune-legacy` removes the legacy JSONL ledgers the cut-over's
   import copied — the kept rollback copy — but only once `store.json` says
-  `store.db` is the live store and the importer's verification still holds
-  (the recorded counts match, `quick_check` answers `ok`); a store that fails
-  either gate is refused with `STORE_PRUNE_REFUSED` and removes nothing.
+  `store.db` is the live store and the cut-over's own record still holds (the
+  import finished — `import_state` complete, a real timestamp, the source
+  counts it was verified against — and `quick_check` plus `foreign_key_check`
+  answer clean; live row counts are compared to nothing, since every table
+  grows after the cut-over); a store that fails either gate is refused with
+  `STORE_PRUNE_REFUSED` and removes nothing.
   `--dry-run` lists exactly what would go and why the real run would refuse.
   The real run needs `--yes` (or a y/N answer in a terminal). It never touches
   anything but the ledger files: attachments and the JSONL quarantine folder
