@@ -806,30 +806,45 @@ fn updates_group(s: &State, theme: Theme) -> El {
                     ),
             );
         }
-        if !state.providers.is_empty() {
-            rows.push(
-                row().w_full().justify_end().px(16.).py(10.).child(
-                    field::primary_button(
-                        "update-all",
-                        message("settings.providers.updateAllButton"),
-                        t,
-                    )
-                    .on_press(|s: &mut State| {
-                        s.settings.source.update_all_providers();
-                        s.settings.collect();
-                    }),
-                ),
-            );
-        }
     }
-    let note = updates
+    // The card's footer: the version line the TUI's providerVersionLine
+    // words spell, with update-all beside it, as one row.
+    let line = updates
         .as_ref()
         .map(UpdateState::line)
         .unwrap_or_else(|| message("settings.update.checking").to_string());
+    rows.push(
+        row()
+            .key("updates-footer")
+            .w_full()
+            .items_center()
+            .gap(12.)
+            .px(16.)
+            .py(10.)
+            .border_sides([1., 0., 0., 0.], t.line_1)
+            .fill(t.surface_sunk)
+            .child(text(line).font(type_::SMALL).color(t.ink_3).w_full().wrap())
+            .children(
+                updates
+                    .as_ref()
+                    .is_some_and(|state| !state.providers.is_empty())
+                    .then(|| {
+                        field::primary_button(
+                            "update-all",
+                            message("settings.providers.updateAllButton"),
+                            t,
+                        )
+                        .on_press(|s: &mut State| {
+                            s.settings.source.update_all_providers();
+                            s.settings.collect();
+                        })
+                    }),
+            ),
+    );
     field::group(
         "providers-updates",
         Some(language::desktop("Updates", "Actualizaciones")),
-        Some(&note),
+        None,
         rows,
         theme,
     )

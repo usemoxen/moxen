@@ -38,7 +38,13 @@ pub fn group(
     let mut first = true;
     for row in rows {
         if !first {
-            card = card.child(el().w_full().h(1.).ml(16.).mr(16.).fill(t.line_1));
+            // The hairline sits inside the card's own side padding, never
+            // past its rounded edge.
+            card = card.child(
+                rune::row()
+                    .px(16.)
+                    .child(el().w_full().h(1.).fill(t.line_1)),
+            );
         }
         first = false;
         card = card.child(row);

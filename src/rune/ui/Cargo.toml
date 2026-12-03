@@ -8,3 +8,6 @@ rust-version.workspace = true
 [dependencies]
 rune.workspace = true
 rune-kit.workspace = true
+
+[dev-dependencies]
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "c56b9816d8d158be506981168018cf5421a5a4db" }

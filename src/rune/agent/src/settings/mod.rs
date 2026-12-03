@@ -558,6 +558,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         .self_center()
         .gap(12.)
         .px(28.)
+        .pt(6.)
         .pb(40.);
     if ui.snapshot().is_none() {
         inner = inner.child(

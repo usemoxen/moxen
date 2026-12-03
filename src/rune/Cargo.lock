@@ -1752,6 +1752,7 @@ name = "moxen-ui"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "rune-core",
  "rune-kit",
 ]
 
