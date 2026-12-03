@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 mod fixtures;
-mod galaxy;
 mod new_thread;
 mod settings;
 mod sidebar;
@@ -191,6 +190,6 @@ fn main() {
         ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), initial, view)
     })
     .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18., 19.))
-    .compositor(galaxy::Galaxy::default())
+    .compositor(moxen_backdrops::BackdropCompositor::default())
     .run();
 }

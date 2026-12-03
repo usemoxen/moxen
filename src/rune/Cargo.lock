@@ -1720,6 +1720,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "moxen-agent-data",
+ "moxen-backdrops",
  "moxen-ui",
  "rune",
  "rune-kit",
@@ -1737,6 +1738,13 @@ dependencies = [
  "regex",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "moxen-backdrops"
+version = "0.1.0"
+dependencies = [
+ "rune",
 ]
 
 [[package]]
