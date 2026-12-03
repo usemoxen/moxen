@@ -186,6 +186,7 @@ pub struct SceneRegistry {
     astra: Option<astra::AstraPipeline>,
     terra: Option<FullscreenScene>,
     luna: Option<luna::LunaPipeline>,
+    hydrogen: Option<FullscreenScene>,
 }
 
 impl SceneRegistry {
@@ -268,6 +269,7 @@ impl SceneRegistry {
             astra: None,
             terra: None,
             luna: None,
+            hydrogen: None,
         }
     }
 
@@ -378,6 +380,17 @@ impl SceneRegistry {
                     .luna
                     .get_or_insert_with(|| luna::LunaPipeline::new(device, &self.bgl));
                 pipe.draw(encoder, target, bg, dark, quality, ts);
+            }
+            SceneId::Hydrogen => {
+                let pipe = self.hydrogen.get_or_insert_with(|| {
+                    FullscreenScene::new(
+                        device,
+                        &self.bgl,
+                        "backdrop-hydrogen",
+                        include_str!("../shaders/hydrogen.wgsl"),
+                    )
+                });
+                pipe.draw(encoder, target, bg, ts);
             }
             // Unfinished scenes gracefully fall back to Opus until their commit lands.
             _ => {

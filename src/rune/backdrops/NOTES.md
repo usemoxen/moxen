@@ -95,6 +95,13 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 - **Visual revision**: v1 light-theme aurora ribbons were too pale and the night Earth horizon was slightly heavy-navy. v2 lifted light-theme Earth to a calm twilight slate-blue and raised light-theme watercolor aurora opacity so both themes balance cleanly.
 - **Measured perf** (Apple M5, 1440×900@2x Standard): GPU ~1.56 ms.
 
+### 10. Hydrogen (`hydrogen`) — Balmer H II Emission Nebula
+- **Identity**: Star-forming H II emission nebula glowing in Hydrogen's real Balmer spectral lines — H-alpha crimson-rose (656 nm), H-beta turquoise-cyan (486 nm), and H-gamma violet-indigo (434 nm) — sculpted by dark molecular-dust pillars with backlit UV ionization rims around an upper-right O-star nursery, twinkling newborn stars, 5 unclipped diffraction-spiked hero stars, and a pointer-placed hot O-type star locally ionizing surrounding hydrogen gas.
+- **Techniques**: 3-octave mipmapped volumetric FBM emission clouds, directional backlit dust-pillar gradient (`dust_here - dust_toward_cavity`), HDR Dual-Kawase bloom on O-stars and ionization fronts, and rose/turquoise watercolor washes in light theme.
+- **Visual revision**: v1 had contour-line marbling across the entire screen; v2 replaced contour lines with directional backlit UV ionization rims and tightened the nebula to the upper-right leaving the reading column calm; v3 fixed cell-boundary clipping on the 4-point diffraction hero stars by placing 5 unclipped nursery hero O-stars.
+- **Measured perf** (Apple M5, 1440×900@2x Standard): GPU 2.6–3.0 ms.
+
+
 
 
 
