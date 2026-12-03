@@ -52,4 +52,12 @@ Verified on **Apple M5** (macOS) against pinned Rune revision `c56b9816` under b
 - **Visual revision**: v1 crossed slightly behind `Done 2h` in the Recent list and had sharper bokeh rings. v2 lowered the ribbon curve slightly (`0.955 - 0.24 u³`), softened bokeh falloff, and added crossover saturation compression.
 - **Measured perf** (Apple M5, 1440×900@2x Standard): CPU p50 ~0.34 ms / p99 ~0.47 ms.
 
+### 3. Sol (`sol`) — Close-Orbit Sun
+- **Identity**: Giant Sun cresting the bottom-right corner with 3D sphere-projected boiling granulation, physical limb darkening, rotating sunspots (umbra + penumbra), bright magnetic faculae, thin chromosphere rim, silky radial coronal streamers, arched magnetic plasma prominence loops (with periodic and `--variant eruption` CME lift), outward solar wind, deep-space stars far from the glare, and a tiny sunward-lit ocean planet with glowing cyan bow shock under the pointer.
+- **Techniques**: Spherical projection onto procedural multi-scale Worley granulation (`noise_tex.g`) and FBM, stretched polar-coordinate coronal rays, analytic dipole prominence arches, and linear-calibrated solar blackbody hues feeding Dual-Kawase bloom.
+- **Visual revision**: v1 had pale lemon photosphere colors (unconverted sRGB constants in linear HDR), blotchy wide-spread solar wind dust across the dark canvas, and slightly wavy prominence arches. v2 applied `srgb_to_linear` to the fiery tangerine/amber/crimson palette, tightened radial coronal streamers, smoothed prominence arches, and tucked the Sun slightly deeper into the bottom-right corner for clean Recent-list readability.
+- **Measured perf** (Apple M5, 1440×900@2x Standard): CPU p50 ~0.34 ms / p99 ~0.42 ms; cold single-frame GPU 2.08 ms.
+- **Planned upgrade**: Compute-simulated 3D solar-wind particle stream interacting dynamically with the pointer planet's magnetosphere.
+
+
 

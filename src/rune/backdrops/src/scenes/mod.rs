@@ -176,6 +176,7 @@ pub struct SceneRegistry {
     pub bg_prev: wgpu::BindGroup,
     opus: Option<opus::OpusPipeline>,
     sonnet: Option<FullscreenScene>,
+    sol: Option<FullscreenScene>,
 }
 
 impl SceneRegistry {
@@ -251,6 +252,7 @@ impl SceneRegistry {
             bg_prev,
             opus: None,
             sonnet: None,
+            sol: None,
         }
     }
 
@@ -287,6 +289,17 @@ impl SceneRegistry {
                         &self.bgl,
                         "backdrop-sonnet",
                         include_str!("../shaders/sonnet.wgsl"),
+                    )
+                });
+                pipe.draw(encoder, target, bg, ts);
+            }
+            SceneId::Sol => {
+                let pipe = self.sol.get_or_insert_with(|| {
+                    FullscreenScene::new(
+                        device,
+                        &self.bgl,
+                        "backdrop-sol",
+                        include_str!("../shaders/sol.wgsl"),
                     )
                 });
                 pipe.draw(encoder, target, bg, ts);
