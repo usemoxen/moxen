@@ -2,6 +2,7 @@
 
 mod fixtures;
 mod glyphs;
+mod inspector;
 mod look;
 mod new_thread;
 mod palette;
@@ -72,6 +73,7 @@ fn initial() -> State {
     let mut screen = None;
     let mut page = None;
     let mut editor = None;
+    let mut tab = None;
     let mut at = 0;
     while at < args.len() {
         match args[at].as_str() {
@@ -87,6 +89,10 @@ fn initial() -> State {
                 at += 1;
                 editor = args.get(at).cloned();
             }
+            "--tab" => {
+                at += 1;
+                tab = args.get(at).cloned();
+            }
             _ => {}
         }
         at += 1;
@@ -95,6 +101,26 @@ fn initial() -> State {
         settings::open(&mut s, page.as_deref().unwrap_or("general"));
         if let Some(editor) = editor {
             settings::open_editor(&mut s, &editor);
+        }
+    }
+    if screen.as_deref() == Some("inspector") {
+        // The panel belongs to an open thread: open the first before it.
+        if s.selected.is_none()
+            && let Some(thread) = s.source.snapshot().threads.first()
+        {
+            s.selected = Some(thread.id.clone());
+        }
+        inspector::open(&mut s, tab.as_deref().unwrap_or("tasks"));
+        // The stills cannot click: open the first disclosure so the report
+        // and output states render in the snapshot too.
+        match s.inspector.tab {
+            crate::inspector::Tab::Agents => {
+                s.inspector.agents_open.insert("explore".into());
+            }
+            crate::inspector::Tab::Background => {
+                s.inspector.outputs_open.insert("desktop-checks".into());
+            }
+            _ => {}
         }
     }
     s
@@ -138,6 +164,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .font(type_::UI_MEDIUM)
             .color(t.ink_1),
     );
+    // The inspector toggle: only an open thread has one to inspect.
+    if title.is_some() {
+        bar = bar.child(rune::el().grow(1.)).child(
+            icon_button(
+                "toggle-inspector",
+                "Toggle inspector",
+                &inspector::PANEL,
+                t,
+                s.inspector.open,
+            )
+            .on_press(|s: &mut State| s.inspector.toggle()),
+        );
+    }
     let content = if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
         s.pickers
             .screen(theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
@@ -150,16 +189,28 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 h,
                 cx.is_reduced_motion(),
             ),
-            Some(thread) => col()
-                .grow(1.)
-                .center()
-                .gap(12.)
-                .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
-                .child(
-                    text("Mock thread · transcript not connected")
-                        .font(type_::UI)
-                        .color(t.ink_3),
-                ),
+            Some(thread) => {
+                // The transcript view is another worker's; here it holds the
+                // thread's place while the inspector rides beside it.
+                let mut body = row().grow(1.).min_w(0.);
+                body = body.child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .center()
+                        .gap(12.)
+                        .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
+                        .child(
+                            text("Mock thread · transcript not connected")
+                                .font(type_::UI)
+                                .color(t.ink_3),
+                        ),
+                );
+                if s.inspector.open {
+                    body = body.child(inspector::view(s, theme, h - TITLEBAR));
+                }
+                body
+            }
         }
     };
     let mut root = row().w_full().h_full().fill(t.surface_canvas);
