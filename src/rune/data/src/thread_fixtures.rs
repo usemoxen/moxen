@@ -491,8 +491,8 @@ fn long() -> Fixture {
         252,
         "Bash",
         "bun run db:migrate --env=staging --only 0042_upload_attempts",
-        "Applies one migration, 0042_upload_attempts, to the staging database. It creates a table \
-         and changes no existing rows.",
+        "Applies one migration, `0042_upload_attempts`, to the `staging` database. It creates a \
+         table and changes no existing rows.",
     ));
     let thread = envelope(messages, activities, vec![]);
     Fixture {
@@ -560,8 +560,8 @@ fn top() -> Fixture {
         130,
         "Bash",
         "bun run db:migrate --env=staging --only 0042_upload_attempts",
-        "Applies one migration, 0042_upload_attempts, to the staging database. It creates a table \
-         and changes no existing rows.",
+        "Applies one migration, `0042_upload_attempts`, to the `staging` database. It creates a \
+         table and changes no existing rows.",
     ));
     let thread = envelope(messages, activities, vec![]);
     Fixture {
@@ -665,8 +665,8 @@ fn approval() -> Fixture {
         252,
         "Bash",
         long_command,
-        "Applies one migration, 0042_upload_attempts, to the staging database. It creates a table \
-         and changes no existing rows.",
+        "Applies one migration, `0042_upload_attempts`, to the `staging` database. It creates a \
+         table and changes no existing rows.",
     );
     let mut permissions = fixture.permissions.clone();
     if let Some(first) = permissions.first_mut() {
@@ -705,8 +705,8 @@ fn failed() -> Fixture {
     activities.push(failure(
         "f1",
         150,
-        "The provider answered 529 Overloaded three times in a row. Your two edits are saved on \
-         window-restore; nothing was lost.",
+        "The provider answered `529 Overloaded` three times in a row. Your two edits are saved on \
+         `window-restore`; nothing was lost.",
     ));
     let thread = envelope(messages, activities, vec![]);
     Fixture {

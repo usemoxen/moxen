@@ -143,12 +143,11 @@ fn request(s: &State, theme: Theme, permission: &Permission, column: f32) -> El 
         );
     }
     if let Some(why) = permission.description.clone().filter(|why| !why.is_empty()) {
-        card = card.child(
-            row()
-                .w_full()
-                .px(2.)
-                .child(text(why).font(type_::UI.lh(19.)).color(t.ink_2)),
-        );
+        card = card.child(row().w_full().px(2.).child(super::markdown::inline(
+            &why,
+            theme,
+            column - 28.,
+        )));
     }
     card.child(
         row()

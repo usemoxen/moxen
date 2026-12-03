@@ -647,7 +647,7 @@ fn failure(theme: Theme, body: &str, column: f32) -> El {
         card = card.child(
             row()
                 .pl(24.)
-                .child(text(body).font(type_::BODY).color(t.ink_2)),
+                .child(super::markdown::inline(body, theme, column - 56.)),
         );
     }
     card.child(
@@ -746,11 +746,11 @@ fn notice(
                 ),
         );
     if let Some(detail) = detail {
-        card = card.child(
-            row()
-                .pl(22.)
-                .child(text(detail).font(type_::SMALL).color(t.ink_2)),
-        );
+        card = card.child(row().pl(22.).child(super::markdown::inline(
+            detail,
+            theme,
+            column - 46.,
+        )));
     }
     card
 }

@@ -30,6 +30,20 @@ pub fn prose(body: &str, theme: Theme, width: f32, streaming: bool) -> El {
         .w_full()
 }
 
+/// A card's one-sentence body: inline markdown only (code, links, emphasis),
+/// with no paragraph margin so it sits in the row it was given.
+pub fn inline(body: &str, theme: Theme, width: f32) -> El {
+    Markdown::new(body)
+        .style(style(theme, width).paragraph_margin(0.0, 0.0))
+        .selectable(true)
+        .build(&kit::kit(theme))
+        .key("inline")
+        .on_link(|s: &mut State, url: &str, _: &mut rune::Tx| {
+            s.thread.opened = Some(url.to_string())
+        })
+        .w_full()
+}
+
 /// The block that ends a reply still being written, as the prototype draws it.
 fn caret(theme: Theme, streaming: bool) -> El {
     let t = theme.palette();
@@ -127,6 +141,15 @@ pub fn style(theme: Theme, width: f32) -> MarkdownStyle {
         .strong_weight(600.)
         .list(24., 4.)
         .rule(t.line_1)
+        .table_outline(Some(t.line_1))
+        .table_rules(t.line_1)
+        .table_header_text(t.ink_2)
+        .table_header_weight(500.)
+        .table_header_rule(t.line_1)
+        .table_cell_padding(14., 10.)
+        .table_header_pad(14., 10.)
+        .table_full_width(true)
+        .table_margin(12., 12.)
         .table_fade(16.)
         .wide_fade(16.)
         .prose_width(width)
