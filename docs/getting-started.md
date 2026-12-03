@@ -85,9 +85,8 @@ Moxen on your PATH (a snippet in your shell profile on macOS, the user Path
 on Windows; `MOXEN_INSTALL_NO_PATH=1` skips that step). Nothing else needs
 installing: each release holds a standalone `moxen` executable (`moxen.exe`
 on Windows) and its support files, and needs no Bun.
-Linux and Intel Macs have no build yet. The one-liners download the scripts
-from the release itself, so they work from the next release on; until then,
-use the by-hand steps in the [README](../README.md#from-a-release).
+Linux and Intel Macs have no build yet. For installing by hand or from
+source, see [Install, requirements and first run](install.md#from-a-release).
 Every GitHub release carries the same steps in its notes.
 
 Bare `moxen` opens the TUI; `moxen --help` opens help; anything else after
