@@ -104,11 +104,16 @@ fn initial() -> State {
         }
     }
     if screen.as_deref() == Some("inspector") {
-        // The panel belongs to an open thread: open the first before it.
+        // The panel belongs to an open thread. The stills of the agents
+        // and background tabs read best on the thread that orchestrates
+        // work, so they open that one; the rest open the first.
+        let wanted = matches!(tab.as_deref(), Some("agents") | Some("background"))
+            .then_some("stream")
+            .or_else(|| s.source.snapshot().threads.first().map(|t| t.id.as_str()));
         if s.selected.is_none()
-            && let Some(thread) = s.source.snapshot().threads.first()
+            && let Some(id) = wanted
         {
-            s.selected = Some(thread.id.clone());
+            s.selected = Some(id.into());
         }
         inspector::open(&mut s, tab.as_deref().unwrap_or("tasks"));
         // The stills cannot click: open the first disclosure so the report
