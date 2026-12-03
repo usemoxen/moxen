@@ -18,7 +18,7 @@ use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, icon, row, text};
 use state::{Picker, State};
 
 const SIDEBAR: f32 = 280.;
-const TITLEBAR: f32 = 44.;
+pub(crate) const TITLEBAR: f32 = 44.;
 const MOD: &str = if cfg!(target_os = "macos") {
     "⌘"
 } else {
@@ -129,28 +129,24 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .font(type_::UI_MEDIUM)
             .color(t.ink_1),
     );
-    let content = if s.settings.open {
-        settings::view(s, theme, w, h)
-    } else {
-        match title {
-            None => new_thread::view(
-                s,
-                theme,
-                w - if open { SIDEBAR } else { 0. },
-                h,
-                cx.is_reduced_motion(),
+    let content = match title {
+        None => new_thread::view(
+            s,
+            theme,
+            w - if open { SIDEBAR } else { 0. },
+            h,
+            cx.is_reduced_motion(),
+        ),
+        Some(thread) => col()
+            .grow(1.)
+            .center()
+            .gap(12.)
+            .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
+            .child(
+                text("Mock thread · transcript not connected")
+                    .font(type_::UI)
+                    .color(t.ink_3),
             ),
-            Some(thread) => col()
-                .grow(1.)
-                .center()
-                .gap(12.)
-                .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
-                .child(
-                    text("Mock thread · transcript not connected")
-                        .font(type_::UI)
-                        .color(t.ink_3),
-                ),
-        }
     };
     let mut root = row().w_full().h_full().fill(t.surface_canvas);
     if open {
@@ -159,6 +155,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root.child(col().grow(1.).min_w(0.).h_full().child(bar).child(content));
     if let Some(popup) = s.picker {
         root = root.child(new_thread::popup(s, theme, popup, open));
+    }
+    if s.settings.open {
+        root = root.child(settings::view(s, theme, w, h));
     }
     root
 }
