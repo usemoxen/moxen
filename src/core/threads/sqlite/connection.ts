@@ -308,7 +308,7 @@ function missingSidecarAware(error: unknown, file: string): unknown {
   if ((error as { code?: unknown } | null)?.code !== "SQLITE_CANTOPEN") return error;
   return new CliError(
     "STORE_NOT_IMPORTED",
-    `${file} cannot be opened read-only: it is a WAL database and its -wal and -shm sidecar files are missing, so the newest commits may be lost. Run \`moxen store import\` to rebuild the database from the JSONL ledgers, or restore the sidecars beside it.`,
+    `${file} cannot be opened read-only: it is a WAL database and its -wal and -shm sidecar files are missing, so the newest commits may be lost. Restore the sidecars beside it, or restore the store from a backup (docs/sqlite-store.md).`,
     { cause: error, details: { file } },
   );
 }

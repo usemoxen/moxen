@@ -332,9 +332,12 @@ the SQLite suites' to pin.
 
 ## Importing the JSONL store
 
-`moxen store import` asks the server, which owns the store, to copy the JSONL
-ledgers into `store.db` (`src/core/threads/sqlite/import.ts`). The ledgers and
-`store.json` are only read.
+Since the cut-over, opening the store is the import: the daemon's first open of
+a format-1 store runs it (below), and `moxen store import` answers
+`STORE_IMPORT_REFUSED`, because re-importing the frozen ledgers would replace
+everything written to `store.db` since. This section describes that import —
+the one the open runs (`src/core/threads/sqlite/import.ts`) — and everything it
+says holds for both. The ledgers and `store.json` are only read.
 
 **What it refuses.** `store.json` goes through the JSONL store's own gate before
 anything is created: a newer version is `FORMAT_TOO_NEW` and an unreadable or
@@ -410,16 +413,23 @@ the next run replaced it.
 ## The cut-over on open (MXN-399)
 
 The daemon's store is `store.db`, always: the two development flags are gone.
-Opening (`DirectConnection.store()`, which claiming the store at startup does)
-reads the marker first:
+A starting server claims the store first (`server.lock`, before anything else
+touches it — a live owner's store is refused untouched), then binds its
+endpoint, and only then opens the store: a first open that imports a large
+store takes longer than a client's autostart wait, so the endpoint answering
+first is what keeps the client from timing out into a second daemon. A client
+that connects meanwhile sees its first store request wait on the same store
+promise. Opening (`DirectConnection.openStore()`) reads the marker first:
 
 - **Format 2** opens `store.db` directly (`SqliteThreadStore.open`).
 - **Format 1 — or a store with no marker at all** is imported in the worker
-  exactly as `moxen store import` always ran: per-thread transactions,
-  quarantine, verification. Only once the import verified is `store.json`
-  rewritten atomically (tmp file + rename) to `{"formatVersion":2}`, and only
-  then is the SQLite store opened. A brand-new store starts at format 2 the
-  same way: an empty import, verified, stamped.
+  exactly as the import always ran: per-thread transactions, quarantine,
+  verification. Only once the import verified — and `meta.import_state` says
+  `complete`, re-read just before the stamp, so no half-finished import can
+  sit under a format-2 marker — is `store.json` rewritten atomically (tmp file
+  + rename) to `{"formatVersion":2}`, and only then is the SQLite store
+  opened. A brand-new store starts at format 2 the same way: an empty import,
+  verified, stamped. An open failure closes the server and releases the claim.
 - **A marker newer than this build** refuses with `FORMAT_TOO_NEW` before
   anything is created or imported; a database whose `user_version` is newer,
   or whose `application_id` is not ours, refuses through the connection's own
@@ -440,12 +450,15 @@ ran it get a named refusal instead of an unknown command.
 
 **Rolling back to the previous build.** A pre-cut-over build refuses a
 format-2 store with `FORMAT_TOO_NEW` — by design, that is the marker doing its
-job. To go back: stop the server; if anything ran on the cut-over store, keep
-the data written since (it lives **only in `store.db`**): `moxen store backup
-<file>` and/or `moxen store dump` from this build; then restore `store.json`
-to `{"formatVersion":1}` by hand and start the old build, which runs on the
-ledgers exactly as the cutover read them — everything after the cutover is
-absent from them. Do not run `moxen store prune-legacy` before deciding to
+job. To go back, in this order: first keep the data written since the cutover
+(it lives **only in `store.db`**) — `moxen store backup <file>` and/or
+`moxen store dump`, answered by the server that is still running (stopping the
+server first would only make these commands start a new-build server again);
+then `moxen server stop`; then restore `store.json` to `{"formatVersion":1}`
+by hand and start the old build, which runs on the ledgers exactly as the
+cutover read them — everything written after the cutover is absent from them,
+so its `FORMAT_TOO_NEW` refusal is the marker check that says this store is
+not that build's. Do not run `moxen store prune-legacy` before deciding to
 stay: it removes the ledgers the rollback runs on.
 
 ## Reading from the database
@@ -737,18 +750,24 @@ the live store.
 
 **`prune-legacy` removes the kept legacy ledgers — on its gates.** Its gates
 are the store's own marker (`store.json` format version 2 says `store.db` is
-the store; `readStoreVersion` refuses anything newer) and a re-run of the
-importer's verification — the recorded counts must still match and
-`quick_check` must answer `ok` (`verifyImportedStore` in `import.ts`, the
-same checks, not a parallel set) — in the worker, like the import. A store that
+the store; `readStoreVersion` refuses anything newer) and the cut-over's own
+record, re-verified in the worker like the import: `import_state` complete, a
+real `imported_at`, the `source_rows` the import was verified against once
+(`verifyCompletedImport` in `import.ts`), and `quick_check` plus
+`foreign_key_check` answering clean. Live row counts are compared to nothing:
+every table grows after the cut-over, so count equality would refuse every
+prunable store; the counts were checked once, at import time. A store that
 fails either gate is refused with `STORE_PRUNE_REFUSED` and removes nothing;
 `--dry-run` lists exactly what would go and why the real run would refuse.
 The real run needs `--yes` (or a y/N answer in a terminal), like the other
 destructive commands, and removes only the files it lists: each thread's
-`thread.json` and four ledger files, plus the root `delegations.jsonl`.
-Attachments (which messages point at), the JSONL `quarantine` folder (whose
-files the importer never reads) and the thread folders themselves are never
-listed and never removed. Running it also removes the rollback copy — see
+`thread.json` and four ledger files, plus the root `delegations.jsonl` — each
+thread's ledgers first, the delegations ledger last, and only paths that are
+still files (a folder in a ledger's place is not a ledger, and every planned
+path is re-checked before the first unlink). Attachments (which messages point
+at), the JSONL `quarantine` folder (whose files the importer never reads) and
+the thread folders themselves are never listed and never removed. Running it
+also removes the rollback copy — see
 [The cut-over on open](#the-cut-over-on-open-mxn-399) before doing so.
 
 **`dump` streams.** `--thread` reads one transcript (the reader's own

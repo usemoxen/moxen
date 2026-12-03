@@ -7682,11 +7682,15 @@ export async function delegate(ctx: OperationContext, request: DelegateRequest, 
     return child;
   };
   try {
-    // A role's row is written under the lead's lock, so the delegation ledger
-    // lock goes outside it.
-    created = options.researchRole === undefined
-      ? await createChild()
-      : await ctx.store.withThreadLock("!delegations", () => ctx.store.withThreadLock(parentThreadId, createChild));
+    // The delegation ledger's lock goes around the create on every engine:
+    // `adoptTasks` holds it across its reads, so a row created outside it can
+    // be missed by an adoption running beside it (Neon review, MXN-399). The
+    // lock order stays the global one — queue admission, then `!delegations`,
+    // then thread locks sorted.
+    created = await ctx.store.withThreadLock("!delegations", () =>
+      options.researchRole === undefined
+        ? createChild()
+        : ctx.store.withThreadLock(parentThreadId, createChild));
   } catch (cause) {
     if (worktree) {
       await runProcess("git", ["worktree", "remove", "--force", worktree.path], { cwd: parentEnv.path }).catch(() => undefined);

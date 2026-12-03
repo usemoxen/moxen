@@ -68,7 +68,10 @@ export async function markDelegationSettle(store: ThreadStore, threadId: string,
     // A compaction written before the turn marker existed is known by its prompt.
     const messages = await store.readMessages(threadId).catch(() => [] as StoredMessage[]);
     if (isMaintenanceTurn(turn, messages)) return;
-    await store.updateDelegation(row.id, { settleGeneration: (row.settleGeneration ?? 0) + 1 });
+    // Read-modify-write under the ledger lock, like every patch here: two
+    // settles at once must both count, instead of the unlocked pre-read
+    // writing the generation the row had before either of them.
+    await store.updateDelegationWith(row.id, (current) => ({ settleGeneration: (current.settleGeneration ?? 0) + 1 }));
   } catch (cause) {
     store.noteDelegationWriteFailed(cause, threadId);
   }
