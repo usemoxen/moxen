@@ -561,7 +561,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         .pb(40.);
     if ui.snapshot().is_none() {
         inner = inner.child(
-            text(message("settings.loading"))
+            text(message("settings.reading"))
                 .font(type_::UI)
                 .color(t.ink_3),
         );

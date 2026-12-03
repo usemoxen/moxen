@@ -126,7 +126,11 @@ pub fn closed_summary(view: &SettingView, snapshot: &Snapshot) -> String {
             if set == 0 {
                 message("settings.noneAny").into()
             } else {
-                fill("settings.models", &[("count", &set.to_string())])
+                if set == 1 {
+                    fill("settings.models.one", &[("count", "1")])
+                } else {
+                    fill("settings.models.other", &[("count", &set.to_string())])
+                }
             }
         }
         SettingKind::ModelPrices { .. } => {
@@ -134,7 +138,11 @@ pub fn closed_summary(view: &SettingView, snapshot: &Snapshot) -> String {
             if set == 0 {
                 message("mp.shippedSummary").into()
             } else {
-                fill("settings.models", &[("count", &set.to_string())])
+                if set == 1 {
+                    fill("settings.models.one", &[("count", "1")])
+                } else {
+                    fill("settings.models.other", &[("count", &set.to_string())])
+                }
             }
         }
         SettingKind::List(schema) => {
@@ -805,7 +813,7 @@ fn secret_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32) -> El {
         s.settings.drafts.remove(&key_for_save);
     })
     .child(
-        text(message("ui.save"))
+        text(language::desktop("Save", "Guardar"))
             .font(type_::UI_MEDIUM)
             .color(t.ink_inverse),
     );
@@ -846,7 +854,7 @@ fn open_editor_control(ui: &Ui, view: &SettingView, theme: Theme, summary: &str)
     }
     .child(icon(&icons::EDIT, 13.).color(t.ink_2))
     .child(
-        text(message("ui.edit"))
+        text(message("skills.edit"))
             .font(type_::UI_MEDIUM)
             .color(t.ink_1),
     );
@@ -895,7 +903,7 @@ fn list_control(ui: &Ui, view: &SettingView, schema: &ListSchema, theme: Theme) 
     })
     .child(icon(&icons::EDIT, 13.).color(t.ink_2))
     .child(
-        text(message("ui.edit"))
+        text(message("skills.edit"))
             .font(type_::UI_MEDIUM)
             .color(t.ink_1),
     );

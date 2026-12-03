@@ -1,7 +1,10 @@
 //! The pages: each of the server's own sections rendered generically, with
 //! the special pages (providers, MCP, skills, memory) layered on top.
 
-use moxen_agent_data::{language::message, settings::Snapshot};
+use moxen_agent_data::{
+    language::{self, message},
+    settings::Snapshot,
+};
 use moxen_ui::{Theme, field, icons, tokens::type_};
 use rune::{El, col, el, icon, row, text};
 
@@ -140,7 +143,7 @@ fn look_cards(s: &State, theme: Theme) -> El {
     }
     field::group(
         "settings-look",
-        Some(message("sv.look")),
+        Some(language::desktop("Look", "Apariencia")),
         None,
         vec![row_el],
         theme,
