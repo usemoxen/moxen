@@ -187,9 +187,10 @@ def build_hero_html(t: dict, workspace_uri: str) -> str:
   --win-shadow: {t["window_shadow"]};
 }}
 .canvas {{
-  background: {t["bg_hero"]};
-  justify-content: flex-start;
-  padding: 50px 56px 0 56px;
+  /* Transparent: the README page shows through around the window and its shadow. */
+  background: transparent;
+  justify-content: center;
+  padding: 56px;
 }}
 .brand {{
   display: flex;
@@ -215,10 +216,6 @@ def build_hero_html(t: dict, workspace_uri: str) -> str:
 </style></head>
 <body>
   <div class="canvas">
-    <div class="brand">
-      <div class="wordmark">{wordmark_svg}</div>
-      <div class="tagline">Every coding agent. One terminal.</div>
-    </div>
     <div class="window">
       <div class="titlebar">
         <div class="dots"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span></div>
@@ -329,7 +326,11 @@ def build_queue_usage_html(t: dict, context_uri: str, queue_uri: str) -> str:
 
 def save_optimized_png(png_bytes: bytes, dest: pathlib.Path) -> int:
     """Save crisp PNG under MAX_BYTES. Tries lossless RGB first, then high-palette quantization if needed."""
-    img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+    img = Image.open(io.BytesIO(png_bytes))
+    has_alpha = img.convert("RGBA").getchannel("A").getextrema()[0] < 255
+    img = img.convert("RGBA" if has_alpha else "RGB")
+    # MEDIANCUT cannot quantize alpha; FASTOCTREE can.
+    method = Image.Quantize.FASTOCTREE if has_alpha else Image.Quantize.MEDIANCUT
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True, compress_level=9)
     data = buf.getvalue()
@@ -337,12 +338,12 @@ def save_optimized_png(png_bytes: bytes, dest: pathlib.Path) -> int:
         dest.write_bytes(data)
         return len(data)
     # High-quality 256-color median-cut quantization preserves slate gradients cleanly with sharp text.
-    quantized = img.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG)
+    quantized = img.quantize(colors=256, method=method, dither=Image.Dither.FLOYDSTEINBERG)
     buf = io.BytesIO()
     quantized.save(buf, format="PNG", optimize=True, compress_level=9)
     data = buf.getvalue()
     if len(data) > MAX_BYTES:
-        quantized = img.quantize(colors=192, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG)
+        quantized = img.quantize(colors=192, method=method, dither=Image.Dither.FLOYDSTEINBERG)
         buf = io.BytesIO()
         quantized.save(buf, format="PNG", optimize=True, compress_level=9)
         data = buf.getvalue()
@@ -365,17 +366,21 @@ def main() -> None:
         browser = p.chromium.launch(**launch_kwargs)
         try:
             for mode, spec in THEMES.items():
+                if mode != "dark" and "--all" not in sys.argv:
+                    continue
                 theme_dir = raw_dir / spec["shot_dir"]
                 workspace_uri = img_data_uri(theme_dir / "workspace.png")
                 orchestrate_uri = img_data_uri(theme_dir / "orchestrate.png")
                 context_uri = img_data_uri(theme_dir / "context.png")
                 queue_uri = img_data_uri(theme_dir / "queue.png")
 
-                jobs = [
-                    (f"hero-{mode}.png", 1800, 1288, build_hero_html(spec, workspace_uri)),
-                    (f"orchestrate-{mode}.png", 1800, 1134, build_orchestrate_html(spec, orchestrate_uri)),
-                    (f"queue-usage-{mode}.png", 1800, 1110, build_queue_usage_html(spec, context_uri, queue_uri)),
-                ]
+                # The README ships one dark screenshot; the other frames and the light theme stay buildable here.
+                jobs = [(f"hero-{mode}.png", 1800, 1142, build_hero_html(spec, workspace_uri))]
+                if "--all" in sys.argv:
+                    jobs += [
+                        (f"orchestrate-{mode}.png", 1800, 1134, build_orchestrate_html(spec, orchestrate_uri)),
+                        (f"queue-usage-{mode}.png", 1800, 1110, build_queue_usage_html(spec, context_uri, queue_uri)),
+                    ]
 
                 for filename, width, height, html in jobs:
                     context = browser.new_context(
@@ -385,7 +390,7 @@ def main() -> None:
                     )
                     page = context.new_page()
                     page.set_content(html, wait_until="load")
-                    raw_png = page.screenshot(type="png")
+                    raw_png = page.screenshot(type="png", omit_background=filename.startswith("hero-"))
                     context.close()
                     out_path = dest_dir / filename
                     size = save_optimized_png(raw_png, out_path)

@@ -1,9 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/banner-dark.svg">
-  <img alt="Moxen: Moxen Agent, Board, Chat, Music, Dispatch, Studio, Notes and Finance" src="docs/assets/brand/banner-light.svg" width="100%">
-</picture>
+<img alt="Moxen: Moxen Agent, Board, Chat, Music, Dispatch, Studio, Notes and Finance" src="docs/assets/brand/banner-dark.svg" width="100%">
 
 <p>A terminal UI and CLI for coding-agent threads.</p>
 
@@ -35,26 +32,9 @@ Moxen Agent, the terminal UI and CLI described below, is the first app of the Mo
 
 ## See it in action
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/hero-dark.png">
-  <img alt="Moxen terminal workspace with a multi-project thread sidebar, an active Claude Opus conversation with a task checklist, and a syntax-highlighted diff panel" src="docs/assets/screenshots/hero-light.png" width="100%">
-</picture>
+<img alt="Moxen terminal workspace: a thread list across projects and providers, an agent conversation with a task checklist, and a diff panel" src="docs/assets/screenshots/hero-dark.png" width="100%">
 
-All your projects and agents in one place — live thread status, task checklists, and turn-by-turn diffs side by side.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/orchestrate-dark.png">
-  <img alt="Moxen Orchestrate mode coordinating five delegated tasks across Claude Code, Codex, OpenCode, Antigravity, Mistral Vibe, and Moxen Harness with nested sidebar worktrees and the Agents panel" src="docs/assets/screenshots/orchestrate-light.png" width="100%">
-</picture>
-
-Switch into Orchestrate to fan a job out across providers — each task in its own git worktree, with live progress and review verdicts as results land.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/queue-usage-dark.png">
-  <img alt="Moxen work queue showing running, queued, reset-gated, and held work alongside the Context and Plan Usage panel with token breakdown, heaviest tools, and subscription limits" src="docs/assets/screenshots/queue-usage-light.png" width="100%">
-</picture>
-
-Queue follow-ups to resume automatically after a plan reset, while keeping context usage, heaviest tools, and subscription limits in view.
+All your projects and agents in one place: live thread status, task checklists and turn-by-turn diffs side by side.
 
 ## Get started
 
