@@ -559,3 +559,139 @@ fn a_mismatched_build_fails_without_being_asked_again() {
         Some(Duration::from_secs(30))
     );
 }
+
+/// A file the draft carries, written where a test can read it. The name is
+/// unique per call so two tests can attach at once.
+fn temp_file(name: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("moxen-desktop-{name}"));
+    std::fs::write(&path, b"what a draft carries\n").expect("a temp file to attach");
+    path
+}
+
+fn click(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt
+        .find(key)
+        .unwrap_or_else(|| panic!("no element keyed {key:?}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+}
+
+/// The new thread's paperclip asks the host for a multi-file dialog, what it
+/// answers becomes chips, a chip's × takes that file off again, and Send
+/// carries what is left — then the draft starts clean.
+#[test]
+fn the_new_thread_paperclip_attaches_files_and_send_carries_them() {
+    let notes = temp_file("notes.md");
+    let shot = temp_file("shot.png");
+    let mut rt = app(1440.);
+    click(&mut rt, "attach");
+    assert!(
+        rt.file_dialog_multiple(),
+        "the paperclip asks for a multi-file Open dialog"
+    );
+    rt.resolve_file_dialog_files(Some(vec![notes.clone(), shot.clone()]))
+        .expect("the dialog is open");
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.attachments, vec![notes.clone(), shot.clone()]);
+    assert!(rt.presented("attachment-0").is_some(), "notes has a chip");
+    assert!(rt.presented("attachment-1").is_some(), "shot has a chip");
+    // A chip's × takes that one file off the draft.
+    click(&mut rt, "attachment-1-remove");
+    assert_eq!(rt.state.attachments, vec![notes.clone()]);
+    // Send: the draft carries the file and the composer is a draft again.
+    rt.update(|_, tx| tx.focus("message", false));
+    press(&mut rt, Key::Text("Read this".into()), Mods::default());
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(rt.state.attachments.is_empty(), "a sent draft is empty");
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.presented("attachment-0").is_none(), "and has no chips");
+    let receipt = rt.state.message.clone().unwrap_or_default();
+    assert!(
+        receipt.ends_with("· 9 characters · 1 files"),
+        "the draft the source kept carries one file: {receipt}"
+    );
+    let _ = std::fs::remove_file(notes);
+    let _ = std::fs::remove_file(shot);
+}
+
+/// Dropping a file on the new thread's composer attaches it too, and the same
+/// file dropped twice is one attachment.
+#[test]
+fn the_new_thread_composer_takes_dropped_files_once() {
+    let notes = temp_file("dropped.md");
+    let mut rt = app(1440.);
+    let (x, y) = rt.find("composer").expect("the composer");
+    rt.drop_files(vec![notes.clone()], Some((x, y)));
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.attachments, vec![notes.clone()]);
+    assert!(rt.presented("attachment-0").is_some());
+    rt.drop_files(vec![notes.clone()], Some((x, y)));
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.attachments, vec![notes.clone()], "one, not two");
+    let _ = std::fs::remove_file(notes);
+}
+
+/// An open thread's composer attaches files the same way the draft's does:
+/// the paperclip opens the dialog, a drop lands on the card, and a chip's ×
+/// takes the file back off.
+#[test]
+fn a_threads_composer_attaches_files_by_click_and_drop() {
+    let notes = temp_file("thread-notes.md");
+    let brief = temp_file("thread-brief.pdf");
+    let mut rt = app(1440.);
+    let (x, y) = rt.find("thread-restore").expect("a sidebar row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.screen, crate::state::Screen::Thread);
+    // The click: nothing used to happen here at all.
+    click(&mut rt, "attach");
+    assert!(
+        rt.file_dialog_multiple(),
+        "the thread's paperclip opens the same dialog"
+    );
+    rt.resolve_file_dialog_files(Some(vec![notes.clone()]))
+        .expect("the dialog is open");
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.attachments, vec![notes.clone()]);
+    assert!(rt.presented("attachment-0").is_some());
+    // The drop, on the composer itself.
+    let (x, y) = rt.find("composer").expect("the composer");
+    rt.drop_files(vec![brief.clone()], Some((x, y)));
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.attachments, vec![notes.clone(), brief.clone()]);
+    click(&mut rt, "attachment-0-remove");
+    assert_eq!(rt.state.attachments, vec![brief.clone()]);
+    let _ = std::fs::remove_file(notes);
+    let _ = std::fs::remove_file(brief);
+}
+
+/// A file the turn cannot read is said on the screen, and the draft keeps it:
+/// an attachment is never quietly dropped on the way to the server.
+#[test]
+fn a_file_the_draft_cannot_read_is_said_rather_than_sent() {
+    let missing = std::env::temp_dir().join("moxen-desktop-not-there.pdf");
+    let _ = std::fs::remove_file(&missing);
+    let mut rt = app(1440.);
+    let (x, y) = rt.find("thread-restore").expect("a sidebar row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    click(&mut rt, "attach");
+    let _ = rt.resolve_file_dialog_files(Some(vec![missing.clone()]));
+    rt.frame(1. / 60.);
+    rt.update(|_, tx| tx.focus("message", false));
+    press(&mut rt, Key::Text("Read this".into()), Mods::default());
+    let rows = rt.state.thread.rows.len();
+    press(&mut rt, Key::Enter, Mods::default());
+    let said = rt.state.message.clone().unwrap_or_default();
+    assert!(
+        said.contains("not-there.pdf"),
+        "the screen says which file it could not read: {said:?}"
+    );
+    assert_eq!(rt.state.attachments, vec![missing], "the draft keeps it");
+    assert_eq!(rt.state.thread.rows.len(), rows, "and nothing was sent");
+}

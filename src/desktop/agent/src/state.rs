@@ -360,6 +360,68 @@ impl State {
         }
     }
 
+    /// Adds files to the draft, as a file dialog's answer or a drop does. The
+    /// same path twice is one attachment, and the order the person picked them
+    /// in is the order they go out in.
+    pub fn attach(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        let mut added = false;
+        for path in paths {
+            if !self.attachments.contains(&path) {
+                self.attachments.push(path);
+                added = true;
+            }
+        }
+        if added {
+            // Whatever the screen last had to say (a failure, a receipt) is
+            // about the draft as it was.
+            self.message = None;
+        }
+    }
+
+    /// Takes the attachment at `at` off the draft.
+    pub fn detach(&mut self, at: usize) {
+        if at < self.attachments.len() {
+            self.attachments.remove(at);
+        }
+    }
+
+    /// The paperclip, on either composer: the native multi-file Open dialog,
+    /// its answer added to the draft. A dialog that cannot show says why
+    /// rather than doing nothing.
+    pub fn attach_files(&mut self, tx: &mut Tx) {
+        let title = crate::words::attach().to_string();
+        tx.open_files(
+            rune::FileDialogOptions {
+                title,
+                ..Default::default()
+            },
+            |s: &mut State, result, _| match result {
+                Ok(Some(files)) => s.attach(files),
+                Ok(None) => (),
+                Err(error) => {
+                    s.message = Some(format!("{}: {error}", crate::words::attach_failed()));
+                }
+            },
+        );
+    }
+
+    /// The draft's files as a turn carries them: an image decoded into what
+    /// the provider is sent, every other path named in the text beside it.
+    fn prompt(&self, text: &str) -> Result<moxen_agent_data::attachments::Prompt, String> {
+        use moxen_agent_data::attachments::{Asset, MANY_IMAGES, Prompt, limit};
+        let many = self.attachments.len() > MANY_IMAGES;
+        let mut assets = Vec::with_capacity(self.attachments.len());
+        for path in &self.attachments {
+            assets.push(Asset::local(path.clone(), many)?);
+        }
+        limit(&assets)?;
+        Ok(Prompt {
+            text: text.to_string(),
+            assets,
+            ..Prompt::default()
+        })
+    }
+
     pub fn new_thread(&mut self, tx: &mut Tx) {
         self.selected = None;
         self.open = None;
@@ -384,21 +446,27 @@ impl State {
             return;
         }
         let text = self.pickers.edit.text.trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && self.attachments.is_empty() {
             return;
         }
+        let prompt = match self.prompt(&text) {
+            Ok(prompt) => prompt,
+            Err(error) => {
+                // The draft stays: the files are still the person's.
+                self.message = Some(error);
+                return;
+            }
+        };
         let id = self.thread.source_id;
         let delivery = if self.thread.running() {
             moxen_agent_data::model::Delivery::Queue
         } else {
             moxen_agent_data::model::Delivery::Steer
         };
-        let reply = self.source.server_mut().send_message(
-            id,
-            moxen_agent_data::attachments::Prompt::from(text),
-            delivery,
-        );
+        let reply = self.source.server_mut().send_message(id, prompt, delivery);
         self.pickers.edit = TextEdit::default();
+        self.attachments.clear();
+        self.message = None;
         if let Some(reply) = reply {
             self.stream = Some(Stream {
                 id,

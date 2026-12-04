@@ -623,27 +623,39 @@ impl Pickers {
 
     /// The composer: its chips, its field and its bar.
     pub fn composer(&self, theme: Theme) -> El {
-        self.composer_with(theme, false, false, false)
+        self.composer_with(theme, false, false, false, None)
     }
 
     /// The same composer inside an open thread: while a turn runs the field
     /// steers it and Stop stands beside Send, which queues the message.
-    pub fn thread_composer(&self, theme: Theme, running: bool) -> El {
-        self.composer_with(theme, running, true, false)
+    pub fn thread_composer(&self, theme: Theme, running: bool, attachments: Option<El>) -> El {
+        self.composer_with(theme, running, true, false, attachments)
     }
 
     /// The same composer in a place that is not the window — a research run's
     /// pane, the docked lead — where the header's chips do not all fit: the
     /// narrow header keeps the mode, the model and the effort, and the
     /// permission chip waits for the thread screen (`LOCAL-075`).
-    pub fn narrow_thread_composer(&self, theme: Theme, running: bool) -> El {
-        self.composer_with(theme, running, true, true)
+    pub fn narrow_thread_composer(
+        &self,
+        theme: Theme,
+        running: bool,
+        attachments: Option<El>,
+    ) -> El {
+        self.composer_with(theme, running, true, true, attachments)
     }
 
     /// `compact` leaves the plan usage out of the bar, for a thread whose own
     /// status line carries it; `narrow` leaves the permission chip out of the
     /// header, for a composer narrower than the window's.
-    fn composer_with(&self, theme: Theme, running: bool, compact: bool, narrow: bool) -> El {
+    fn composer_with(
+        &self,
+        theme: Theme,
+        running: bool,
+        compact: bool,
+        narrow: bool,
+        attachments: Option<El>,
+    ) -> El {
         let t = theme.palette();
         let placeholder = if running {
             crate::thread::words::steer()
@@ -658,7 +670,7 @@ impl Pickers {
             .caret(t.ink_1, t.accent_soft)
             .on_edit(|state: &mut State| &mut state.pickers.edit)
             .on_submit(|state: &mut State, tx| state.send_to_thread(tx));
-        let can_send = !self.edit.text.trim().is_empty();
+        let can_send = !self.edit.text.trim().is_empty() || attachments.is_some();
         let send =
             moxen_ui::controls::button(row().size(30., 30.).center(), "send", words::send(), t)
                 .radius(radius::FULL)
@@ -683,13 +695,10 @@ impl Pickers {
             .px(8.)
             .pb(8.)
             .pt(6.)
-            .child(moxen_ui::controls::icon_button(
-                "attach",
-                words::attach(),
-                &icons::ATTACH,
-                t,
-                true,
-            ))
+            .child(
+                moxen_ui::controls::icon_button("attach", words::attach(), &icons::ATTACH, t, true)
+                    .on_press_tx(State::attach_files),
+            )
             .child(el().w(6.));
         let bar = if compact {
             bar
@@ -749,15 +758,19 @@ impl Pickers {
         } else {
             bar.child(send)
         };
-        col()
+        let mut card = col()
             .key("composer")
             .w_full()
             .radius(radius::XL)
             .fill(t.surface_raised)
             .border(1., t.line_1)
             .child(self.header(theme, narrow))
-            .child(col().px(4.).py(8.).min_h(46.).child(auto_grow(field, 1, 8)))
-            .child(bar)
+            .child(col().px(4.).py(8.).min_h(46.).child(auto_grow(field, 1, 8)));
+        if let Some(attachments) = attachments {
+            card = card.child(col().px(10.).pb(2.).child(attachments));
+        }
+        card.child(bar)
+            .on_drop_files(|state: &mut State, paths, _| state.attach(paths.iter().cloned()))
     }
 
     fn header(&self, theme: Theme, narrow: bool) -> El {

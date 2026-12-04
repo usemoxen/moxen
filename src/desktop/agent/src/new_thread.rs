@@ -3,10 +3,7 @@ use moxen_ui::{
     popover::{Item, Menu, Nav},
     tokens::{Elevation, radius, type_},
 };
-use rune::{
-    Align, El, FileDialogOptions, InlineAlign, InlineBox, ScrollSpec, col, el, icon, row, text,
-    text_input,
-};
+use rune::{Align, El, InlineAlign, InlineBox, ScrollSpec, col, el, icon, row, text, text_input};
 
 use crate::{
     MOD, TITLEBAR, look, pickers,
@@ -238,29 +235,13 @@ fn editor(s: &State, theme: Theme) -> El {
         }))
         .on_press_tx(State::send);
     let attach = controls::icon_button("attach", words::attach(), &icons::ATTACH, t, true)
-        .on_press_tx(|_: &mut State, tx| {
-            tx.open_files(
-                FileDialogOptions {
-                    title: "Attach files".into(),
-                    ..Default::default()
-                },
-                |s: &mut State, result, _| match result {
-                    Ok(Some(files)) => s.attachments.extend(files),
-                    Ok(None) => (),
-                    Err(error) => s.message = Some(format!("Couldn't attach files: {error}")),
-                },
-            )
-        });
-    let mut footer = row().w_full().h(30.).items_center().gap(4.).child(attach);
-    if !s.attachments.is_empty() {
-        let count = format!("{} attached · Clear", s.attachments.len());
-        footer = footer.child(
-            controls::button(row().center().px(5.).h(26.), "clear-files", &count, t)
-                .child(text(&count).font(type_::SMALL).color(t.ink_2))
-                .on_press(|s: &mut State| s.attachments.clear()),
-        );
-    }
-    footer = footer
+        .on_press_tx(State::attach_files);
+    let actions = row()
+        .w_full()
+        .h(30.)
+        .items_center()
+        .gap(4.)
+        .child(attach)
         .child(el().grow(1.))
         // Neither of these is connected: a press says so where it is drawn,
         // and the tooltip names the action it would be.
@@ -290,6 +271,30 @@ fn editor(s: &State, theme: Theme) -> El {
         )
         .child(el().size(1., 14.).fill(t.line_2))
         .child(send);
+    let footer = if s.attachments.is_empty() {
+        actions
+    } else {
+        let names: Vec<String> = s
+            .attachments
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        col()
+            .w_full()
+            .gap(7.)
+            .child(controls::attachments_row(
+                &names,
+                t,
+                words::remove_file,
+                |s: &mut State, at| s.detach(at),
+            ))
+            .child(actions)
+    };
     let card = controls::composer(
         &s.edit,
         theme,
@@ -298,7 +303,7 @@ fn editor(s: &State, theme: Theme) -> El {
         |s: &mut State| &mut s.edit,
         State::send,
     )
-    .on_drop_files(|s: &mut State, paths, _| s.attachments.extend_from_slice(paths));
+    .on_drop_files(|s: &mut State, paths, _| s.attach(paths.iter().cloned()));
     let meter_label = |label| {
         text(label)
             .font(type_::SMALL.features("'tnum' 1"))

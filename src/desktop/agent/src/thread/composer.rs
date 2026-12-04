@@ -3,26 +3,57 @@
 //! the context's share on the right.
 
 use moxen_ui::{
-    Theme,
+    Theme, controls,
     tokens::{radius, type_},
 };
-use rune::{El, el, icon, row, text};
+use rune::{El, col, el, icon, row, text};
 
 use crate::state::State;
 
 use super::words;
 
 /// The composer: the same chips, field and bar the new-thread screen has,
-/// with Stop beside Send while a turn runs.
+/// with Stop beside Send while a turn runs. The draft's files ride above the
+/// bar, and anything the composer has to say — a file it could not read, a
+/// dialog that would not open — says it under the card, where the new-thread
+/// screen says the same.
 pub fn composer(s: &State, theme: Theme, column: f32, narrow: bool) -> El {
-    if narrow {
+    let files = (!s.attachments.is_empty()).then(|| {
+        let names: Vec<String> = s
+            .attachments
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        controls::attachments_row(
+            &names,
+            theme.palette(),
+            crate::words::remove_file,
+            |s: &mut State, at| s.detach(at),
+        )
+    });
+    let card = if narrow {
         s.pickers
-            .narrow_thread_composer(theme, s.thread.running())
+            .narrow_thread_composer(theme, s.thread.running(), files)
             .w(column)
     } else {
         s.pickers
-            .thread_composer(theme, s.thread.running())
+            .thread_composer(theme, s.thread.running(), files)
             .w(column)
+    };
+    match &s.message {
+        None => card,
+        Some(message) => col().w(column).gap(6.).child(card).child(
+            text(message)
+                .font(type_::SMALL)
+                .color(theme.palette().ink_2)
+                .wrap()
+                .role("status"),
+        ),
     }
 }
 

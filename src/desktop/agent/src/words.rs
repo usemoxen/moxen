@@ -130,6 +130,17 @@ pub fn attach() -> &'static str {
     own("Attach files", "Adjuntar archivos")
 }
 
+pub fn attach_failed() -> &'static str {
+    own(
+        "Could not attach files",
+        "No se pudieron adjuntar los archivos",
+    )
+}
+
+pub fn remove_file(name: &str) -> String {
+    format!("{} {name}", own("Remove", "Quitar"))
+}
+
 pub fn improve() -> &'static str {
     own("Improve prompt", "Mejorar la indicación")
 }

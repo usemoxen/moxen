@@ -22,6 +22,87 @@ pub fn icon_button(key: &str, label: &str, glyph: &'static Icon, t: Palette, act
         .child(icon(glyph, 16.).color(if active { t.ink_2 } else { t.ink_disabled }))
 }
 
+/// The widest an attachment chip's name is drawn before it is cut short.
+const MAX_NAME: f32 = 140.;
+
+/// One file attached to the draft's message: its name, and a control that
+/// takes it off again. The name is cut short rather than wrapping, so a row of
+/// them stays one line high.
+pub fn attachment_chip<S: 'static>(
+    key: &str,
+    name: &str,
+    remove: &str,
+    t: Palette,
+    on_remove: impl Fn(&mut S) + 'static,
+) -> El {
+    // The chip is as wide as its name, and a long name is cut short there: a
+    // flex row hands its leftover space to whatever child can take it, which
+    // would leave a lone chip wearing the whole card's width.
+    let style = type_::SMALL;
+    let advance = rune::text::advance(name, style);
+    let long = advance > MAX_NAME;
+    let name_width = if long { MAX_NAME } else { advance + 2. };
+    let mut label = text(name).font(style).w(name_width).color(t.ink_2);
+    if long {
+        label = label.truncate();
+    }
+    row()
+        .key(key)
+        .w(48. + name_width)
+        .h(24.)
+        .pl(7.)
+        .pr(2.)
+        .items_center()
+        .gap(5.)
+        .radius(radius::SM)
+        .fill(t.overlay_hover)
+        .border(1., t.line_1)
+        .child(icon(&icons::ATTACH, 11.).color(t.ink_3))
+        .child(label)
+        .child(
+            button(
+                row().size(18., 18.).center(),
+                &format!("{key}-remove"),
+                remove,
+                t,
+            )
+            .radius(radius::XS)
+            .hover_fill(t.overlay_selected)
+            .help(remove)
+            .child(text("\u{d7}").font(type_::SMALL).color(t.ink_3))
+            .on_press(on_remove),
+        )
+}
+
+/// The draft's attached files as one row of chips, above the composer's
+/// controls: a long list scrolls sideways rather than pushing the field up.
+pub fn attachments_row<S: 'static>(
+    names: &[String],
+    t: Palette,
+    remove: impl Fn(&str) -> String,
+    on_remove: impl Fn(&mut S, usize) + 'static,
+) -> El {
+    let on_remove = std::rc::Rc::new(on_remove);
+    let mut chips = row()
+        .key("attachments")
+        .w_full()
+        .items_center()
+        .justify_start()
+        .gap(6.)
+        .scroll_x();
+    for (at, name) in names.iter().enumerate() {
+        let detach = on_remove.clone();
+        chips = chips.child(attachment_chip(
+            &format!("attachment-{at}"),
+            name,
+            &remove(name),
+            t,
+            move |s: &mut S| detach(s, at),
+        ));
+    }
+    chips
+}
+
 pub fn keycap(label: &str, t: Palette) -> El {
     row()
         .h(18.)
