@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use moxen_agent_data::language;
 
@@ -8,7 +8,10 @@ use moxen_ui::{
     icons, marks,
     tokens::{radius, type_},
 };
-use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
+use rune::{
+    Color, Curve, Easing, El, GrowthSpec, Icon, ScrollSpec, Spring, Transition, col, el, icon, row,
+    text,
+};
 
 use crate::{
     MOD, SIDEBAR,
@@ -16,6 +19,13 @@ use crate::{
     state::{Picker, State, View},
     stats_view, words,
 };
+
+/// The settled section's height, and the height of one of its rows. The
+/// section's own height follows its rows until it reaches the cap, so it never
+/// measures them: a store with 1,360 of them would lay all of them out to find
+/// out.
+const SETTLED_PANEL: f32 = 180.;
+const SETTLED_ROW: f32 = 34.;
 
 pub fn project_color(index: usize, t: Palette) -> Color {
     let colors = [t.label_1, t.label_2, t.label_3, t.label_4, t.label_5];
@@ -354,11 +364,15 @@ fn put_away(snap: &Snapshot, thread: &Thread) -> bool {
 }
 
 /// The threads the Settled section lists, in the order the source sent them:
-/// settled, and not put away under a thread that is still live.
-fn settled_rows(snap: &Snapshot) -> Vec<&Thread> {
+/// settled, and not put away under a thread that is still live. Their places
+/// in `snap.threads`, because the section's rows are built a windowed few at a
+/// time and a borrowed list cannot outlive this frame.
+fn settled_rows(snap: &Snapshot) -> Vec<usize> {
     snap.threads
         .iter()
-        .filter(|thread| thread.settled && !put_away(snap, thread))
+        .enumerate()
+        .filter(|(_, thread)| thread.settled && !put_away(snap, thread))
+        .map(|(at, _)| at)
         .collect()
 }
 
@@ -367,11 +381,14 @@ fn settled_rows(snap: &Snapshot) -> Vec<&Thread> {
 /// once. The TUI's footer counts the same families (`settledTotal` in
 /// `buildSidebarSections`), which is the number the window disagreed with when
 /// it counted every settled thread it held.
-fn settled_families(rows: &[&Thread]) -> usize {
-    let ids: HashSet<&str> = rows.iter().map(|thread| thread.id.as_str()).collect();
+fn settled_families(snap: &Snapshot, rows: &[usize]) -> usize {
+    let ids: HashSet<&str> = rows
+        .iter()
+        .map(|at| snap.threads[*at].id.as_str())
+        .collect();
     rows.iter()
-        .filter(|thread| {
-            !thread
+        .filter(|at| {
+            !snap.threads[**at]
                 .parent
                 .as_deref()
                 .is_some_and(|parent| ids.contains(parent))
@@ -419,6 +436,9 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         .px(10.)
         .pt(6.)
         .scroll(ScrollSpec::default())
+        // The list gives the settled section its room at once: a spring here
+        // would slide the footer's controls up the window every frame of it.
+        .motion(Spring::NONE)
         .gap(4.);
     // A research run is one row of the list — its parent thread — with the
     // roles it has out working indented under it (LOCAL-075). They lead the
@@ -484,7 +504,7 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         }
     }
     let section = settled_rows(snap);
-    let settled_count = settled_families(&section);
+    let settled_count = settled_families(snap, &section);
     let settled = controls::button(
         row().grow(1.).items_center().h(32.).gap(8.).px(6.),
         "settled",
@@ -516,16 +536,91 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         .color(t.ink_3),
     )
     .on_press(|s: &mut State| s.settled_open = !s.settled_open);
-    let mut footer = col().w_full().border_sides([1., 0., 0., 0.], t.line_1);
-    if s.settled_open {
-        let rows = section.iter().map(|thread| thread_row(s, thread, t, true));
+    // The controls under the section stay where they are: they keep their
+    // identity across the section opening (a key, so Rune matches the row it
+    // already has instead of fading in a new one), and their own layout
+    // changes land at once rather than sliding on the default spring.
+    let controls = row()
+        .key("sidebar-footer-controls")
+        .h(43.)
+        .w_full()
+        .items_center()
+        .gap(3.)
+        .px(10.)
+        .motion(Spring::NONE)
+        .child(settled)
+        .child(
+            controls::icon_button(
+                "stats",
+                language::desktop("Stats", "Estadísticas"),
+                &icons::CHART,
+                t,
+                true,
+            )
+            .on_press(stats_view::toggle),
+        )
+        .child(
+            controls::icon_button("settings", "Settings", &icons::GEAR, t, true).on_press_tx(
+                |s: &mut State, tx| {
+                    s.settings.toggle(s.source.server_mut());
+                    tx.focus_when_shown("settings-search", false);
+                },
+            ),
+        );
+    let mut footer = col()
+        .key("sidebar-footer")
+        .w_full()
+        // The footer's own height lands at once: it holds the section and the
+        // controls under it, and a spring here would travel both.
+        .motion(Spring::NONE)
+        .border_sides([1., 0., 0., 0.], t.line_1);
+    if s.settled_open && !section.is_empty() {
+        // The section is one element: a fixed-height viewport over a windowed
+        // list, fading in once. It used to be every settled row in the tree,
+        // each arriving on its own spring, which laid out 20,000 nodes a frame
+        // for over a second and dragged the whole window down with it. Only
+        // the rows the viewport shows are built, so its cost follows its
+        // height rather than the store's history.
+        let height = (section.len() as f32 * SETTLED_ROW).min(SETTLED_PANEL);
+        let keys = section.clone();
+        let rows = section;
         footer = footer.child(
             col()
+                .key("settled-panel")
                 .w_full()
-                .max_h(180.)
+                .h(height)
                 .px(10.)
                 .scroll(ScrollSpec::default())
-                .children(rows),
+                // Its height lands at once, under a pinned set of controls;
+                // only its content fades, so nothing below it travels.
+                .motion(Spring::NONE)
+                .transition(Transition::opacity().hold_layout())
+                .transition_motion(
+                    Curve::tween(0.12, Easing::EASE_OUT),
+                    Curve::tween(0.09, Easing::EASE_IN),
+                )
+                .child(
+                    col()
+                        .key("settled-rows")
+                        .w_full()
+                        .gap(4.)
+                        .growth(GrowthSpec::default())
+                        .transition(Transition::none())
+                        .virtual_rows(
+                            keys.len(),
+                            SETTLED_ROW,
+                            move |s: &State, at| {
+                                Cow::Owned(format!(
+                                    "thread-{}",
+                                    s.source.snapshot().threads[keys[at]].id
+                                ))
+                            },
+                            move |s: &State, at| {
+                                thread_row(s, &s.source.snapshot().threads[rows[at]], t, true)
+                                    .transition(Transition::none())
+                            },
+                        ),
+                ),
         );
     }
     col()
@@ -588,34 +683,7 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                 .child(tabs),
         )
         .child(list)
-        .child(
-            footer.child(
-                row()
-                    .h(43.)
-                    .w_full()
-                    .items_center()
-                    .gap(3.)
-                    .px(10.)
-                    .child(settled)
-                    .child(
-                        controls::icon_button(
-                            "stats",
-                            language::desktop("Stats", "Estadísticas"),
-                            &icons::CHART,
-                            t,
-                            true,
-                        )
-                        .on_press(stats_view::toggle),
-                    )
-                    .child(
-                        controls::icon_button("settings", "Settings", &icons::GEAR, t, true)
-                            .on_press_tx(|s: &mut State, tx| {
-                                s.settings.toggle(s.source.server_mut());
-                                tx.focus_when_shown("settings-search", false);
-                            }),
-                    ),
-            ),
-        )
+        .child(footer.child(controls))
 }
 
 #[cfg(test)]
@@ -623,6 +691,8 @@ mod tests {
     use rune::{Env, Runtime, text::TextSystem};
 
     use crate::State;
+    use crate::fixtures::ThreadSource;
+    use crate::sidebar::{settled_families, settled_rows};
     use crate::state::View;
 
     /// The app's own window, headless, at the width the sidebar fits.
@@ -633,6 +703,14 @@ mod tests {
         rt.on_key = Some(crate::key);
         rt.frame(0.);
         rt
+    }
+
+    /// How many elements carry `key`, at rest or on their way out.
+    fn count(rt: &Runtime<State>, key: &str) -> usize {
+        rt.elements()
+            .into_iter()
+            .filter(|element| element.key.as_deref() == Some(key))
+            .count()
     }
 
     /// Every text one row's branch line draws.
@@ -700,21 +778,70 @@ mod tests {
             texts.iter().any(|text| text == "· 1196 threads"),
             "the footer counts the fixture's 1,196 families, not its 1,360 threads"
         );
-        let keys: Vec<String> = rt
-            .elements()
-            .into_iter()
-            .filter_map(|element| element.key)
-            .filter(|key| key.starts_with("thread-"))
+    }
+
+    /// Which of the fixture's settled threads the section holds: the four a
+    /// live thread still holds belong under it, and a family's own delegated
+    /// task is a row of that family.
+    #[test]
+    fn the_section_holds_the_settled_threads_no_live_thread_holds() {
+        let fixtures = crate::fixtures::Fixtures::settled();
+        let snap = fixtures.snapshot();
+        let rows = settled_rows(snap);
+        let ids: Vec<&str> = rows
+            .iter()
+            .map(|at| snap.threads[*at].id.as_str())
             .collect();
-        // The four a live thread still holds belong under it, not in the
-        // section; a family's own delegated task keeps its row.
+        assert_eq!(ids.len(), 1356, "1,360 settled threads less the four held");
         assert!(
-            !keys.iter().any(|key| key.contains("live-stream-task")),
+            !ids.contains(&"live-stream-task-0"),
             "a settled task under a live thread has no row of its own"
         );
         assert!(
-            keys.iter().any(|key| key == "thread-settled-task-0"),
+            ids.contains(&"settled-task-0"),
             "a settled task under a settled thread is a row of its family"
+        );
+        assert_eq!(settled_families(snap, &rows), 1196);
+    }
+
+    /// The controls under the section stay where they are while it opens. The
+    /// live run watched the Settled row with its two buttons disappear and fade
+    /// back in below the list, because once the section stood above it the row
+    /// was a different child of the footer.
+    #[test]
+    fn the_footer_controls_keep_their_place_when_the_section_opens() {
+        let mut rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::settled())));
+        assert_eq!(count(&rt, "settings"), 1);
+        rt.update(|s, _| s.settled_open = true);
+        rt.frame(1. / 60.);
+        assert_eq!(
+            count(&rt, "settings"),
+            1,
+            "one settings button, not a second one fading in"
+        );
+        assert_eq!(count(&rt, "sidebar-footer-controls"), 1);
+    }
+
+    /// The section lays out the rows its height shows, not the store's whole
+    /// history: 1,196 rows were built and laid out on every frame of the
+    /// opening, which is what took the window's frame rate with it.
+    #[test]
+    fn the_section_lays_out_only_the_rows_it_shows() {
+        let mut rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::settled())));
+        rt.update(|s, _| s.settled_open = true);
+        rt.frame(1. / 60.);
+        let built = rt
+            .elements()
+            .into_iter()
+            .filter(|element| !element.exiting)
+            .filter(|element| element.path.contains("settled-rows"))
+            .filter_map(|element| element.key)
+            .filter(|key| key.starts_with("thread-"))
+            .count();
+        assert!(built > 0, "the section shows the rows it has room for");
+        assert!(
+            built <= 20,
+            "the 180 pt section builds its visible rows only, not {built} of 1,196"
         );
     }
 
