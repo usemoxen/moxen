@@ -191,7 +191,7 @@ pub fn open(server: Option<&str>, starting: impl Fn()) -> Result<Halves, WireErr
 fn open_command(command: &mut Command, starting: impl Fn()) -> Result<Halves, WireError> {
     let mut child = command
         .spawn()
-        .map_err(|error| WireError::local("BRIDGE_LAUNCH_FAILED", error.to_string()))?;
+        .map_err(|error| WireError::local("BRIDGE_LAUNCH_FAILED", launch_failure(&error)))?;
     let writer = child.stdin.take().expect("piped desktop stdin");
     let mut reader = BufReader::new(child.stdout.take().expect("piped desktop stdout"));
     let result = read_status(&mut reader, starting);
@@ -210,6 +210,20 @@ fn open_command(command: &mut Command, starting: impl Fn()) -> Result<Halves, Wi
             let _ = child.wait();
         }),
     ))
+}
+
+/// Why the launcher could not start. A missing program is the common case on a
+/// machine where `moxen` is only a shell alias, which a program cannot run, so
+/// the message names the two ways out.
+fn launch_failure(error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        format!(
+            "{error}. The moxen command is not on your PATH (a shell alias does not count). \
+             Install it, or set MOXEN_DESKTOP_CLI to the full path of the moxen CLI."
+        )
+    } else {
+        error.to_string()
+    }
 }
 
 fn read_status(reader: &mut impl BufRead, starting: impl Fn()) -> Result<(), WireError> {
@@ -255,6 +269,16 @@ mod tests {
         );
         assert_eq!(server_arg(args(&["--mock"])).unwrap(), None);
         assert!(server_arg(args(&["--server", "--mock"])).is_err());
+    }
+
+    #[test]
+    fn a_missing_launcher_says_how_to_point_the_desktop_at_one() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let message = launch_failure(&missing);
+        assert!(message.contains("MOXEN_DESKTOP_CLI"), "{message}");
+        assert!(message.contains("PATH"), "{message}");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(!launch_failure(&denied).contains("MOXEN_DESKTOP_CLI"));
     }
 
     #[test]
