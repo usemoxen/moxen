@@ -9,6 +9,7 @@
 //! server.
 
 mod panes;
+mod plan;
 #[cfg(test)]
 mod tests;
 
@@ -68,6 +69,8 @@ pub struct Ui {
     pub saved: Option<String>,
     /// The sidebar is peeking open under the pointer at the window's edge.
     pub peek: bool,
+    /// The plan card: the orchestrator's proposal, before anything runs.
+    pub card: plan::Card,
 }
 
 impl Default for Ui {
@@ -85,6 +88,7 @@ impl Default for Ui {
             divider_hover: None,
             saved: None,
             peek: false,
+            card: plan::Card::default(),
         }
     }
 }
@@ -208,17 +212,55 @@ pub fn phase_pill(s: &State, theme: Theme) -> El {
         )
 }
 
-/// Escape in the run view: a pane opened full screen folds back first, then
-/// the view returns to the parent thread. Neither of those — and nothing else
-/// on this screen — stops the run's turns; only a composer's Stop does.
+/// Shows the plan card in the parent thread's transcript, as the orchestrator
+/// proposes a run. `--screen research-plan` opens it for a still.
+pub fn open_plan(s: &mut State) -> bool {
+    let fixture = crate::state::arg_value("--fixture").unwrap_or_else(|| "plan".into());
+    let children = crate::state::arg_value("--children")
+        .and_then(|count| count.parse::<usize>().ok())
+        .unwrap_or(5);
+    s.research_run.card.show(&fixture, children);
+    true
+}
+
+/// Approves the card: it folds away and the run's panes take the view.
+pub fn approve(s: &mut State) {
+    let card = &s.research_run.card;
+    let children = card.plan.areas.len() + card.plan.critics.len() + 1;
+    s.research_run.card.answered = Some(plan::Answered::Approved);
+    s.research_run.card.open = false;
+    let run = research_mock::run("running", children);
+    s.research_run.open(run);
+}
+
+/// The plan card, for the thread view to place at the foot of the transcript.
+pub(crate) fn card_view(s: &State, theme: Theme, column: f32, height: f32) -> Option<El> {
+    plan::view(s, theme, column, height)
+}
+
+/// Escape in the run view: the card's "ask for changes" field first, then a
+/// pane opened full screen folds back, then the view returns to the parent
+/// thread, then the card itself. None of those — and nothing else on this
+/// screen — stops the run's turns; only a composer's Stop does.
 pub fn escape(s: &mut State) -> bool {
+    if s.research_run.card.asking {
+        s.research_run.card.asking = false;
+        return true;
+    }
     if let Some(layout) = s.research_run.layout.as_mut()
         && layout.restore()
     {
         return true;
     }
-    s.research_run.close();
-    true
+    if s.research_run.open {
+        s.research_run.close();
+        return true;
+    }
+    if s.research_run.card.open {
+        s.research_run.card.open = false;
+        return true;
+    }
+    false
 }
 
 /// Reads the pointer, in window points, as a drop on the pane under it.

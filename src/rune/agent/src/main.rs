@@ -107,7 +107,7 @@ fn escape(s: &mut State) -> bool {
     }
     // The run view's own layers: a pane opened full screen folds back, then the
     // view returns to the parent thread. Neither stops the run's turns.
-    if s.research_run.open && research_run::escape(s) {
+    if (s.research_run.open || s.research_run.card.open) && research_run::escape(s) {
         return true;
     }
     // Modals.
@@ -379,6 +379,19 @@ fn initial() -> State {
     // are the mock run's own; `--children` picks how many of them there are.
     if screen.as_deref() == Some("research-run") {
         research_run::open(&mut s);
+    }
+    // The plan card in the parent thread's transcript, waiting for approval.
+    if screen.as_deref() == Some("research-plan") {
+        research_run::open_plan(&mut s);
+        if let Some(id) = s
+            .source
+            .snapshot()
+            .threads
+            .first()
+            .map(|row| row.id.clone())
+        {
+            s.open_thread(&id);
+        }
     }
     if screen.as_deref() == Some("research") {
         research_view::open(&mut s);
@@ -659,13 +672,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The composer's own overlays: an open picker, else the `/` or `$` menu
     // for the word under the caret. Only the new-thread screen holds the
     // field the slash menu reads.
+    // The plan card's model rows open the same picker over the transcript,
+    // where there is no composer of its own to anchor it.
+    let card_picker = s.research_run.card.open && s.pickers.open.is_some();
     if title.is_none()
         && !matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash)
         && !s.settings.open
+        || card_picker
     {
         if let Some(menu) = s.pickers.menu(theme) {
             root = root.child(menu);
-        } else if let Some(menu) = s.pickers.slash.menu(&s.edit, theme, w) {
+        } else if title.is_none()
+            && let Some(menu) = s.pickers.slash.menu(&s.edit, theme, w)
+        {
             root = root.child(menu);
         }
     }

@@ -159,6 +159,15 @@ impl State {
         let mut source = source;
         let mut pickers = Pickers::new(source.server());
         let mut palette = CommandPalette::new(source.server());
+        // `--mode research` opens the still on that mode, so the research
+        // scope rows can be seen without clicking.
+        if let Some(mode) = arg_value("--mode")
+            && let Some(at) = moxen_agent_data::model::INTERACTION_MODES
+                .iter()
+                .position(|(id, _)| *id == mode)
+        {
+            pickers.mode = at;
+        }
         match screen {
             Screen::Picker(kind) => pickers.open(kind),
             Screen::Slash => pickers.draft(&arg_value("--draft").unwrap_or_else(|| "/".into())),
@@ -361,6 +370,19 @@ impl State {
         self.stream = None;
     }
 
+    /// A model chosen in the composer's model popover. While one of the
+    /// research plan card's rows has its dropdown open, the pick lands on that
+    /// row instead of the composer, so every role of a run chooses from the
+    /// same list of every model Moxen offers.
+    pub fn choose_model(&mut self, instance: &str, model: &str) {
+        let label = self.pickers.model_label(instance, model);
+        if self.research_run.card.set_model(instance, model, &label) {
+            self.pickers.close();
+            return;
+        }
+        self.pickers.choose_model(instance, model);
+    }
+
     pub fn send(&mut self, _: &mut Tx) {
         let message = self.edit.text.trim();
         if message.is_empty() && self.attachments.is_empty() {
@@ -375,13 +397,25 @@ impl State {
             project: self.project,
             machine: snap.machines.get(self.machine).cloned().unwrap_or_default(),
             environment: environments()[self.environment].clone(),
-            mode: crate::words::mode(self.pickers.mode_id()),
+            mode: if self.pickers.mode_id() == "research" {
+                format!(
+                    "{} · {}",
+                    crate::words::mode(self.pickers.mode_id()),
+                    self.pickers.research_scope.label()
+                )
+            } else {
+                crate::words::mode(self.pickers.mode_id()).to_string()
+            },
             model: self.pickers.model_name(),
             effort: self.pickers.effort_label().unwrap_or_default(),
             permission: crate::words::runtime_name(self.pickers.permission_id()),
             message: message.into(),
             attachments: self.attachments.clone(),
-            interaction_mode: self.pickers.mode_id().to_string(),
+            interaction_mode: if self.pickers.mode_id() == "research" {
+                self.pickers.research_scope.id().to_string()
+            } else {
+                self.pickers.mode_id().to_string()
+            },
             runtime_mode: self.pickers.permission_id().to_string(),
             selection: Some(self.pickers.selection.clone()),
         };

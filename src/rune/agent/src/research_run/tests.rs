@@ -5,7 +5,7 @@ use moxen_agent_data::research_mock;
 use moxen_ui::tokens;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, text::TextSystem};
 
-use crate::{State, research_run};
+use crate::{State, research_run, view};
 
 /// The run view alone, with no titlebar of its own: a still's frame is the
 /// app's, and these tests only need the panes.
@@ -307,4 +307,142 @@ fn a_run_with_no_children_draws_nothing_rather_than_failing() {
     rt.frame(0.);
     rt.frame(1. / 60.);
     assert!(rt.presented("research-run").is_some());
+}
+
+/// The whole app, with the plan card waiting at the foot of a thread's
+/// transcript: the card lives in the thread view, not in a screen of its own.
+fn card_app(width: f32, height: f32) -> Runtime<State> {
+    let mut rt = Runtime::new(State::default(), view, (width, height), Env::new(true, 2.));
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::key);
+    rt.update(|s, _| {
+        s.research_run.card.show("plan", 5);
+        s.open_thread("stream");
+    });
+    rt.frame(0.);
+    rt.frame(1. / 60.);
+    rt
+}
+
+fn click(rt: &mut Runtime<State>, key: &str) {
+    settle(rt);
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+}
+
+#[test]
+fn the_card_proposes_the_areas_critics_finalizer_and_budget() {
+    let rt = card_app(1440., 900.);
+    assert!(rt.presented("research-plan").is_some());
+    // A row per area, per critic, and the finalizer, each with its model.
+    for at in 0..3 {
+        assert!(
+            rt.presented(&format!("plan-row-area-{at}")).is_some(),
+            "area {at}"
+        );
+        assert!(rt.presented(&format!("plan-model-area-{at}")).is_some());
+    }
+    assert!(rt.presented("plan-row-critic-0").is_some());
+    assert!(rt.presented("plan-row-finalizer").is_some());
+    assert!(rt.presented("plan-budget").is_some());
+    assert_eq!(rt.state.research_run.card.plan.threads, 6);
+}
+
+#[test]
+fn every_model_row_opens_the_model_picker_and_the_pick_lands_on_that_row() {
+    let mut rt = card_app(1440., 900.);
+    let composer_before = rt.state.pickers.selection.clone();
+    click(&mut rt, "plan-model-finalizer");
+    assert_eq!(rt.state.pickers.open, Some(crate::pickers::Kind::Model));
+    assert!(rt.presented("model-picker").is_some(), "the picker is open");
+    // The list is the app's own: every offerable model, not a short list.
+    assert!(rt.presented("model-picker-claudeAgent-haiku-4-5").is_some());
+    click(&mut rt, "model-picker-claudeAgent-haiku-4-5");
+    let card = &rt.state.research_run.card;
+    assert!(card.anchor.is_none(), "the row took the pick");
+    assert_eq!(card.picks.len(), 1);
+    assert_eq!(card.picks[0].key, "finalizer");
+    assert_eq!(card.picks[0].label, "Haiku 4.5");
+    assert!(
+        rt.state.pickers.selection.same_as(&composer_before),
+        "the composer's own model is untouched"
+    );
+    assert!(rt.state.pickers.open.is_none(), "the picker closed");
+}
+
+#[test]
+fn asking_for_changes_gets_the_card_revised_and_approving_starts_the_run() {
+    let mut rt = card_app(1440., 900.);
+    click(&mut rt, "plan-ask");
+    assert!(rt.state.research_run.card.asking, "the field shows");
+    rt.update(|s, _| {
+        s.research_run.card.changes.text = "Cover replays too.".into();
+    });
+    // Let the card finish appearing: a press while it is still scaling in
+    // lands on what the eye has not seen yet.
+    settle(&mut rt);
+    click(&mut rt, "plan-changes-send");
+    let card = &rt.state.research_run.card;
+    assert_eq!(card.plan.revisions, 1);
+    assert!(card.plan.note.is_some());
+    assert_eq!(card.plan.finalizer, "Sonnet 5.5", "the lead changed a line");
+    assert!(!card.asking);
+    // Approving folds the card away and starts the run.
+    click(&mut rt, "plan-approve");
+    assert!(!rt.state.research_run.card.open);
+    assert!(rt.state.research_run.open);
+    assert_eq!(rt.state.research_run.run.children.len(), 5);
+}
+
+#[test]
+fn cancelling_the_card_starts_nothing() {
+    let mut rt = card_app(1440., 900.);
+    click(&mut rt, "plan-cancel");
+    assert!(!rt.state.research_run.card.open);
+    assert!(!rt.state.research_run.open, "no run started");
+    assert!(matches!(
+        rt.state.research_run.card.answered,
+        Some(crate::research_run::plan::Answered::Cancelled)
+    ));
+}
+
+#[test]
+fn escape_closes_the_cards_field_before_the_card_itself() {
+    let mut rt = card_app(1440., 900.);
+    click(&mut rt, "plan-ask");
+    assert!(rt.state.research_run.card.asking);
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.research_run.card.asking, "the field closed first");
+    assert!(rt.state.research_run.card.open, "the card is still there");
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.research_run.card.open);
+}
+
+#[test]
+fn choosing_research_multiple_in_the_mode_picker_sets_the_scope() {
+    let mut rt = Runtime::new(State::default(), view, (1440., 900.), Env::new(true, 2.));
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    rt.on_key = Some(crate::key);
+    rt.update(|s, _| s.pickers.open(crate::pickers::Kind::Mode));
+    rt.frame(0.);
+    click(&mut rt, "mode-picker-research");
+    // Research is picked; the menu now offers how far to go.
+    assert_eq!(rt.state.pickers.mode_id(), "research");
+    click(&mut rt, "mode-picker-research-single");
+    assert_eq!(
+        rt.state.pickers.research_scope,
+        crate::pickers::Scope::Single
+    );
+    assert!(rt.state.pickers.open.is_none());
+    // And the composer's receipt names the scope the person chose, so a single
+    // research and a run are different turns on the wire.
+    rt.update(|s, tx| {
+        s.edit.text = "Compare the libraries".into();
+        s.send(tx);
+    });
+    let receipt = rt.state.message.clone().unwrap_or_default();
+    assert!(receipt.contains("Research · Single"), "{receipt}");
 }
