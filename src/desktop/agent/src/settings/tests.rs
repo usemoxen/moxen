@@ -13,10 +13,14 @@ use crate::{State, tokens};
 use super::listeditor;
 
 fn app(width: f32) -> Runtime<State> {
+    sized(width, 900.)
+}
+
+fn sized(width: f32, height: f32) -> Runtime<State> {
     let mut rt = Runtime::new(
         State::default(),
         crate::view,
-        (width, 900.),
+        (width, height),
         Env::new(true, 2.),
     );
     rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
@@ -269,4 +273,57 @@ fn the_rail_lists_the_providers_in_the_reference_order() {
             pair[1].0
         );
     }
+}
+
+/// A window too short for the rail's groups: the list is taller than the
+/// modal, so it has to scroll, and a wheel over it moves it.
+#[test]
+fn the_rail_scrolls_when_its_groups_run_past_the_modal() {
+    let mut rt = sized(1440., 620.);
+    page(&mut rt, "general");
+    let viewport = rt
+        .presented("settings-rail-scroll")
+        .expect("rail viewport")
+        .0;
+    let last = rt
+        .presented("settings-nav-memory-manager")
+        .expect("the rail's last row")
+        .0;
+    assert!(
+        last[1] + last[3] > viewport[1] + viewport[3] + 1.,
+        "the last row {last:?} fits inside the viewport {viewport:?}: nothing to scroll"
+    );
+    let (x, y) = rt.find("settings-rail-scroll").expect("rail viewport");
+    rt.wheel(x, y, -240.);
+    rt.frame(1. / 60.);
+    let after = rt
+        .presented("settings-nav-memory-manager")
+        .expect("the rail's last row")
+        .0;
+    assert!(
+        after[1] < last[1] - 1.,
+        "the wheel did not move the rail: {last:?} then {after:?}"
+    );
+}
+
+/// The page pane scrolls the same way: the rows of a long page move under a
+/// wheel over the page, not only its title bar.
+#[test]
+fn the_page_pane_scrolls_when_its_rows_run_past_the_modal() {
+    let mut rt = sized(1440., 620.);
+    page(&mut rt, "provider:harness");
+    let viewport = rt.presented("settings-page-scroll").expect("page pane").0;
+    let inner = rt.presented("settings-page-inner").expect("page rows").0;
+    assert!(
+        inner[3] > viewport[3] + 1.,
+        "the page's rows {inner:?} fit inside the pane {viewport:?}: nothing to scroll"
+    );
+    let (x, y) = rt.find("settings-page-scroll").expect("page pane");
+    rt.wheel(x, y, -240.);
+    rt.frame(1. / 60.);
+    let after = rt.presented("settings-page-inner").expect("page rows").0;
+    assert!(
+        after[1] < inner[1] - 1.,
+        "the wheel did not move the page: {inner:?} then {after:?}"
+    );
 }

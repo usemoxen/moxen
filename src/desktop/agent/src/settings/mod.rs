@@ -526,7 +526,10 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         }
         rail.child(list)
     } else {
-        let mut nav = col().grow(1.).min_h(0.).gap(16.);
+        // The groups take their own height inside the viewport, never a share
+        // of it: a growing column is laid out at the viewport's height, so the
+        // groups that run past it have nothing left to scroll.
+        let mut nav = col().w_full().gap(16.);
         for group in GROUPS {
             let sections: Vec<String> = rail_sections(snapshot_ref)
                 .into_iter()
@@ -660,6 +663,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     }
     page = page.child(
         col()
+            .key("settings-page-scroll")
             .grow(1.)
             .min_h(0.)
             .scroll(ScrollSpec::default())
