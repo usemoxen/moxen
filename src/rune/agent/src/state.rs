@@ -88,6 +88,9 @@ pub struct State {
     pub queue: crate::queue::Ui,
     /// The research runs view's own state and mock data source.
     pub research: crate::research_view::Ui,
+    /// The orchestrated research run's view over the parent thread: its
+    /// tiled panes, its docked orchestrator and its plan card.
+    pub research_run: crate::research_run::Ui,
     /// The experience screens' own state and mock data sources.
     pub experience: crate::experience_view::Ui,
     pub screen: Screen,
@@ -174,6 +177,7 @@ impl State {
             stats: crate::stats_view::Ui::default(),
             queue: crate::queue::Ui::default(),
             research: crate::research_view::Ui::default(),
+            research_run: crate::research_run::Ui::default(),
             experience: crate::experience_view::Ui::default(),
             screen,
             open: None,

@@ -1,0 +1,310 @@
+//! The run view driven the way a person drives it: presses, drags and keys
+//! through Rune's own runtime, with the stills' fixtures behind it.
+
+use moxen_agent_data::research_mock;
+use moxen_ui::tokens;
+use rune::{Env, Key, KeyEvent, Mods, Runtime, text::TextSystem};
+
+use crate::{State, research_run};
+
+/// The run view alone, with no titlebar of its own: a still's frame is the
+/// app's, and these tests only need the panes.
+fn screen(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+    let (w, h) = cx.window_size();
+    research_run::view(s, s.theme(true), w, h, 0.)
+}
+
+fn app(width: f32, height: f32) -> Runtime<State> {
+    let mut rt = Runtime::new(
+        State::default(),
+        screen,
+        (width, height),
+        Env::new(true, 2.),
+    );
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::key);
+    rt.update(|s, _| {
+        // The sidebar floats over the run; these tests drive the panes.
+        s.sidebar_open = Some(false);
+        s.research_run.open(research_mock::run("running", 5));
+    });
+    rt.frame(0.);
+    // The first frame measures the pane area, which is when the grid settles.
+    rt.frame(1. / 60.);
+    rt
+}
+
+fn press(rt: &mut Runtime<State>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    rt.frame(1. / 60.);
+}
+
+/// A point inside the pane `pane`, `across` and `down` of the way into it.
+fn point_in(rt: &Runtime<State>, pane: &str, across: f32, down: f32) -> (f32, f32) {
+    let (rect, _) = rt
+        .presented(&format!("run-pane-{pane}"))
+        .unwrap_or_else(|| panic!("pane {pane} is on screen"));
+    (rect[0] + rect[2] * across, rect[1] + rect[3] * down)
+}
+
+/// Lets the panes finish moving: a drop animates them into their places, and a
+/// still taken mid-flight would read as no change at all.
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..80 {
+        rt.frame(1. / 60.);
+    }
+}
+
+fn shown(rt: &Runtime<State>) -> Vec<String> {
+    let layout = rt.state.research_run.layout.clone().expect("a layout");
+    let fitted = layout.fit(rt.state.research_run.area);
+    fitted.panes.into_iter().map(|(pane, _)| pane).collect()
+}
+
+#[test]
+fn the_run_lays_its_children_out_in_the_grid_its_area_holds() {
+    // The content under the titlebar: 1440 × 900 is 1440 × 856 of panes.
+    for (width, height, expected) in [(1440., 856., 5), (1280., 756., 5), (900., 656., 4)] {
+        let rt = app(width, height);
+        assert_eq!(shown(&rt).len(), expected, "{width} × {height}");
+        for pane in shown(&rt) {
+            let (rect, _) = rt.presented(&format!("run-pane-{pane}")).unwrap();
+            assert!(
+                rect[2] >= 379. && rect[3] >= 259.,
+                "{pane} at {width} × {height} is usable: {rect:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_nine_child_run_keeps_its_panes_usable_and_parks_the_rest() {
+    let mut rt = Runtime::new(State::default(), screen, (1280., 756.), Env::new(true, 2.));
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    rt.update(|s, _| {
+        s.sidebar_open = Some(false);
+        s.research_run.open(research_mock::run("running", 9));
+    });
+    rt.frame(0.);
+    rt.frame(1. / 60.);
+    let layout = rt.state.research_run.layout.clone().unwrap();
+    let fitted = layout.fit(rt.state.research_run.area);
+    assert!(
+        fitted.panes.len() < 9,
+        "nine panes do not all fit at 1280 × 800"
+    );
+    for (pane, rect) in &fitted.panes {
+        assert!(rect.w >= 379. && rect.h >= 259., "{pane} {rect:?}");
+    }
+    assert_eq!(fitted.panes.len() + fitted.overflow.len(), 9);
+    // The strip shows a chip per waiting pane; a press opens that child over
+    // the run, which is the only way to see one the area cannot hold.
+    let waiting = fitted.overflow[0].clone();
+    assert!(rt.presented(&format!("overflow-{waiting}")).is_some());
+    let (x, y) = rt.find(&format!("overflow-{waiting}")).unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let layout = rt.state.research_run.layout.clone().unwrap();
+    assert_eq!(layout.expanded(), Some(&waiting));
+    let after = layout.fit(rt.state.research_run.area);
+    assert_eq!(after.panes.len(), 1, "the child stands over the run");
+}
+
+#[test]
+fn closing_a_pane_moves_it_to_the_strip_and_it_still_belongs_to_the_run() {
+    let mut rt = app(1440., 900.);
+    assert_eq!(shown(&rt).len(), 5);
+    let (x, y) = rt.find("run-pane-close-critic-1").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let layout = rt.state.research_run.layout.clone().unwrap();
+    let fitted = layout.fit(rt.state.research_run.area);
+    assert_eq!(fitted.panes.len(), 4);
+    assert_eq!(fitted.overflow, vec!["critic-1".to_string()]);
+    assert_eq!(fitted.parked, 1, "the person parked it");
+    // The strip has its chip, and the run still lists the child.
+    assert!(rt.presented("overflow-critic-1").is_some());
+    assert!(rt.state.research_run.run.child("critic-1").is_some());
+}
+
+#[test]
+fn a_pane_dragged_by_its_header_lands_where_it_was_dropped() {
+    let mut rt = app(1440., 900.);
+    let before = shown(&rt);
+    assert_eq!(before.len(), 5);
+    // The first pane travels to the left edge of the last one.
+    let (from_x, from_y) = rt.find("run-pane-grab-researcher-1").unwrap();
+    let (to_x, to_y) = point_in(&rt, "finalizer", 0.06, 0.5);
+    rt.pointer_down(from_x, from_y);
+    rt.pointer_move(from_x + 40., from_y + 20.);
+    rt.frame(1. / 60.);
+    assert!(
+        rt.state.research_run.drag.is_some(),
+        "the header started a drag"
+    );
+    rt.pointer_move(to_x, to_y);
+    rt.frame(1. / 60.);
+    assert_eq!(
+        rt.state
+            .research_run
+            .hover
+            .as_ref()
+            .map(|(pane, _)| pane.clone()),
+        Some("finalizer".to_string())
+    );
+    rt.pointer_up(to_x, to_y);
+    settle(&mut rt);
+    let after = shown(&rt);
+    assert_eq!(after.len(), 5, "no pane was lost");
+    assert!(rt.state.research_run.drag.is_none());
+    // It sits to the left of the pane it was dropped on.
+    let one = rt.presented("run-pane-researcher-1").unwrap().0;
+    let other = rt.presented("run-pane-finalizer").unwrap().0;
+    assert!(one[0] < other[0], "{one:?} is left of {other:?}");
+    assert!(
+        (one[1] - other[1]).abs() < 1.,
+        "and on the same row: {one:?} {other:?}, zone {:?}",
+        rt.state.research_run.hover
+    );
+}
+
+#[test]
+fn a_divider_dragged_by_the_pointer_moves_the_cut_and_never_starves_a_pane() {
+    let mut rt = app(1440., 900.);
+    let layout = rt.state.research_run.layout.clone().unwrap();
+    let fitted = layout.fit(rt.state.research_run.area);
+    let divider = fitted
+        .dividers
+        .iter()
+        .find(|divider| divider.dir == crate::tiling::Dir::Row)
+        .expect("the grid has a column cut")
+        .clone();
+    let start = layout
+        .ratio_between(&divider.before, &divider.after)
+        .unwrap();
+    let (x, y) = rt.find(&divider.key()).unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 120., y);
+    rt.frame(1. / 60.);
+    rt.pointer_up(x + 120., y);
+    rt.frame(1. / 60.);
+    let layout = rt.state.research_run.layout.clone().unwrap();
+    let moved = layout
+        .ratio_between(&divider.before, &divider.after)
+        .unwrap();
+    assert!(moved > start + 0.05, "{start} → {moved}");
+    let fitted = layout.fit(rt.state.research_run.area);
+    for (pane, rect) in &fitted.panes {
+        assert!(rect.w >= 379. && rect.h >= 259., "{pane} {rect:?}");
+    }
+    assert!(rt.state.research_run.divider.is_none(), "the drag ended");
+}
+
+#[test]
+fn a_pane_opened_full_screen_gives_the_split_back_exactly() {
+    let mut rt = app(1440., 900.);
+    let layout = rt.state.research_run.layout.clone().unwrap();
+    let before = layout.fit(rt.state.research_run.area);
+    let (x, y) = rt.find("run-pane-full-critic-1").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let layout = rt.state.research_run.layout.clone().unwrap();
+    let expanded = layout.fit(rt.state.research_run.area);
+    assert_eq!(expanded.panes.len(), 1);
+    assert_eq!(expanded.panes[0].0, "critic-1");
+    assert!(expanded.dividers.is_empty());
+    // Escape folds it back into the split it came from, exactly as it was.
+    press(&mut rt, Key::Escape);
+    let layout = rt.state.research_run.layout.clone().unwrap();
+    assert_eq!(layout.fit(rt.state.research_run.area), before);
+    assert!(rt.state.research_run.open, "still on the run");
+    // A second Escape leaves the run for the parent thread.
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.research_run.open);
+}
+
+#[test]
+fn escape_closes_the_runs_own_layers_first_and_never_stops_a_turn() {
+    let mut rt = app(1440., 900.);
+    // Expand, open the model picker over the card, and Escape three times.
+    let (x, y) = rt.find("run-pane-full-researcher-1").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    rt.update(|s, _| s.palette.show(s.source.server_mut()));
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.palette.open, "the popover closed first");
+    assert!(
+        rt.state
+            .research_run
+            .layout
+            .as_ref()
+            .unwrap()
+            .expanded()
+            .is_some(),
+        "and the pane stayed open"
+    );
+    press(&mut rt, Key::Escape);
+    assert!(
+        rt.state
+            .research_run
+            .layout
+            .as_ref()
+            .unwrap()
+            .expanded()
+            .is_none(),
+        "then the pane folded back"
+    );
+    // Every child is still running: Escape stops nothing.
+    let running = rt.state.research_run.run.working();
+    assert_eq!(running, 3, "three researchers are still working");
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.research_run.open);
+    assert_eq!(rt.state.research_run.run.working(), 3);
+}
+
+#[test]
+fn the_run_remembers_the_arrangement_it_was_left_in() {
+    let mut rt = app(1440., 900.);
+    let (x, y) = rt.find("run-pane-close-researcher-2").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let parked = shown(&rt);
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.research_run.open);
+    // Coming back to the run: the same panes in the same places.
+    rt.update(|s, _| {
+        s.research_run.open(research_mock::run("running", 5));
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(shown(&rt), parked);
+    let layout = rt.state.research_run.layout.clone().unwrap();
+    assert!(
+        layout
+            .fit(rt.state.research_run.area)
+            .overflow
+            .contains(&"researcher-2".to_string())
+    );
+}
+
+#[test]
+fn a_run_with_no_children_draws_nothing_rather_than_failing() {
+    let mut rt = Runtime::new(State::default(), screen, (1440., 900.), Env::new(true, 2.));
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    rt.update(|s, _| {
+        s.sidebar_open = Some(false);
+        s.research_run.open = true;
+    });
+    rt.frame(0.);
+    rt.frame(1. / 60.);
+    assert!(rt.presented("research-run").is_some());
+}

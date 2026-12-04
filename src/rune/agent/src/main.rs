@@ -12,6 +12,7 @@ mod notify;
 mod palette;
 mod pickers;
 mod queue;
+mod research_run;
 mod research_view;
 mod settings;
 mod sidebar;
@@ -22,6 +23,7 @@ mod stats_view;
 #[cfg(test)]
 mod tests;
 mod thread;
+mod tiling;
 mod words;
 
 use moxen_agent_data::language;
@@ -101,6 +103,11 @@ fn escape(s: &mut State) -> bool {
     }
     if s.stats.open {
         s.stats.open = false;
+        return true;
+    }
+    // The run view's own layers: a pane opened full screen folds back, then the
+    // view returns to the parent thread. Neither stops the run's turns.
+    if s.research_run.open && research_run::escape(s) {
         return true;
     }
     // Modals.
@@ -368,6 +375,11 @@ fn initial() -> State {
         moxen_agent_data::model::ThreadSource::read_remote(&mut s.experience.servers);
         s.experience.servers.pair_remote();
     }
+    // The orchestrated run's view over a parent thread. The children it tiles
+    // are the mock run's own; `--children` picks how many of them there are.
+    if screen.as_deref() == Some("research-run") {
+        research_run::open(&mut s);
+    }
     if screen.as_deref() == Some("research") {
         research_view::open(&mut s);
         // The stills cannot click: the first transcript stands open.
@@ -480,7 +492,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             )
             .child(icon(&icons::MARK, 18.).color(t.ink_1));
     }
-    let bar_title = if s.research.open {
+    let bar_title = if s.research_run.open {
+        // A run is one row in the thread list: its parent thread's title.
+        s.research_run.run.parent.clone()
+    } else if s.research.open {
         language::message("run.title").to_string()
     } else {
         title.map_or_else(
@@ -540,9 +555,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             text(bar_title)
                 .font(type_::UI_MEDIUM)
                 .color(t.ink_1)
+                .truncate()
                 .grow(1.)
                 .min_w(0.),
         );
+        // A run says where it is, beside its name: its phase and its clock.
+        if s.research_run.open {
+            bar = bar.child(research_run::phase_pill(s, theme));
+        }
     }
     // The inspector toggle: only an open thread has one to inspect.
     if title.is_some() || s.screen == state::Screen::Thread {
@@ -564,6 +584,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             w - if open { SIDEBAR } else { 0. },
             h - TITLEBAR,
         )
+    } else if s.research_run.open {
+        research_run::view(s, theme, w, h - TITLEBAR, chrome.leading)
     } else if s.research.open {
         research_view::view(s, theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
     } else if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
@@ -625,7 +647,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The window's width, measured where the frame lays it out, so keys
     // can act on the layout the eye sees (Cmd/Ctrl+B).
     root = root.on_layout(|s: &mut State, rect| s.window_width = rect[2]);
-    if open {
+    // A run's sidebar floats over its panes rather than pushing them: the run
+    // draws it itself (`research_run::view`).
+    if open && !s.research_run.open {
         root = root.child(sidebar::view(s, theme, chrome.leading));
     }
     root = root.child(col().grow(1.).min_w(0.).h_full().child(bar).child(content));
