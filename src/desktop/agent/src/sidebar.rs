@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use moxen_agent_data::language;
 
 use moxen_ui::{
@@ -10,7 +12,7 @@ use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
 
 use crate::{
     MOD, SIDEBAR,
-    fixtures::Thread,
+    fixtures::{Snapshot, Thread},
     state::{Picker, State, View},
     stats_view, words,
 };
@@ -337,6 +339,46 @@ fn thread_family(s: &State, thread: &Thread, t: Palette, rich: bool) -> El {
     family
 }
 
+/// A settled thread a live thread still holds under itself. It has no row of
+/// its own, here or in the Settled section, until the thread above it
+/// settles; its parent's row is where it is read. `parentStillLive` in
+/// `src/tui/model/sidebar.ts` is the same rule, and the live source marks the
+/// same threads `settled`.
+fn put_away(snap: &Snapshot, thread: &Thread) -> bool {
+    thread.settled
+        && thread
+            .parent
+            .as_deref()
+            .and_then(|parent| snap.threads.iter().find(|row| row.id == parent))
+            .is_some_and(|parent| !parent.settled)
+}
+
+/// The threads the Settled section lists, in the order the source sent them:
+/// settled, and not put away under a thread that is still live.
+fn settled_rows(snap: &Snapshot) -> Vec<&Thread> {
+    snap.threads
+        .iter()
+        .filter(|thread| thread.settled && !put_away(snap, thread))
+        .collect()
+}
+
+/// How many rows the section counts: a settled thread with settled threads
+/// delegated from it is one family, expanded under its own row, so it counts
+/// once. The TUI's footer counts the same families (`settledTotal` in
+/// `buildSidebarSections`), which is the number the window disagreed with when
+/// it counted every settled thread it held.
+fn settled_families(rows: &[&Thread]) -> usize {
+    let ids: HashSet<&str> = rows.iter().map(|thread| thread.id.as_str()).collect();
+    rows.iter()
+        .filter(|thread| {
+            !thread
+                .parent
+                .as_deref()
+                .is_some_and(|parent| ids.contains(parent))
+        })
+        .count()
+}
+
 pub fn view(s: &State, theme: Theme, leading: f32) -> El {
     let t = theme.palette();
     let snap = s.source.snapshot();
@@ -441,7 +483,8 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
             }
         }
     }
-    let settled_count = snap.threads.iter().filter(|th| th.settled).count();
+    let section = settled_rows(snap);
+    let settled_count = settled_families(&section);
     let settled = controls::button(
         row().grow(1.).items_center().h(32.).gap(8.).px(6.),
         "settled",
@@ -475,11 +518,7 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
     .on_press(|s: &mut State| s.settled_open = !s.settled_open);
     let mut footer = col().w_full().border_sides([1., 0., 0., 0.], t.line_1);
     if s.settled_open {
-        let rows = snap
-            .threads
-            .iter()
-            .filter(|th| th.settled)
-            .map(|thread| thread_row(s, thread, t, true));
+        let rows = section.iter().map(|thread| thread_row(s, thread, t, true));
         footer = footer.child(
             col()
                 .w_full()
@@ -639,6 +678,44 @@ mod tests {
         // thread's own summary line instead.
         let rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::live())));
         assert_eq!(line(&rt, "thread-live-parent"), ["Done"]);
+    }
+
+    /// The footer's count is the one the TUI shows: the settled families the
+    /// section can open, not every settled thread the source lists. The live
+    /// run's window read 1,360 while the TUI read 1,196, so the window counted
+    /// the 160 settled tasks riding under their settled threads and the four a
+    /// live thread still holds.
+    #[test]
+    fn the_settled_footer_counts_families_like_the_tui() {
+        let mut state = State::over(Box::new(crate::fixtures::Fixtures::settled()));
+        state.settled_open = true;
+        let rt = runtime(state);
+        let texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|element| !element.exiting)
+            .filter_map(|element| element.text)
+            .collect();
+        assert!(
+            texts.iter().any(|text| text == "· 1196 threads"),
+            "the footer counts the fixture's 1,196 families, not its 1,360 threads"
+        );
+        let keys: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.key)
+            .filter(|key| key.starts_with("thread-"))
+            .collect();
+        // The four a live thread still holds belong under it, not in the
+        // section; a family's own delegated task keeps its row.
+        assert!(
+            !keys.iter().any(|key| key.contains("live-stream-task")),
+            "a settled task under a live thread has no row of its own"
+        );
+        assert!(
+            keys.iter().any(|key| key == "thread-settled-task-0"),
+            "a settled task under a settled thread is a row of its family"
+        );
     }
 
     /// The 'Projects' tab holds the projects with a live thread and no others:
