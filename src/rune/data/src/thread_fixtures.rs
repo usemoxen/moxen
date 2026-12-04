@@ -6,6 +6,7 @@
 //!
 //! Additive: `mock::MockSource` keeps its own canned threads and tests.
 
+use crate::language::desktop;
 use crate::model::{Ask, Permission, Status};
 use serde_json::{Value, json};
 
@@ -338,6 +339,210 @@ fn failure(id: &str, started: i64, summary: &str) -> Value {
     activity
 }
 
+/// A research run's child thread, as its pane draws it: the lead's brief, what
+/// the child ran, and what it has written so far. The rows come from the same
+/// envelope the other fixtures use, projected the same way, so a pane shows a
+/// real transcript rather than a summary of one.
+pub fn research_child(child: &crate::research_mock::Child) -> Fixture {
+    let mut messages = vec![user("c1", &child.brief, at(BASE, 0))];
+    let mut activities: Vec<Value> = vec![];
+    let (approach, finding, command_line) = child_voice(child);
+    if child.state != crate::research_mock::ChildState::Waiting {
+        messages.push(assistant("c2", &approach, at(BASE, 20)));
+        match child.role {
+            crate::research_mock::Role::Researcher => {
+                activities.extend(search("s1", 30, command_line, SEARCH_HITS));
+                activities.extend(read("r1", 60, "src/webhooks/verify.ts", VERIFY_TS));
+            }
+            crate::research_mock::Role::Critic => {
+                activities.extend(read(
+                    "r1",
+                    30,
+                    "runs/plan_7f2c/reports/signing.md",
+                    SIGNING_REPORT,
+                ));
+            }
+            crate::research_mock::Role::Finalizer => {
+                activities.extend(read("r1", 30, "runs/plan_7f2c/summary.md", FINAL_SUMMARY));
+            }
+        }
+        messages.push(assistant("c3", &finding, at(BASE, 96)));
+    }
+    if child.state == crate::research_mock::ChildState::Waiting {
+        messages.push(assistant("c2", &waiting_line(child), at(BASE, 20)));
+    }
+    if child.state == crate::research_mock::ChildState::Working {
+        activities.push(running_call(
+            "c1",
+            140,
+            "command_execution",
+            "Bash",
+            json!({ "command": "bun test src/webhooks" }),
+        ));
+    }
+    let thread = envelope(messages, activities, vec![]);
+    let running = child.state == crate::research_mock::ChildState::Working;
+    Fixture {
+        project: "harbor-api".into(),
+        title: child.title.clone(),
+        branch: format!("research/{}", child.id),
+        model: child.model.label.clone(),
+        driver: child.model.provider.clone(),
+        status: if running {
+            Status::Running
+        } else {
+            Status::Idle
+        },
+        uncommitted: 0,
+        elapsed: None,
+        meters: meters(31, 12),
+        context_percent: 18,
+        context_used: 180_000,
+        context_size: 1_000_000,
+        permissions: crate::pending::permissions(&thread),
+        asks: vec![],
+        thread,
+    }
+}
+
+/// The parent thread of a run: the question, and the lead's reply with the
+/// plan's block in it. A plan that was approved stays in the reply as history,
+/// so the thread reads the same way before and after the run starts.
+pub fn research_parent(plan: &crate::research_mock::Plan, started: bool) -> Fixture {
+    let messages = vec![
+        user("m1", &plan.question, at(BASE, 0)),
+        assistant("m2", &plan.reply(started), at(BASE, 22)),
+    ];
+    let thread = envelope(messages, vec![], vec![]);
+    Fixture {
+        project: "harbor-api".into(),
+        title: desktop(
+            "Webhook signature libraries, compared",
+            "Bibliotecas de firmas de webhooks, comparadas",
+        )
+        .into(),
+        branch: "webhooks/compare".into(),
+        model: plan.finalizer.label.clone(),
+        driver: plan.finalizer.provider.clone(),
+        status: if started {
+            Status::Running
+        } else {
+            Status::Held
+        },
+        uncommitted: 0,
+        elapsed: started.then_some(252_000),
+        meters: meters(47, 23),
+        context_percent: 24,
+        context_used: 240_000,
+        context_size: 1_000_000,
+        permissions: crate::pending::permissions(&thread),
+        asks: vec![],
+        thread,
+    }
+}
+
+/// What a child says about itself, by the part it plays: how it starts, what
+/// it found, and the search it ran.
+fn child_voice(child: &crate::research_mock::Child) -> (String, String, &'static str) {
+    use crate::research_mock::Role;
+    match child.role {
+        Role::Researcher => {
+            let at = child.id.rsplit('-').next().unwrap_or_default().to_string();
+            match at.as_str() {
+                "2" => (
+                    desktop(
+                        "Reading how each candidate treats a replayed timestamp, and whether a \
+                         window is checked by default.",
+                        "Leo cómo trata cada candidato una marca de tiempo repetida y si la \
+                         ventana se revisa por defecto.",
+                    )
+                    .to_string(),
+                    desktop(
+                        "Only two reject a timestamp outside a window; the rest leave it to the \
+                         caller. `verify.ts` checks the header but never the clock. I am \
+                         looking for a test that covers a replay.",
+                        "Solo dos rechazan una marca de tiempo fuera de ventana; el resto lo deja \
+                         al llamador. `verify.ts` revisa la cabecera pero nunca el reloj. Busco \
+                         una prueba que cubra una repetición.",
+                    )
+                    .to_string(),
+                    "timestamp|tolerance",
+                ),
+                "3" => (
+                    desktop(
+                        "Reading the senders' retry rules and what a receiver has to tolerate.",
+                        "Leo las reglas de reintento de los emisores y qué debe tolerar un receptor.",
+                    )
+                    .to_string(),
+                    desktop(
+                        "Senders retry on 5xx only, with jitter, and nothing here is idempotent by \
+                         default: a retried POST arrives twice.",
+                        "Los emisores reintentan solo ante 5xx, con jitter, y nada aquí es \
+                         idempotente por defecto: un POST reintentado llega dos veces.",
+                    )
+                    .to_string(),
+                    "retry|backoff",
+                ),
+                _ => (
+                    desktop(
+                        "Reading the signing code and the vendor docs for each candidate.",
+                        "Leo el código de firma y la documentación de cada candidato.",
+                    )
+                    .to_string(),
+                    desktop(
+                        "All four compare in constant time; two also check the timestamp. \
+                         Sources: the vendor docs, the code and one test.",
+                        "Las cuatro comparan en tiempo constante; dos también revisan la marca de \
+                         tiempo. Fuentes: la documentación, el código y una prueba.",
+                    )
+                    .to_string(),
+                    "hmac|signature",
+                ),
+            }
+        }
+        Role::Critic => (
+            desktop(
+                "Reading the reports for claims I can check against the code.",
+                "Leo los informes en busca de afirmaciones que pueda contrastar con el código.",
+            )
+            .to_string(),
+            desktop(
+                "Every claim that names a file checks out. The gap is replay: two libraries \
+                 accept a timestamp with no window at all, and none of the reports says so.",
+                "Toda afirmación que nombra un archivo se sostiene. El hueco es la repetición: \
+                 dos bibliotecas aceptan una marca de tiempo sin ventana alguna, y ninguno de \
+                 los informes lo dice.",
+            )
+            .to_string(),
+            "claims|sources",
+        ),
+        Role::Finalizer => (
+            desktop(
+                "Waiting for the critics' gaps, then writing the answer from the validated \
+                 reports only.",
+                "Espero los huecos de los críticos y luego escribo la respuesta solo con los \
+                 informes validados.",
+            )
+            .to_string(),
+            if child.state == crate::research_mock::ChildState::Done {
+                crate::research_mock::report()
+            } else {
+                desktop(
+                    "Nothing to write yet: the critics are still reading.",
+                    "Nada que escribir todavía: los críticos siguen leyendo.",
+                )
+                .to_string()
+            },
+            "reports|summary",
+        ),
+    }
+}
+
+/// What a child that has not started says while it waits.
+fn waiting_line(child: &crate::research_mock::Child) -> String {
+    child.note.clone()
+}
+
 /// The envelope a fixture's rows come from.
 fn envelope(messages: Vec<Value>, activities: Vec<Value>, plans: Vec<Value>) -> Value {
     json!({
@@ -421,6 +626,31 @@ const LOGS_TS: &str = "export function useLogs(tenant: string): LogLine[] {\n\
   }, [tenant]);\n\
   return lines;\n\
 }";
+
+/// The hits a research child's search finds.
+const SEARCH_HITS: &str = "src/webhooks/verify.ts:41:const expected = hmac(secret, raw, \"sha256\");\n\
+src/webhooks/verify.ts:52:if (!timingSafeEqual(expected, header)) return false;\n\
+src/webhooks/replay.ts:18:const age = Date.now() - Number(timestamp) * 1000;\n\
+src/webhooks/replay.ts:19:if (age > toleranceMs) return false;";
+
+/// The verification code a research child reads.
+const VERIFY_TS: &str = "export function verify(raw: string, header: string, secret: string) {\n\
+    const expected = hmac(secret, raw, \"sha256\");\n\
+    if (!timingSafeEqual(expected, header)) return false;\n\
+    return true; // the timestamp is the caller's problem\n\
+}";
+
+/// One researcher's report, as a critic reads it.
+const SIGNING_REPORT: &str = "# Signing and verification\n\n\
+- All four compare in constant time (claims 3, 7, 11, 12).\n\
+- Two check a timestamp window; two do not.\n\
+- Sources: vendor docs, `verify.ts`, `replay.test.ts`.";
+
+/// The run's summary, as the finalizer reads it.
+const FINAL_SUMMARY: &str = "# Validated reports\n\n\
+- Signing: constant-time compares everywhere.\n\
+- Replay: two libraries accept any timestamp.\n\
+- Retries: senders retry 5xx only; nothing is idempotent.";
 
 const ROUTES_TS: &str = "router.get(\"/api/logs\", async (req) => {\n\
   const tenant = String(req.query.tenant ?? \"\");\n\
