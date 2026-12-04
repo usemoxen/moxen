@@ -6,7 +6,7 @@ every Moxen repo live in `AGENTS.base.md` in the private `usemoxen/home` repo
 architecture and conventions live in `docs/`. Read `docs/contributing.md`
 before changing code.
 
-Keep this file under 250 lines and 15,000 characters.
+Keep this file under 200 lines and 10,000 characters.
 
 ## How to work
 
@@ -70,7 +70,7 @@ settle a thread that is running or still has work you plan to act on.
 Moxen runs on Windows and macOS, and nothing you write may assume either.
 Never hardcode a path style, separator, home variable, shell, newline, or
 timing; follow the checklist in `docs/contributing.md`, and say what you
-couldn't verify on a platform. Only the Rune desktop (`src/rune`) is
+couldn't verify on a platform. Only the desktop (`src/desktop`) is
 macOS-only, until Windows desktop returns.
 
 ## Done means

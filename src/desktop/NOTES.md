@@ -131,7 +131,7 @@ export MOXEN_STORE_ROOT="$TMP/store" MOXEN_CONFIG="$TMP/config.json" \
    that thread's first reply. Exit code 0 means every step happened.
 
    ```sh
-   cd <checkout>/src/rune
+   cd <checkout>/src/desktop
    MOXEN_DESKTOP_SOURCE=live cargo run --locked -j 4 -p moxen-agent -- --check-live
    ```
 

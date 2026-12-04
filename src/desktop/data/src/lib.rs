@@ -1,8 +1,8 @@
 //! The Agent desktop's data layer, free of any UI framework: the server wire
 //! protocol and client, the live `ThreadSource` behind the shell
 //! subscription, the transcript projection, settings decoding, git decoders
-//! and the fixtures the Rune UI runs against. Ported from `src/desktop`
-//! (LOCAL-069); the GPUI app keeps its own copies until it is retired.
+//! and the fixtures the Rune UI runs against. Ported from the old GPUI
+//! app (LOCAL-069), which has been deleted.
 
 // The mock settings fixture is one large `json!` table; serde_json's macro
 // needs more recursion than the default limit to expand it.

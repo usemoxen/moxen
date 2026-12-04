@@ -1,10 +1,11 @@
-# Porting notes: `src/desktop` → `src/rune/data`
+# Porting notes: the old GPUI app → `src/desktop/data`
 
 How the GPUI app's framework-free logic became `moxen-agent-data`
 (LOCAL-069), function by function: what moved unchanged, what removing
-GPUI forced, and what was deliberately left behind. `src/desktop` is
-untouched and keeps working from its own copies; when it is retired, the
-functions listed here as "left behind" are the ones that die with it.
+GPUI forced, and what was deliberately left behind. The old GPUI
+app has since been deleted from `src/desktop` (this workspace took over the
+folder); read it in git history. The functions listed here as "left behind"
+died with it. Paths below naming `src/desktop` mean the old app.
 
 ## Moved, unchanged
 

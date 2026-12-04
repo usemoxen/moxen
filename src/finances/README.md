@@ -49,5 +49,4 @@ id, bank, session, consent deadline, last sync, never a key), the account mappin
 its migration copies the file to `<name>.pre-v3.bak` first and refuses without that copy.
 
 Rules: the repository is public, so no real personal data goes in it (demo data only, `data/` and `*.db`
-are ignored). Nothing under `src/` in TypeScript imports this. `src/desktop` is not touched until the
-bundling refactor is approved. Checks: `cargo fmt --check && cargo clippy && cargo test` in this folder.
+are ignored). Nothing under `src/` in TypeScript imports this. `src/desktop` is the Rune desktop workspace; Finances only reads its fonts and design-system tokens until Finances moves into it (LOCAL-078). Checks: `cargo fmt --check && cargo clippy && cargo test` in this folder.

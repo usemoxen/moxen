@@ -12,5 +12,5 @@ notes/
 /release/
 *.bak.*
 /src/desktop/target/
-/src/rune/target/
-/src/rune/.private/
+/src/desktop/.private/
+/src/desktop/design-system/.private/

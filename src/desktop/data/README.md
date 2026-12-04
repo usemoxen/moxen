@@ -1,9 +1,8 @@
 # moxen-agent-data
 
-The Agent desktop's data layer, ported from the GPUI app in `src/desktop`
-(LOCAL-069) with the UI framework removed: pure logic, no GPUI, no Rune.
-The Rune UI slices are written against this crate; `src/desktop` keeps its
-own copies until it is retired. See `PORTING.md` for exactly what moved,
+The Agent desktop's data layer, ported from the old GPUI app
+(LOCAL-069; deleted, see git history) with the UI framework removed: pure logic, no GPUI, no Rune.
+The Rune UI slices are written against this crate. See `PORTING.md` for exactly what moved,
 what stayed behind, and every behaviour-affecting change.
 
 ## What is in the crate
@@ -56,7 +55,7 @@ against the fixtures.
 
 ## Checks
 
-From `src/rune`, with the same toolchain as the rest of the workspace
+From `src/desktop`, with the same toolchain as the rest of the workspace
 (edition 2024, Rust 1.95):
 
 ```sh

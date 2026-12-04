@@ -2,7 +2,7 @@
 
 //! Headless GPU snapshot, contact-sheet, and benchmark runner for `moxen-backdrops`.
 //!
-//! Examples (run from `src/rune`):
+//! Examples (run from `src/desktop`):
 //!   cargo run --locked -p moxen-backdrops --bin backdrop-shot -- --scene opus --theme dark --at 1.2 --out .private/backdrops/opus-dark.png
 //!   cargo run --locked -p moxen-backdrops --bin backdrop-shot -- --contact-sheet .private/backdrops
 //!   cargo run --locked -p moxen-backdrops --bin backdrop-shot -- --bench --quality standard
