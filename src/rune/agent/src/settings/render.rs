@@ -290,10 +290,28 @@ fn control(
     let _ = width;
     match &view.kind {
         SettingKind::Boolean => (switch_control(ui, view, theme), false),
-        SettingKind::Enum(choices) => (
-            select_control(ui, view, enum_options(view, choices), theme),
-            false,
-        ),
+        SettingKind::Enum(choices) => match segments(view, choices) {
+            Some(segments) => {
+                let key = view.key.clone();
+                (
+                    field::segmented(
+                        &row_id,
+                        &view.label,
+                        &segments,
+                        &view.value.wire(),
+                        t,
+                        move |s: &mut State, value: &str| {
+                            s.settings.set(s.source.server_mut(), &key, value);
+                        },
+                    ),
+                    false,
+                )
+            }
+            None => (
+                select_control(ui, view, enum_options(view, choices), theme),
+                false,
+            ),
+        },
         SettingKind::Secret => (secret_control(ui, view, theme, width), true),
         SettingKind::Text { multiline } => {
             (text_control(ui, view, theme, width, *multiline), *multiline)
@@ -402,6 +420,29 @@ fn current_of(s: &State, key: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+/// A short three-way choice reads as a segmented control, the way the
+/// reference draws Backdrop (`Animated | Still | Off`). More choices, a
+/// longer word, or a setting with no default of its own (whose row needs a
+/// Default entry) stays a select.
+fn segments(view: &SettingView, choices: &[Choice]) -> Option<Vec<(String, String)>> {
+    if choices.len() != 3 || view.default == SettingValue::Unset {
+        return None;
+    }
+    let segments: Vec<(String, String)> = choices
+        .iter()
+        .map(|choice| {
+            (
+                choice.value.clone(),
+                super::choice_label(&choice.value, &choice.label),
+            )
+        })
+        .collect();
+    segments
+        .iter()
+        .all(|(_, label)| label.chars().count() <= 10)
+        .then_some(segments)
+}
+
 /// The choices of an enum, with the Default option first when the setting has
 /// no default of its own.
 fn enum_options(view: &SettingView, choices: &[Choice]) -> Vec<(String, String)> {
@@ -411,7 +452,10 @@ fn enum_options(view: &SettingView, choices: &[Choice]) -> Vec<(String, String)>
         out.push((String::new(), label));
     }
     for choice in choices {
-        out.push((choice.value.clone(), choice.label.clone()));
+        out.push((
+            choice.value.clone(),
+            super::choice_label(&choice.value, &choice.label),
+        ));
     }
     if let SettingValue::Text(current) = &view.value
         && !current.is_empty()

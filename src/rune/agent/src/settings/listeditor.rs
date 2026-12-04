@@ -51,39 +51,293 @@ pub struct ProfileWizard {
     pub models: Vec<(String, bool)>,
 }
 
+/// The field of a server entry that keeps it out of every provider.
+pub const DISABLED: &str = "disabled";
+
 /// Where the add flows keep their typed text.
 pub const LINE_DRAFT: &str = "list-add-line";
 pub const URL_DRAFT: &str = "profile-add-url";
 pub const KEY_DRAFT: &str = "profile-add-key";
 
-/// The MCP page: its list rendered inline, as the prototype shows it.
+/// The MCP page: one row per server, as the prototype lists them, each saying
+/// the state it is in and carrying the switch that gives it to every provider
+/// or to none. A row still opens its editor entry under it.
 pub fn mcp_page(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<El> {
     let Some(view) = snapshot.find("mcpServers").cloned() else {
         return vec![];
     };
-    // The servers are their own raised cards, so they sit in one padded
-    // row of the group card with 8 px between them, not as the group's own
-    // rows with hairlines between raised surfaces.
-    let mut cards = col().gap(8.);
+    let mut rows: Vec<El> = Vec::new();
     if let Some(run) = s.source.server().harness_run()
         && let Some(line) = harness_run_line(Some(&run), theme.palette())
     {
-        cards = cards.child(line);
+        rows.push(line);
     }
     for item in &view.items {
-        cards = cards.child(entry_card(s, theme, snapshot, &view, item, width, true));
+        rows.push(server_row(s, theme, snapshot, &view, item, width));
     }
-    let mut body = col().gap(4.);
-    body = body.child(add_row(&view, theme, true));
-    body = body.children(add_body(s, theme, snapshot, &view));
-    let inner = col().gap(8.).child(cards).child(body);
+    rows.push(add_row(&view, theme, true));
+    rows.extend(add_body(s, theme, snapshot, &view));
     vec![field::group(
         "mcp-servers",
         Some(&view.label),
         Some(&view.description),
-        vec![row().px(16.).py(14.).child(inner)],
+        rows,
         theme,
     )]
+}
+
+/// What a server's row says about it.
+struct ServerState {
+    /// The status dot's tone, or none when the row only knows what the server
+    /// is (its command or address).
+    tone: Option<Tone>,
+    /// The words under the name.
+    words: String,
+    /// Whether the row offers Retry.
+    retry: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    /// The last test connected and listed the server's tools.
+    Live,
+    /// A test is running.
+    Busy,
+    /// The table reports a problem with a server that is switched on.
+    Warn,
+    /// A test failed.
+    Fail,
+    /// Switched off, or unusable because it is switched off.
+    Off,
+}
+
+impl Tone {
+    fn dot(self, t: moxen_ui::Palette) -> El {
+        let dot = el().size(8., 8.).radius(999.);
+        match self {
+            Self::Live => dot.fill(t.diff_add),
+            Self::Busy => dot.fill(t.state_run),
+            Self::Warn => dot.fill(t.state_wait),
+            Self::Fail => dot.fill(t.state_fail),
+            // Off is a ring, not a filled dot, as the reference draws it.
+            Self::Off => dot.border_sides([1.5, 1.5, 1.5, 1.5], t.ink_3),
+        }
+    }
+
+    fn ink(self, t: moxen_ui::Palette) -> rune::Color {
+        match self {
+            Self::Warn => t.state_wait_ink,
+            Self::Fail => t.state_fail_ink,
+            Self::Live | Self::Busy | Self::Off => t.ink_3,
+        }
+    }
+}
+
+/// The state one row shows, from the last test of this server and the table's
+/// own status. The table carries a status only when something is wrong, and a
+/// test is the only thing that says a server connected and how many tools it
+/// listed, so a row with neither shows what the server is instead.
+fn server_state(
+    run: Option<&HarnessRun>,
+    item: &moxen_agent_data::settings::ListItem,
+) -> ServerState {
+    let disabled = disabled_of(item);
+    if let Some(run) = run.filter(|run| run.matches("mcp", &item.id)) {
+        return match run {
+            HarnessRun::Running { .. } => ServerState {
+                tone: Some(Tone::Busy),
+                words: language::desktop("Testing…", "Probando…").into(),
+                retry: false,
+            },
+            HarnessRun::Done {
+                ok: true, tools, ..
+            } => ServerState {
+                tone: Some(Tone::Live),
+                words: connected(tools.len()),
+                retry: false,
+            },
+            HarnessRun::Done { message, .. } | HarnessRun::Failed { message, .. } => ServerState {
+                tone: Some(Tone::Fail),
+                words: message.clone(),
+                retry: true,
+            },
+        };
+    }
+    if let Some(status) = &item.status {
+        // The table carries a status only when it has something to say about
+        // the server — the reason it is switched off, or how its last run
+        // went — and a test is what answers either way.
+        return ServerState {
+            tone: Some(Tone::Warn),
+            words: status.clone(),
+            retry: true,
+        };
+    }
+    if disabled {
+        return ServerState {
+            tone: Some(Tone::Off),
+            words: message("settings.off").into(),
+            retry: false,
+        };
+    }
+    ServerState {
+        tone: None,
+        words: item.summary.clone(),
+        retry: false,
+    }
+}
+
+/// The entry's kind, as its row writes it: the transport it talks over, from
+/// the entry's own `type` field.
+fn kind_of(item: &moxen_agent_data::settings::ListItem) -> Option<String> {
+    item.fields
+        .iter()
+        .find(|field| field.path == "type")
+        .and_then(|field| match &field.value {
+            SettingValue::Text(kind) if !kind.is_empty() => Some(match kind.as_str() {
+                "http" => "HTTP".to_string(),
+                other => other.to_string(),
+            }),
+            _ => None,
+        })
+}
+
+/// "Connected", and what the last test listed.
+fn connected(tools: usize) -> String {
+    let connected = language::desktop("Connected", "Conectado");
+    let listed = if tools == 1 {
+        language::desktop("1 tool", "1 herramienta").to_string()
+    } else {
+        format!("{tools} {}", language::desktop("tools", "herramientas"))
+    };
+    format!("{connected} · {listed}")
+}
+
+/// One server's row: its tile and name, its state under them, then what the
+/// row can do — Retry where a test failed, the switch that gives it to every
+/// provider or to none, and the chevron that opens its editor entry.
+fn server_row(
+    s: &State,
+    theme: Theme,
+    snapshot: &Snapshot,
+    view: &SettingView,
+    item: &moxen_agent_data::settings::ListItem,
+    width: f32,
+) -> El {
+    let ui = &s.settings;
+    let t = theme.palette();
+    let key = format!(
+        "entry-{}-{}",
+        view.key.replace(['.', '[', ']'], "-"),
+        item.id
+    );
+    let open = ui.manager.mcp_open.as_deref() == Some(item.id.as_str());
+    let switchable = item.fields.iter().any(|field| field.path == DISABLED);
+    let state = server_state(s.source.server().harness_run().as_ref(), item);
+    let words = match (state.tone, kind_of(item)) {
+        (Some(_), Some(kind)) => format!("{} · {kind}", state.words),
+        _ => state.words.clone(),
+    };
+    let mut status = row().items_center().gap(6.);
+    if let Some(tone) = state.tone {
+        status = status.child(tone.dot(t));
+    }
+    status = status.child(
+        text(words)
+            .font(type_::SMALL)
+            .color(state.tone.map_or(t.ink_3, |tone| tone.ink(t)))
+            .truncate(),
+    );
+    let item_id = item.id.clone();
+    let mut head = button(
+        row()
+            .w_full()
+            .items_center()
+            .gap(10.)
+            .px(14.)
+            .py(13.)
+            .child(entry_tile(item, t))
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(3.)
+                    .child(
+                        text(item.title.clone())
+                            .font(type_::UI_MEDIUM)
+                            .color(t.ink_1)
+                            .truncate(),
+                    )
+                    .child(status),
+            ),
+        &key,
+        &item.title,
+        t,
+    )
+    .on_press(move |s: &mut State| {
+        let next = s.settings.manager.mcp_open.as_deref() != Some(item_id.as_str());
+        s.settings.manager.mcp_open = next.then_some(item_id.clone());
+    });
+    if state.retry {
+        let id = item.id.clone();
+        head = head.child(quiet(
+            &format!("{key}-retry"),
+            language::desktop("Retry", "Reintentar"),
+            t,
+            t.accent_ink,
+            move |s: &mut State| {
+                s.source.server_mut().test_mcp(&id);
+                s.settings.collect(s.source.server_mut());
+            },
+        ));
+    }
+    if switchable {
+        head = head.child(server_switch(theme, &key, view, item, !disabled_of(item)));
+    } else {
+        // A server the table gives no switch keeps no place to hold one: it
+        // is always on, so the row says so where the switch would be.
+        head = head.child(field::locked_label(
+            &format!("{key}-always-on"),
+            language::desktop("Always on", "Siempre activo"),
+            t,
+        ));
+    }
+    head = head.child(
+        icon(&icons::DOWN, 12.)
+            .color(t.ink_3)
+            .rotate(if open { 180. } else { 0. }),
+    );
+    // The head carries the row's key, so a test or a click names one element:
+    // the column around it holds the head and, open, the rows under it.
+    let mut card = col().w_full().child(head);
+    if open {
+        card = card.child(entry_body(s, theme, snapshot, view, item, width));
+    }
+    card
+}
+
+/// The switch that keeps a server out of every provider, written to the
+/// entry's own `disabled` field.
+fn server_switch(
+    theme: Theme,
+    key: &str,
+    view: &SettingView,
+    item: &moxen_agent_data::settings::ListItem,
+    on: bool,
+) -> El {
+    let field_key = format!("{}[{}].{}", view.key, item.id, DISABLED);
+    let mut switch = rune_kit::Switch::new(on)
+        .hide_label()
+        .control_size(rune_kit::ControlSize::Small)
+        .label(item.title.clone());
+    switch = switch.on_toggle(move |s: &mut State| {
+        let next = if on { "true" } else { "false" };
+        s.settings.set(s.source.server_mut(), &field_key, next);
+    });
+    row()
+        .key(format!("{key}-switch"))
+        .items_center()
+        .child(switch.build(&moxen_ui::kit::kit(theme)))
 }
 
 /// The full-page list editor (harness profiles, ACP agents): a back line, the
@@ -118,7 +372,7 @@ pub fn view(s: &State, theme: Theme, list: &ListUi, width: f32) -> El {
         out = out.child(line);
     }
     for item in &view.items {
-        out = out.child(entry_card(s, theme, snapshot, &view, item, width, false));
+        out = out.child(entry_card(s, theme, snapshot, &view, item, width));
     }
     if view.items.is_empty() {
         let noun = match &view.kind {
@@ -172,7 +426,6 @@ pub fn entry_card(
     view: &SettingView,
     item: &moxen_agent_data::settings::ListItem,
     width: f32,
-    on_page: bool,
 ) -> El {
     let ui = &s.settings;
     let t = theme.palette();
@@ -181,13 +434,10 @@ pub fn entry_card(
         view.key.replace(['.', '[', ']'], "-"),
         item.id
     );
-    let open = if on_page {
-        ui.manager.mcp_open.as_deref() == Some(item.id.as_str())
-    } else {
-        ui.list
-            .as_ref()
-            .is_some_and(|list| list.open.as_deref() == Some(item.id.as_str()))
-    };
+    let open = ui
+        .list
+        .as_ref()
+        .is_some_and(|list| list.open.as_deref() == Some(item.id.as_str()));
     let status = item
         .status
         .clone()
@@ -241,10 +491,7 @@ pub fn entry_card(
         t,
     );
     head = head.on_press(move |s: &mut State| {
-        if on_page {
-            let next = s.settings.manager.mcp_open.as_deref() != Some(item_id.as_str());
-            s.settings.manager.mcp_open = next.then_some(item_id.clone());
-        } else if let Some(list) = s.settings.list.as_mut() {
+        if let Some(list) = s.settings.list.as_mut() {
             let was = list.open.as_deref() == Some(item_id.as_str());
             list.open = (!was).then_some(item_id.clone());
         }
@@ -272,11 +519,11 @@ fn entry_tile(item: &moxen_agent_data::settings::ListItem, t: moxen_ui::Palette)
     } else {
         &icons::TERMINAL
     };
-    el().size(30., 30.)
+    el().size(36., 36.)
         .center()
         .radius(radius::SM)
         .fill(t.surface_sunk)
-        .child(icon(glyph, 15.).color(t.ink_2))
+        .child(icon(glyph, 16.).color(t.ink_2))
 }
 
 /// The entry's body: its schema fields as rows, its resolved rows read-only,
@@ -439,7 +686,9 @@ fn quiet<S: 'static>(
     .child(text(label).font(type_::SMALL).color(ink))
 }
 
-/// The "Add …" row of a list.
+/// The "Add …" row of a list. On a page of its own (the MCP servers) it is
+/// the reference's wide bordered row, the list's one standing action; inside
+/// an editor it stays the small link the other lists use.
 fn add_row(view: &SettingView, theme: Theme, on_page: bool) -> El {
     let t = theme.palette();
     let is_mcp = view.key == "mcpServers";
@@ -449,12 +698,26 @@ fn add_row(view: &SettingView, theme: Theme, on_page: bool) -> El {
     // catalog's wording minus its leading '+', with the list's noun.
     let add = message("le.add").trim_start_matches("+ ").to_string();
     let label = format!("{add} {}", noun_of(view));
-    let mut link = field::link_button(
-        &format!("list-{}-add", view.key.replace(['.', '[', ']'], "-")),
-        &label,
-        t,
-    );
-    link = link.on_press(move |s: &mut State| {
+    let key = format!("list-{}-add", view.key.replace(['.', '[', ']'], "-"));
+    let mut add_button = if on_page {
+        button(
+            row()
+                .w_full()
+                .h(36.)
+                .center()
+                .gap(6.)
+                .radius(radius::MD)
+                .border_sides([1., 1., 1., 1.], t.line_2),
+            &key,
+            &label,
+            t,
+        )
+        .child(icon(&icons::PLUS, 12.).color(t.ink_3))
+        .child(text(label.clone()).font(type_::UI).color(t.ink_2))
+    } else {
+        field::link_button(&key, &label, t)
+    };
+    add_button = add_button.on_press(move |s: &mut State| {
         let add = if is_mcp {
             Add::Line
         } else if is_acp {
@@ -469,7 +732,10 @@ fn add_row(view: &SettingView, theme: Theme, on_page: bool) -> El {
             s.settings.manager.mcp_open = None;
         }
     });
-    row().px(12.).py(10.).child(link)
+    row()
+        .px(14.)
+        .py(if on_page { 12. } else { 10. })
+        .child(add_button)
 }
 
 fn noun_of(view: &SettingView) -> String {

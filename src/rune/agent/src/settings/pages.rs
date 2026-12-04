@@ -150,7 +150,7 @@ fn look_cards(s: &State, theme: Theme) -> El {
     }
     field::group(
         "settings-look",
-        Some(language::desktop("Look", "Apariencia")),
+        Some(language::desktop("Theme", "Tema")),
         None,
         vec![row_el],
         theme,

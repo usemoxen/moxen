@@ -1,0 +1,261 @@
+//! The settings window's control states: the MCP servers' rows, the
+//! Appearance page's choices and the rail's order — the shapes the design
+//! reference draws, pinned so a later pass cannot quietly drop them.
+
+use std::sync::OnceLock;
+
+use moxen_agent_data::settings::{SettingValue, Snapshot};
+use moxen_ui::Theme;
+use rune::{Cx, El, Env, Runtime, col, el, text::TextSystem};
+
+use crate::{State, tokens};
+
+use super::listeditor;
+
+fn app(width: f32) -> Runtime<State> {
+    let mut rt = Runtime::new(
+        State::default(),
+        crate::view,
+        (width, 900.),
+        Env::new(true, 2.),
+    );
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    // The app's own callbacks, so a test runs the path the window runs.
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::key);
+    rt.frame(0.);
+    rt
+}
+
+/// Open the settings window on one page, as `--screen settings --page` does.
+fn page(rt: &mut Runtime<State>, at: &str) {
+    rt.update(|s, _| super::open(s, at));
+    rt.frame(0.);
+}
+
+fn click(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} on screen"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+}
+
+/// Every text the frame drew, for asserting what a row says.
+fn said(rt: &Runtime<State>, needle: &str) -> bool {
+    rt.elements()
+        .into_iter()
+        .filter_map(|element| element.text)
+        .any(|text| text.contains(needle))
+}
+
+fn snapshot(rt: &Runtime<State>) -> std::sync::Arc<Result<Snapshot, String>> {
+    rt.state
+        .settings
+        .snapshot(rt.state.source.server())
+        .expect("the fixture answers settings.read")
+}
+
+fn switch_field(rt: &Runtime<State>, id: &str) -> SettingValue {
+    let arc = snapshot(rt);
+    let read = arc.as_ref().as_ref().expect("a readable table");
+    read.find("mcpServers")
+        .expect("servers")
+        .items
+        .iter()
+        .find(|item| item.id == id)
+        .and_then(|item| item.fields.iter().find(|field| field.path == "disabled"))
+        .map_or(SettingValue::Unset, |field| field.value.clone())
+}
+
+fn setting(rt: &Runtime<State>, key: &str) -> String {
+    let arc = snapshot(rt);
+    let read = arc.as_ref().as_ref().expect("a readable table");
+    read.find(key).expect(key).value.wire()
+}
+
+/// A server row says what the table and the last test know, and the row's
+/// switch is there for every entry the table gives one.
+#[test]
+fn every_server_row_says_its_state_and_carries_a_switch() {
+    let mut rt = app(1440.);
+    page(&mut rt, "mcp");
+    // Nothing reported yet: the row says what the server is, and the switch
+    // is on because the entry is not switched off.
+    assert!(rt.presented("entry-mcpServers-search").is_some());
+    assert!(rt.presented("entry-mcpServers-search-switch").is_some());
+    assert!(said(&rt, "program · bunx mcp-search"));
+    assert!(!said(&rt, "Always on"));
+    // The entry the table reports a problem for offers a Retry, in the
+    // server's own words, with the kind after them.
+    assert!(rt.presented("entry-mcpServers-docs-retry").is_some());
+    assert!(said(&rt, "Exited with code 1: connection refused · stdio"));
+    assert!(rt.presented("entry-mcpServers-docs-switch").is_some());
+}
+
+/// The row still opens its editor entry: the fields, resolved rows and
+/// actions the table carries for that server.
+#[test]
+fn a_server_row_still_opens_its_editor_entry() {
+    let mut rt = app(1440.);
+    page(&mut rt, "mcp");
+    assert!(rt.presented("setting-mcpServers-search--command").is_none());
+    click(&mut rt, "entry-mcpServers-search");
+    assert!(rt.presented("setting-mcpServers-search--command").is_some());
+    assert!(rt.presented("entry-search-test").is_some());
+}
+
+/// The row's switch writes the entry's own `disabled` field, and the row
+/// follows it: off, and the state the table then gives the server.
+#[test]
+fn the_row_switch_writes_the_entrys_own_denial() {
+    let mut rt = app(1440.);
+    page(&mut rt, "mcp");
+    assert_eq!(switch_field(&rt, "search"), SettingValue::Flag(false));
+    click(&mut rt, "entry-mcpServers-search-switch");
+    assert_eq!(switch_field(&rt, "search"), SettingValue::Flag(true));
+    // The table's own word for it, as the TUI reads it.
+    assert!(said(&rt, "Off · stdio"));
+
+    click(&mut rt, "entry-mcpServers-search-switch");
+    assert_eq!(switch_field(&rt, "search"), SettingValue::Flag(false));
+}
+
+/// Retry tests the server and the row says what the test found, which is the
+/// only place a connection state and a tool count come from.
+#[test]
+fn retry_tests_the_server_and_the_row_reports_what_it_found() {
+    let mut rt = app(1440.);
+    page(&mut rt, "mcp");
+    click(&mut rt, "entry-mcpServers-docs-retry");
+    assert!(said(&rt, "Connected · 3 tools · stdio"));
+    assert!(rt.presented("entry-mcpServers-docs-retry").is_none());
+    assert!(
+        rt.state
+            .source
+            .server()
+            .harness_run()
+            .is_some_and(|run| run.matches("mcp", "docs")),
+        "the retry reached the server's own test"
+    );
+}
+
+/// A table where one server carries no `disabled` field: the row has nothing
+/// to switch, so it says "Always on" where the switch would be.
+fn unswitchable() -> Snapshot {
+    Snapshot::from_json(&serde_json::json!({
+        "path": "/home/demo/.moxen/config.json",
+        "exists": true,
+        "settings": [{
+            "descriptor": {"key": "mcpServers", "label": "Servers",
+                "description": "Servers every thread can use.", "section": "mcp",
+                "kind": {"type": "list", "noun": "server", "fields": [
+                    {"path": "type", "label": "Kind", "group": "Connection",
+                     "kind": {"type": "enum",
+                              "choices": [{"value": "stdio", "label": "Program"}]}}]}},
+            "value": "", "explicit": true,
+            "items": [{"id": "moxen", "title": "moxen", "summary": "program · built in",
+                       "status": null,
+                       "fields": [{"path": "type", "value": "stdio", "explicit": true}],
+                       "resolved": []}]}]
+    }))
+    .expect("a snapshot of that table")
+}
+
+static UNSWITCHABLE: OnceLock<Snapshot> = OnceLock::new();
+
+fn mcp_page_alone(s: &State, cx: &mut Cx<State>) -> El {
+    let theme = Theme::Dark;
+    let t = theme.palette();
+    cx.foreground(t.ink_1);
+    let rows = UNSWITCHABLE
+        .get()
+        .map(|snapshot| listeditor::mcp_page(s, theme, snapshot, 664.))
+        .unwrap_or_default();
+    el().fill(t.surface_canvas)
+        .child(col().w(704.).padding(20.).children(rows))
+}
+
+#[test]
+fn a_server_the_table_gives_no_switch_reads_always_on() {
+    UNSWITCHABLE.get_or_init(unswitchable);
+    let mut rt = Runtime::new(
+        State::default(),
+        mcp_page_alone,
+        (760., 400.),
+        Env::new(true, 2.),
+    );
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    rt.frame(0.);
+    assert!(
+        rt.presented("entry-mcpServers-moxen-always-on").is_some(),
+        "the row says where the switch would be"
+    );
+    assert!(rt.presented("entry-mcpServers-moxen-switch").is_none());
+    assert!(said(&rt, "Always on"));
+}
+
+/// The Appearance page names its theme group, and its Backdrop row is the
+/// reference's three segments — Animated, Still, Off — not a select.
+#[test]
+fn the_appearance_page_offers_a_segmented_backdrop() {
+    let mut rt = app(1440.);
+    page(&mut rt, "interface");
+    assert!(said(&rt, "Theme"));
+    for segment in ["animated", "static", "off"] {
+        assert!(
+            rt.presented(&format!("setting-ui-backdrop-segment-{segment}"))
+                .is_some(),
+            "{segment} segment"
+        );
+    }
+    assert!(rt.presented("setting-ui-backdrop-trigger").is_none());
+    // The table's `static` reads "Still" here, as the reference does.
+    assert!(said(&rt, "Still"));
+    assert_eq!(setting(&rt, "ui.backdrop"), "animated");
+    click(&mut rt, "setting-ui-backdrop-segment-off");
+    assert_eq!(setting(&rt, "ui.backdrop"), "off");
+}
+
+/// The rows the reference shows and the table carries stay on the page.
+#[test]
+fn the_appearance_page_keeps_the_rows_the_table_carries() {
+    let mut rt = app(1440.);
+    page(&mut rt, "interface");
+    for key in [
+        "setting-ui-theme",
+        "setting-ui-language",
+        "setting-ui-backdrop",
+        "setting-ui-defaultSidePanel",
+        "setting-ui-hideBinaryDiffs",
+        "setting-ui-usageRefreshSeconds",
+    ] {
+        assert!(rt.presented(key).is_some(), "{key}");
+    }
+}
+
+/// The rail lists the providers as the reference does: Claude, Codex,
+/// OpenCode, Antigravity.
+#[test]
+fn the_rail_lists_the_providers_in_the_reference_order() {
+    let mut rt = app(1440.);
+    page(&mut rt, "general");
+    let at = |key: &str| {
+        rt.presented(key)
+            .unwrap_or_else(|| panic!("no {key} in the rail"))
+            .0[1]
+    };
+    let order = [
+        ("Claude", at("settings-nav-provider:claude")),
+        ("Codex", at("settings-nav-provider:codex")),
+        ("OpenCode", at("settings-nav-provider:opencode")),
+        ("Antigravity", at("settings-nav-provider:antigravity")),
+    ];
+    for pair in order.windows(2) {
+        assert!(
+            pair[0].1 < pair[1].1,
+            "{} is listed below {}: {order:?}",
+            pair[0].0,
+            pair[1].0
+        );
+    }
+}
