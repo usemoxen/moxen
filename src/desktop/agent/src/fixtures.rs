@@ -313,7 +313,11 @@ impl Default for Fixtures {
             machines: vec!["this machine".into(), "studio-mac".into()],
         };
         let live = crate::state::arg_value("--fixture").as_deref() == Some("live");
-        let snapshot = if live { live_snapshot() } else { snapshot };
+        let snapshot = match crate::state::arg_value("--fixture").as_deref() {
+            Some("live") => live_snapshot(),
+            Some("settled") => settled_snapshot(),
+            _ => snapshot,
+        };
         // The guide case only marks the onboarding not completed: the
         // app's source is a first run, so the guide opens over the app
         // until it is finished.
@@ -339,6 +343,17 @@ impl Fixtures {
         Self::of(
             live_snapshot(),
             moxen_agent_data::mock::MockSource::preview().with_live(),
+        )
+    }
+
+    /// The 1,360-settled-thread store behind the footer (`--fixture settled`),
+    /// for the tests that pin what the live run's count and its section
+    /// costing found.
+    #[cfg(test)]
+    pub fn settled() -> Self {
+        Self::of(
+            settled_snapshot(),
+            moxen_agent_data::mock::MockSource::preview(),
         )
     }
 
@@ -419,6 +434,143 @@ fn live_snapshot() -> Snapshot {
         threads: std::iter::once(parent)
             .chain(children)
             .chain(settled)
+            .collect(),
+        machines: vec!["this machine".into()],
+    }
+}
+
+/// The store the live run's footer counted (`--fixture settled`): 1,360
+/// settled threads behind the section, and the projects that hold no live
+/// thread standing beside the two that do.
+///
+/// The 1,360 are told apart the way the TUI tells them apart
+/// (`src/tui/model/sidebar.ts`, `buildSidebarSections`): 1,196 are families
+/// with a row of their own, 160 are delegated tasks riding under a settled
+/// thread, and four are put away under a thread that is still live. The TUI
+/// calls that section 1,196; the window said 1,360 because it counted every
+/// thread it held, and the section opened over the live run slowed the whole
+/// app down, so the stills need this size to measure.
+fn settled_snapshot() -> Snapshot {
+    const PROJECTS: [&str; 10] = [
+        "harbor-api",
+        "atlas-desktop",
+        "ledger-sync",
+        "night-ops",
+        "map-tiles",
+        "queue-lab",
+        "photo-sync",
+        "policy-desk",
+        "router-notes",
+        "studio-docs",
+    ];
+    /// Settled threads with a row of their own: the section's families.
+    const FAMILIES: usize = 1196;
+    /// Settled threads delegated from the first eighty families, two each.
+    const TASKS: usize = 160;
+    /// Settled threads a live thread still holds under itself: no row anywhere.
+    const PUT_AWAY: usize = 4;
+    let ages = ["1d", "2d", "3d", "5d", "1w", "2w"];
+    let thread = |id: String,
+                  project: usize,
+                  title: String,
+                  detail: &str,
+                  age: String,
+                  status: Status,
+                  parent: Option<String>,
+                  settled: bool| Thread {
+        id,
+        project,
+        title,
+        detail: detail.into(),
+        age,
+        status,
+        branch: "main".into(),
+        worktree: false,
+        provider: "claude".into(),
+        parent,
+        settled,
+    };
+    let active = vec![
+        thread(
+            "live-stream".into(),
+            0,
+            "Stream request logs to the dashboard".into(),
+            "Orchestrating 4 tasks",
+            "6m".into(),
+            Status::Running,
+            None,
+            false,
+        ),
+        thread(
+            "live-done".into(),
+            0,
+            "Rate limiter for public endpoints".into(),
+            "Done",
+            "2h".into(),
+            Status::Done,
+            None,
+            false,
+        ),
+        thread(
+            "live-wait".into(),
+            3,
+            "Restore window position".into(),
+            "Needs approval to run a migration",
+            "now".into(),
+            Status::Waiting,
+            None,
+            false,
+        ),
+    ];
+    let families = (0..FAMILIES).map(|at| {
+        thread(
+            format!("settled-{at}"),
+            at % PROJECTS.len(),
+            format!("Settled thread {at}"),
+            "Done",
+            ages[at % ages.len()].into(),
+            Status::Done,
+            None,
+            true,
+        )
+    });
+    let tasks = (0..TASKS).map(|at| {
+        thread(
+            format!("settled-task-{at}"),
+            (at / 2) % PROJECTS.len(),
+            format!("Delegated task {at}"),
+            "Done",
+            ages[at % ages.len()].into(),
+            Status::Done,
+            Some(format!("settled-{}", at / 2)),
+            true,
+        )
+    });
+    let put_away = (0..PUT_AWAY).map(|at| {
+        thread(
+            format!("live-stream-task-{at}"),
+            0,
+            format!("Delegated task {at}"),
+            "Done",
+            ages[at].into(),
+            Status::Done,
+            Some("live-stream".into()),
+            true,
+        )
+    });
+    Snapshot {
+        projects: PROJECTS
+            .iter()
+            .map(|name| Project {
+                name: (*name).into(),
+                branch: "main".into(),
+            })
+            .collect(),
+        threads: active
+            .into_iter()
+            .chain(families)
+            .chain(tasks)
+            .chain(put_away)
             .collect(),
         machines: vec!["this machine".into()],
     }

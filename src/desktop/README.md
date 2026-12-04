@@ -99,6 +99,21 @@ sidebar all read:
 cargo run --locked -p moxen-agent -- --snap .private/live-panel.png --theme dark --fixture live --screen inspector --tab agents
 ```
 
+The store the live run's footer counted — 1,360 settled threads behind the
+sidebar's section, 1,196 of them families and the rest delegated tasks, beside
+the projects that hold no live thread at all — is `--fixture settled`. It is
+sized for the frame measurements below and for the sidebar's tests:
+
+```sh
+cargo run --locked -p moxen-agent -- --snap .private/settled.png --theme dark --fixture settled
+```
+
+A headless run takes `--script <file>` for input: `{"t": 0.1, "type": "click",
+"key": "settled"}` presses the sidebar's footer, and the run prints its frame
+cost (`rune: frame cpu p50 …, p95 …, p99 …`) when it ends. Adding `--frames 45
+--fps 60` holds the run to a 0.75 s window, so the numbers describe the
+transition rather than the seconds of still frames after it.
+
 `--scene still` fixes both the greeting and the Opus animation. Rune also offers
 `--tree <file>` for inspecting layout and `--chrome` for a diagnostic overlay of
 native window controls. Keep snapshots in `.private/` and out of Git.

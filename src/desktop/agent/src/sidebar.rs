@@ -399,6 +399,16 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         }
         View::Projects => {
             for (i, project) in snap.projects.iter().enumerate() {
+                // A project's header is there for the threads under it: with
+                // no live thread there is nothing to put under it, and the
+                // live run's tab was a column of headers standing over
+                // nothing. The TUI's grouped sidebar keeps a project only
+                // while one of its threads is live (`src/tui/model/sidebar.ts`,
+                // `buildSidebarSections`), and so does this one. Its settled
+                // threads stay in the Settled section, where they belong.
+                if !roots().any(|thread| thread.project == i) {
+                    continue;
+                }
                 let closed = s.projects_closed.contains(&i);
                 list = list.child(
                     controls::button(
@@ -574,6 +584,7 @@ mod tests {
     use rune::{Env, Runtime, text::TextSystem};
 
     use crate::State;
+    use crate::state::View;
 
     /// The app's own window, headless, at the width the sidebar fits.
     fn runtime(state: State) -> Runtime<State> {
@@ -628,5 +639,26 @@ mod tests {
         // thread's own summary line instead.
         let rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::live())));
         assert_eq!(line(&rt, "thread-live-parent"), ["Done"]);
+    }
+
+    /// The 'Projects' tab holds the projects with a live thread and no others:
+    /// the live run's tab was a column of headers standing over nothing,
+    /// because every one of them held settled threads only.
+    #[test]
+    fn the_projects_tab_lists_only_projects_with_a_live_thread() {
+        let mut state = State::over(Box::new(crate::fixtures::Fixtures::settled()));
+        state.filter = View::Projects;
+        let rt = runtime(state);
+        // The `settled` fixture's ten projects: only the first (a running
+        // thread and an idle one) and the fourth (a thread waiting on the
+        // person) have a live thread to list.
+        let groups: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|element| !element.exiting)
+            .filter_map(|element| element.key)
+            .filter(|key| key.starts_with("group-"))
+            .collect();
+        assert_eq!(groups, ["group-0", "group-3"]);
     }
 }
