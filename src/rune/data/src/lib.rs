@@ -12,6 +12,8 @@ pub mod attachments;
 pub mod catalog;
 pub mod client;
 pub mod composer_menu;
+pub mod copy;
+pub mod editor;
 pub mod experience;
 pub mod export;
 pub mod git;
