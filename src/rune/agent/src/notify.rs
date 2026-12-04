@@ -104,12 +104,14 @@ pub fn tick(source: &dyn ThreadSource, view: View) -> usize {
 /// follows it from.
 pub fn poll(s: &mut crate::state::State) -> usize {
     let view = View {
-        thread: s.selected.clone(),
+        thread: s.open.and_then(|id| s.source.server().thread_uuid(id)),
         focused: rune_notify::app_focused(),
     };
-    let said = tick(&s.inspector.source, view);
-    if let Some(thread) = take_clicked() {
-        s.selected = Some(thread);
+    let said = tick(s.source.server(), view);
+    if let Some(uuid) = take_clicked()
+        && let Some(id) = s.source.server().thread_at_uuid(&uuid)
+    {
+        s.open_server_thread(id);
     }
     said
 }

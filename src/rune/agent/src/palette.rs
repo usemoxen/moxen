@@ -11,7 +11,6 @@
 use moxen_agent_data::{
     attachments::Prompt,
     git::Git,
-    mock::MockSource,
     model::{Delivery, Message, Status, ThreadId, ThreadSource},
     search::{self, SearchState},
     work::{Read, View},
@@ -23,7 +22,7 @@ use moxen_ui::{
 };
 use rune::{El, TextEdit, Tx, el, icon, row, text};
 
-use crate::{glyphs, look, state::State, words};
+use crate::{experience_view, glyphs, inspector, look, queue, research_view, state::State, words};
 
 /// The inspector's tabs, named as the server names them.
 const PANELS: [&str; 5] = ["diff", "git", "context", "agents", "background"];
@@ -90,6 +89,10 @@ enum Action {
     Guide,
     Changelog,
     Update,
+    Doctor,
+    Servers,
+    Queue,
+    Research,
     Theme,
 }
 
@@ -115,10 +118,10 @@ enum Lead {
     Mode(&'static str),
 }
 
-/// The palette's state: its source, the query, the tab and which row a
-/// destructive Enter would confirm.
+/// The palette's state: the query, the tab and which row a destructive Enter
+/// would confirm. The threads and the work it lists come from the app's own
+/// source, passed in by whoever opens or draws it.
 pub struct Palette {
-    source: Box<dyn ThreadSource>,
     pub open: bool,
     pub query: TextEdit,
     pub tab: Tab,
@@ -131,9 +134,10 @@ pub struct Palette {
     pub notice: Option<String>,
 }
 
-impl Default for Palette {
-    fn default() -> Self {
-        let source: Box<dyn ThreadSource> = Box::new(MockSource::preview());
+impl Palette {
+    /// The thread the palette acts on: the one waiting on the person, else
+    /// the running one, else the first.
+    pub fn new(source: &dyn ThreadSource) -> Self {
         let threads = source.list_threads();
         let selected = threads
             .iter()
@@ -145,7 +149,6 @@ impl Default for Palette {
             })
             .or(Some(0));
         Self {
-            source,
             selected,
             open: false,
             query: TextEdit::default(),
@@ -160,21 +163,21 @@ impl Default for Palette {
 }
 
 impl Palette {
-    pub fn toggle(&mut self) {
+    pub fn toggle(&mut self, source: &mut dyn ThreadSource) {
         if self.open {
             self.close();
         } else {
-            self.show();
+            self.show(source);
         }
     }
 
-    pub fn show(&mut self) {
+    pub fn show(&mut self, source: &mut dyn ThreadSource) {
         self.open = true;
         self.query = TextEdit::default();
         self.cursor = 0;
         self.armed = None;
         self.notice = None;
-        self.source.search_threads("");
+        source.search_threads("");
     }
 
     pub fn close(&mut self) {
@@ -182,26 +185,26 @@ impl Palette {
         self.armed = None;
     }
 
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self, source: &mut dyn ThreadSource) {
         self.query = TextEdit::default();
         self.cursor = 0;
         self.armed = None;
-        self.source.search_threads("");
+        source.search_threads("");
     }
 
     /// Puts a query in the field as if typed, for the snapshot path.
-    pub fn typed(&mut self, query: &str) {
+    pub fn typed(&mut self, query: &str, source: &mut dyn ThreadSource) {
         self.query.text = query.to_string();
         self.query.focus = query.len();
         self.query.anchor = self.query.focus;
-        self.source.search_threads(query);
+        source.search_threads(query);
     }
 
-    fn retyped(&mut self) {
+    fn retyped(&mut self, source: &mut dyn ThreadSource) {
         self.cursor = 0;
         self.armed = None;
         let query = self.query.text.clone();
-        self.source.search_threads(&query);
+        source.search_threads(&query);
     }
 
     fn next_tab(&mut self, back: bool) {
@@ -211,20 +214,27 @@ impl Palette {
     }
 
     /// A press on a row: a row that confirms takes two.
-    fn pick(&mut self, key: &str, action: Action, confirm: bool, tx: &mut Tx) {
+    fn pick(
+        &mut self,
+        key: &str,
+        action: Action,
+        confirm: bool,
+        source: &mut dyn ThreadSource,
+        tx: &mut Tx,
+    ) {
         if confirm && self.armed.as_deref() != Some(key) {
             self.armed = Some(key.to_string());
             return;
         }
         self.armed = None;
-        self.act(action, tx);
+        self.act(action, source, tx);
     }
 
-    fn act(&mut self, action: Action, tx: &mut Tx) {
+    fn act(&mut self, action: Action, source: &mut dyn ThreadSource, tx: &mut Tx) {
         let selected = self.selected;
         match action {
             Action::Open(uuid) => {
-                if let Some(id) = self.source.thread_at_uuid(&uuid) {
+                if let Some(id) = source.thread_at_uuid(&uuid) {
                     self.selected = Some(id);
                 }
                 self.found = Some(uuid);
@@ -240,12 +250,11 @@ impl Palette {
             }
             Action::Compact => {
                 if let Some(id) = selected {
-                    let running = self
-                        .source
+                    let running = source
                         .list_threads()
                         .get(id)
                         .is_some_and(|thread| thread.status == Status::Running);
-                    self.source.send_message(
+                    source.send_message(
                         id,
                         Prompt::from("/compact"),
                         if running {
@@ -266,7 +275,7 @@ impl Palette {
                 self.close();
             }
             Action::CopyPath => {
-                match self.checkout(selected).and_then(|git| {
+                match Self::checkout(source, selected).and_then(|git| {
                     git.overview
                         .as_ref()
                         .and_then(|overview| overview.root.clone())
@@ -277,8 +286,7 @@ impl Palette {
                 self.close();
             }
             Action::CopyBranch => {
-                let branch = self
-                    .checkout(selected)
+                let branch = Self::checkout(source, selected)
                     .and_then(|git| {
                         git.overview.as_ref().and_then(|overview| {
                             overview
@@ -288,7 +296,7 @@ impl Palette {
                                 .or_else(|| overview.branch.clone())
                         })
                     })
-                    .or_else(|| self.branch(selected));
+                    .or_else(|| Self::branch(source, selected));
                 match branch {
                     Some(branch) => tx.copy(branch),
                     None => self.notice = Some(words::no_branch().to_string()),
@@ -296,7 +304,7 @@ impl Palette {
                 self.close();
             }
             Action::CopyReply => {
-                match selected.and_then(|id| self.last_reply(id)) {
+                match selected.and_then(|id| Self::last_reply(source, id)) {
                     Some(reply) => tx.copy(reply),
                     None => self.notice = Some(words::no_reply().to_string()),
                 }
@@ -316,15 +324,15 @@ impl Palette {
             }
             Action::Stop(task) => {
                 if let Some(id) = selected {
-                    self.source.stop_background(id, &task);
+                    source.stop_background(id, &task);
                 }
                 self.close();
             }
             Action::Review => {
                 if let Some(id) = selected
-                    && let Some(permission) = self.source.permission(id)
+                    && let Some(permission) = source.permission(id)
                 {
-                    self.source.decide(
+                    source.decide(
                         id,
                         &permission.request,
                         moxen_agent_data::model::Decision::Allow,
@@ -333,28 +341,38 @@ impl Palette {
                 self.close();
             }
             Action::Theme => self.close(),
-            Action::Guide | Action::Changelog | Action::Update => {
-                self.notice = Some(words::not_connected().to_string());
+            // The screens themselves open from the caller, which holds the
+            // app's state; closing here is all this side does.
+            Action::Guide
+            | Action::Changelog
+            | Action::Update
+            | Action::Doctor
+            | Action::Servers
+            | Action::Queue
+            | Action::Research => {
                 self.close();
             }
         }
     }
 
-    fn checkout(&self, selected: Option<ThreadId>) -> Option<std::sync::Arc<Git>> {
-        let git = self.source.git(selected?);
+    fn checkout(
+        source: &dyn ThreadSource,
+        selected: Option<ThreadId>,
+    ) -> Option<std::sync::Arc<Git>> {
+        let git = source.git(selected?);
         git.overview.as_ref()?;
         Some(git)
     }
 
     /// The branch the thread's own record carries, when git knows none.
-    fn branch(&self, selected: Option<ThreadId>) -> Option<String> {
-        self.source
+    fn branch(source: &dyn ThreadSource, selected: Option<ThreadId>) -> Option<String> {
+        source
             .delegated(selected?)
             .and_then(|delegated| delegated.branch)
     }
 
-    fn last_reply(&self, id: ThreadId) -> Option<String> {
-        self.source
+    fn last_reply(source: &dyn ThreadSource, id: ThreadId) -> Option<String> {
+        source
             .messages(id)
             .iter()
             .rev()
@@ -364,8 +382,11 @@ impl Palette {
             })
     }
 
-    fn tasks(&self, id: ThreadId) -> Vec<moxen_agent_data::work::BackgroundTask> {
-        match self.source.work(id, &Read::Background).as_deref() {
+    fn tasks(
+        source: &dyn ThreadSource,
+        id: ThreadId,
+    ) -> Vec<moxen_agent_data::work::BackgroundTask> {
+        match source.work(id, &Read::Background).as_deref() {
             Some(Ok(View::Background(background))) => background.tasks.clone(),
             _ => vec![],
         }
@@ -373,10 +394,10 @@ impl Palette {
 
     /// The rows the palette shows this frame, filtered by the tab and ranked
     /// when a query stands.
-    fn entries(&self) -> Vec<Entry> {
+    fn entries(&self, source: &dyn ThreadSource) -> Vec<Entry> {
         let query = self.query.text.trim().to_lowercase();
-        let search = self.source.search_state();
-        let mut entries = self.composed(&search);
+        let search = source.search_state();
+        let mut entries = self.composed(source, &search);
         entries.retain(|entry| self.tab.holds(entry.kind));
         if query.is_empty() {
             entries
@@ -397,8 +418,8 @@ impl Palette {
         }
     }
 
-    fn composed(&self, search: &SearchState) -> Vec<Entry> {
-        let threads = self.source.list_threads();
+    fn composed(&self, source: &dyn ThreadSource, search: &SearchState) -> Vec<Entry> {
+        let threads = source.list_threads();
         let selected = self.selected.and_then(|id| threads.get(id));
         let searching = !self.query.text.trim().is_empty();
         let mut entries: Vec<Entry> = Vec::new();
@@ -406,7 +427,7 @@ impl Palette {
 
         // What waits on the person, first.
         if let Some(thread) = selected {
-            if !searching && let Some(permission) = self.source.permission(thread.id) {
+            if !searching && let Some(permission) = source.permission(thread.id) {
                 push(Entry {
                     key: "suggested-review".into(),
                     label: words::review_request(&permission.tool),
@@ -431,7 +452,7 @@ impl Palette {
                     group: words::suggested().into(),
                     kind: Kind::Thread,
                     lead: Lead::Thread(thread.status),
-                    subtitle: Some(project_title(self.source.as_ref(), &thread.project)),
+                    subtitle: Some(project_title(source, &thread.project)),
                     hint: Some(thread.activity.clone()),
                     keys: None,
                     confirm: false,
@@ -475,7 +496,7 @@ impl Palette {
                     kind: Kind::Thread,
                     lead: Lead::Glyph(&glyphs::THREAD),
                     subtitle,
-                    hint: Some(project_title(self.source.as_ref(), &result.project_id)),
+                    hint: Some(project_title(source, &result.project_id)),
                     keys: None,
                     confirm: false,
                     action: Action::Open(result.uuid.clone()),
@@ -495,7 +516,7 @@ impl Palette {
                     group: words::message("search.active").to_string(),
                     kind: Kind::Thread,
                     lead: Lead::Thread(thread.status),
-                    subtitle: Some(project_title(self.source.as_ref(), &thread.project)),
+                    subtitle: Some(project_title(source, &thread.project)),
                     hint: Some(thread.activity.clone()),
                     keys: None,
                     confirm: false,
@@ -513,7 +534,7 @@ impl Palette {
                     group: words::message("search.settled").to_string(),
                     kind: Kind::Thread,
                     lead: Lead::Thread(thread.status),
-                    subtitle: Some(project_title(self.source.as_ref(), &thread.project)),
+                    subtitle: Some(project_title(source, &thread.project)),
                     hint: Some(thread.activity.clone()),
                     keys: None,
                     confirm: false,
@@ -615,7 +636,7 @@ impl Palette {
                     keywords: keywords.into(),
                 });
             }
-            for (index, line) in self.turns(thread.id).into_iter().enumerate() {
+            for (index, line) in Self::turns(source, thread.id).into_iter().enumerate() {
                 push(Entry {
                     key: format!("jump-{index}"),
                     label: line,
@@ -653,7 +674,7 @@ impl Palette {
 
         // Background work.
         if let Some(thread) = selected {
-            let tasks = self.tasks(thread.id);
+            let tasks = Self::tasks(source, thread.id);
             if !tasks.is_empty() {
                 push(Entry {
                     key: "tasks".into(),
@@ -703,6 +724,40 @@ impl Palette {
             keywords: "appearance light dark aspecto claro oscuro".into(),
         });
 
+        // The work screens: the queue behind a running turn, and the
+        // research runs.
+        let work = words::own("Work", "Trabajo").to_string();
+        for (key, label, glyph, action, keywords) in [
+            (
+                "queue",
+                words::message("queue.title").to_string(),
+                &glyphs::TERMINAL,
+                Action::Queue,
+                "queue queued work waiting held schedule",
+            ),
+            (
+                "research",
+                words::research_runs().to_string(),
+                &glyphs::RESEARCH,
+                Action::Research,
+                "research runs agents critics proposal",
+            ),
+        ] {
+            push(Entry {
+                key: key.into(),
+                label,
+                group: work.clone(),
+                kind: Kind::Command,
+                lead: Lead::Glyph(glyph),
+                subtitle: None,
+                hint: None,
+                keys: None,
+                confirm: false,
+                action,
+                keywords: keywords.into(),
+            });
+        }
+
         // Help.
         for (key, label, glyph, action) in [
             (
@@ -723,6 +778,18 @@ impl Palette {
                 &glyphs::BOLT,
                 Action::Update,
             ),
+            (
+                "doctor",
+                words::doctor().to_string(),
+                &icons::ALERT,
+                Action::Doctor,
+            ),
+            (
+                "servers",
+                words::servers().to_string(),
+                &icons::SERVER,
+                Action::Servers,
+            ),
         ] {
             push(Entry {
                 key: key.into(),
@@ -742,8 +809,8 @@ impl Palette {
     }
 
     /// The first line of each of the thread's recent prompts, newest last.
-    fn turns(&self, id: ThreadId) -> Vec<String> {
-        let messages = self.source.messages(id);
+    fn turns(source: &dyn ThreadSource, id: ThreadId) -> Vec<String> {
+        let messages = source.messages(id);
         let mut lines: Vec<String> = messages
             .iter()
             .filter_map(|message| match message {
@@ -759,14 +826,14 @@ impl Palette {
     }
 
     /// The palette itself, over the window.
-    pub fn view(&self, theme: Theme, width: f32, height: f32) -> El {
+    pub fn view(&self, source: &dyn ThreadSource, theme: Theme, width: f32, height: f32) -> El {
         let t = theme.palette();
-        let entries = self.entries();
+        let entries = self.entries(source);
         let cursor = self.cursor.min(entries.len().saturating_sub(1));
         let current = entries.get(cursor);
         let mut menu = Menu::new("palette", words::palette_title())
             .width((width - 64.).min(720.))
-            .max_height((height * 0.62).min(560.))
+            .max_height(height - (height * 0.12).max(24.) - 24.)
             .radius(18.)
             .row_height(40.)
             .overlay(width, height, (height * 0.12).max(24.))
@@ -774,7 +841,7 @@ impl Palette {
                 &self.query,
                 |state: &mut State| &mut state.palette.query,
                 words::palette_placeholder(),
-                |state: &mut State, _| state.palette.retyped(),
+                |state: &mut State, _| state.palette.retyped(state.source.server_mut()),
             )
             .search_style(type_::BODY.lh(24.), 58.)
             .header(self.tabs(t))
@@ -790,7 +857,7 @@ impl Palette {
                 if state.palette.query.text.is_empty() {
                     return false;
                 }
-                state.palette.clear();
+                state.palette.clear(state.source.server_mut());
                 true
             })
             .dismiss(|state: &mut State, _| state.palette.close())
@@ -800,6 +867,7 @@ impl Palette {
             )
             .footer(self.footer(current, entries.len(), t));
         let mut last = String::new();
+        let query = self.query.text.trim();
         for entry in entries {
             if entry.group != last {
                 menu = menu.group(entry.group.clone());
@@ -808,7 +876,11 @@ impl Palette {
             let key = entry.key.clone();
             let action = entry.action.clone();
             let confirm = entry.confirm;
-            let mut item = Item::new(key.clone(), entry.label.clone()).lead(tile(&entry.lead, t));
+            let label = entry.label.clone();
+            let mut item = Item::new(key.clone(), label.clone()).lead(tile(&entry.lead, t));
+            if !query.is_empty() {
+                item = item.heading(highlight(&label, query, t));
+            }
             if let Some(subtitle) = entry.subtitle.clone() {
                 item = item.beside(subtitle);
             }
@@ -824,9 +896,30 @@ impl Palette {
                 item = item.tone(popover::Tone::Warn);
             }
             item = item.on_pick(move |state: &mut State, tx: &mut Tx| {
-                state.palette.pick(&key, action.clone(), confirm, tx);
+                state
+                    .palette
+                    .pick(&key, action.clone(), confirm, state.source.server_mut(), tx);
                 if action == Action::Theme {
                     state.toggle_theme(theme, tx);
+                }
+                // The screens the rows open: the state the palette cannot
+                // reach from its own side.
+                match &action {
+                    Action::Open(_) => {
+                        if let Some(id) = state.palette.selected {
+                            state.open_server_thread(id);
+                        }
+                    }
+                    Action::Panel(tab) => inspector::open(state, tab),
+                    Action::Tasks => inspector::open(state, "background"),
+                    Action::Guide => experience_view::open_onboarding(state, None),
+                    Action::Changelog => experience_view::open_changelog(state),
+                    Action::Update => experience_view::open_update(state, None),
+                    Action::Doctor => experience_view::open_doctor(state),
+                    Action::Servers => experience_view::open_servers(state),
+                    Action::Queue => queue::open(state),
+                    Action::Research => research_view::open(state),
+                    _ => {}
                 }
             });
             menu = menu.item(item);
@@ -977,6 +1070,76 @@ fn truncate(text: &str, width: usize) -> String {
     short
 }
 
+/// The label with the query's matched characters picked out: each matched
+/// character draws in the accent ink and a semibold cut, as the prototype's
+/// palette highlights what the query hit.
+fn highlight(label: &str, query: &str, t: Ink) -> El {
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    let mut matched = matched(label, query).into_iter();
+    let mut next = matched.next();
+    for (at, ch) in label.chars().enumerate() {
+        let hit = next == Some(at);
+        if hit {
+            next = matched.next();
+        }
+        let Some(last) = runs.last_mut() else {
+            runs.push((ch.to_string(), hit));
+            continue;
+        };
+        if last.1 == hit {
+            last.0.push(ch);
+        } else {
+            runs.push((ch.to_string(), hit));
+        }
+    }
+    row()
+        .min_w(0.)
+        .gap(0.)
+        .children(runs.into_iter().map(|(run, hit)| {
+            if hit {
+                text(run)
+                    .font(type_::UI_MEDIUM)
+                    .color(t.accent_ink)
+                    .shrink()
+            } else {
+                text(run).font(type_::UI).color(t.ink_1).shrink()
+            }
+        }))
+}
+
+/// Which character positions of `label` the query matches, in order, the
+/// same subsequence walk `rank` scores (case folded, spaces skipped).
+fn matched(label: &str, query: &str) -> Vec<usize> {
+    let label: Vec<(usize, char)> = label.char_indices().collect();
+    let lower: String = label.iter().flat_map(|(_, ch)| ch.to_lowercase()).collect();
+    // A character whose lowercase form changes length shifts every offset
+    // after it; such labels simply do not highlight.
+    if lower.chars().count() != label.len() {
+        return Vec::new();
+    }
+    let mut at = 0;
+    let mut out = Vec::new();
+    for ch in query.chars().flat_map(char::to_lowercase) {
+        if ch == ' ' {
+            continue;
+        }
+        let Some(found) = lower[at..].find(ch) else {
+            return Vec::new();
+        };
+        let byte = at + found;
+        let Some(position) = label
+            .iter()
+            .position(|(offset, _)| *offset == byte)
+            .filter(|position| label[*position].1.len_utf8() == ch.len_utf8())
+        else {
+            return Vec::new();
+        };
+        out.push(position);
+        at = byte + ch.len_utf8();
+    }
+    out
+}
+
 /// How well `text` answers `query`: a subsequence match that prefers word
 /// starts and contiguous runs, 0 when it does not match at all.
 fn rank(query: &str, text: &str) -> usize {
@@ -1004,7 +1167,16 @@ fn rank(query: &str, text: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tab, rank};
+    use super::{Tab, matched, rank};
+
+    #[test]
+    fn matched_marks_the_subsequence_the_query_spells() {
+        assert_eq!(matched("Compact session", "cmp"), vec![0, 2, 3]);
+        assert_eq!(matched("Compact session", "COMP"), vec![0, 1, 2, 3]);
+        assert_eq!(matched("What’s new", "s new"), vec![5, 7, 8, 9]);
+        assert!(matched("Compact session", "zzz").is_empty());
+        assert!(matched("Compact session", "cmpack").is_empty());
+    }
 
     #[test]
     fn a_word_that_starts_the_text_ranks_above_one_inside_it() {

@@ -9,8 +9,6 @@ use moxen_agent_data::{
 use moxen_ui::{Theme, tokens::type_};
 use rune::{El, col, el, row, text};
 
-use moxen_agent_data::model::ThreadSource;
-
 use crate::State;
 
 use super::heading;
@@ -63,7 +61,7 @@ fn category_color(at: usize, t: moxen_ui::Palette) -> rune::Color {
 
 pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
-    let Some(context) = s.inspector.source.context(id) else {
+    let Some(context) = s.source.server().context(id) else {
         return super::tasks::empty(theme);
     };
     let mut out = col().key("inspector-context").w_full().gap(12.);
@@ -212,7 +210,7 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
                         .fill(t.surface_raised_2)
                         // The `/compact` maintenance turn: the thread's own
                         // source carries it, and reads its rows back.
-                        .on_press(move |s: &mut State| s.inspector.source.compact(id))
+                        .on_press(move |s: &mut State| s.source.server_mut().compact(id))
                         .child(
                             text(language::desktop("Compact now", "Compactar ya"))
                                 .font(type_::SMALL)
@@ -239,7 +237,7 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
         }
     }
     // The plan windows: what protection says is left, per provider.
-    if let Some(protection) = s.inspector.source.protection()
+    if let Some(protection) = s.source.server().protection()
         && !protection.forecasts.is_empty()
     {
         let mut list = col().w_full().gap(8.);

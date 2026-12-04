@@ -1,3 +1,5 @@
+use moxen_agent_data::language;
+
 use moxen_ui::{
     Palette, Theme,
     controls::{self, Status},
@@ -9,7 +11,9 @@ use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
 use crate::{
     MOD, SIDEBAR,
     fixtures::Thread,
+    glyphs,
     state::{Picker, State, View},
+    words, {research_view, stats_view},
 };
 
 pub fn project_color(index: usize, t: Palette) -> Color {
@@ -42,7 +46,11 @@ fn nav(
     } else {
         Color::TRANSPARENT
     })
-    .help(format!("{title} ({shortcut})"))
+    .help(if shortcut.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title} ({shortcut})")
+    })
     .child(icon(glyph, 16.).color(ink))
     .child(text(title).font(type_::UI_MEDIUM).color(ink).grow(1.))
 }
@@ -61,8 +69,8 @@ fn thread_row(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El 
         title = title.child(thread.status.glyph(13., t));
     }
     let (meta, ink) = match thread.status {
-        Status::Waiting => ("Needs you", t.state_wait_ink),
-        Status::Failed => ("Stopped", t.state_fail_ink),
+        Status::Waiting => (words::needs_you(), t.state_wait_ink),
+        Status::Failed => (words::stopped(), t.state_fail_ink),
         Status::Running => (thread.age.as_str(), t.accent_ink),
         Status::Done => (thread.age.as_str(), t.ink_3),
     };
@@ -118,8 +126,8 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette) -> El {
     let active = thread.status != Status::Done;
     let mut status = row().items_center().gap(4.);
     let (meta, ink) = match thread.status {
-        Status::Waiting => ("Needs you", t.state_wait_ink),
-        Status::Failed => ("Stopped", t.state_fail_ink),
+        Status::Waiting => (words::needs_you(), t.state_wait_ink),
+        Status::Failed => (words::stopped(), t.state_fail_ink),
         Status::Running => (thread.age.as_str(), t.accent_ink),
         Status::Done => (thread.age.as_str(), t.ink_3),
     };
@@ -233,7 +241,7 @@ fn thread_family(s: &State, thread: &Thread, t: Palette, rich: bool) -> El {
     }
     let open = s.delegated_open.contains(&thread.id);
     let key = format!("delegated-{}", thread.id);
-    let label = format!("{} delegated", children.len());
+    let label = words::delegated(children.len());
     let waiting = children
         .iter()
         .filter(|r| matches!(r.status, Status::Waiting | Status::Failed))
@@ -244,14 +252,14 @@ fn thread_family(s: &State, thread: &Thread, t: Palette, rich: bool) -> El {
         .count();
     let (summary, tint, ink) = if waiting > 0 {
         (
-            format!("{waiting} needs you"),
+            words::waiting_count(waiting),
             t.state_wait_soft,
             t.state_wait_ink,
         )
     } else if running > 0 {
-        (format!("{running} running"), t.accent_soft, t.accent_ink)
+        (words::running_count(running), t.accent_soft, t.accent_ink)
     } else {
-        (format!("{} done", children.len()), t.overlay_hover, t.ink_3)
+        (words::done_count(children.len()), t.overlay_hover, t.ink_3)
     };
     let mut states = row().gap(1.).items_center();
     for child in children.iter().take(3) {
@@ -299,9 +307,9 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         .h(58.)
         .border_sides([1., 0., 0., 0.], t.line_1);
     for (filter, name, key) in [
-        (View::All, "All", "filter-all"),
-        (View::Projects, "Projects", "filter-projects"),
-        (View::Current, "This project", "filter-current"),
+        (View::All, words::all(), "filter-all"),
+        (View::Projects, words::projects(), "filter-projects"),
+        (View::Current, words::this_project(), "filter-current"),
     ] {
         let active = s.filter == filter;
         let tab = controls::button(row().h(26.).px(10.).center(), key, name, t)
@@ -379,12 +387,17 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
     let settled = controls::button(
         row().grow(1.).items_center().h(32.).gap(8.).px(6.),
         "settled",
-        "Settled",
+        words::settled(),
         t,
     )
     .expanded(s.settled_open)
     .child(icon(&icons::ARCHIVE, 14.).color(t.ink_2))
-    .child(text("Settled").font(type_::UI).color(t.ink_2).grow(1.))
+    .child(
+        text(words::settled())
+            .font(type_::UI)
+            .color(t.ink_2)
+            .grow(1.),
+    )
     .child(
         text(settled_count.to_string())
             .font(type_::UI.features("'tnum' 1"))
@@ -455,7 +468,7 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                 .child(
                     nav(
                         "new-thread",
-                        "New thread",
+                        words::message("palette.newThread"),
                         &format!("{MOD}N"),
                         &icons::EDIT,
                         t,
@@ -466,13 +479,24 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                 .child(
                     nav(
                         "search",
-                        "Search",
+                        words::search(),
                         &format!("{MOD}K"),
                         &icons::SEARCH,
                         t,
                         false,
                     )
                     .on_press(|s: &mut State| s.toggle_picker(Picker::Search)),
+                )
+                .child(
+                    nav(
+                        "research",
+                        words::research_runs(),
+                        "",
+                        &glyphs::RESEARCH,
+                        t,
+                        s.research.open,
+                    )
+                    .on_press(research_view::open),
                 )
                 .child(el().h(4.))
                 .child(tabs),
@@ -487,13 +511,16 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                     .gap(3.)
                     .px(10.)
                     .child(settled)
-                    .child(controls::icon_button(
-                        "stats",
-                        "Stats is not connected in this preview",
-                        &icons::CHART,
-                        t,
-                        false,
-                    ))
+                    .child(
+                        controls::icon_button(
+                            "stats",
+                            language::desktop("Stats", "Estadísticas"),
+                            &icons::CHART,
+                            t,
+                            !s.stats.open,
+                        )
+                        .on_press(|s: &mut State| stats_view::open(s, None)),
+                    )
                     .child(
                         controls::icon_button("settings", "Settings", &icons::GEAR, t, true)
                             .on_press_tx(|s: &mut State, tx| {

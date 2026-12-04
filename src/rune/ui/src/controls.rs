@@ -1,6 +1,4 @@
-use rune::{
-    Align, Color, El, Icon, Side, TextEdit, Tx, auto_grow, col, el, icon, row, text, text_input,
-};
+use rune::{Color, El, Icon, TextEdit, Tx, auto_grow, col, el, icon, row, text, text_input};
 
 use crate::{
     Palette, Theme, icons,
@@ -40,31 +38,6 @@ pub fn picker_chip(key: &str, label: &str, contents: El, t: Palette, open: bool)
         .expanded(open)
         .child(contents)
         .child(icon(&icons::DOWN, 12.).color(t.ink_3))
-}
-
-pub fn menu<S: 'static>(
-    anchor: &str,
-    label: &str,
-    width: f32,
-    align: Align,
-    theme: Theme,
-    dismiss: impl Fn(&mut S) + 'static,
-) -> El {
-    Elevation::Float.apply(
-        col()
-            .key("picker-popup")
-            .w(width)
-            .padding(4.)
-            .gap(2.)
-            .radius(radius::LG)
-            .role("dialog")
-            .label(label)
-            .fill(theme.palette().surface_float)
-            .anchored_fit(anchor, Side::Bottom, align, 8.)
-            .focus_return(anchor)
-            .modal(true, dismiss),
-        theme,
-    )
 }
 
 pub fn modal_item(key: &str, label: &str, current: bool, t: Palette) -> El {

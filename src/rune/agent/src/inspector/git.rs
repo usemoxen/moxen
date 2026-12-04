@@ -10,15 +10,13 @@ use moxen_agent_data::{
 use moxen_ui::{Theme, field, tokens::type_};
 use rune::{El, col, row, text, text_input};
 
-use moxen_agent_data::model::ThreadSource;
-
 use crate::State;
 
 use super::heading;
 
 pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
-    let git = s.inspector.source.git(id);
+    let git = s.source.server().git(id);
     let Some(overview) = git.overview.as_ref() else {
         return super::tasks::empty(theme);
     };
@@ -96,7 +94,7 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
         out = out.child(counts);
     }
     // The changed files, with the patch's own status and counts.
-    if let Some(Patch::Ready(files)) = s.inspector.source.tree_patch(id)
+    if let Some(Patch::Ready(files)) = s.source.server().tree_patch(id)
         && !files.is_empty()
     {
         let mut list = col().w_full().gap(2.);

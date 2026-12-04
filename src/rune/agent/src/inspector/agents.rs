@@ -10,15 +10,13 @@ use moxen_agent_data::{
 use moxen_ui::{Theme, controls::button, icons, tokens::type_};
 use rune::{El, col, el, icon, row, text};
 
-use moxen_agent_data::model::ThreadSource;
-
 use crate::State;
 
 use super::{heading, status_dot, tasks};
 
 pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
-    let data = s.inspector.source.inspector(id);
+    let data = s.source.server().inspector(id);
     if data.agents.is_empty() {
         return tasks::empty(theme);
     }
@@ -133,7 +131,9 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
                     .radius(5.)
                     .fill(t.state_fail_soft)
                     .hover_fill(t.state_fail_soft)
-                    .on_press(move |s: &mut State| s.inspector.source.stop_background(id, &stop_id))
+                    .on_press(move |s: &mut State| {
+                        s.source.server_mut().stop_background(id, &stop_id)
+                    })
                     .child(icon(&crate::glyphs::STOP, 11.).color(t.state_fail_ink))
                     .child(text(stop).font(type_::SMALL).color(t.state_fail_ink)),
                 );
@@ -169,8 +169,8 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
 fn report(s: &State, id: ThreadId, agent: &str, t: moxen_ui::Palette) -> El {
     let mut body = col().key(format!("agent-report-{agent}")).w_full().gap(6.);
     let Some(view) = s
-        .inspector
         .source
+        .server()
         .work(id, &Read::Subagent(agent.to_string()))
     else {
         return body;

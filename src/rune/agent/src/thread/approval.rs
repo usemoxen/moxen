@@ -174,7 +174,7 @@ fn request(s: &State, theme: Theme, permission: &Permission, column: f32) -> El 
                 .hover_fill(t.surface_raised)
                 .on_press(|s: &mut State| {
                     s.thread
-                        .answer_permission(&mut s.inspector.source, Decision::Session);
+                        .answer_permission(s.source.server_mut(), Decision::Session);
                 })
                 .child(
                     text(words::allow_session())
@@ -195,7 +195,7 @@ fn request(s: &State, theme: Theme, permission: &Permission, column: f32) -> El 
                 .press_fill(t.surface_inverse)
                 .on_press(|s: &mut State| {
                     s.thread
-                        .answer_permission(&mut s.inspector.source, Decision::Once);
+                        .answer_permission(s.source.server_mut(), Decision::Once);
                 })
                 .child(
                     text(words::allow_once())
@@ -250,8 +250,7 @@ fn ghost(theme: Theme, decision: Decision, key: &'static str) -> El {
     .radius(radius::SM)
     .hover_fill(t.overlay_hover)
     .on_press(move |s: &mut State| {
-        s.thread
-            .answer_permission(&mut s.inspector.source, decision);
+        s.thread.answer_permission(s.source.server_mut(), decision);
     })
     .child(text(decision.label()).font(type_::UI).color(t.ink_2))
 }

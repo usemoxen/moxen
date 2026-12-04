@@ -677,7 +677,7 @@ fn stage(s: &State, theme: Theme, column: f32) -> El {
 /// Escape puts down the agent's question and nothing else: it never stops a
 /// running turn, and a permission request waits for an explicit answer.
 pub fn escape(s: &mut State) -> bool {
-    s.thread.dismiss_ask(&mut s.inspector.source)
+    s.thread.dismiss_ask(s.source.server_mut())
 }
 
 /// The thread's state in the titlebar, as the prototype's pill reads it.

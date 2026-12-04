@@ -9,15 +9,13 @@ use moxen_agent_data::{
 use moxen_ui::{Theme, controls::button, icons, tokens::type_};
 use rune::{El, col, icon, row, text};
 
-use moxen_agent_data::model::ThreadSource;
-
 use crate::State;
 
 use super::{heading, tasks};
 
 pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
-    let Some(view) = s.inspector.source.work(id, &Read::Background) else {
+    let Some(view) = s.source.server().work(id, &Read::Background) else {
         return tasks::empty(theme);
     };
     let Ok(view) = view.as_ref() else {
@@ -121,7 +119,7 @@ fn task_row(
             )
             .fill(rune::Color::TRANSPARENT)
             .on_press(move |s: &mut State| {
-                s.inspector.source.stop_background(id, &task_id);
+                s.source.server_mut().stop_background(id, &task_id);
                 s.inspector.notice = Some(language::fill("bg.stopped", &[("{title}", &title)]));
             })
             .child(
@@ -159,7 +157,7 @@ fn output(s: &State, id: ThreadId, task: &str, theme: Theme) -> El {
         .px(8.)
         .radius(6.)
         .fill(t.surface_sunk);
-    if let Some(view) = s.inspector.source.work(id, &Read::Output(task.to_string()))
+    if let Some(view) = s.source.server().work(id, &Read::Output(task.to_string()))
         && let Ok(View::Output(Some(tail))) = view.as_ref()
     {
         for line in tail.lines().rev().take(6).collect::<Vec<_>>().iter().rev() {

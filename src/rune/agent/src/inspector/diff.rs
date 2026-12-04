@@ -10,13 +10,11 @@ use moxen_ui::{Theme, tokens::type_};
 use rune::{El, col, row, text};
 use rune_kit::diff::{DiffMode, DiffState, DiffView, FoldRow};
 
-use moxen_agent_data::model::ThreadSource;
-
 use crate::State;
 
 /// The thread's patch, as the kit's own diff model parses it.
 pub fn state(s: &State, id: ThreadId) -> DiffState {
-    match s.inspector.source.tree_patch(id) {
+    match s.source.server().tree_patch(id) {
         Some(Patch::Ready(files)) if !files.is_empty() => {
             let mut state = DiffState::new(rune_kit::diff::parse(&patch_text(&files)));
             // The first file stands open; the rest wait collapsed behind
@@ -52,7 +50,7 @@ fn patch_text(files: &[PatchFile]) -> String {
 
 pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
-    let files = match s.inspector.source.tree_patch(id) {
+    let files = match s.source.server().tree_patch(id) {
         Some(Patch::Ready(files)) => files,
         _ => vec![],
     };
@@ -148,7 +146,7 @@ mod tests {
     fn the_rebuilt_patch_parses_to_every_file() {
         let s = crate::State::default();
         let id = s.inspector.thread;
-        let Some(Patch::Ready(files)) = s.inspector.source.tree_patch(id) else {
+        let Some(Patch::Ready(files)) = s.source.server().tree_patch(id) else {
             panic!("the mock has a patch");
         };
         let parsed = rune_kit::diff::parse(&patch_text(&files));

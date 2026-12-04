@@ -8,15 +8,13 @@ use moxen_agent_data::{
 use moxen_ui::{Theme, tokens::type_};
 use rune::{El, col, row, text};
 
-use moxen_agent_data::model::ThreadSource;
-
 use crate::State;
 
 use super::{WIDTH, status_dot};
 
 pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
-    let data = s.inspector.source.inspector(id);
+    let data = s.source.server().inspector(id);
     let done = data
         .tasks
         .iter()

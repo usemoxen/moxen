@@ -145,7 +145,7 @@ pub fn dock(s: &State, theme: Theme, column: f32) -> Option<El> {
                 .radius(radius::SM)
                 .hover_fill(t.overlay_hover)
                 .on_press(move |s: &mut State| {
-                    s.thread.pick(&mut s.inspector.source, index, &value);
+                    s.thread.pick(s.source.server_mut(), index, &value);
                 }),
         );
     }
@@ -170,7 +170,7 @@ pub fn dock(s: &State, theme: Theme, column: f32) -> Option<El> {
                     t.surface_raised_2
                 })
                 .hover_fill(t.surface_inverse)
-                .on_press(|s: &mut State| s.thread.carry_on(&mut s.inspector.source))
+                .on_press(|s: &mut State| s.thread.carry_on(s.source.server_mut()))
                 .child(
                     text(words::carry_on())
                         .font(type_::UI_MEDIUM)
@@ -201,7 +201,7 @@ fn free_answer(s: &State, theme: Theme) -> El {
         .radius(radius::SM)
         .border_sides([1., 1., 1., 1.], t.line_2)
         .on_edit(|s: &mut State| &mut s.thread.custom)
-        .on_submit(|s: &mut State, _| s.thread.submit_custom(&mut s.inspector.source));
+        .on_submit(|s: &mut State, _| s.thread.submit_custom(s.source.server_mut()));
     row()
         .w_full()
         .gap(6.)
@@ -219,7 +219,7 @@ fn free_answer(s: &State, theme: Theme) -> El {
             .fill(t.surface_raised_2)
             .border(1., t.line_2)
             .hover_fill(t.surface_raised)
-            .on_press(|s: &mut State| s.thread.submit_custom(&mut s.inspector.source))
+            .on_press(|s: &mut State| s.thread.submit_custom(s.source.server_mut()))
             .child(
                 text(words::send_answer())
                     .font(type_::UI_MEDIUM)
@@ -284,7 +284,7 @@ fn dismiss(theme: Theme) -> El {
     .radius(radius::XS)
     .hover_fill(t.overlay_hover)
     .on_press(|s: &mut State| {
-        s.thread.dismiss_ask(&mut s.inspector.source);
+        s.thread.dismiss_ask(s.source.server_mut());
     })
     .child(icon(&moxen_ui::icons::CLOSE, 13.).color(t.ink_3))
 }

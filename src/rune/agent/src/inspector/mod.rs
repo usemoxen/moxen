@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use moxen_agent_data::{language::message, mock::MockSource, model::ThreadId};
+use moxen_agent_data::{language::message, model::ThreadId};
 use moxen_ui::{Theme, controls::button, tokens::type_};
 use rune::{El, ScrollSpec, TextEdit, col, el, row, text};
 
@@ -74,9 +74,6 @@ impl Tab {
 pub struct Ui {
     pub open: bool,
     pub tab: Tab,
-    /// The mock source the panel reads: the desktop's own answer store, the
-    /// same one the settings window carries. The live server is never read.
-    pub source: MockSource,
     /// The thread the panel reads, as the data crate numbers them.
     pub thread: ThreadId,
     /// The Diff tab's own state, rebuilt from the thread's patch on open.
@@ -92,14 +89,9 @@ pub struct Ui {
 }
 
 impl Ui {
-    /// The panel's own preview source: the fixture thread that orchestrates
-    /// work, with its plan, subagents, background tasks and git, so every tab
-    /// has something to draw before the app's real source is wired in.
+    /// A closed panel on the first tab; it reads the app's own source.
     pub fn fixture() -> Self {
-        Self {
-            source: MockSource::preview(),
-            ..Self::default()
-        }
+        Self::default()
     }
 }
 

@@ -71,6 +71,9 @@ enum Lead {
 pub struct Item<S: 'static> {
     key: String,
     label: String,
+    /// A caller-built label, replacing the plain label text (a palette
+    /// row's match highlight).
+    heading: Option<El>,
     description: Option<String>,
     sub: Option<String>,
     lead: Lead,
@@ -87,6 +90,7 @@ impl<S: 'static> Item<S> {
         Self {
             key: key.into(),
             label: label.into(),
+            heading: None,
             description: None,
             sub: None,
             lead: Lead::None,
@@ -103,6 +107,13 @@ impl<S: 'static> Item<S> {
     /// disabled.
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// A caller-built label, replacing the plain label text: the palette's
+    /// match highlight. The plain label still names the row.
+    pub fn heading(mut self, heading: El) -> Self {
+        self.heading = Some(heading);
         self
     }
 
@@ -181,7 +192,7 @@ impl<S: 'static> Copy for Nav<S> {}
 
 enum Slot<S: 'static> {
     Group(String),
-    Row(Item<S>),
+    Row(Box<Item<S>>),
     Note(El),
 }
 
@@ -329,13 +340,13 @@ impl<S: 'static> Menu<S> {
     }
 
     pub fn item(mut self, item: Item<S>) -> Self {
-        self.slots.push(Slot::Row(item));
+        self.slots.push(Slot::Row(Box::new(item)));
         self
     }
 
     pub fn items(mut self, items: impl IntoIterator<Item = Item<S>>) -> Self {
         for item in items {
-            self.slots.push(Slot::Row(item));
+            self.slots.push(Slot::Row(Box::new(item)));
         }
         self
     }
@@ -466,7 +477,7 @@ impl<S: 'static> Menu<S> {
                     }
                     list = list.child(row_view(
                         &row_key,
-                        item,
+                        *item,
                         active,
                         reserve_check,
                         row_height,
@@ -607,6 +618,7 @@ fn row_view<S: 'static>(
 ) -> El {
     let Item {
         label,
+        heading,
         description,
         sub,
         lead,
@@ -668,11 +680,12 @@ fn row_view<S: 'static>(
         node = node.child(row().min_w(18.).items_center().justify_center().child(lead));
     }
     let mut body = col().min_w(0.).grow(1.);
+    let label_text = text(&label).font(type_::UI).color(ink).truncate();
     let mut heading = row()
         .min_w(0.)
         .gap(10.)
         .items_center()
-        .child(text(&label).font(type_::UI).color(ink).truncate());
+        .child(heading.unwrap_or(label_text));
     if let Some(sub) = sub {
         heading = heading.child(text(&sub).font(type_::SMALL).color(t.ink_3).truncate());
     }

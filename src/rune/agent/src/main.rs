@@ -32,6 +32,9 @@ use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, el, icon, row, tex
 use state::State;
 
 const SIDEBAR: f32 = 280.;
+/// The width the sidebar stops fitting on its own, matching the reference
+/// screenshots: at 1100 it starts hidden, at 1280 it shows.
+const SIDEBAR_MIN: f32 = 1180.;
 pub(crate) const TITLEBAR: f32 = 44.;
 const MOD: &str = if cfg!(target_os = "macos") {
     "⌘"
@@ -41,62 +44,23 @@ const MOD: &str = if cfg!(target_os = "macos") {
 
 fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
-        // Escape closes the topmost overlay; it never stops a running turn.
-        if s.pickers.open.is_some() {
-            s.pickers.close();
-            return true;
-        }
-        if s.settings.open {
-            s.settings.close();
-            return true;
-        }
-        if s.research.open {
-            s.research.open = false;
-            return true;
-        }
-        if s.stats.open {
-            s.stats.open = false;
-            return true;
-        }
-        if s.queue.open {
-            queue::close(s);
-            return true;
-        }
-        if s.experience.onboarding_open {
-            s.experience.onboarding_open = false;
-            return true;
-        }
-        if s.experience.update_open {
-            s.experience.update_open = false;
-            return true;
-        }
-        if s.experience.changelog_open {
-            s.experience.changelog_open = false;
-            return true;
-        }
-        if s.experience.doctor_open {
-            s.experience.doctor_open = false;
-            return true;
-        }
-        if s.experience.servers_open {
-            s.experience.servers_open = false;
-            return true;
-        }
-        // On the transcript Escape puts down the agent's question and nothing
-        // else: it never stops a running turn, and a waiting approval needs an
-        // explicit answer.
-        return matches!(s.screen, state::Screen::Thread) && thread::escape(s);
+        return escape(s);
     }
     if !ev.mods.primary() || ev.mods.shift || ev.mods.alt {
         return false;
     }
     match &ev.key {
         Key::Text(letter) if letter == "k" => {
-            s.palette.toggle();
+            s.palette.toggle(s.source.server_mut());
             true
         }
         Key::Text(letter) if letter == "n" => {
             s.new_thread(tx);
+            true
+        }
+        Key::Text(letter) if letter == "b" => {
+            let open = s.sidebar_open.unwrap_or(s.window_width >= SIDEBAR_MIN);
+            s.sidebar_open = Some(!open);
             true
         }
         Key::Text(letter) if letter == "," => {
@@ -108,30 +72,108 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// Runs before each frame: the transcript follows its source, appending what
-/// arrived since the last frame.
+/// Escape closes the topmost overlay, in the order the layers stack: a
+/// popover first (the palette over everything, then the composer's pickers,
+/// then a sentence chip's menu), then a modal (the queue, then the
+/// experience screens), then the settings window, then the panels (the
+/// inspector).
 ///
-/// The panel's preview source is not a source to follow — the stills draw the
-/// fixture thread they were taken from — so this is the one line the
-/// app-integration pass changes: hand `follow` the source the app settles on
-/// (and its thread) and drop the `preview` guard.
-fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
-    use moxen_agent_data::model::ThreadSource;
-    if s.inspector.source.preview() {
-        return false;
+/// What Escape never does: stop a running turn — the composer's Stop is the
+/// only way — and dismiss a permission request, which waits for its explicit
+/// answer. A question prompt is the one thing on the thread itself Escape
+/// dismisses, without answering it.
+fn escape(s: &mut State) -> bool {
+    // Popovers.
+    if s.palette.open {
+        s.palette.close();
+        return true;
     }
-    // A thread that needs the person is worth a banner while another one has
-    // their attention, and a banner's click selects the thread it named.
-    notify::poll(s);
-    let source = &s.inspector.source;
-    let Some(id) = s
-        .selected
-        .clone()
-        .and_then(|uuid| source.thread_at_uuid(&uuid))
-    else {
+    if s.pickers.open.is_some() {
+        s.pickers.close();
+        return true;
+    }
+    if s.picker.is_some() {
+        s.picker = None;
+        return true;
+    }
+    // Modals.
+    if s.queue.open {
+        queue::close(s);
+        return true;
+    }
+    for open in [
+        &mut s.experience.update_open,
+        &mut s.experience.changelog_open,
+        &mut s.experience.doctor_open,
+        &mut s.experience.servers_open,
+        &mut s.experience.onboarding_open,
+        &mut s.stats.open,
+        &mut s.research.open,
+    ] {
+        if *open {
+            *open = false;
+            return true;
+        }
+    }
+    // The settings window.
+    if s.settings.open {
+        s.settings.close();
+        return true;
+    }
+    // Panels.
+    if s.inspector.open {
+        s.inspector.open = false;
+        return true;
+    }
+    // The open thread: its own overlays (none today) get their say first,
+    // then a permission request needs its answer; a question can be
+    // dismissed; a running turn is never stopped.
+    let Some(id) = s.open else {
         return false;
     };
-    follow(&mut s.thread, source, id)
+    if thread::escape(s) {
+        return true;
+    }
+    if s.source.server().permission(id).is_some() {
+        return false;
+    }
+    if let Some(ask) = s.source.server().ask(id) {
+        s.source.server_mut().dismiss(id, &ask.request);
+        return true;
+    }
+    false
+}
+
+/// Runs before each frame: the open thread follows its source, appending
+/// what arrived since the last frame, and a reply a send started streams
+/// in a word at a time.
+fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
+    use moxen_agent_data::model::ThreadSource;
+    let mut streamed = false;
+    if let Some(stream) = s.stream.as_mut() {
+        stream.tick += 1;
+        if stream.tick % 4 == 0 && stream.at < stream.words.len() {
+            stream.at += 1;
+            let last = stream.at == stream.words.len();
+            let (id, message, word) = (
+                stream.id,
+                stream.message,
+                stream.words[stream.at - 1].clone(),
+            );
+            ThreadSource::stream_word(s.source.server_mut(), id, message, &word, last);
+            streamed = true;
+            if last {
+                s.stream = None;
+            }
+        }
+    }
+    // A thread that needs the person is worth a banner while another one has
+    // their attention, and a banner's click opens the thread it named.
+    notify::poll(s);
+    let Some(id) = s.open else {
+        return streamed;
+    };
+    follow(&mut s.thread, s.source.server(), id) || streamed
 }
 
 /// Points the transcript at a source's thread, and keeps it there: what the
@@ -196,6 +238,20 @@ fn initial() -> State {
     }
     if screen.as_deref() == Some("stats") {
         stats_view::open(&mut s, range.as_deref());
+    }
+    // A first run — the source's own experience says the guide was never
+    // completed — opens it over the app. The stills never do: they render
+    // what they were asked for. Rune consumes its own tooling flags before
+    // `extra_args` sees them, so the headless markers are read from the
+    // process's arguments themselves.
+    let headless = std::env::args().any(|arg| arg == "--snap" || arg.starts_with("--tree"));
+    if screen.is_none()
+        && !headless
+        && let Some(experience) = s.source.server().experience()
+        && let Ok(value) = experience.as_ref()
+        && !moxen_agent_data::experience::completed(value)
+    {
+        experience_view::open_onboarding(&mut s, None);
     }
     if screen.as_deref() == Some("onboarding") {
         experience_view::open_onboarding(&mut s, step.as_deref());
@@ -297,7 +353,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.web_focus();
     let chrome = cx.chrome_insets();
     let (w, h) = cx.window_size();
-    let open = s.sidebar_open.unwrap_or(w >= 980.);
+    let open = s.sidebar_open.unwrap_or(w >= SIDEBAR_MIN);
     let title = s
         .source
         .snapshot()
@@ -327,7 +383,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if s.research.open {
         language::message("run.title").to_string()
     } else {
-        title.map_or("New thread".to_string(), |t| t.title.clone())
+        title.map_or_else(
+            || language::message("palette.newThread").to_string(),
+            |t| t.title.clone(),
+        )
     };
     if s.screen == state::Screen::Thread {
         bar = bar
@@ -346,6 +405,35 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(el().grow(1.));
         if let Some(pill) = thread::pill(s, theme) {
             bar = bar.child(pill);
+        }
+        // A turn running with messages waiting behind it names its queue;
+        // the chip opens the queue modal.
+        if s.thread.origin == thread::Origin::Source {
+            let queued = s.source.server().queued(s.thread.source_id).len();
+            if queued > 0 {
+                let label = language::message("queue.title");
+                bar = bar.child(
+                    moxen_ui::controls::button(
+                        row().h(26.).px(10.).items_center().gap(6.),
+                        "queue-chip",
+                        label,
+                        t,
+                    )
+                    .radius(moxen_ui::tokens::radius::FULL)
+                    .fill(t.overlay_hover)
+                    .on_press(queue::open)
+                    .child(
+                        text(queued.to_string())
+                            .font(type_::SMALL.features("'tnum' 1"))
+                            .color(t.ink_2),
+                    )
+                    .child(
+                        text(language::message("queued.queued_7b2f"))
+                            .font(type_::SMALL)
+                            .color(t.ink_2),
+                    ),
+                );
+            }
         }
     } else {
         bar = bar.child(
@@ -420,9 +508,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .gap(12.)
                         .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
                         .child(
-                            text("Mock thread · transcript not connected")
-                                .font(type_::UI)
-                                .color(t.ink_3),
+                            text(language::desktop(
+                                "Mock thread · transcript not connected",
+                                "Hilo de muestra · transcripción sin conectar",
+                            ))
+                            .font(type_::UI)
+                            .color(t.ink_3),
                         ),
                 );
                 if s.inspector.open {
@@ -433,12 +524,28 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     };
     let mut root = row().w_full().h_full().fill(t.surface_canvas);
+    // The window's width, measured where the frame lays it out, so keys
+    // can act on the layout the eye sees (Cmd/Ctrl+B).
+    root = root.on_layout(|s: &mut State, rect| s.window_width = rect[2]);
     if open {
         root = root.child(sidebar::view(s, theme, chrome.leading));
     }
     root = root.child(col().grow(1.).min_w(0.).h_full().child(bar).child(content));
     if let Some(popup) = s.picker {
         root = root.child(new_thread::popup(s, theme, popup, open));
+    }
+    // The composer's own overlays: an open picker, else the `/` or `$` menu
+    // for the word under the caret. Only the new-thread screen holds the
+    // field the slash menu reads.
+    if title.is_none()
+        && !matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash)
+        && !s.settings.open
+    {
+        if let Some(menu) = s.pickers.menu(theme) {
+            root = root.child(menu);
+        } else if let Some(menu) = s.pickers.slash.menu(&s.edit, theme, w) {
+            root = root.child(menu);
+        }
     }
     if s.settings.open {
         root = root.child(settings::view(s, theme, w, h));
@@ -459,7 +566,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(experience_view::servers::view(s, theme, w, h));
     }
     if s.palette.open {
-        root = root.child(s.palette.view(theme, w, h));
+        root = root.child(s.palette.view(s.source.server(), theme, w, h));
     }
     root
 }
@@ -477,15 +584,17 @@ fn main() {
             }),
             ("sonnet", |s: &mut State| {
                 s.greeting = "Good evening";
-                s.model = 1;
+                s.backdrop = Some(moxen_backdrops::SceneId::Sonnet);
+                s.pickers.choose_model("claudeAgent", "sonnet-5-5");
             }),
             ("sol", |s: &mut State| {
                 s.greeting = "Good evening";
-                s.model = 2;
+                s.backdrop = Some(moxen_backdrops::SceneId::Sol);
             }),
             ("haiku", |s: &mut State| {
                 s.greeting = "Good evening";
-                s.model = 3;
+                s.backdrop = Some(moxen_backdrops::SceneId::Haiku);
+                s.pickers.choose_model("claudeAgent", "haiku-4-5");
             }),
         ],
         poll: Some(poll),
@@ -493,6 +602,5 @@ fn main() {
         ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), initial, view)
     })
     .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18., 19.))
-    .compositor(moxen_backdrops::BackdropCompositor::default())
     .run();
 }
