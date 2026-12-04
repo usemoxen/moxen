@@ -99,11 +99,18 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     {
         let mut list = col().w_full().gap(2.);
         for file in &files {
+            // Two lines, as the reference draws them: the file's name over
+            // the folder it sits in, with the counts on the first line.
+            let trimmed = file.path.trim();
+            let name = trimmed.rsplit('/').next().unwrap_or(trimmed);
+            let folder = trimmed
+                .rsplit_once('/')
+                .map(|(parent, _)| parent.to_string());
             list = list.child(
                 row()
                     .key(format!("git-file-{}", file.path.replace('/', "-")))
                     .w_full()
-                    .items_center()
+                    .items_start()
                     .gap(8.)
                     .py(4.)
                     .child(
@@ -124,22 +131,37 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
                         ),
                     )
                     .child(
-                        text(file.path.trim())
-                            .font(type_::CODE_UI)
-                            .color(t.ink_1)
+                        col()
                             .grow(1.)
                             .min_w(0.)
-                            .wrap(),
-                    )
-                    .child(
-                        text(format!("+{}", file.additions))
-                            .font(type_::SMALL)
-                            .color(t.diff_add),
-                    )
-                    .child(
-                        text(format!("\u{2212}{}", file.deletions))
-                            .font(type_::SMALL)
-                            .color(t.diff_del),
+                            .gap(2.)
+                            .child(
+                                row()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(8.)
+                                    .child(
+                                        text(name)
+                                            .font(type_::CODE_UI)
+                                            .color(t.ink_1)
+                                            .grow(1.)
+                                            .min_w(0.)
+                                            .wrap(),
+                                    )
+                                    .child(
+                                        text(format!("+{}", file.additions))
+                                            .font(type_::SMALL)
+                                            .color(t.diff_add),
+                                    )
+                                    .child(
+                                        text(format!("\u{2212}{}", file.deletions))
+                                            .font(type_::SMALL)
+                                            .color(t.diff_del),
+                                    ),
+                            )
+                            .children(folder.map(|folder| {
+                                text(folder).font(type_::SMALL).color(t.ink_3).wrap()
+                            })),
                     ),
             );
         }
@@ -177,10 +199,10 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     );
     commit = commit.child(
         row().w_full().justify_end().child(
-            field::primary_button(
+            field::secondary_button(
                 "inspector-commit-run",
                 language::desktop("Commit", "Commit"),
-                t,
+                theme,
             )
             .on_press(|s: &mut State| {
                 s.inspector.notice = Some(language::fill(

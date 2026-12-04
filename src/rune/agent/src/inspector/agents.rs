@@ -1,18 +1,19 @@
-//! The Agents tab: the subagents the thread delegated to, one card each
-//! with its state colour, kind, elapsed time and expandable report — the
-//! transcript the data crate serves for it, never a summary of our own.
+//! The Agents tab: the subagents the thread delegated to, one flat row
+//! each with its state dot and elapsed time — the report the row opens is
+//! the transcript the data crate serves for it, never a summary of our
+//! own. A thread waiting on an approval carries its own amber line with
+//! the Review action.
 
 use moxen_agent_data::{
-    language::message,
     model::{Status, ThreadId},
     work::{Read, View},
 };
-use moxen_ui::{Theme, controls::button, icons, tokens::type_};
-use rune::{El, col, el, icon, row, text};
+use moxen_ui::{Theme, controls::button, tokens::type_};
+use rune::{El, col, el, row, text};
 
 use crate::State;
 
-use super::{heading, status_dot, tasks};
+use super::{status_dot, tasks};
 
 pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
@@ -20,148 +21,148 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     if data.agents.is_empty() {
         return tasks::empty(theme);
     }
-    let mut out = col()
-        .key("inspector-agents")
-        .w_full()
-        .gap(10.)
-        .child(heading(
-            "agents-heading",
-            message("side.subagents_in_this_thread_7d16"),
-            Some(&data.agents.len().to_string()),
-            t,
-        ));
-    for agent in &data.agents {
+    let permission = s.source.server().permission(id);
+    let mut out = col().key("inspector-agents").w_full().gap(4.);
+    for (at, agent) in data.agents.iter().enumerate() {
         let open = s.inspector.agents_open.contains(&agent.id);
-        let (color, soft) = match agent.status {
-            Status::Running => (t.state_run, t.overlay_hover),
-            Status::Idle => (t.diff_add, t.diff_add_soft),
-            Status::Error => (t.state_fail, t.state_fail_soft),
-            _ => (t.state_wait, t.state_wait_soft),
+        let (color, filled) = match agent.status {
+            Status::Running => (t.state_run, true),
+            Status::Idle => (t.diff_add, true),
+            Status::Error => (t.state_fail, true),
+            _ => (t.state_wait, false),
         };
-        // The header: state dot, kind and title, then the status chip, the
-        // elapsed time, and the disclosure that opens the report.
-        let mut header = row().w_full().items_center().gap(8.);
-        header = header.child(el().size(8., 8.).child(status_dot(true, color, t)));
-        header = header.child(
-            text(kind_label(&agent.kind))
-                .font(type_::UI_MEDIUM)
-                .color(t.ink_2),
-        );
-        header = header.child(
-            text(agent.title.trim())
+        // The row: state dot, title, and how long it has run on the
+        // right. Pressing the row discloses its report.
+        let title = agent.title.trim();
+        let key = format!("agent-row-{}", agent.id);
+        let agent_id = agent.id.clone();
+        let mut row_el = button(
+            row()
+                .key(&key)
+                .w_full()
+                .h(32.)
+                .items_center()
+                .gap(8.)
+                .px(8.)
+                .radius(6.),
+            &key,
+            title,
+            t,
+        )
+        .fill(rune::Color::TRANSPARENT)
+        .on_press(move |s: &mut State| {
+            if s.inspector.agents_open.contains(&agent_id) {
+                s.inspector.agents_open.remove(&agent_id);
+            } else {
+                s.inspector.agents_open.insert(agent_id.clone());
+            }
+        })
+        .child(el().size(16., 16.).child(status_dot(filled, color, t)))
+        .child(
+            text(title)
                 .font(type_::UI_MEDIUM)
                 .color(t.ink_1)
                 .grow(1.)
                 .min_w(0.)
                 .wrap(),
         );
-        header = header.child(
-            row()
-                .h(20.)
-                .px(6.)
-                .items_center()
-                .radius(4.)
-                .fill(soft)
-                .child(
-                    text(agent.status.label())
-                        .font(type_::SMALL)
-                        .color(color)
-                        .wrap(),
-                ),
-        );
         if let Some(elapsed) = agent.started.map(elapsed) {
-            header = header.child(text(elapsed).font(type_::SMALL).color(t.ink_3));
+            row_el = row_el.child(text(elapsed).font(type_::SMALL).color(t.ink_3));
         }
-        let agent_id = agent.id.clone();
-        header = header.child(
-            button(
-                row().size(24., 24.).center(),
-                &format!("agent-toggle-{}", agent.id),
-                &format!("Report of {}", agent.title),
-                t,
-            )
-            .fill(rune::Color::TRANSPARENT)
-            .on_press(move |s: &mut State| {
-                if s.inspector.agents_open.contains(&agent_id) {
-                    s.inspector.agents_open.remove(&agent_id);
-                } else {
-                    s.inspector.agents_open.insert(agent_id.clone());
-                }
-            })
-            .child(icon(if open { &icons::DOWN } else { &icons::RIGHT }, 13.).color(t.ink_3)),
-        );
-        let mut card = col()
-            .key(format!("agent-{}", agent.id))
-            .w_full()
-            .gap(8.)
-            .radius(8.)
-            .border_sides([1., 1., 1., 1.], t.line_1)
-            .fill(t.surface_raised)
-            .px(10.)
-            .py(8.);
-        card = card.child(header);
-        // What it runs on: the provider's mark, its model and effort. A
-        // subagent can sit on a smaller model than the thread it serves.
-        if agent.model.is_some() {
-            let mut line = row().w_full().items_center().gap(6.);
-            if let Some(provider) = &agent.provider {
-                line = line.child(super::super::thread::markdown::provider_mark(
-                    theme, provider, 11.,
-                ));
-            }
-            if let Some(model) = &agent.model {
-                line = line.child(text(model).font(type_::SMALL).color(t.ink_2).wrap());
-            }
-            if let Some(effort) = &agent.effort {
-                line = line
-                    .child(text("·").font(type_::SMALL).color(t.ink_3))
-                    .child(text(effort).font(type_::SMALL).color(t.ink_3));
-            }
-            line = line.child(el().grow(1.));
+        out = out.child(row_el);
+        // The first row carries the thread's own waiting approval, with
+        // the Review action that opens the report under it.
+        if at == 0
+            && let Some(permission) = permission.as_ref()
+        {
+            out = out.child(approval_line(&agent.id, permission, theme));
+        }
+        if open {
+            let mut body = col()
+                .key(format!("agent-report-wrap-{}", agent.id))
+                .w_full()
+                .pl(32.)
+                .pt(2.)
+                .pb(6.)
+                .gap(6.)
+                .child(report(s, id, &agent.id, t));
             if agent.stoppable {
                 let stop_id = agent.id.clone();
                 let stop = crate::words::own("Stop", "Detener");
-                line = line.child(
+                body = body.child(
                     button(
-                        row().h(22.).px(8.).items_center().gap(5.),
+                        row().h(22.).px(8.).items_center(),
                         &format!("agent-stop-{}", agent.id),
                         stop,
                         t,
                     )
                     .radius(5.)
-                    .fill(t.state_fail_soft)
-                    .hover_fill(t.state_fail_soft)
+                    .fill(rune::Color::TRANSPARENT)
                     .on_press(move |s: &mut State| {
                         s.source.server_mut().stop_background(id, &stop_id)
                     })
-                    .child(icon(&crate::glyphs::STOP, 11.).color(t.state_fail_ink))
                     .child(text(stop).font(type_::SMALL).color(t.state_fail_ink)),
                 );
             }
-            card = card.child(line);
+            out = out.child(body);
         }
-        if open {
-            // The report: the agent's own transcript rows, under a rule.
-            let body = report(s, id, &agent.id, t);
-            card = card.child(
-                el().w_full()
-                    .h(1.)
-                    .fill(t.overlay_pressed)
-                    .child(col().w_full().pt(6.).child(body)),
-            );
-        } else if let Some(last) = &agent.last_message {
-            // Collapsed: the last word the agent had stands as the preview.
-            card = card.child(
-                text(last.trim())
-                    .font(type_::UI)
-                    .color(t.ink_3)
-                    .w_full()
-                    .wrap(),
-            );
-        }
-        out = out.child(card);
     }
     out
+}
+
+/// The amber line a waiting approval draws under the first agent's row:
+/// what it wants, and the Review action that discloses the report.
+fn approval_line(
+    agent: &str,
+    permission: &moxen_agent_data::model::Permission,
+    theme: Theme,
+) -> El {
+    let t = theme.palette();
+    let what = permission
+        .description
+        .as_deref()
+        .or(permission.detail.as_deref())
+        .unwrap_or(&permission.tool);
+    let line = format!(
+        "{} {}",
+        crate::words::own("Needs approval to", "Necesita aprobación para"),
+        what.trim()
+    );
+    let agent = agent.to_string();
+    row()
+        .key("agent-approval")
+        .w_full()
+        .items_center()
+        .gap(8.)
+        .pl(32.)
+        .pr(8.)
+        .py(2.)
+        .child(
+            text(line)
+                .font(type_::SMALL)
+                .color(t.state_wait_ink)
+                .grow(1.)
+                .min_w(0.)
+                .wrap(),
+        )
+        .child(
+            button(
+                row().h(22.).px(6.).items_center(),
+                "agent-approval-review",
+                crate::words::review(),
+                t,
+            )
+            .radius(5.)
+            .fill(rune::Color::TRANSPARENT)
+            .on_press(move |s: &mut State| {
+                s.inspector.agents_open.insert(agent.clone());
+            })
+            .child(
+                text(crate::words::review())
+                    .font(type_::SMALL)
+                    .color(t.accent_ink),
+            ),
+        )
 }
 
 /// The agent's own report: the transcript rows the server keeps for it,
@@ -198,22 +199,16 @@ fn report(s: &State, id: ThreadId, agent: &str, t: moxen_ui::Palette) -> El {
     body
 }
 
-/// "Explore" or "Review": the kind as the seeding carried it, trimmed.
-fn kind_label(kind: &str) -> String {
-    kind.trim().to_string()
-}
-
-/// How long ago a millisecond instant was, in the sidebar's own compact
-/// style: `45s`, `12m`, `3h`, `4d`.
+/// How long ago a millisecond instant was: `45s`, `2m 08s`, `3h 12m`, `4d`.
 fn elapsed(started_ms: i64) -> String {
     let now = jiff::Timestamp::now().as_millisecond();
     let seconds = ((now - started_ms) / 1000).max(0);
     if seconds < 60 {
         format!("{seconds}s")
     } else if seconds < 3600 {
-        format!("{}m", seconds / 60)
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
     } else if seconds < 86_400 {
-        format!("{}h", seconds / 3600)
+        format!("{}h {}m", seconds / 3600, (seconds % 3600) / 60)
     } else {
         format!("{}d", seconds / 86_400)
     }

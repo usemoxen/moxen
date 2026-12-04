@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod cross_cutting_tests;
 mod experience_view;
 mod fixtures;
 mod glyphs;
@@ -13,7 +15,6 @@ mod palette;
 mod pickers;
 mod queue;
 mod research_run;
-mod research_view;
 mod settings;
 mod sidebar;
 mod slash;
@@ -29,23 +30,78 @@ mod words;
 use moxen_agent_data::language;
 use moxen_agent_data::model::{ThreadId, ThreadSource as Source};
 use moxen_ui::{
+    Theme,
     controls::icon_button,
     icons,
     tokens::{self, type_},
 };
-use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, el, icon, row, text};
+use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, icon, row, text};
 use state::State;
 
 const SIDEBAR: f32 = 280.;
 /// The width the sidebar stops fitting on its own, matching the reference
-/// screenshots: at 1100 it starts hidden, at 1280 it shows.
-const SIDEBAR_MIN: f32 = 1180.;
+/// screenshots: `narrow-1100-light` shows it open at 1100, `narrow-700-dark`
+/// hides it at 700.
+const SIDEBAR_MIN: f32 = 1100.;
 pub(crate) const TITLEBAR: f32 = 44.;
 const MOD: &str = if cfg!(target_os = "macos") {
     "⌘"
 } else {
     "Ctrl+"
 };
+
+/// The titlebar's Tasks chip icon: a checklist.
+static TASKS: rune::Icon = rune::Icon {
+    name: "TASKS",
+    view: 24.0,
+    body: concat!(
+        r#"<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">"#,
+        r#"<path d="m4 6.5 1.5 1.5L8 5.5"/><path d="M11 6h9"/><path d="m4 12.5 1.5 1.5L8 11.5"/><path d="M11 12h9"/><path d="m4 18.5 1.5 1.5L8 17.5"/><path d="M11 18h9"/>"#,
+        "</g>"
+    ),
+};
+
+/// The open thread's plan as a titlebar chip ("Tasks 3/6"), beside the
+/// status pill while the thread waits on the person, as in the thread
+/// references. The chip opens the inspector with the plan expanded above
+/// its tab strip, the only way back to a section the chevron collapsed.
+fn tasks_chip(s: &State, theme: Theme) -> Option<El> {
+    use moxen_agent_data::model::Status;
+    if s.thread.fixture.status != Status::Held {
+        return None;
+    }
+    let id = s.open.unwrap_or(s.inspector.thread);
+    let data = s.source.server().inspector(id);
+    let total = data.tasks.len();
+    if total == 0 {
+        return None;
+    }
+    let done = data
+        .tasks
+        .iter()
+        .filter(|step| step.status == Status::Idle)
+        .count();
+    let t = theme.palette();
+    let label = format!("{} {done}/{total}", language::message("tasks.tasks_ef61"));
+    Some(
+        moxen_ui::controls::button(
+            row().h(26.).px(10.).items_center().gap(6.),
+            "tasks-chip",
+            &label,
+            t,
+        )
+        .radius(moxen_ui::tokens::radius::FULL)
+        .fill(t.overlay_hover)
+        .border_sides([1., 1., 1., 1.], t.line_1)
+        .on_press(|s: &mut State| crate::inspector::open(s, "tasks"))
+        .child(icon(&TASKS, 14.).color(t.ink_2))
+        .child(
+            text(&label)
+                .font(type_::SMALL.features("'tnum' 1"))
+                .color(t.ink_2),
+        ),
+    )
+}
 
 fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
@@ -81,7 +137,7 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// popover first (the palette over everything, then the composer's pickers,
 /// then a sentence chip's menu, then the stats popover), then a modal (the
 /// queue, then the experience screens), then the settings window, then the
-/// panels (the inspector).
+/// open thread's own layers, then the panels (the inspector).
 ///
 /// What Escape never does: stop a running turn — the composer's Stop is the
 /// only way — and dismiss a permission request, which waits for its explicit
@@ -121,7 +177,6 @@ fn escape(s: &mut State) -> bool {
         &mut s.experience.doctor_open,
         &mut s.experience.servers_open,
         &mut s.experience.onboarding_open,
-        &mut s.research.open,
     ] {
         if *open {
             *open = false;
@@ -133,25 +188,24 @@ fn escape(s: &mut State) -> bool {
         s.settings.close();
         return true;
     }
+    // The open thread's own layers get their say before the panels: a
+    // question prompt is dismissed without being answered, a permission
+    // request waits for its answer, and a running turn is never stopped.
+    if let Some(id) = s.open {
+        if thread::escape(s) {
+            return true;
+        }
+        if s.source.server().permission(id).is_some() {
+            return false;
+        }
+        if let Some(ask) = s.source.server().ask(id) {
+            s.source.server_mut().dismiss(id, &ask.request);
+            return true;
+        }
+    }
     // Panels.
     if s.inspector.open {
         s.inspector.open = false;
-        return true;
-    }
-    // The open thread: its own overlays (none today) get their say first,
-    // then a permission request needs its answer; a question can be
-    // dismissed; a running turn is never stopped.
-    let Some(id) = s.open else {
-        return false;
-    };
-    if thread::escape(s) {
-        return true;
-    }
-    if s.source.server().permission(id).is_some() {
-        return false;
-    }
-    if let Some(ask) = s.source.server().ask(id) {
-        s.source.server_mut().dismiss(id, &ask.request);
         return true;
     }
     false
@@ -334,6 +388,9 @@ fn initial() -> State {
         if let Some(editor) = editor {
             settings::open_editor(&mut s, &editor);
         }
+        // The settings window floats over an open thread, as in the
+        // references, not over the New thread hero.
+        s.open_overlay_thread(None);
     }
     if screen.as_deref() == Some("stats") {
         stats_view::open(&mut s, range.as_deref());
@@ -393,21 +450,6 @@ fn initial() -> State {
             s.open_thread(&id);
         }
     }
-    if screen.as_deref() == Some("research") {
-        research_view::open(&mut s);
-        // The stills cannot click: the first transcript stands open.
-        let thread = s
-            .research
-            .source
-            .run_summary(4)
-            .and_then(|summary| {
-                summary.agents[0]
-                    .iter()
-                    .find_map(|agent| agent.thread_id.clone())
-            })
-            .unwrap_or_default();
-        s.research.transcripts_open.insert(thread);
-    }
     if screen.as_deref() == Some("queue") {
         queue::open(&mut s);
         // The stills cannot click: the first entry's conditions editor
@@ -444,12 +486,9 @@ fn initial() -> State {
         // work, so they open that one; the rest open the first.
         let wanted = matches!(tab.as_deref(), Some("agents") | Some("background"))
             .then_some("stream")
-            .or_else(|| s.source.snapshot().threads.first().map(|t| t.id.as_str()));
-        if s.selected.is_none()
-            && let Some(id) = wanted
-        {
-            s.selected = Some(id.into());
-        }
+            .map(str::to_string)
+            .or_else(|| s.source.snapshot().threads.first().map(|t| t.id.clone()));
+        s.open_overlay_thread(wanted.as_deref());
         inspector::open(&mut s, tab.as_deref().unwrap_or("tasks"));
         // The stills cannot click: open the first disclosure so the report
         // and output states render in the snapshot too.
@@ -508,8 +547,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let bar_title = if s.research_run.open {
         // A run is one row in the thread list: its parent thread's title.
         s.research_run.run.parent.clone()
-    } else if s.research.open {
-        language::message("run.title").to_string()
     } else {
         title.map_or_else(
             || language::message("palette.newThread").to_string(),
@@ -517,22 +554,33 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
     };
     if s.screen == state::Screen::Thread {
-        bar = bar
-            .child(
-                text(&s.thread.fixture.project)
-                    .font(type_::UI)
-                    .color(t.ink_3),
-            )
-            .child(text("/").font(type_::UI).color(t.ink_3))
-            .child(
-                text(&s.thread.fixture.title)
-                    .font(type_::UI_MEDIUM)
-                    .color(t.ink_1)
-                    .truncate(),
-            )
-            .child(el().grow(1.));
+        // The project crumb rides only while the sidebar is open, as in the
+        // narrow references; the title takes the remaining width and
+        // truncates, so the pill, the Tasks chip and the toggle keep their
+        // place at the right edge even at 700 pt.
+        if open {
+            bar = bar
+                .child(
+                    text(&s.thread.fixture.project)
+                        .font(type_::UI)
+                        .color(t.ink_3),
+                )
+                .child(text("/").font(type_::UI).color(t.ink_3));
+        }
+        bar = bar.child(
+            text(&s.thread.fixture.title)
+                .key("titlebar-title")
+                .font(type_::UI_MEDIUM)
+                .color(t.ink_1)
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+        );
         if let Some(pill) = thread::pill(s, theme) {
             bar = bar.child(pill);
+        }
+        if let Some(chip) = tasks_chip(s, theme) {
+            bar = bar.child(chip);
         }
         // A turn running with messages waiting behind it names its queue;
         // the chip opens the queue modal.
@@ -577,9 +625,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             bar = bar.child(research_run::phase_pill(s, theme));
         }
     }
-    // The inspector toggle: only an open thread has one to inspect.
+    // The inspector toggle: only an open thread has one to inspect. The
+    // title row above already grows, so the toggle sits at the right edge.
     if title.is_some() || s.screen == state::Screen::Thread {
-        bar = bar.child(rune::el().grow(1.)).child(
+        bar = bar.child(
             icon_button(
                 "toggle-inspector",
                 "Toggle inspector",
@@ -599,8 +648,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
     } else if s.research_run.open {
         research_run::view(s, theme, w, h - TITLEBAR, chrome.leading)
-    } else if s.research.open {
-        research_view::view(s, theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
     } else if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
         s.pickers
             .screen(theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
@@ -670,22 +717,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(new_thread::popup(s, theme, popup, open));
     }
     // The composer's own overlays: an open picker, else the `/` or `$` menu
-    // for the word under the caret. Only the new-thread screen holds the
-    // field the slash menu reads.
-    // The plan card's model rows open the same picker over the transcript,
-    // where there is no composer of its own to anchor it.
-    let card_picker = s.research_run.card.open && s.pickers.open.is_some();
-    if title.is_none()
-        && !matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash)
-        && !s.settings.open
-        || card_picker
-    {
+    // for the word under the caret. They float over whichever screen holds
+    // the composer — the new thread's field is `edit`, the thread
+    // composer's is `pickers.edit`. (A picker screen with no thread open
+    // draws its own overlay inside `pickers.screen` instead.)
+    if !s.settings.open && !matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
         if let Some(menu) = s.pickers.menu(theme) {
             root = root.child(menu);
-        } else if title.is_none()
-            && let Some(menu) = s.pickers.slash.menu(&s.edit, theme, w)
-        {
-            root = root.child(menu);
+        } else {
+            let edit = if s.screen == state::Screen::Thread {
+                &s.pickers.edit
+            } else {
+                &s.edit
+            };
+            if let Some(menu) = s.pickers.slash.menu(edit, theme, w) {
+                root = root.child(menu);
+            }
         }
     }
     if s.stats.open {
@@ -826,6 +873,11 @@ fn main() {
         ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), initial, view)
     })
     .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18., 19.))
+    // The model backdrop's compositor: without it the `rune::effect(SLOT)`
+    // pass in new_thread.rs is never painted — not in `--snap` stills, and
+    // not in a live window either. Rune's headless path runs attached
+    // compositors too, so the stills get the starburst as well.
+    .compositor(moxen_backdrops::BackdropCompositor::default())
     .settle_ready(std::time::Duration::from_secs(20), ready)
     .run();
 }

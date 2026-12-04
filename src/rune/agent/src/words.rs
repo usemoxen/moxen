@@ -111,10 +111,6 @@ pub fn no_models() -> &'static str {
     own("No models match", "Ningún modelo coincide con")
 }
 
-pub fn no_prompts() -> &'static str {
-    own("No prompts", "Sin preguntas")
-}
-
 pub fn answer_first() -> &'static str {
     own(
         "Answer the waiting request first",
@@ -206,10 +202,6 @@ pub fn best_matches() -> &'static str {
 
 pub fn help() -> &'static str {
     own("Help", "Ayuda")
-}
-
-pub fn research_runs() -> &'static str {
-    own("Research runs", "Ejecuciones de investigación")
 }
 
 pub fn doctor() -> &'static str {

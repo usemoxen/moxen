@@ -1,9 +1,12 @@
 //! The command palette: threads (searched through the server's
 //! `threads.search`), commands, panels and help, in one list on Cmd/Ctrl+K.
 //!
-//! Rows are grouped (Suggested first, then the thread itself), a query ranks
-//! them into "Best matches" with the same subsequence score the prototype
-//! uses, and Tab switches the tab it searches in. Destructive and approving
+//! Rows are grouped as the prototype groups them — Suggested, Threads, New
+//! thread, Thread, then the app's own screens — with every thread named once,
+//! in Threads. A query ranks them into "Best matches" with the same
+//! subsequence score the prototype uses, and Tab switches the tab it searches
+//! in. A thread leads with a plain status dot; the approval waiting on the
+//! person keeps a white title over an amber one. Destructive and approving
 //! rows take a second Enter: the first arms them and the footer says so, so a
 //! bare Enter on a freshly opened palette can never approve a request or stop
 //! running work.
@@ -18,16 +21,22 @@ use moxen_agent_data::{
 use moxen_ui::{
     Palette as Ink, Theme, controls, icons,
     popover::{self, Item, Menu, Nav},
-    tokens::type_,
+    tokens::{radius, type_},
 };
-use rune::{El, TextEdit, Tx, el, icon, row, text};
+use rune::{El, TextEdit, TextStyle, Tx, el, icon, row, text};
 
-use crate::{
-    experience_view, glyphs, inspector, look, queue, research_view, state::State, stats_view, words,
-};
+use crate::{experience_view, glyphs, inspector, look, queue, state::State, stats_view, words};
 
 /// The inspector's tabs, named as the server names them.
 const PANELS: [&str; 5] = ["diff", "git", "context", "agents", "background"];
+
+/// The group the app's own screens read under. A brand name, so it is not
+/// translated.
+const MOXEN: &str = "Moxen";
+
+/// The search field's type: the palette's field reads at the title size, in
+/// the regular weight the prototype's input inherits.
+const SEARCH: TextStyle = TextStyle::new(15., 400.).lh(22.).tracking(-0.165);
 
 /// The tabs the palette searches in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -94,7 +103,6 @@ enum Action {
     Doctor,
     Servers,
     Queue,
-    Research,
     Stats,
     Theme,
 }
@@ -116,8 +124,11 @@ struct Entry {
 
 enum Lead {
     Glyph(&'static rune::Icon),
-    /// A thread, tinted by what it is doing.
-    Thread(Status),
+    /// A thread: a plain dot in the colour of what it is doing, `None` for a
+    /// thread the server's search named without its state.
+    Thread(Option<Status>),
+    /// An approval waiting on the person: the same dot, in the waiting amber.
+    Waiting,
     Mode(&'static str),
 }
 
@@ -352,7 +363,6 @@ impl Palette {
             | Action::Doctor
             | Action::Servers
             | Action::Queue
-            | Action::Research
             | Action::Stats => {
                 self.close();
             }
@@ -429,122 +439,82 @@ impl Palette {
         let mut entries: Vec<Entry> = Vec::new();
         let mut push = |entry: Entry| entries.push(entry);
 
-        // What waits on the person, first.
-        if let Some(thread) = selected {
-            if !searching && let Some(permission) = source.permission(thread.id) {
-                push(Entry {
-                    key: "suggested-review".into(),
-                    label: words::review_request(&permission.tool),
-                    group: words::suggested().into(),
-                    kind: Kind::Thread,
-                    lead: Lead::Glyph(&icons::LOCK),
-                    subtitle: permission
-                        .detail
-                        .clone()
-                        .or_else(|| permission.description.clone()),
-                    hint: Some(thread.title.clone()),
-                    keys: None,
-                    confirm: true,
-                    action: Action::Review,
-                    keywords: "approval permission allow review request".into(),
-                });
-            }
-            if !searching && thread.status == Status::Running {
-                push(Entry {
-                    key: format!("suggested-thread-{}", thread.id),
-                    label: thread.title.clone(),
-                    group: words::suggested().into(),
-                    kind: Kind::Thread,
-                    lead: Lead::Thread(thread.status),
-                    subtitle: Some(project_title(source, &thread.project)),
-                    hint: Some(thread.activity.clone()),
-                    keys: None,
-                    confirm: false,
-                    action: Action::Open(format!("mock-{}", thread.id)),
-                    keywords: format!("running thread {}", thread.title),
-                });
-            }
+        // What waits on the person, first: the approval, which the dock and
+        // this row both answer. The thread it belongs to keeps its own row in
+        // `Threads`, so nothing is listed twice.
+        if let Some(thread) = selected
+            && !searching
+            && let Some(permission) = source.permission(thread.id)
+        {
+            push(Entry {
+                key: "suggested-review".into(),
+                label: words::review_request(&permission.tool),
+                group: words::suggested().into(),
+                kind: Kind::Thread,
+                lead: Lead::Waiting,
+                subtitle: permission
+                    .detail
+                    .clone()
+                    .or_else(|| permission.description.clone()),
+                hint: Some(thread.title.clone()),
+                keys: None,
+                confirm: true,
+                action: Action::Review,
+                keywords: "approval permission allow review request".into(),
+            });
         }
 
         // Threads: the server's search when a query stands, the sidebar's
-        // order otherwise.
+        // order otherwise. Every thread is listed once, in this one group;
+        // the running and settled sections the sidebar draws are not
+        // sections the palette repeats.
         if let SearchState::Done(found) = search {
-            let mut active = false;
-            let mut settled = false;
             for result in &found.threads {
-                let group = if result.settled { "settled" } else { "active" };
-                let name = if result.settled {
-                    words::message("search.settled").to_string()
-                } else {
-                    words::message("search.active").to_string()
-                };
-                if !result.settled && !active {
-                    active = true;
-                    let _ = name;
-                }
-                if result.settled && !settled {
-                    settled = true;
-                }
                 let subtitle = result
                     .hits
                     .first()
                     .map(|hit| search::hit_meta(hit, result.hit_count));
+                let keywords = if result.settled {
+                    format!("settled thread {}", result.title)
+                } else {
+                    format!("thread {}", result.title)
+                };
                 push(Entry {
                     key: format!("found-{}", result.uuid),
                     label: result.title.clone(),
-                    group: if result.settled {
-                        words::message("search.settled").to_string()
-                    } else {
-                        words::message("search.active").to_string()
-                    },
+                    group: words::threads().into(),
                     kind: Kind::Thread,
-                    lead: Lead::Glyph(&glyphs::THREAD),
+                    lead: Lead::Thread(None),
                     subtitle,
                     hint: Some(project_title(source, &result.project_id)),
                     keys: None,
                     confirm: false,
                     action: Action::Open(result.uuid.clone()),
-                    keywords: format!("{} {}", group, result.title),
+                    keywords,
                 });
             }
         } else if let SearchState::Loading(_) = search {
             // The list says so through its own row when the answer is due.
         } else {
-            for (id, thread) in threads.iter().enumerate() {
-                if thread.settled || thread.depth > 0 {
-                    continue;
+            for settled in [false, true] {
+                for (id, thread) in threads.iter().enumerate() {
+                    if thread.settled != settled || thread.depth > 0 {
+                        continue;
+                    }
+                    push(Entry {
+                        key: format!("thread-{id}"),
+                        label: thread.title.clone(),
+                        group: words::threads().into(),
+                        kind: Kind::Thread,
+                        lead: Lead::Thread(Some(thread.status)),
+                        subtitle: Some(project_title(source, &thread.project)),
+                        hint: Some(thread.activity.clone()),
+                        keys: None,
+                        confirm: false,
+                        action: Action::Open(format!("mock-{id}")),
+                        keywords: format!("thread {}", thread.title),
+                    });
                 }
-                push(Entry {
-                    key: format!("thread-{id}"),
-                    label: thread.title.clone(),
-                    group: words::message("search.active").to_string(),
-                    kind: Kind::Thread,
-                    lead: Lead::Thread(thread.status),
-                    subtitle: Some(project_title(source, &thread.project)),
-                    hint: Some(thread.activity.clone()),
-                    keys: None,
-                    confirm: false,
-                    action: Action::Open(format!("mock-{id}")),
-                    keywords: format!("thread {}", thread.title),
-                });
-            }
-            for (id, thread) in threads.iter().enumerate() {
-                if !thread.settled || thread.depth > 0 {
-                    continue;
-                }
-                push(Entry {
-                    key: format!("settled-{id}"),
-                    label: thread.title.clone(),
-                    group: words::message("search.settled").to_string(),
-                    kind: Kind::Thread,
-                    lead: Lead::Thread(thread.status),
-                    subtitle: Some(project_title(source, &thread.project)),
-                    hint: Some(thread.activity.clone()),
-                    keys: None,
-                    confirm: false,
-                    action: Action::Open(format!("mock-{id}")),
-                    keywords: format!("settled thread {}", thread.title),
-                });
             }
         }
 
@@ -644,7 +614,7 @@ impl Palette {
                 push(Entry {
                     key: format!("jump-{index}"),
                     label: line,
-                    group: words::message("action.copy").to_string(),
+                    group: words::message("palette.thread").to_string(),
                     kind: Kind::Command,
                     lead: Lead::Glyph(&glyphs::THREAD),
                     subtitle: None,
@@ -728,46 +698,21 @@ impl Palette {
             keywords: "appearance light dark aspecto claro oscuro".into(),
         });
 
-        // The work screens: the queue behind a running turn, and the
-        // research runs.
+        // The work screens: the queue behind a running turn.
         let work = words::own("Work", "Trabajo").to_string();
-        for (key, label, glyph, action, keywords) in [
-            (
-                "queue",
-                words::message("queue.title").to_string(),
-                &glyphs::TERMINAL,
-                Action::Queue,
-                "queue queued work waiting held schedule",
-            ),
-            (
-                "research",
-                words::research_runs().to_string(),
-                &glyphs::RESEARCH,
-                Action::Research,
-                "research runs agents critics proposal",
-            ),
-            (
-                "stats",
-                moxen_agent_data::language::desktop("Stats", "Estadísticas").to_string(),
-                &icons::CHART,
-                Action::Stats,
-                "stats usage tokens cost activity heatmap",
-            ),
-        ] {
-            push(Entry {
-                key: key.into(),
-                label,
-                group: work.clone(),
-                kind: Kind::Command,
-                lead: Lead::Glyph(glyph),
-                subtitle: None,
-                hint: None,
-                keys: None,
-                confirm: false,
-                action,
-                keywords: keywords.into(),
-            });
-        }
+        push(Entry {
+            key: "queue".into(),
+            label: words::message("queue.title").to_string(),
+            group: work,
+            kind: Kind::Command,
+            lead: Lead::Glyph(&glyphs::TERMINAL),
+            subtitle: None,
+            hint: None,
+            keys: None,
+            confirm: false,
+            action: Action::Queue,
+            keywords: "queue queued work waiting held schedule".into(),
+        });
 
         // Help.
         for (key, label, glyph, action) in [
@@ -782,12 +727,6 @@ impl Palette {
                 words::message("guide.changelog").to_string(),
                 &glyphs::COMPASS,
                 Action::Changelog,
-            ),
-            (
-                "update",
-                words::message("palette.update").to_string(),
-                &glyphs::BOLT,
-                Action::Update,
             ),
             (
                 "doctor",
@@ -814,6 +753,39 @@ impl Palette {
                 confirm: false,
                 action,
                 keywords: "help guide changelog update version".into(),
+            });
+        }
+
+        // Moxen: the app's own screens, last in the list as the prototype
+        // puts them. `Moxen` is the product's name in every language.
+        for (key, label, glyph, action, keywords) in [
+            (
+                "stats",
+                moxen_agent_data::language::desktop("Stats", "Estadísticas").to_string(),
+                &icons::CHART,
+                Action::Stats,
+                "stats usage tokens cost activity heatmap",
+            ),
+            (
+                "update",
+                words::message("palette.update").to_string(),
+                &glyphs::BOLT,
+                Action::Update,
+                "update version upgrade release",
+            ),
+        ] {
+            push(Entry {
+                key: key.into(),
+                label,
+                group: MOXEN.into(),
+                kind: Kind::Command,
+                lead: Lead::Glyph(glyph),
+                subtitle: None,
+                hint: None,
+                keys: None,
+                confirm: false,
+                action,
+                keywords: keywords.into(),
             });
         }
         entries
@@ -843,10 +815,10 @@ impl Palette {
         let cursor = self.cursor.min(entries.len().saturating_sub(1));
         let current = entries.get(cursor);
         let mut menu = Menu::new("palette", words::palette_title())
-            .width((width - 64.).min(720.))
-            .max_height(height - (height * 0.12).max(24.) - 24.)
-            .radius(18.)
-            .row_height(40.)
+            .width((width - 64.).min(680.))
+            .max_height((height * 0.76).min(560.))
+            .radius(radius::XL)
+            .row_height(34.)
             .overlay(width, height, (height * 0.12).max(24.))
             .search(
                 &self.query,
@@ -854,7 +826,7 @@ impl Palette {
                 words::palette_placeholder(),
                 |state: &mut State, _| state.palette.retyped(state.source.server_mut()),
             )
-            .search_style(type_::BODY.lh(24.), 58.)
+            .search_style(SEARCH, 52.)
             .header(self.tabs(t))
             .cursor(
                 cursor,
@@ -888,7 +860,7 @@ impl Palette {
             let action = entry.action.clone();
             let confirm = entry.confirm;
             let label = entry.label.clone();
-            let mut item = Item::new(key.clone(), label.clone()).lead(tile(&entry.lead, t));
+            let mut item = Item::new(key.clone(), label.clone()).lead(lead(&entry.lead, t));
             if !query.is_empty() {
                 item = item.heading(highlight(&label, query, t));
             }
@@ -901,9 +873,11 @@ impl Palette {
             if let Some(keys) = entry.keys {
                 item = item.keycap(keys);
             }
-            if confirm {
+            if confirm && !matches!(action, Action::Review) {
                 // A row that needs a second Enter reads as a caution, not an
-                // error: amber, like the waiting state it belongs to.
+                // error: amber, like the waiting state it belongs to. The
+                // approval is lifted by its own amber dot, white title and
+                // all, so it is not tinted here.
                 item = item.tone(popover::Tone::Warn);
             }
             item = item.on_pick(move |state: &mut State, tx: &mut Tx| {
@@ -929,7 +903,6 @@ impl Palette {
                     Action::Doctor => experience_view::open_doctor(state),
                     Action::Servers => experience_view::open_servers(state),
                     Action::Queue => queue::open(state),
-                    Action::Research => research_view::open(state),
                     Action::Stats => stats_view::open(state, None),
                     _ => {}
                 }
@@ -985,7 +958,7 @@ impl Palette {
             row()
                 .items_center()
                 .gap(6.)
-                .child(controls::keycap("Tab", t))
+                .child(controls::keycap("tab", t))
                 .child(
                     text(words::tab_to_switch())
                         .font(type_::SMALL)
@@ -996,27 +969,17 @@ impl Palette {
 
     fn footer(&self, current: Option<&Entry>, count: usize, t: Ink) -> El {
         let mut bar = row()
+            .w_full()
             .items_center()
             .gap(10.)
             .child(icon(&icons::MARK, 11.).color(t.ink_2))
-            .child(text("Moxen").font(type_::SMALL).color(t.ink_2))
+            .child(text(MOXEN).font(type_::SMALL).color(t.ink_2))
             .child(el().grow(1.));
         let armed = self
             .armed
             .as_deref()
             .is_some_and(|key| current.is_some_and(|entry| entry.key == key));
-        if let Some(entry) = current {
-            let label = if armed {
-                words::confirm_again().to_string()
-            } else if entry.confirm {
-                words::review().to_string()
-            } else {
-                match entry.kind {
-                    Kind::Thread => words::open_thread().to_string(),
-                    Kind::Setting => words::open_setting().to_string(),
-                    Kind::Command => words::run_command().to_string(),
-                }
-            };
+        if let Some(label) = hint(current, armed) {
             bar = bar
                 .child(text(label).font(type_::SMALL).color(if armed {
                     t.state_wait_ink
@@ -1034,26 +997,44 @@ impl Palette {
     }
 }
 
-/// A row's leading tile: the app's status art, a glyph or a mode mark on the
-/// raised square the palette gives every row.
-fn tile(lead: &Lead, t: Ink) -> El {
-    let inner = match lead {
-        Lead::Glyph(glyph) => icon(glyph, 14.).color(t.ink_2),
-        Lead::Thread(status) => icon(&glyphs::THREAD, 14.).color(match status {
-            Status::Running => t.state_run,
-            Status::Error => t.state_fail_ink,
-            Status::Held | Status::Queued => t.state_wait_ink,
-            _ => t.ink_2,
+/// What the footer says the row under the cursor does: `Review` before its
+/// Enter, `Press ↵ again to confirm` once a row that needs two has been
+/// armed, and the verb of what the row is otherwise.
+fn hint(current: Option<&Entry>, armed: bool) -> Option<&'static str> {
+    let entry = current?;
+    Some(if armed {
+        words::confirm_again()
+    } else if entry.confirm {
+        words::review()
+    } else {
+        match entry.kind {
+            Kind::Thread => words::open_thread(),
+            Kind::Setting => words::open_setting(),
+            Kind::Command => words::run_command(),
+        }
+    })
+}
+
+/// A row's leading mark: a plain dot for a thread, a glyph for everything
+/// else. No raised tile stands behind either, so the rows read as one column
+/// of marks rather than a row of buttons.
+fn lead(lead: &Lead, t: Ink) -> El {
+    match lead {
+        Lead::Glyph(glyph) => icon(glyph, 15.).color(t.ink_2),
+        Lead::Thread(status) => dot(match status {
+            Some(Status::Running) => t.state_run,
+            Some(Status::Error) => t.state_fail_ink,
+            Some(Status::Held | Status::Queued) => t.state_wait_ink,
+            _ => t.ink_3,
         }),
-        Lead::Mode(id) => icon(mode_glyph(id), 14.).color(look::mode_ink(id, t)),
-    };
-    row()
-        .size(26., 26.)
-        .center()
-        .radius(7.)
-        .fill(t.surface_raised_2)
-        .border(1., t.line_1)
-        .child(inner)
+        Lead::Waiting => dot(t.state_wait_ink),
+        Lead::Mode(id) => icon(mode_glyph(id), 15.).color(look::mode_ink(id, t)),
+    }
+}
+
+/// The 8 pt circle a thread row leads with.
+fn dot(ink: rune::Color) -> El {
+    el().size(8., 8.).radius(4.).fill(ink)
 }
 
 fn mode_glyph(id: &str) -> &'static rune::Icon {
@@ -1179,7 +1160,128 @@ fn rank(query: &str, text: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tab, matched, rank};
+    use std::sync::Arc;
+
+    use moxen_agent_data::{
+        model::{Message, Permission, Status, Thread, ThreadId, ThreadSource},
+        search::SearchState,
+    };
+
+    use super::{Entry, Kind, MOXEN, Palette, Tab, hint, matched, rank};
+    use crate::words;
+
+    /// A source of four threads: one that waits on the person, one running,
+    /// one idle and one settled. Only the four calls the palette's list needs
+    /// answer; the rest keep the trait's own defaults.
+    struct Script {
+        threads: Vec<Thread>,
+        approval: Option<ThreadId>,
+    }
+
+    impl Script {
+        fn new() -> Self {
+            let thread = |id: usize, title: &str, status: Status, settled: bool| Thread {
+                id,
+                title: title.into(),
+                model: "Opus 5.5".into(),
+                status,
+                activity: "1m".into(),
+                project: "harbor-api".into(),
+                depth: 0,
+                settled,
+                started_at: None,
+                runtime_mode: "approval-required".into(),
+                interaction_mode: "default".into(),
+            };
+            Self {
+                threads: vec![
+                    thread(0, "Retry failed uploads with backoff", Status::Held, false),
+                    thread(
+                        1,
+                        "Stream request logs to the dashboard",
+                        Status::Running,
+                        false,
+                    ),
+                    thread(2, "Rate limiter for public endpoints", Status::Idle, false),
+                    thread(3, "Contrast pass for the light theme", Status::Idle, true),
+                ],
+                approval: Some(0),
+            }
+        }
+    }
+
+    impl ThreadSource for Script {
+        fn list_threads(&self) -> Vec<Thread> {
+            self.threads.clone()
+        }
+
+        fn messages(&self, _: ThreadId) -> Arc<Vec<Message>> {
+            Arc::new(vec![Message::User {
+                text: "Retry the uploads".into(),
+                images: vec![],
+            }])
+        }
+
+        fn permission(&self, id: ThreadId) -> Option<Permission> {
+            (self.approval == Some(id)).then(|| Permission {
+                request: "Run the migration".into(),
+                tool: "Bash".into(),
+                classification: Some("command-execution".into()),
+                detail: Some("bun run db:migrate".into()),
+                description: None,
+                asked_at: None,
+            })
+        }
+
+        fn search_state(&self) -> SearchState {
+            SearchState::Idle
+        }
+
+        fn queued(&self, _: ThreadId) -> Vec<moxen_agent_data::model::Queued> {
+            vec![]
+        }
+
+        fn take_queued(
+            &mut self,
+            _: ThreadId,
+            _: &str,
+        ) -> Option<moxen_agent_data::attachments::Prompt> {
+            None
+        }
+
+        fn edit_queued(&mut self, _: ThreadId, _: &str, _: moxen_agent_data::model::QueueEdit) {}
+
+        fn send_queued_now(
+            &mut self,
+            _: ThreadId,
+            _: &str,
+        ) -> Option<moxen_agent_data::model::Reply> {
+            None
+        }
+
+        fn send_message(
+            &mut self,
+            _: ThreadId,
+            _: moxen_agent_data::attachments::Prompt,
+            _: moxen_agent_data::model::Delivery,
+        ) -> Option<moxen_agent_data::model::Reply> {
+            None
+        }
+
+        fn stop(&mut self, _: ThreadId) {}
+
+        fn stream_word(&mut self, _: ThreadId, _: usize, _: &str, _: bool) {}
+    }
+
+    fn groups(entries: &[Entry]) -> Vec<&str> {
+        let mut out: Vec<&str> = vec![];
+        for entry in entries {
+            if out.last() != Some(&entry.group.as_str()) {
+                out.push(&entry.group);
+            }
+        }
+        out
+    }
 
     #[test]
     fn matched_marks_the_subsequence_the_query_spells() {
@@ -1217,5 +1319,81 @@ mod tests {
     fn tab_wraps_both_ways() {
         assert_eq!(Tab::All.next(false), Tab::Threads);
         assert_eq!(Tab::All.next(true), Tab::Settings);
+    }
+
+    /// The prototype groups its list Suggested, Threads, New thread, Thread,
+    /// then the app's own screens; ours drew the running thread as a
+    /// suggestion *and* as a thread, under an `Active` heading.
+    #[test]
+    fn the_list_reads_in_the_prototypes_groups_with_a_thread_named_once() {
+        let source = Script::new();
+        let palette = Palette::new(&source);
+        let entries = palette.entries(&source);
+        let groups = groups(&entries);
+        assert_eq!(
+            &groups[..4],
+            [
+                words::suggested(),
+                words::threads(),
+                words::message("palette.newThread"),
+                words::message("palette.thread"),
+            ]
+        );
+        assert!(groups.contains(&MOXEN), "{groups:?}");
+        for gone in ["Active", "Settled", "Copy"] {
+            assert!(!groups.contains(&gone), "{gone} survived in {groups:?}");
+        }
+        // The thread waiting on the person is lifted into Suggested as the
+        // approval; its own row is still there, once.
+        assert_eq!(entries[0].group, words::suggested());
+        assert!(entries[0].confirm);
+        let named = |title: &str| entries.iter().filter(|e| e.label == title).count();
+        for thread in &source.threads {
+            assert_eq!(named(&thread.title), 1, "{} is listed twice", thread.title);
+        }
+        assert_eq!(named("Retry failed uploads with backoff"), 1);
+    }
+
+    /// A tap in the sidebar and the row the palette shows are the same
+    /// thread: the settled one belongs to Threads like the rest.
+    #[test]
+    fn a_settled_thread_is_listed_under_threads() {
+        let source = Script::new();
+        let palette = Palette::new(&source);
+        let entries = palette.entries(&source);
+        let settled = entries
+            .iter()
+            .find(|entry| entry.label == "Contrast pass for the light theme")
+            .expect("the settled thread's row");
+        assert_eq!(settled.group, words::threads());
+        assert_eq!(settled.kind, Kind::Thread);
+    }
+
+    /// The footer's two halves, as the prototype writes them: the row's verb
+    /// with its Enter, then the count.
+    #[test]
+    fn the_footer_reads_review_enter_and_the_result_count() {
+        let source = Script::new();
+        let palette = Palette::new(&source);
+        let entries = palette.entries(&source);
+        let review = &entries[0];
+        assert_eq!(hint(Some(review), false), Some(words::review()));
+        assert_eq!(hint(Some(review), true), Some(words::confirm_again()));
+        let thread = entries
+            .iter()
+            .find(|entry| !entry.confirm && entry.kind == Kind::Thread)
+            .expect("a thread row");
+        assert_eq!(hint(Some(thread), false), Some(words::open_thread()));
+        assert_eq!(hint(None, false), None);
+        assert_eq!(
+            words::tab_to_switch(),
+            words::own("to switch", "para cambiar")
+        );
+        let results = words::results(34);
+        assert!(results.contains("34"), "{results}");
+        assert!(
+            results.starts_with("34 ") || results.starts_with("34\u{a0}"),
+            "{results}"
+        );
     }
 }

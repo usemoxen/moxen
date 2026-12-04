@@ -11,9 +11,8 @@ use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
 use crate::{
     MOD, SIDEBAR,
     fixtures::Thread,
-    glyphs,
     state::{Picker, State, View},
-    words, {research_view, stats_view},
+    stats_view, words,
 };
 
 pub fn project_color(index: usize, t: Palette) -> Color {
@@ -510,17 +509,6 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                         false,
                     )
                     .on_press(|s: &mut State| s.toggle_picker(Picker::Search)),
-                )
-                .child(
-                    nav(
-                        "research",
-                        words::research_runs(),
-                        "",
-                        &glyphs::RESEARCH,
-                        t,
-                        s.research.open,
-                    )
-                    .on_press(research_view::open),
                 )
                 .child(el().h(4.))
                 .child(tabs),

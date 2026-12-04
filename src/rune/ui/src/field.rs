@@ -101,10 +101,12 @@ pub fn set_row(
         );
     }
     let mut row_el = if stack {
-        row()
+        // The control goes under the text, not beside it: two full-width
+        // children in a row would each take the row's whole width and push
+        // one of them past the card's edge.
+        col()
             .key(key)
             .w_full()
-            .items_start()
             .py(12.)
             .px(16.)
             .gap(8.)
@@ -314,6 +316,71 @@ pub fn radio_card<S: 'static>(
             .child(text(title).font(type_::UI_MEDIUM).color(t.ink_1))
             .child(text(description).font(type_::SMALL).color(t.ink_3)),
     )
+}
+
+/// A segmented control: a few short choices side by side on one track, the
+/// chosen one on a raised pill. It reads faster than a select when every
+/// choice fits in a word, which is why the prototype draws Backdrop this way.
+pub fn segmented<S: 'static>(
+    key: &str,
+    label: &str,
+    options: &[(String, String)],
+    current: &str,
+    t: Palette,
+    on_pick: impl Fn(&mut S, &str) + Clone + 'static,
+) -> El {
+    let mut track = row()
+        .key(key)
+        .role("group")
+        .label(label)
+        .h(30.)
+        .items_center()
+        .padding(2.)
+        .gap(2.)
+        .radius(radius::MD)
+        .fill(t.surface_raised_2);
+    for (value, words) in options {
+        let chosen = value == current;
+        let value = value.clone();
+        let on_pick = on_pick.clone();
+        let mut segment = button(
+            row().h(26.).px(10.).items_center().radius(radius::XS),
+            &format!("{key}-segment-{}", value.replace([' ', '/', '['], "-")),
+            words,
+            t,
+        )
+        .fill(if chosen {
+            t.surface_float
+        } else {
+            rune::Color::TRANSPARENT
+        });
+        if chosen {
+            // The chosen pill carries a hairline, as the reference draws it.
+            segment = segment.border_sides([1., 1., 1., 1.], t.line_2);
+        }
+        track = track.child(
+            segment
+                .checked(chosen)
+                .on_press(move |s: &mut S| on_pick(s, &value))
+                .child(text(words.clone()).font(type_::SMALL).color(if chosen {
+                    t.ink_1
+                } else {
+                    t.ink_3
+                })),
+        );
+    }
+    track
+}
+
+/// A muted word where a control would be, for a fact a row cannot change
+/// (`Always on`).
+pub fn locked_label(key: &str, label: &str, t: Palette) -> El {
+    row()
+        .key(key)
+        .h(24.)
+        .px(4.)
+        .items_center()
+        .child(text(label).font(type_::SMALL).color(t.ink_3))
 }
 
 /// A field with a search glyph, as the rail and the memory manager show it.

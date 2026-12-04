@@ -87,7 +87,6 @@ pub struct State {
     /// The work queue modal's own state and mock data source.
     pub queue: crate::queue::Ui,
     /// The research runs view's own state and mock data source.
-    pub research: crate::research_view::Ui,
     /// The orchestrated research run's view over the parent thread: its
     /// tiled panes, its docked orchestrator and its plan card.
     pub research_run: crate::research_run::Ui,
@@ -179,13 +178,12 @@ impl State {
             }
             Screen::Work | Screen::Thread => {}
         }
-        Self {
+        let mut s = Self {
             source,
             settings: crate::settings::Ui::default(),
             inspector: crate::inspector::Ui::fixture(),
             stats: crate::stats_view::Ui::default(),
             queue: crate::queue::Ui::default(),
-            research: crate::research_view::Ui::default(),
             research_run: crate::research_run::Ui::default(),
             experience: crate::experience_view::Ui::default(),
             screen,
@@ -224,7 +222,29 @@ impl State {
                 12..=17 => crate::words::good_afternoon(),
                 _ => crate::words::good_evening(),
             },
+        };
+        // The snapshot screens that float over the app (`--screen picker`,
+        // `slash`, `palette`, and the thread still) select the source's
+        // thread, so the overlay renders over an open thread, as every
+        // reference does, never over the New thread hero. The still's
+        // fixture transcript names the thread: prefer its sidebar row.
+        if matches!(
+            screen,
+            Screen::Picker(_) | Screen::Slash | Screen::Palette | Screen::Thread
+        ) && s.selected.is_none()
+        {
+            let fixture_title = s.thread.fixture.title.clone();
+            let wanted = s
+                .source
+                .snapshot()
+                .threads
+                .iter()
+                .find(|row| row.title == fixture_title)
+                .or_else(|| s.source.snapshot().threads.first())
+                .map(|row| row.id.clone());
+            s.open_overlay_thread(wanted.as_deref());
         }
+        s
     }
 }
 
@@ -305,6 +325,9 @@ impl State {
         self.open = self.source.thread_of(id);
         self.screen = Screen::Thread;
         self.stream = None;
+        // The inspector opens with the thread, as every thread reference
+        // shows it.
+        self.inspector.open = true;
     }
 
     /// Opens a thread the source itself names: the palette's rows and the
@@ -315,6 +338,27 @@ impl State {
         self.screen = Screen::Thread;
         self.stream = None;
         self.selected = self.source.row_of(id);
+        self.inspector.open = true;
+    }
+
+    /// Selects the source's thread `wanted` — its first when `None` — and
+    /// opens the thread screen, for the stills whose overlay floats over an
+    /// open thread (`--screen inspector|settings|picker|slash|palette`).
+    /// Only the sidebar row is selected: the transcript stays the
+    /// `--fixture` one the still asked for.
+    pub fn open_overlay_thread(&mut self, wanted: Option<&str>) {
+        let id = wanted.map(str::to_string).or_else(|| {
+            self.source
+                .snapshot()
+                .threads
+                .first()
+                .map(|row| row.id.clone())
+        });
+        if let Some(id) = id {
+            self.selected = Some(id);
+            self.screen = Screen::Thread;
+            self.inspector.open = true;
+        }
     }
 
     pub fn new_thread(&mut self, tx: &mut Tx) {
@@ -323,6 +367,8 @@ impl State {
         self.screen = Screen::Work;
         self.stream = None;
         self.picker = None;
+        // No thread is selected on the draft screen, so its panel closes.
+        self.inspector.open = false;
         tx.focus_when_shown("message", false);
     }
 
