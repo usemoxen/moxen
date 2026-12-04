@@ -713,3 +713,41 @@ fn pressing_a_pane_puts_the_floating_sidebar_away() {
     settle(&mut rt);
     assert!(rt.presented("run-side-parent").is_none());
 }
+
+#[test]
+fn a_finished_run_folds_the_lead_away_so_the_report_has_the_room() {
+    let mut rt = Runtime::new(State::default(), screen, (1440., 900.), Env::new(true, 2.));
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    rt.poll = Some(crate::poll);
+    rt.update(|s, _| {
+        s.sidebar_open = Some(false);
+        s.research_run.open(research_mock::run("finished", 5));
+    });
+    rt.frame(0.);
+    rt.frame(1. / 60.);
+    assert!(
+        rt.state.research_run.dock.pill,
+        "the finished run leaves the lead folded"
+    );
+    // The report's pane is no longer half under a 420 × 520 card: the pill
+    // touches only a corner of it.
+    let (report, _) = rt
+        .presented("run-pane-finalizer")
+        .expect("the report's pane");
+    let (pill, _) = rt.presented("run-dock").expect("the pill");
+    let overlap_x =
+        ((report[0] + report[2]).min(pill[0] + pill[2]) - report[0].max(pill[0])).max(0.);
+    let overlap_y =
+        ((report[1] + report[3]).min(pill[1] + pill[3]) - report[1].max(pill[1])).max(0.);
+    let covered = (overlap_x * overlap_y) / (report[2] * report[3]);
+    assert!(
+        covered < 0.05,
+        "the pill covers {:.1}% of the report's pane: {report:?} against {pill:?}",
+        covered * 100.
+    );
+    // The report is the run's own words, and the pane says so.
+    assert!(rt.state.research_run.run.report.is_some());
+    // And the pill opens the lead again.
+    click(&mut rt, "run-dock-open");
+    assert!(!rt.state.research_run.dock.pill);
+}

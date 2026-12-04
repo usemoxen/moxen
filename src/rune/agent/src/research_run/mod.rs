@@ -120,6 +120,12 @@ impl Ui {
     /// Opens the run view over `run`. The grid it starts in is the one the
     /// measured area asks for, so it settles on the first frame.
     pub fn open(&mut self, run: Run) {
+        // A finished run has a report to read: the lead's card folds to its
+        // pill so the finalizer's pane is not half under it, and one press
+        // brings it back.
+        if run.phase == research_mock::Phase::Finished {
+            self.dock.pill = true;
+        }
         self.run = run;
         // The arrangement the run was last left in comes back with it, read
         // from the JSON a thread's saved layout would hold. A run seen for the
