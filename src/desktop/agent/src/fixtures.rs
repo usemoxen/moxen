@@ -334,6 +334,7 @@ impl Fixtures {
     /// tests that pin what live data exposed: a parent with 26 delegated
     /// children, no plan, no live context breakdown, and a row with no
     /// branch under a title too long for it.
+    #[cfg(test)]
     pub fn live() -> Self {
         Self::of(
             live_snapshot(),

@@ -268,22 +268,7 @@ pub(crate) fn tab_count(s: &State, tab: Tab, id: ThreadId) -> Option<String> {
             Some(Patch::Ready(files)) if !files.is_empty() => Some(files.len().to_string()),
             _ => None,
         },
-        Tab::Context => {
-            let breakdown = s
-                .source
-                .server()
-                .context(id)
-                .and_then(|context| context.breakdown.clone());
-            match breakdown {
-                Some(breakdown) => breakdown.max.filter(|max| *max > 0).map(|max| {
-                    format!(
-                        "{}%",
-                        (breakdown.used as f64 / max as f64 * 100.).round() as i64
-                    )
-                }),
-                None => None,
-            }
-        }
+        Tab::Context => context::share(s, id).map(|share| format!("{share}%")),
         Tab::Agents => {
             let count = s.source.server().inspector(id).agents.len();
             (count > 0).then(|| count.to_string())

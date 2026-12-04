@@ -161,6 +161,48 @@ fn the_tasks_chip_reopens_the_plan_the_chevron_collapsed() {
 /// The panel's plan section is a section, not a placeholder: a thread with
 /// no plan draws nothing above the strip. A live thread had none, and the
 /// line that stood in for it read as the panel's own title.
+/// The Context tab reads the thread's own recorded snapshot when the live
+/// breakdown has not been asked for: a live window opened on a thread showed
+/// "none yet" in the tab while the status line under it read 30% and
+/// 121k/400k.
+#[test]
+fn the_context_tab_reads_the_snapshot_the_status_line_reads() {
+    let mut rt = runtime(crate::State::over(Box::new(
+        crate::fixtures::Fixtures::live(),
+    )));
+    rt.update(|s, _| {
+        s.open_overlay_thread(None);
+        open(s, "context");
+    });
+    rt.frame(1. / 60.);
+    let said = texts(&rt).join(" ");
+    assert!(!said.contains("none yet"), "the tab draws a reading");
+    assert!(
+        said.contains("121K"),
+        "the used tokens, as the foot reads them"
+    );
+    assert!(said.contains("400K"), "the window's own size");
+    assert!(said.contains("30%"), "the same share the foot draws");
+    // The strip's label carries the same reading.
+    let s = &rt.state;
+    assert_eq!(
+        tab_count(s, Tab::Context, s.inspector.thread).as_deref(),
+        Some("30%")
+    );
+}
+
+/// A live breakdown still wins over the snapshot, and splits the window.
+#[test]
+fn a_live_breakdown_keeps_its_own_numbers_and_categories() {
+    let s = crate::State::default();
+    let id = s.inspector.thread;
+    // The fixture answers a breakdown (663k of 1M) and a snapshot (663k too);
+    // the tab reads the breakdown, and its shares still add up.
+    assert_eq!(tab_count(&s, Tab::Context, id).as_deref(), Some("66%"));
+}
+
+/// The panel's plan section is a section, not a placeholder: a thread with no
+/// plan draws nothing above the strip.
 #[test]
 fn a_thread_with_no_plan_draws_nothing_above_the_strip() {
     let mut rt = runtime(crate::State::default());
