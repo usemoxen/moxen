@@ -159,6 +159,9 @@ fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     // titlebar and the composer's catalog as its snapshots arrive.
     let mut streamed = s.source.refresh();
     streamed |= s.pickers.refresh(s.source.server());
+    // A connection that is down comes back on its own: the server restarts,
+    // or the window opened before it did.
+    streamed |= reconnect(s, std::time::Instant::now());
     // A thread the person started: the server names it in its own time, and
     // the window opens it once it is listed.
     if s.awaiting_thread
@@ -192,6 +195,53 @@ fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
         return streamed;
     };
     follow(&mut s.thread, s.source.server(), id) || streamed
+}
+
+/// The wait before the next attempt, from a second up to half a minute, and
+/// `None` for a failure that will not change: a build that does not match the
+/// server's will still not match in a second, and its message already names
+/// the one thing that fixes it. Neither is a `--server` that named nothing.
+fn next_wait(code: &str, last: std::time::Duration) -> Option<std::time::Duration> {
+    match code {
+        "BUILD_MISMATCH" | "INVALID_SERVER" => None,
+        _ => Some((last * 2).clamp(
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(30),
+        )),
+    }
+}
+
+/// Keeps a dropped connection coming back: schedules the next attempt while
+/// one has failed, and asks for it when its time comes. The attempt itself is
+/// a thread of the source's own, so this never waits on the network.
+fn reconnect(s: &mut State, now: std::time::Instant) -> bool {
+    use moxen_agent_data::model::Connection;
+    let Some(trouble) = live::trouble(s.source.as_ref()) else {
+        // A live connection: the last failure is history, so the next one
+        // starts its wait over.
+        s.reconnect_at = None;
+        s.reconnect_wait = std::time::Duration::ZERO;
+        return false;
+    };
+    let Connection::Failed { code, .. } = trouble else {
+        // Connecting or starting: the source is already on its way.
+        return false;
+    };
+    match s.reconnect_at {
+        Some(at) if now >= at => {
+            s.reconnect_at = None;
+            s.source.server_mut().retry();
+            true
+        }
+        Some(_) => false,
+        None => {
+            if let Some(wait) = next_wait(&code, s.reconnect_wait) {
+                s.reconnect_wait = wait;
+                s.reconnect_at = Some(now + wait);
+            }
+            false
+        }
+    }
 }
 
 /// Points the transcript at a source's thread, and keeps it there: what the
@@ -604,7 +654,7 @@ fn connection(s: &State, theme: moxen_ui::Theme, width: f32, height: f32) -> Opt
     use moxen_agent_data::model::Connection;
     let t = theme.palette();
     let (title, detail, retry) = match live::trouble(s.source.as_ref())? {
-        Connection::Failed(why) => (words::unreachable(), why, true),
+        Connection::Failed { message, .. } => (words::unreachable(), message, true),
         Connection::Connecting | Connection::Starting => {
             (words::connecting(), String::new(), false)
         }

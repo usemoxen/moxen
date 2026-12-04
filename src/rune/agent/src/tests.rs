@@ -465,3 +465,70 @@ fn an_unreachable_server_shows_the_connection_screen_and_a_retry() {
     // does not crash.
     assert!(wire.presented("connection").is_some());
 }
+
+/// A failed connection is asked for again on its own, a second later, then
+/// twice as long each time, so a server that restarts comes back on its own
+/// and a machine with none is not asked every frame.
+#[test]
+fn a_dropped_connection_comes_back_on_its_own() {
+    use std::time::{Duration, Instant};
+    let dropped = moxen_agent_data::wire::WireError {
+        code: "CONNECTION_CLOSED".into(),
+        message: "The connection to the Moxen server closed.".into(),
+    };
+    let mut s = State::over(Box::new(crate::live::Live::desktop(Err(dropped))));
+    let now = Instant::now();
+    assert!(
+        !crate::reconnect(&mut s, now),
+        "the first frame only schedules"
+    );
+    assert_eq!(s.reconnect_wait, Duration::from_secs(1));
+    assert_eq!(s.reconnect_at, Some(now + Duration::from_secs(1)));
+    // A frame before the wait is up asks nothing.
+    assert!(!crate::reconnect(&mut s, now + Duration::from_millis(500)));
+    // Once it is up the window asks again, and the source opens its own
+    // connection on a thread of its own.
+    assert!(crate::reconnect(&mut s, now + Duration::from_secs(1)));
+    assert_eq!(s.reconnect_at, None, "asking clears the schedule");
+    assert_eq!(
+        crate::next_wait("CONNECTION_CLOSED", s.reconnect_wait),
+        Some(Duration::from_secs(2)),
+        "the failure after that waits twice as long"
+    );
+    // The fixture source has no connection to keep: nothing is scheduled.
+    let mut fixtures = State::default();
+    assert!(!crate::reconnect(&mut fixtures, now));
+    assert_eq!(fixtures.reconnect_at, None);
+}
+
+/// A build that does not match the server's is not asked again: it will not
+/// start matching, and the launcher's message names the fix. A `--server`
+/// that named nothing is not asked again either.
+#[test]
+fn a_mismatched_build_fails_without_being_asked_again() {
+    use std::time::Instant;
+    for code in ["BUILD_MISMATCH", "INVALID_SERVER"] {
+        let refused = moxen_agent_data::wire::WireError {
+            code: code.into(),
+            message: "This moxen server runs one build, but the client runs another.".into(),
+        };
+        let mut s = State::over(Box::new(crate::live::Live::desktop(Err(refused))));
+        assert!(!crate::reconnect(&mut s, Instant::now()));
+        assert_eq!(s.reconnect_at, None, "{code} is not retried");
+        assert_eq!(crate::next_wait(code, std::time::Duration::ZERO), None);
+    }
+    // Everything else doubles up to half a minute.
+    use std::time::Duration;
+    assert_eq!(
+        crate::next_wait("CONNECTION_CLOSED", Duration::ZERO),
+        Some(Duration::from_secs(1))
+    );
+    assert_eq!(
+        crate::next_wait("CONNECTION_CLOSED", Duration::from_secs(16)),
+        Some(Duration::from_secs(30))
+    );
+    assert_eq!(
+        crate::next_wait("CONNECTION_CLOSED", Duration::from_secs(30)),
+        Some(Duration::from_secs(30))
+    );
+}

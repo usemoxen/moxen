@@ -1,4 +1,8 @@
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use moxen_ui::Theme;
 use rune::{ColorScheme, TextEdit, Tx};
@@ -94,6 +98,11 @@ pub struct State {
     /// A new thread a source is starting: its own id arrives with the next
     /// snapshot, and the window opens it then.
     pub awaiting_thread: bool,
+    /// When the window asks for its connection again after a failure, and how
+    /// long it waited last time: a server that restarts comes back without a
+    /// click, and a machine with none is not asked every frame.
+    pub reconnect_at: Option<Instant>,
+    pub reconnect_wait: Duration,
     /// The window's last measured width, so keys can act on the layout the
     /// eye sees (Cmd/Ctrl+B toggles the sidebar against its automatic width).
     pub window_width: f32,
@@ -169,6 +178,8 @@ impl State {
             screen,
             open: None,
             awaiting_thread: false,
+            reconnect_at: None,
+            reconnect_wait: Duration::ZERO,
             window_width: 1440.,
             stream: None,
             thread: crate::thread::Thread::open(

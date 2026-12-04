@@ -1271,14 +1271,17 @@ impl ServerSource {
             .name("moxen-live".into())
             .spawn(move || {
                 let failed = match session(target, &shared) {
-                    Ok(()) => "The connection to the Moxen server closed.".to_string(),
-                    Err(error) => error.message,
+                    Ok(()) => Connection::failed(
+                        "CONNECTION_CLOSED",
+                        "The connection to the Moxen server closed.",
+                    ),
+                    Err(error) => Connection::failed(error.code, error.message),
                 };
-                shared.update(|state| state.connection = Some(Connection::Failed(failed)));
+                shared.update(|state| state.connection = Some(failed));
             });
         if let Err(cause) = spawned {
             self.shared.update(|state| {
-                state.connection = Some(Connection::Failed(cause.to_string()));
+                state.connection = Some(Connection::failed("SPAWN_FAILED", cause.to_string()));
             });
         }
     }
@@ -2033,7 +2036,7 @@ impl ThreadSource for ServerSource {
         self.shared.revision.load(Ordering::SeqCst)
     }
     fn retry(&mut self) {
-        let failed = matches!(self.connection(), Connection::Failed(_));
+        let failed = matches!(self.connection(), Connection::Failed { .. });
         if failed {
             self.start();
         }

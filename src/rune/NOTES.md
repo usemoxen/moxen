@@ -48,6 +48,29 @@ use `c56b9816d8d158be506981168018cf5421a5a4db`.
   run. The probe closed its own window; frontmost polling detected an ASN change
   but did not log its identity, so it does not prove that focus stayed untouched.
 
+## Connection lifecycle
+
+`moxen_agent_data::live` opens the stdio bridge on a thread of its own and
+publishes what arrives into one mutex-guarded state. Nothing the window calls
+waits on the network: `list_threads`, `messages`, `git`, `catalog` and the rest
+lock that state and copy, and every command (`send_message`, `stop`, `decide`,
+`set_setting`, a thread action) clones the `Arc<Wire>` under the same brief lock
+and dispatches on a spawned thread. The write to the bridge is therefore never
+on the UI thread either. `poll` adds one `revision()` read per frame and rebuilds
+the sidebar's rows only when the revision moved, which is once per snapshot or
+delta, not per frame.
+
+Three states are drawn instead of the app while the connection is not live:
+`Connecting`/`Starting` (a sentence, no controls) and `Failed` (the launcher's
+or the server's own message, with Retry). A failed connection is asked for
+again on its own: a second after the first failure, then 2, 4, 8, 16, and every
+30 seconds after that, so a server that restarts comes back without a click.
+Two failures are never retried, per the "mismatched builds fail directly"
+decision: `BUILD_MISMATCH` (the message already names the fix — `moxen server
+stop`, then start Moxen again from this build) and `INVALID_SERVER` (a
+`--server` with no name after it). The window shows the failure's code and
+message verbatim, so a mismatch reads as the launcher writes it.
+
 ## Fidelity before further fixes
 
 I inspected the actual 2880 × 1800 dark and light renders and the 2560 × 1600
