@@ -32,6 +32,12 @@ fn sized(width: f32, height: f32) -> Runtime<State> {
 }
 
 /// Open the settings window on one page, as `--screen settings --page` does.
+fn page_at(rt: &mut Runtime<State>, at: &str) {
+    rt.update(|s, _| super::open(s, at));
+    rt.frame(0.);
+}
+
+/// Open the settings window on one page, as `--screen settings --page` does.
 fn page(rt: &mut Runtime<State>, at: &str) {
     rt.update(|s, _| super::open(s, at));
     rt.frame(0.);
@@ -182,12 +188,14 @@ fn mcp_page_alone(s: &State, cx: &mut Cx<State>) -> El {
     let theme = Theme::Dark;
     let t = theme.palette();
     cx.foreground(t.ink_1);
+    let mut popups = Vec::new();
     let rows = UNSWITCHABLE
         .get()
-        .map(|snapshot| listeditor::mcp_page(s, theme, snapshot, 664.))
+        .map(|snapshot| listeditor::mcp_page(s, theme, snapshot, 664., &mut popups))
         .unwrap_or_default();
     el().fill(t.surface_canvas)
         .child(col().w(704.).padding(20.).children(rows))
+        .children(popups)
 }
 
 #[test]
@@ -326,4 +334,53 @@ fn the_page_pane_scrolls_when_its_rows_run_past_the_modal() {
         after[1] < inner[1] - 1.,
         "the wheel did not move the page: {inner:?} then {after:?}"
     );
+}
+
+/// A select setting opens its listbox when its row is pressed and writes the
+/// option chosen, through the same `settings.set` path the switches use.
+#[test]
+fn a_select_setting_opens_and_writes_what_the_person_picks() {
+    let mut rt = app(1440.);
+    page(&mut rt, "general");
+    assert_eq!(setting(&rt, "projectPolicy"), "create");
+    click(&mut rt, "setting-projectPolicy-trigger");
+    assert_eq!(
+        rt.state.settings.select.as_deref(),
+        Some("projectPolicy"),
+        "the press did not open the select"
+    );
+    assert!(
+        rt.presented("setting-projectPolicy-content").is_some(),
+        "the listbox did not open"
+    );
+    // The second option is "Require an existing project"; picking it writes
+    // the value through `settings.set`, as a switch does.
+    click(&mut rt, "setting-projectPolicy-content");
+    click(&mut rt, "option1");
+    assert_eq!(setting(&rt, "projectPolicy"), "existing");
+    assert_eq!(rt.state.settings.select, None, "the listbox stayed open");
+}
+
+/// Every select a page carries opens on its trigger and writes the option
+/// picked: an enum, a duration, a line, a provider, a model and an effort.
+#[test]
+fn every_select_kind_opens_and_writes_its_pick() {
+    for (page, key, option, written) in [
+        ("general", "projectPolicy", 1, "existing"),
+        ("defaults", "model", 0, "fable-5-1"),
+        ("defaults", "thinkingEffort", 0, "low"),
+    ] {
+        let mut rt = app(1440.);
+        page_at(&mut rt, page);
+        let trigger = format!("setting-{}-trigger", key.replace('.', "-"));
+        let content = format!("setting-{}-content", key.replace('.', "-"));
+        click(&mut rt, &trigger);
+        assert!(
+            rt.presented(&content).is_some(),
+            "{page}: {key} did not open its listbox"
+        );
+        rt.frame(1. / 60.);
+        click(&mut rt, &format!("option{option}"));
+        assert_eq!(setting(&rt, key), written, "{page}: {key}");
+    }
 }

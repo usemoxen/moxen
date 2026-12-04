@@ -13,21 +13,27 @@ use crate::State;
 use super::{Ui, render};
 
 /// The whole page column: groups of rows, in the server's own order.
-pub fn view(s: &State, theme: Theme, snapshot: Option<&Snapshot>, width: f32) -> Vec<El> {
+pub fn view(
+    s: &State,
+    theme: Theme,
+    snapshot: Option<&Snapshot>,
+    width: f32,
+    popups: &mut Vec<El>,
+) -> Vec<El> {
     let ui = &s.settings;
     let Some(snapshot) = snapshot else {
         return vec![];
     };
     match ui.page.as_str() {
         "providers" => return super::providers::overview(s, theme, snapshot, width),
-        "mcp" => return super::listeditor::mcp_page(s, theme, snapshot, width),
+        "mcp" => return super::listeditor::mcp_page(s, theme, snapshot, width, popups),
         "skills" => return super::manager::skills(s, theme, snapshot, width),
         "memory-manager" => {
             return super::manager::memory(s, theme, snapshot, width);
         }
         page if page.starts_with("provider:") => {
             let mut out = super::providers::page(s, theme, snapshot, width);
-            out.extend(generic(s, ui, snapshot, theme, width));
+            out.extend(generic(s, ui, snapshot, theme, width, popups));
             return out;
         }
         _ => {}
@@ -36,12 +42,19 @@ pub fn view(s: &State, theme: Theme, snapshot: Option<&Snapshot>, width: f32) ->
     if ui.page == "interface" {
         out.push(look_cards(s, theme));
     }
-    out.extend(generic(s, ui, snapshot, theme, width));
+    out.extend(generic(s, ui, snapshot, theme, width, popups));
     out
 }
 
 /// The section's rows, grouped the way the table groups them.
-fn generic(s: &State, ui: &Ui, snapshot: &Snapshot, theme: Theme, width: f32) -> Vec<El> {
+fn generic(
+    s: &State,
+    ui: &Ui,
+    snapshot: &Snapshot,
+    theme: Theme,
+    width: f32,
+    popups: &mut Vec<El>,
+) -> Vec<El> {
     let section = &ui.page;
     let views: Vec<&moxen_agent_data::settings::SettingView> = snapshot
         .settings
@@ -84,6 +97,7 @@ fn generic(s: &State, ui: &Ui, snapshot: &Snapshot, theme: Theme, width: f32) ->
                 views[*at],
                 theme,
                 width,
+                popups,
             ));
         }
         let title = if group.is_empty() {

@@ -351,6 +351,7 @@ fn initial() -> State {
     let mut screen = None;
     let mut page = None;
     let mut editor = None;
+    let mut select = None;
     let mut tab = None;
     let mut range = None;
     let mut step = None;
@@ -368,6 +369,10 @@ fn initial() -> State {
             "--editor" => {
                 at += 1;
                 editor = args.get(at).cloned();
+            }
+            "--select" => {
+                at += 1;
+                select = args.get(at).cloned();
             }
             "--tab" => {
                 at += 1;
@@ -389,6 +394,9 @@ fn initial() -> State {
         settings::open(&mut s, page.as_deref().unwrap_or("general"));
         if let Some(editor) = editor {
             settings::open_editor(&mut s, &editor);
+        }
+        if let Some(key) = select {
+            s.settings.select = Some(key);
         }
         // The settings window floats over an open thread, as in the
         // references, not over the New thread hero.

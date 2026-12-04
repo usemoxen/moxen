@@ -183,6 +183,7 @@ pub fn setting_row(
     view: &SettingView,
     theme: Theme,
     width: f32,
+    popups: &mut Vec<El>,
 ) -> Vec<El> {
     let t = theme.palette();
     let mut description = view.description.clone();
@@ -206,7 +207,7 @@ pub fn setting_row(
             false,
         )
     } else {
-        control(data, ui, snapshot, view, theme, width)
+        control(data, ui, snapshot, view, theme, width, popups)
     };
     let mut rows = vec![field::set_row(
         &row_key(&view.key),
@@ -284,6 +285,7 @@ fn control(
     view: &SettingView,
     theme: Theme,
     width: f32,
+    popups: &mut Vec<El>,
 ) -> (El, bool) {
     let t = theme.palette();
     let row_id = row_key(&view.key);
@@ -308,7 +310,7 @@ fn control(
                 )
             }
             None => (
-                select_control(ui, view, enum_options(view, choices), theme),
+                select_control(ui, view, enum_options(view, choices), theme, popups),
                 false,
             ),
         },
@@ -330,6 +332,7 @@ fn control(
                     .map(|preset| (preset.to_string(), duration_label(preset)))
                     .collect(),
                 theme,
+                popups,
             ),
             false,
         ),
@@ -342,6 +345,7 @@ fn control(
                     .map(|preset| (preset.clone(), line_label(preset)))
                     .collect(),
                 theme,
+                popups,
             ),
             false,
         ),
@@ -361,6 +365,7 @@ fn control(
                 provider_kind,
                 provider_key,
                 provider_kinds,
+                popups,
             ),
             false,
         ),
@@ -473,7 +478,13 @@ fn enum_options(view: &SettingView, choices: &[Choice]) -> Vec<(String, String)>
 }
 
 /// A select over (value, label) pairs, drawn with the kit's Select.
-fn select_control(ui: &Ui, view: &SettingView, options: Vec<(String, String)>, theme: Theme) -> El {
+fn select_control(
+    ui: &Ui,
+    view: &SettingView,
+    options: Vec<(String, String)>,
+    theme: Theme,
+    popups: &mut Vec<El>,
+) -> El {
     let t = theme.palette();
     let row_id = row_key(&view.key);
     let key = view.key.clone();
@@ -491,6 +502,9 @@ fn select_control(ui: &Ui, view: &SettingView, options: Vec<(String, String)>, t
     let mut select = rune_kit::Select::new(row_id.clone(), &labels)
         .label(view.label.clone())
         .width(220.)
+        // The listbox is as wide as the control column, not the kit's own
+        // 160-point minimum: "Require an existing project" fits whole.
+        .menu_width(field::CONTROL)
         .current(current_label.as_deref())
         .open(open)
         .on_toggle(move |s: &mut State| {
@@ -511,7 +525,10 @@ fn select_control(ui: &Ui, view: &SettingView, options: Vec<(String, String)>, t
         select = select.invalid(true);
     }
     let _ = t;
-    select.build(&moxen_ui::kit::kit(theme), &mut Vec::new())
+    // The listbox is an anchored overlay: it must hang off the window's own
+    // root to escape the page's clipping viewport, so the caller mounts what
+    // this pushes after the modal.
+    select.build(&moxen_ui::kit::kit(theme), popups)
 }
 
 /// The provider/model/effort pickers, from the provider catalog.
@@ -526,6 +543,7 @@ fn catalog_control(
     provider_kind: &Option<String>,
     provider_key: &Option<String>,
     provider_kinds: &[String],
+    popups: &mut Vec<El>,
 ) -> El {
     let catalog = match data.catalog() {
         CatalogState::Ready(catalog) => Some(catalog),
@@ -585,7 +603,7 @@ fn catalog_control(
             out
         }
     };
-    select_control(ui, view, options, theme)
+    select_control(ui, view, options, theme, popups)
 }
 
 fn scoped_providers<'a>(

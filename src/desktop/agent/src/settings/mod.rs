@@ -628,6 +628,10 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 .child(icon(&icons::CLOSE, 15.).color(t.ink_2)),
             ),
     );
+    // The listboxes of the selects on this page: anchored overlays that have
+    // to hang off the window's root to escape the page's clipping viewport,
+    // so they are mounted after the modal rather than inside it.
+    let mut popups: Vec<El> = Vec::new();
     let mut inner = col()
         .key("settings-page-inner")
         .max_w(PAGE)
@@ -654,9 +658,9 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     } else if let Some(editor) = &ui.editor {
         inner = inner.child(editors::view(s, theme, editor, page_width));
     } else if let Some(list) = &ui.list {
-        inner = inner.child(listeditor::view(s, theme, list, page_width));
+        inner = inner.child(listeditor::view(s, theme, list, page_width, &mut popups));
     } else {
-        inner = inner.children(pages::view(s, theme, snapshot_ref, page_width));
+        inner = inner.children(pages::view(s, theme, snapshot_ref, page_width, &mut popups));
     }
     if let Some((notice, error)) = &ui.notice {
         inner = inner.child(field::inline_notice("settings-notice", notice, *error, t));
@@ -699,6 +703,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         .h_full()
         .child(scrim)
         .child(modal)
+        .children(popups)
 }
 
 fn title_style() -> rune::tok::TextStyle {

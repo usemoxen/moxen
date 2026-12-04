@@ -62,7 +62,13 @@ pub const KEY_DRAFT: &str = "profile-add-key";
 /// The MCP page: one row per server, as the prototype lists them, each saying
 /// the state it is in and carrying the switch that gives it to every provider
 /// or to none. A row still opens its editor entry under it.
-pub fn mcp_page(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<El> {
+pub fn mcp_page(
+    s: &State,
+    theme: Theme,
+    snapshot: &Snapshot,
+    width: f32,
+    popups: &mut Vec<El>,
+) -> Vec<El> {
     let Some(view) = snapshot.find("mcpServers").cloned() else {
         return vec![];
     };
@@ -73,7 +79,7 @@ pub fn mcp_page(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec
         rows.push(line);
     }
     for item in &view.items {
-        rows.push(server_row(s, theme, snapshot, &view, item, width));
+        rows.push(server_row(s, theme, snapshot, &view, item, width, popups));
     }
     rows.push(add_row(&view, theme, true));
     rows.extend(add_body(s, theme, snapshot, &view));
@@ -223,6 +229,7 @@ fn server_row(
     view: &SettingView,
     item: &moxen_agent_data::settings::ListItem,
     width: f32,
+    popups: &mut Vec<El>,
 ) -> El {
     let ui = &s.settings;
     let t = theme.palette();
@@ -311,7 +318,7 @@ fn server_row(
     // the column around it holds the head and, open, the rows under it.
     let mut card = col().w_full().child(head);
     if open {
-        card = card.child(entry_body(s, theme, snapshot, view, item, width));
+        card = card.child(entry_body(s, theme, snapshot, view, item, width, popups));
     }
     card
 }
@@ -342,7 +349,7 @@ fn server_switch(
 
 /// The full-page list editor (harness profiles, ACP agents): a back line, the
 /// entries, and the add flow.
-pub fn view(s: &State, theme: Theme, list: &ListUi, width: f32) -> El {
+pub fn view(s: &State, theme: Theme, list: &ListUi, width: f32, popups: &mut Vec<El>) -> El {
     let ui = &s.settings;
     let t = theme.palette();
     let Some(arc) = ui.snapshot(s.source.server()) else {
@@ -372,7 +379,7 @@ pub fn view(s: &State, theme: Theme, list: &ListUi, width: f32) -> El {
         out = out.child(line);
     }
     for item in &view.items {
-        out = out.child(entry_card(s, theme, snapshot, &view, item, width));
+        out = out.child(entry_card(s, theme, snapshot, &view, item, width, popups));
     }
     if view.items.is_empty() {
         let noun = match &view.kind {
@@ -426,6 +433,7 @@ pub fn entry_card(
     view: &SettingView,
     item: &moxen_agent_data::settings::ListItem,
     width: f32,
+    popups: &mut Vec<El>,
 ) -> El {
     let ui = &s.settings;
     let t = theme.palette();
@@ -498,7 +506,7 @@ pub fn entry_card(
     });
     let mut card = col().key(&key).w_full().child(head);
     if open {
-        card = card.child(entry_body(s, theme, snapshot, view, item, width));
+        card = card.child(entry_body(s, theme, snapshot, view, item, width, popups));
     }
     Elevation::Raised.apply(card.radius(radius::MD).fill(t.surface_raised), theme)
 }
@@ -535,6 +543,7 @@ fn entry_body(
     view: &SettingView,
     item: &moxen_agent_data::settings::ListItem,
     width: f32,
+    popups: &mut Vec<El>,
 ) -> El {
     let ui = &s.settings;
     let t = theme.palette();
@@ -563,6 +572,7 @@ fn entry_body(
             &entry,
             theme,
             width,
+            popups,
         ));
     }
     for resolved in &item.resolved {
