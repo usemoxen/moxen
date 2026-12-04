@@ -6,7 +6,7 @@ every Moxen repo live in `AGENTS.base.md` in the private `usemoxen/home` repo
 architecture and conventions live in `docs/`. Read `docs/contributing.md`
 before changing code.
 
-Keep this file under 200 lines and 10,000 characters.
+Keep this file under 250 lines and 15,000 characters.
 
 ## How to work
 
