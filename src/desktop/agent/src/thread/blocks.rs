@@ -619,9 +619,49 @@ fn strong(base: TextStyle) -> TextStyle {
     }
 }
 
+/// What the wire puts where an image went: `[Image #1]`, and the `[Image 1]`
+/// an older draft carries. The bubble draws the image count itself, so the
+/// marker would read as words the person never typed.
+const IMAGE_MARKER: &str = "[Image ";
+
+/// A prompt's words without the image markers, their lines trimmed and the
+/// space a marker leaves behind closed up, so a prompt that was only an image
+/// has nothing left to draw.
+pub(super) fn without_image_markers(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(at) = rest.find(IMAGE_MARKER) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + IMAGE_MARKER.len()..];
+        let tail = after.strip_prefix('#').unwrap_or(after);
+        let digits = tail
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(tail.len());
+        if digits > 0 && tail[digits..].starts_with(']') {
+            rest = &tail[digits + 1..];
+            // A marker that stood between two words takes one space with it.
+            if out.ends_with(' ') && rest.starts_with(' ') {
+                out.pop();
+            }
+        } else {
+            // Not a marker: keep the words as they are and read on past them.
+            out.push_str(IMAGE_MARKER);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out.lines()
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
 /// A prompt, right-aligned in its own bubble, with its time under it.
 fn user(theme: Theme, body: &str, at: &str, images: usize) -> El {
     let t = theme.palette();
+    let said = without_image_markers(body);
     let mut bubble = col()
         .max_w(560.)
         .padding(10.)
@@ -633,15 +673,17 @@ fn user(theme: Theme, body: &str, at: &str, images: usize) -> El {
         } else {
             t.surface_sunk
         })
-        .border(1., t.line_1)
-        .child(
-            text(body)
+        .border(1., t.line_1);
+    if !said.is_empty() {
+        bubble = bubble.child(
+            text(&said)
                 .font(type_::BODY)
                 .color(t.ink_1)
                 .shrink()
                 .wrap_anywhere()
                 .selectable(true),
         );
+    }
     if images > 0 {
         bubble = bubble.child(
             text(words::attached(images))

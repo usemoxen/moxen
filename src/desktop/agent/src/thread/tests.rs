@@ -758,3 +758,36 @@ fn the_status_line_draws_no_share_without_a_window_size() {
     );
     assert!(!line.contains(" %"), "no share without a size: {line}");
 }
+
+/// A prompt's bubble does not repeat the wire's `[Image #N]` marker beside the
+/// image count: the count says it better, and the marker is not words the
+/// person wrote.
+#[test]
+fn a_prompts_bubble_leaves_out_the_image_marker() {
+    use blocks::without_image_markers;
+    assert_eq!(without_image_markers("[Image #1] ?"), "?");
+    assert_eq!(without_image_markers("[Image #1]"), "");
+    assert_eq!(without_image_markers("[Image #2]\n[Image #1]"), "");
+    assert_eq!(
+        without_image_markers("why is this wrong? [Image #1]"),
+        "why is this wrong?"
+    );
+    assert_eq!(
+        without_image_markers("compare [Image #1] with [Image #2]"),
+        "compare with"
+    );
+    // Lines the person wrote keep their breaks; only the marker's own space
+    // goes with it.
+    assert_eq!(
+        without_image_markers("first line\n[Image #1]\nsecond line"),
+        "first line\n\nsecond line"
+    );
+    // Words that only look like a marker are left alone.
+    assert_eq!(
+        without_image_markers("[Image #x] stays"),
+        "[Image #x] stays"
+    );
+    assert_eq!(without_image_markers("[Image] stays"), "[Image] stays");
+    // The older marker without the `#` goes too.
+    assert_eq!(without_image_markers("[Image 1] ?"), "?");
+}
