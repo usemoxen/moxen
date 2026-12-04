@@ -211,6 +211,13 @@ pub enum Block {
         at: String,
         implemented: bool,
     },
+    /// A research plan the lead proposed, as the `moxen-research-plan` block
+    /// its reply carries: drawn in the message's own flow, between its
+    /// paragraphs (`LOCAL-075`).
+    ResearchPlan {
+        key: String,
+        plan: Box<moxen_agent_data::research_plan::PlanBlock>,
+    },
     /// A run of tool calls, drawn as one collapsible group.
     Tools {
         key: String,
@@ -250,11 +257,51 @@ impl Block {
             Self::User { key, .. }
             | Self::Assistant { key, .. }
             | Self::Plan { key, .. }
+            | Self::ResearchPlan { key, .. }
             | Self::Tools { key, .. }
             | Self::Failure { key, .. }
             | Self::Notice { key, .. }
             | Self::Tasks { key, .. }
             | Self::Compacted { key, .. } => key,
+        }
+    }
+}
+
+/// One reply split into the parts a reader sees: its prose, and the plans its
+/// fences carry. The blocks share the message's key, so a row's place in the
+/// conversation does not move when a plan appears between its paragraphs.
+fn push_segments(
+    blocks: &mut Vec<Block>,
+    row: &Row,
+    at: &str,
+    head: bool,
+    streaming: bool,
+    segments: Vec<moxen_agent_data::research_plan::Segment<'_>>,
+) {
+    for (part, segment) in segments.into_iter().enumerate() {
+        let key = if part == 0 {
+            row.key.clone()
+        } else {
+            format!("{}-p{part}", row.key)
+        };
+        match segment {
+            moxen_agent_data::research_plan::Segment::Text(text) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                blocks.push(Block::Assistant {
+                    key,
+                    text: text.to_string(),
+                    at: at.to_string(),
+                    // Only the reply's first part carries the model header.
+                    head: head && part == 0,
+                    streaming: streaming && part == 0,
+                });
+            }
+            moxen_agent_data::research_plan::Segment::Plan(plan) => {
+                blocks.push(Block::ResearchPlan { key, plan });
+            }
         }
     }
 }
@@ -301,13 +348,31 @@ pub fn project(rows: &[Row], fixture: &Fixture) -> Vec<Block> {
                 images: images.len(),
                 at: sent_at(fixture, &row.key),
             },
-            Message::Assistant { text, at } => Block::Assistant {
-                key: row.key.clone(),
-                text: text.clone(),
-                at: at.clone(),
-                head: first_of_turn || at_home,
-                streaming: at_home,
-            },
+            // A reply carrying a research plan is not one paragraph: the
+            // prose before the block, the block, and the prose after it are
+            // three parts of the same message, in the message's own flow.
+            Message::Assistant { text, at } => {
+                let segments = moxen_agent_data::research_plan::split(text);
+                if segments.len() == 1 {
+                    Block::Assistant {
+                        key: row.key.clone(),
+                        text: text.clone(),
+                        at: at.clone(),
+                        head: first_of_turn || at_home,
+                        streaming: at_home,
+                    }
+                } else {
+                    push_segments(
+                        &mut blocks,
+                        row,
+                        at,
+                        first_of_turn || at_home,
+                        at_home,
+                        segments,
+                    );
+                    continue;
+                }
+            }
             Message::Plan {
                 text,
                 implemented,
@@ -486,7 +551,16 @@ pub fn key(thread: &Thread, i: usize) -> String {
 
 /// Row `i` of the transcript.
 pub fn row_at(s: &State, theme: Theme, i: usize, column: f32) -> El {
-    match s.thread.blocks.get(i) {
+    row_of(s, &s.thread, theme, i, column)
+}
+
+/// Row `i` of `thread`'s transcript: the same drawing the screen's rows get,
+/// for a pane or the dock that shows another thread than the open one.
+pub fn row_of(s: &State, thread: &Thread, theme: Theme, i: usize, column: f32) -> El {
+    match thread.blocks.get(i) {
+        Some(Block::ResearchPlan { plan, .. }) => {
+            crate::research_run::plan_block(s, theme, plan, column)
+        }
         Some(Block::User {
             text: body,
             at,

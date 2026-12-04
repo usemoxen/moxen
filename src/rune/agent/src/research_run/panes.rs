@@ -1,16 +1,13 @@
-//! One pane of a run: the child thread's own view, small.
+//! One pane of a run: a child's thread, drawn the way a thread is drawn.
 //!
-//! A pane is a header the person can drag — the role, the area's title, the
-//! model it runs on, its status, and its controls — over the child's
-//! transcript. What a pane draws comes from the run's fixtures; what a pane
-//! *does* (where it sits, what it trades places with, whether it is expanded)
-//! is the [tiling model](crate::tiling)'s.
+//! A pane is the normal thread view — the same transcript, the same tool-call
+//! groups, the same composer — with only what a thread lacks added on top: the
+//! part the child plays and the model it runs on. What a pane *does* (where it
+//! sits, what it trades places with, whether it is expanded) is the
+//! [tiling model](crate::tiling)'s.
 
-use moxen_agent_data::{
-    language::desktop,
-    research_mock::{Child, ChildState, Line, Who},
-};
-use moxen_ui::{Palette, Theme, controls, controls::Status, tokens::type_};
+use moxen_agent_data::{language::desktop, research_mock::ChildState};
+use moxen_ui::{Palette, Theme, controls, tokens::type_};
 use rune::{El, Phase, ScrollSpec, col, el, row, text};
 
 use crate::{
@@ -19,27 +16,32 @@ use crate::{
     tiling::{Layout, Pane, Rect},
 };
 
-/// A child's state as the sidebar and the pane dot draw it.
-pub fn status_of(state: ChildState) -> Status {
+/// How far a pane's transcript sits in from its edges.
+pub const PANE_PAD: f32 = 16.;
+/// The smallest a pane shows the composer in: below this the transcript keeps
+/// the room and the person steers from the dock. Tall enough that the pane the
+/// person is in still shows what the child is saying above its composer, which
+/// is where the height goes first.
+pub const COMPOSER_W: f32 = 340.;
+pub const COMPOSER_H: f32 = 360.;
+
+/// A child's state as the pane's dot draws it.
+pub fn status_of(state: ChildState) -> controls::Status {
     match state {
-        ChildState::Waiting => Status::Waiting,
-        ChildState::Working => Status::Running,
-        ChildState::Done => Status::Done,
-        ChildState::Failed => Status::Failed,
+        ChildState::Waiting => controls::Status::Waiting,
+        ChildState::Working => controls::Status::Running,
+        ChildState::Done => controls::Status::Done,
+        ChildState::Failed => controls::Status::Failed,
     }
 }
 
-/// How far a pane's transcript sits in from its edges.
-const PANE_PAD: f32 = 14.;
-
-/// One pane, drawn into the rect the tiling model gave it.
-pub fn pane(s: &State, layout: &Layout, id: &Pane, rect: Rect, theme: Theme) -> El {
+/// One pane, drawn into the rect the tiling model gave it. `focused` is the
+/// pane the person's attention is in — the run view works it out from the
+/// arrangement, so the first frame draws it rather than the second.
+pub fn pane(s: &State, layout: &Layout, id: &Pane, rect: Rect, focused: bool, theme: Theme) -> El {
     let t = theme.palette();
     let expanded = layout.expanded().is_some_and(|pane| pane == id);
-    let focused = s.research_run.focus.as_deref() == Some(id.as_str());
-    // A wrapped line needs its width said out loud: a `w_full` text inside a
-    // padded column wraps to the column's outer width and its tail is clipped.
-    let inner = (rect.w - PANE_PAD * 2.).max(60.);
+    let column = (rect.w - PANE_PAD * 2.).max(120.);
     let mut body = col()
         .key(format!("run-pane-{id}"))
         .w(rect.w)
@@ -53,52 +55,74 @@ pub fn pane(s: &State, layout: &Layout, id: &Pane, rect: Rect, theme: Theme) -> 
             if focused { t.accent } else { t.line_1 },
         )
         .clip_rounded(10.);
-    body = body.child(header(s, id, expanded, theme));
-    body = body.child(
-        col()
-            .key(format!("run-pane-body-{id}"))
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .scroll(ScrollSpec::default())
-            .on_background_press({
-                let id = id.clone();
-                move |s: &mut State| {
-                    s.research_run.focus = Some(id.clone());
-                    // The sidebar floats over the panes: pressing one puts it
-                    // away and gives the pane the window.
-                    s.sidebar_open = Some(false);
-                    s.research_run.peek = false;
-                    clear_drop(s);
-                }
-            })
-            .child(
+    body = body.child(header(s, id, expanded, focused, theme));
+    // The child's own thread, drawn by the thread screen's own rows.
+    if let Some(thread) = s.research_run.threads.get(id) {
+        body = body.child(
+            col()
+                .key(format!("run-pane-body-{id}"))
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec::default())
+                .on_background_press({
+                    let id = id.clone();
+                    move |s: &mut State| {
+                        s.research_run.focus = Some(id.clone());
+                        // The sidebar floats over the panes: pressing one puts
+                        // it away and gives the pane the window.
+                        s.sidebar_open = Some(false);
+                        s.research_run.peek = false;
+                        clear_drop(s);
+                    }
+                })
+                .child(col().w_full().px(PANE_PAD).pt(18.).pb(20.).child(
+                    crate::thread::transcript_of(s, thread, theme, column, &format!("pane-{id}")),
+                )),
+        );
+        // The composer: the thread's own, in the pane the person is working in
+        // while it has room for one. A small pane leaves the transcript the
+        // room and steers from the dock instead.
+        let room = rect.w >= COMPOSER_W && rect.h >= COMPOSER_H;
+        if room && (focused || expanded) {
+            body = body.child(
                 col()
+                    .key(format!("run-pane-composer-{id}"))
                     .w_full()
-                    .px(PANE_PAD)
-                    .pt(8.)
-                    .pb(12.)
-                    .child(transcript(s, id, inner, theme)),
-            ),
-    );
+                    .px(PANE_PAD - 8.)
+                    .pb(6.)
+                    .child(crate::thread::composer_of(s, theme, column + 8., true)),
+            );
+        }
+    } else {
+        body = body.child(
+            text(desktop(
+                "This thread is not loaded",
+                "Este hilo no está cargado",
+            ))
+            .font(type_::SMALL)
+            .color(t.ink_3),
+        );
+    }
     body
 }
 
-/// A pane's header: what the pane is, what runs it, and what it is doing. The
-/// stretch between the title and the controls is what the person drags.
-fn header(s: &State, id: &Pane, expanded: bool, theme: Theme) -> El {
+/// A pane's header: the thread's title treatment, the part the child plays, the
+/// model it runs on, and the pane's own controls. The stretch between them is
+/// what the person drags.
+fn header(s: &State, id: &Pane, expanded: bool, focused: bool, theme: Theme) -> El {
     let t = theme.palette();
     let Some(child) = s.research_run.run.child(id) else {
-        return row().h(40.);
+        return row().h(46.);
     };
     let mut head = row()
         .key(format!("run-pane-head-{id}"))
         .w_full()
-        .h(40.)
+        .h(46.)
         .items_center()
         .gap(6.)
-        .pl(11.)
-        .pr(3.)
+        .pl(12.)
+        .pr(4.)
         .border_sides([0., 0., 1., 0.], t.line_1);
     let mut grab = row()
         .key(format!("run-pane-grab-{id}"))
@@ -109,24 +133,20 @@ fn header(s: &State, id: &Pane, expanded: bool, theme: Theme) -> El {
         .gap(7.)
         .child(status_of(child.state).glyph(10., t))
         .child(
+            text(child.title.clone())
+                .font(type_::UI_MEDIUM)
+                .color(t.ink_1)
+                .truncate()
+                .grow(1.)
+                .min_w(0.),
+        )
+        .child(
             text(child.role.label())
-                .font(type_::SMALL)
+                .font(type_::MICRO)
                 .color(t.ink_3)
                 .shrink(),
         )
-        .child(
-            text(if let Some(lens) = &child.lens {
-                lens.as_str()
-            } else {
-                child.title.as_str()
-            })
-            .font(type_::UI_MEDIUM)
-            .color(t.ink_1)
-            .truncate()
-            .grow(1.)
-            .min_w(0.),
-        );
-    grab = grab.child(model_chip(&child.model, child.provider, t));
+        .child(model_chip(&child.model.label, &child.model.provider, t));
     let dragging = s
         .research_run
         .drag
@@ -139,6 +159,7 @@ fn header(s: &State, id: &Pane, expanded: bool, theme: Theme) -> El {
                 .color(t.accent_ink),
         );
     }
+    let _ = focused;
     let pane = id.clone();
     let grab = grab.on_drag(
         move |s: &mut State, drag: &mut rune::Drag, _tx| match drag.phase {
@@ -147,7 +168,6 @@ fn header(s: &State, id: &Pane, expanded: bool, theme: Theme) -> El {
                 s.research_run.drag = Some(crate::research_run::Dragged {
                     pane: pane.clone(),
                     at: None,
-                    from_sidebar: false,
                 });
                 clear_drop(s);
             }
@@ -231,75 +251,14 @@ fn header(s: &State, id: &Pane, expanded: bool, theme: Theme) -> El {
     head
 }
 
-/// The child's own conversation: the orchestrator's brief, what it ran, and
-/// what it has written so far.
-fn transcript(s: &State, id: &Pane, width: f32, theme: Theme) -> El {
-    let t = theme.palette();
-    let mut body = col().w_full().gap(10.);
-    let Some(child) = s.research_run.run.child(id) else {
-        return body;
-    };
-    for line in &child.lines {
-        body = body.child(line_of(child, line, width, theme));
-    }
-    // What the child is doing now closes its transcript, where the last thing a
-    // thread said would be: a waiting child says what it waits for.
-    body = body.child(
-        text(child.note.clone())
-            .font(type_::SMALL)
-            .color(match child.state {
-                ChildState::Failed => t.state_fail,
-                _ => t.ink_3,
-            })
-            .w(width)
-            .wrap(),
-    );
-    body
-}
-
-/// One line of a child's transcript, in the register its author speaks in.
-fn line_of(child: &Child, line: &Line, width: f32, theme: Theme) -> El {
-    let t = theme.palette();
-    let (author, ink) = match line.who {
-        Who::Lead => (desktop("The lead", "El lead"), t.ink_3),
-        Who::Child => (
-            if child.model.is_empty() {
-                child.role.label()
-            } else {
-                child.model.as_str()
-            },
-            t.ink_1,
-        ),
-        Who::Tool => (desktop("Tool", "Herramienta"), t.tool_command),
-    };
-    col()
-        .w_full()
-        .gap(2.)
-        .child(
-            text(author)
-                .font(type_::MICRO)
-                .color(if line.who == Who::Lead { t.ink_3 } else { ink }),
-        )
-        .child(
-            text(line.text.clone())
-                .font(if line.who == Who::Tool {
-                    type_::CODE_UI
-                } else {
-                    type_::UI
-                })
-                .color(ink)
-                .w(width)
-                .wrap(),
-        )
-}
-
-/// The model a pane's child runs on, as a chip.
+/// The model a pane's child runs on, as the composer draws a model: the
+/// provider's mark, then the name.
 fn model_chip(model: &str, provider: &str, t: Palette) -> El {
     row()
-        .h(20.)
+        .h(22.)
         .px(6.)
         .items_center()
-        .gap(4.)
+        .gap(5.)
         .radius(4.)
         .fill(t.overlay_hover)
         .child(

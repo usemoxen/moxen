@@ -14,10 +14,16 @@ use super::words;
 
 /// The composer: the same chips, field and bar the new-thread screen has,
 /// with Stop beside Send while a turn runs.
-pub fn composer(s: &State, theme: Theme, column: f32) -> El {
-    s.pickers
-        .thread_composer(theme, s.thread.running())
-        .w(column)
+pub fn composer(s: &State, theme: Theme, column: f32, narrow: bool) -> El {
+    if narrow {
+        s.pickers
+            .narrow_thread_composer(theme, s.thread.running())
+            .w(column)
+    } else {
+        s.pickers
+            .thread_composer(theme, s.thread.running())
+            .w(column)
+    }
 }
 
 /// The account's usage and the context's share, at the foot of the pane.

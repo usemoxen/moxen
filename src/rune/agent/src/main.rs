@@ -161,9 +161,10 @@ fn escape(s: &mut State) -> bool {
         s.stats.open = false;
         return true;
     }
-    // The run view's own layers: a pane opened full screen folds back, then the
-    // view returns to the parent thread. Neither stops the run's turns.
-    if (s.research_run.open || s.research_run.card.open) && research_run::escape(s) {
+    // The run view's own layers, and a plan's change request wherever its card
+    // sits: the field closes, then a pane opened full screen folds back, then
+    // the view returns to the parent thread. None of them stops a turn.
+    if research_run::escape(s) {
         return true;
     }
     // Modals.
@@ -231,6 +232,7 @@ fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     // lists it. The fixtures keep their own `--fixture` transcript.
     if s.screen == state::Screen::Thread
         && s.open.is_none()
+        && !s.research_run.plan_open
         && !s.source.server().preview()
         && let Some(row) = s
             .source
@@ -440,6 +442,9 @@ fn initial() -> State {
     // The plan card in the parent thread's transcript, waiting for approval.
     if screen.as_deref() == Some("research-plan") {
         research_run::open_plan(&mut s);
+        // The sidebar selects the run's parent row; the transcript stays the
+        // parent thread the plan rides in, rather than a thread the source
+        // happens to list first.
         if let Some(id) = s
             .source
             .snapshot()
@@ -447,7 +452,7 @@ fn initial() -> State {
             .first()
             .map(|row| row.id.clone())
         {
-            s.open_thread(&id);
+            s.selected = Some(id);
         }
     }
     if screen.as_deref() == Some("queue") {
@@ -519,7 +524,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(waiting) = connection(s, theme, w, h) {
         return waiting;
     }
-    let open = s.sidebar_open.unwrap_or(w >= SIDEBAR_MIN);
+    // A run's sidebar floats over its panes, and the window draws it last at
+    // full height, so the run's title row slides over to its right edge while
+    // the panes keep the rects the tiling model gave them.
+    let floating = s.research_run.open;
+    let open = if floating {
+        research_run::sidebar_shown(s)
+    } else {
+        s.sidebar_open.unwrap_or(w >= SIDEBAR_MIN)
+    };
     let title = s
         .source
         .snapshot()
@@ -533,7 +546,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .gap(10.)
         .pr(chrome.trailing + 20.)
-        .pl(if open { 20. } else { chrome.leading + 12. })
+        .pl(if floating && open {
+            SIDEBAR + 20.
+        } else if open {
+            20.
+        } else {
+            chrome.leading + 12.
+        })
         .window_drag()
         .border_sides([0., 0., 1., 0.], t.line_1);
     if !open {
@@ -553,7 +572,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             |t| t.title.clone(),
         )
     };
-    if s.screen == state::Screen::Thread {
+    if s.screen == state::Screen::Thread || s.research_run.open {
         // The project crumb rides only while the sidebar is open, as in the
         // narrow references; the title takes the remaining width and
         // truncates, so the pill, the Tasks chip and the toggle keep their
@@ -576,7 +595,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_w(0.)
                 .truncate(),
         );
-        if let Some(pill) = thread::pill(s, theme) {
+        // A run says where it is, beside its name: its phase and its clock,
+        // where a thread says what its turn is doing.
+        if s.research_run.open {
+            bar = bar.child(research_run::phase_pill(s, theme));
+        } else if let Some(pill) = thread::pill(s, theme) {
             bar = bar.child(pill);
         }
         if let Some(chip) = tasks_chip(s, theme) {
@@ -620,10 +643,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .grow(1.)
                 .min_w(0.),
         );
-        // A run says where it is, beside its name: its phase and its clock.
-        if s.research_run.open {
-            bar = bar.child(research_run::phase_pill(s, theme));
-        }
     }
     // The inspector toggle: only an open thread has one to inspect. The
     // title row above already grows, so the toggle sits at the right edge.
@@ -647,7 +666,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             h - TITLEBAR,
         )
     } else if s.research_run.open {
-        research_run::view(s, theme, w, h - TITLEBAR, chrome.leading)
+        research_run::view(s, theme, w, h - TITLEBAR)
     } else if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
         s.pickers
             .screen(theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
@@ -707,12 +726,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The window's width, measured where the frame lays it out, so keys
     // can act on the layout the eye sees (Cmd/Ctrl+B).
     root = root.on_layout(|s: &mut State, rect| s.window_width = rect[2]);
-    // A run's sidebar floats over its panes rather than pushing them: the run
-    // draws it itself (`research_run::view`).
-    if open && !s.research_run.open {
+    if open && !floating {
         root = root.child(sidebar::view(s, theme, chrome.leading));
     }
     root = root.child(col().grow(1.).min_w(0.).h_full().child(bar).child(content));
+    // A run's sidebar floats over its panes rather than pushing them, so it is
+    // drawn after the column, at the full window height: it covers the title
+    // row it made room for, and the panes stay where they were.
+    if open && floating {
+        root =
+            root.child(row().absolute(0., 0.).h_full().child(
+                tokens::Elevation::Float.apply(sidebar::view(s, theme, chrome.leading), theme),
+            ));
+    }
     if let Some(popup) = s.picker {
         root = root.child(new_thread::popup(s, theme, popup, open));
     }

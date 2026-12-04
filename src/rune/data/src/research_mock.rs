@@ -5,9 +5,12 @@
 //! Nothing here talks to a server. The shapes follow what the run will carry
 //! once it does (`LOCAL-075`): an area of the question per researcher with a
 //! model of its own, critics with a lens and a model, one finalizer, and a
-//! budget in threads and tokens.
+//! budget in threads and tokens. The plan is written the way a reply carries
+//! it — a [`moxen_agent_data::research_plan`] fence inside the lead's message
+//! — and a child's conversation is a [`crate::thread_fixtures`] fixture, so a
+//! pane draws the same transcript a thread screen does.
 
-use crate::language::desktop;
+use crate::{language::desktop, research_plan};
 
 /// What a child of a run is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,47 +51,6 @@ impl Role {
     }
 }
 
-/// Who said a line in a child's transcript.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Who {
-    /// The orchestrator's brief for this child.
-    Lead,
-    /// The child's own words.
-    Child,
-    /// A tool it ran.
-    Tool,
-}
-
-/// One line of a child's transcript.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Line {
-    pub who: Who,
-    pub text: String,
-}
-
-impl Line {
-    fn lead(text: impl Into<String>) -> Self {
-        Self {
-            who: Who::Lead,
-            text: text.into(),
-        }
-    }
-
-    fn child(text: impl Into<String>) -> Self {
-        Self {
-            who: Who::Child,
-            text: text.into(),
-        }
-    }
-
-    fn tool(text: impl Into<String>) -> Self {
-        Self {
-            who: Who::Tool,
-            text: text.into(),
-        }
-    }
-}
-
 /// One child of a run: the thread that does one piece of the work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Child {
@@ -99,21 +61,24 @@ pub struct Child {
     pub lens: Option<String>,
     /// The area of the question this child covers, as its title.
     pub title: String,
-    /// One line of what it covers.
+    /// One line of what it covers: the brief its thread opens with.
     pub brief: String,
-    pub model: String,
-    /// The provider driver, for the mark and the colour.
-    pub provider: &'static str,
+    /// The model it runs on, with the driver its mark is drawn from.
+    pub model: research_plan::Role,
     pub state: ChildState,
-    /// What the pane's footer reads: "working · 3m 18s".
+    /// What a row beside it reads: "working · 3m 18s".
     pub note: String,
-    pub lines: Vec<Line>,
 }
 
 impl Child {
     /// Whether the child's thread is running.
     pub fn working(&self) -> bool {
         self.state == ChildState::Working
+    }
+
+    /// The child thread's fixture name: its pane's key.
+    pub fn thread(&self) -> &str {
+        &self.id
     }
 }
 
@@ -135,40 +100,10 @@ impl Phase {
             Self::Finished => desktop("Finished", "Terminado"),
         }
     }
-}
 
-/// A run: its question, its phase and its children.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Run {
-    /// The parent thread's title: the run is one row in the thread list.
-    pub parent: String,
-    pub question: String,
-    pub phase: Phase,
-    /// How long it has run, as the titlebar reads it.
-    pub elapsed: String,
-    /// The budget it was approved with.
-    pub threads: usize,
-    pub tokens: String,
-    pub children: Vec<Child>,
-    /// The finalizer's report, once it has written one.
-    pub report: Option<String>,
-}
-
-impl Run {
-    pub fn child(&self, id: &str) -> Option<&Child> {
-        self.children.iter().find(|child| child.id == id)
-    }
-
-    pub fn panes(&self) -> Vec<String> {
-        self.children.iter().map(|child| child.id.clone()).collect()
-    }
-
-    /// How many of the run's children are still on their way.
-    pub fn working(&self) -> usize {
-        self.children
-            .iter()
-            .filter(|child| child.state == ChildState::Working)
-            .count()
+    /// Whether the plan was approved and the children are at work.
+    pub fn started(self) -> bool {
+        self != Self::Planning
     }
 }
 
@@ -177,7 +112,7 @@ impl Run {
 pub struct Area {
     pub title: String,
     pub covers: String,
-    pub model: String,
+    pub model: research_plan::Role,
 }
 
 /// A critic the plan proposes, with the lens it reads through.
@@ -185,16 +120,18 @@ pub struct Area {
 pub struct Critic {
     pub lens: String,
     pub covers: String,
-    pub model: String,
+    pub model: research_plan::Role,
 }
 
-/// The orchestrator's plan, as the card in the thread shows it.
+/// The orchestrator's plan, as the block in its reply carries it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
+    /// The id the server issues for the plan in this thread.
+    pub id: String,
     pub question: String,
     pub areas: Vec<Area>,
     pub critics: Vec<Critic>,
-    pub finalizer: String,
+    pub finalizer: research_plan::Role,
     pub finalizer_covers: String,
     pub threads: usize,
     pub tokens: String,
@@ -206,7 +143,7 @@ pub struct Plan {
 
 impl Plan {
     /// The question split into `count` children: researchers first, then the
-    /// three critics a run of this size carries, then the finalizer.
+    /// critics a run of this size carries, then the finalizer.
     pub fn for_children(&self, count: usize) -> Self {
         let mut plan = self.clone();
         // Three children is one of each; five adds two areas; nine is the
@@ -243,9 +180,9 @@ impl Plan {
             .to_string();
         }
         if let Some(first) = plan.areas.first_mut() {
-            first.model = "Haiku 4.5".to_string();
+            first.model = haiku();
         }
-        plan.finalizer = "Sonnet 5.5".to_string();
+        plan.finalizer = sonnet();
         plan.note = Some(desktop(
             "Read your note. The second area now covers replays, the first runs on Haiku 4.5, and the finalizer moved to Sonnet 5.5.",
             "Leí tu nota. La segunda área ahora cubre repeticiones, la primera corre en Haiku 4.5 y el redactor pasó a Sonnet 5.5.",
@@ -253,6 +190,91 @@ impl Plan {
         .to_string());
         plan
     }
+
+    /// The plan as the block a reply carries.
+    pub fn block(&self) -> research_plan::PlanBlock {
+        research_plan::PlanBlock {
+            version: research_plan::VERSION,
+            plan: self.id.clone(),
+            question: self.question.clone(),
+            areas: self
+                .areas
+                .iter()
+                .map(|area| research_plan::Area {
+                    title: area.title.clone(),
+                    covers: area.covers.clone(),
+                    role: area.model.clone(),
+                })
+                .collect(),
+            critics: self
+                .critics
+                .iter()
+                .map(|critic| research_plan::Critic {
+                    lens: critic.lens.clone(),
+                    covers: critic.covers.clone(),
+                    role: critic.model.clone(),
+                })
+                .collect(),
+            finalizer: self.finalizer.clone(),
+            finalizer_covers: self.finalizer_covers.clone(),
+            budget: research_plan::Budget {
+                threads: self.threads,
+                tokens: self.tokens.clone(),
+            },
+        }
+    }
+
+    /// The lead's reply around the block: what it says before the plan, and
+    /// what it says after it. `started` is a plan the person already approved,
+    /// whose card stays in the conversation as history.
+    pub fn reply(&self, started: bool) -> String {
+        let before = if started {
+            desktop(
+                "Here is the plan I am running.",
+                "Este es el plan que estoy ejecutando.",
+            )
+        } else {
+            desktop(
+                "I would split this into one thread per area, a critic over each, then write the \
+                 answer myself from what they report.",
+                "Lo dividiría en un hilo por área, un crítico sobre cada uno, y luego escribiría \
+                 la respuesta con lo que informen.",
+            )
+        };
+        let after = if started {
+            format!(
+                "{} {}",
+                desktop("Started.", "Iniciado."),
+                desktop(
+                    "I will report back when the critics are done.",
+                    "Te aviso cuando terminen los críticos."
+                )
+            )
+        } else {
+            desktop(
+                "Approve it and I will start, or tell me what to change.",
+                "Apruébalo y empiezo, o dime qué cambiar.",
+            )
+            .to_string()
+        };
+        format!("{before}\n\n{}\n\n{after}", self.block().fence())
+    }
+}
+
+fn opus() -> research_plan::Role {
+    research_plan::role("claudeAgent", "opus-5-5", Some("high"), "Opus 5.5")
+}
+
+fn sonnet() -> research_plan::Role {
+    research_plan::role("claudeAgent", "sonnet-5-5", Some("medium"), "Sonnet 5.5")
+}
+
+fn haiku() -> research_plan::Role {
+    research_plan::role("claudeAgent", "haiku-4-5", Some("low"), "Haiku 4.5")
+}
+
+fn gpt() -> research_plan::Role {
+    research_plan::role("codex", "gpt-6-1", Some("medium"), "GPT-6.1")
 }
 
 /// The plan a run of `fixture` starts from.
@@ -262,6 +284,7 @@ pub fn plan(fixture: &str) -> Plan {
         "Compara las bibliotecas de firmas de webhooks y cómo tratan las repeticiones",
     );
     let mut plan = Plan {
+        id: "plan_7f2c".to_string(),
         question: question.to_string(),
         areas: vec![
             Area {
@@ -271,7 +294,7 @@ pub fn plan(fixture: &str) -> Plan {
                     "Cómo firma cada biblioteca un cuerpo y verifica una firma.",
                 )
                 .to_string(),
-                model: "Opus 5.5".to_string(),
+                model: opus(),
             },
             Area {
                 title: desktop("Replay protection", "Protección contra repeticiones").to_string(),
@@ -280,7 +303,7 @@ pub fn plan(fixture: &str) -> Plan {
                     "Marcas de tiempo, tolerancias y qué pasa ante una repetición.",
                 )
                 .to_string(),
-                model: "Opus 5.5".to_string(),
+                model: opus(),
             },
             Area {
                 title: desktop("Retries and delivery", "Reintentos y entrega").to_string(),
@@ -289,7 +312,7 @@ pub fn plan(fixture: &str) -> Plan {
                     "Cómo reintenta cada emisor y qué debe tolerar el receptor.",
                 )
                 .to_string(),
-                model: "GPT-6.1".to_string(),
+                model: gpt(),
             },
             Area {
                 title: desktop("Key rotation", "Rotación de claves").to_string(),
@@ -298,16 +321,16 @@ pub fn plan(fixture: &str) -> Plan {
                     "Rotar un secreto sin perder entregas.",
                 )
                 .to_string(),
-                model: "Sonnet 5.5".to_string(),
+                model: sonnet(),
             },
             Area {
                 title: desktop("Operational limits", "Límites operativos").to_string(),
                 covers: desktop(
-                    "Body sizes, timeouts and what each library refuses.",
-                    "Tamaños de cuerpo, tiempos de espera y qué rechaza cada biblioteca.",
+                    "Body size caps, time limits and the errors each one raises.",
+                    "Límites de tamaño, de tiempo y los errores que lanza cada una.",
                 )
                 .to_string(),
-                model: "Haiku 4.5".to_string(),
+                model: haiku(),
             },
         ],
         critics: vec![
@@ -318,7 +341,7 @@ pub fn plan(fixture: &str) -> Plan {
                     "¿Las afirmaciones se apoyan en el código o en una guía?",
                 )
                 .to_string(),
-                model: "Opus 5.5".to_string(),
+                model: opus(),
             },
             Critic {
                 lens: desktop("Risks", "Riesgos").to_string(),
@@ -327,7 +350,7 @@ pub fn plan(fixture: &str) -> Plan {
                     "¿Qué se rompe en producción si esto es correcto?",
                 )
                 .to_string(),
-                model: "Opus 5.5".to_string(),
+                model: opus(),
             },
             Critic {
                 lens: desktop("Alternatives", "Alternativas").to_string(),
@@ -336,10 +359,10 @@ pub fn plan(fixture: &str) -> Plan {
                     "¿Qué habría hecho mejor otra biblioteca?",
                 )
                 .to_string(),
-                model: "GPT-6.1".to_string(),
+                model: gpt(),
             },
         ],
-        finalizer: "Opus 5.5".to_string(),
+        finalizer: opus(),
         finalizer_covers: desktop(
             "Writes the answer from the validated reports only.",
             "Escribe la respuesta solo con los informes validados.",
@@ -379,7 +402,7 @@ pub fn run(fixture: &str, children: usize) -> Run {
                 "Lo que nombren los huecos de los críticos.",
             )
             .to_string(),
-            model: "Opus 5.5".to_string(),
+            model: opus(),
         });
         let (state, note) = match phase {
             Phase::Planning => (
@@ -398,14 +421,9 @@ pub fn run(fixture: &str, children: usize) -> Run {
             title: area.title,
             brief: area.covers,
             model: area.model,
-            provider: if at == 0 { "codex" } else { "claudeAgent" },
             state,
             note: note.to_string(),
-            lines: researcher_lines(at, state),
         });
-        if phase == Phase::Finished && at == 0 {
-            // The finished run's reports are in: the finalizer reads them.
-        }
     }
     for (at, critic) in plan.critics.iter().enumerate() {
         let (state, note) = match phase {
@@ -438,10 +456,8 @@ pub fn run(fixture: &str, children: usize) -> Run {
             title: critic.lens.clone(),
             brief: critic.covers.clone(),
             model: critic.model.clone(),
-            provider: if at == 2 { "codex" } else { "claudeAgent" },
             state,
             note: note.to_string(),
-            lines: critic_lines(&critic.lens, state),
         });
     }
     let (state, note) = match phase {
@@ -463,13 +479,11 @@ pub fn run(fixture: &str, children: usize) -> Run {
         id: "finalizer".to_string(),
         role: Role::Finalizer,
         lens: None,
-        title: desktop("The answer", "La respuesta").to_string(),
+        title: desktop("Answer", "Respuesta").to_string(),
         brief: plan.finalizer_covers.clone(),
         model: plan.finalizer.clone(),
-        provider: "claudeAgent",
         state,
         note: note.to_string(),
-        lines: finalizer_lines(phase),
     });
     let report = (phase == Phase::Finished).then(report);
     Run {
@@ -490,6 +504,7 @@ pub fn run(fixture: &str, children: usize) -> Run {
         tokens: plan.tokens.clone(),
         children: built,
         report,
+        plan,
     }
 }
 
@@ -509,100 +524,56 @@ fn done(at: usize) -> &'static str {
     }
 }
 
-fn researcher_lines(at: usize, state: ChildState) -> Vec<Line> {
-    let mut lines = vec![Line::lead(match at {
-        0 => desktop(
-            "Compare how the leading libraries sign a body, and what they refuse.",
-            "Compara cómo firman un cuerpo las bibliotecas principales y qué rechazan.",
-        ),
-        1 => desktop(
-            "Find how each one protects against a replayed request.",
-            "Encuentra cómo se protege cada una ante una petición repetida.",
-        ),
-        _ => desktop(
-            "Read the senders' retry rules and what a receiver must tolerate.",
-            "Lee las reglas de reintento de los emisores y qué debe tolerar el receptor.",
-        ),
-    })];
-    if state == ChildState::Waiting {
-        return lines;
-    }
-    lines.push(Line::tool(match at {
-        0 => "rg \"hmac|signature\" --type ts",
-        1 => "rg \"timestamp|tolerance\" --type ts",
-        _ => "rg \"retry|backoff\" src/",
-    }));
-    lines.push(Line::child(match at {
-        0 => desktop(
-            "Signature checks: all four compare with a constant-time compare; two also check the timestamp. Sources: vendor docs, the code, one test.",
-            "Firmas: las cuatro comparan en tiempo constante; dos también revisan la marca de tiempo. Fuentes: documentación, el código y una prueba.",
-        ),
-        1 => desktop(
-            "Replay: only two reject a timestamp outside a window; the rest leave it to the caller. Searching for a test that covers it.",
-            "Repeticiones: solo dos rechazan una marca de tiempo fuera de ventana; el resto lo deja al llamador. Buscando una prueba que lo cubra.",
-        ),
-        _ => desktop(
-            "Retries: the senders retry on 5xx only, with jitter. Nothing here is idempotent by default.",
-            "Reintentos: los emisores reintentan solo ante 5xx, con jitter. Nada aquí es idempotente por defecto.",
-        ),
-    }));
-    lines
-}
-
-fn critic_lines(lens: &str, state: ChildState) -> Vec<Line> {
-    let mut lines = vec![Line::lead(format!(
-        "{}: {}",
-        desktop(
-            "Read the reports, not the lead's opinion:",
-            "Lee los informes, no la opinión del lead:"
-        ),
-        desktop(
-            "are the claims backed, what breaks, and what did they miss?",
-            "¿están respaldadas las afirmaciones, qué se rompe y qué se les escapó?"
-        )
-    ))];
-    if state == ChildState::Working {
-        lines.push(Line::tool(desktop(
-            "reading 4 reports · 61 claims",
-            "leyendo 4 informes · 61 afirmaciones",
-        )));
-        lines.push(Line::child(match lens {
-            _ if lens == desktop("Risks", "Riesgos") => desktop(
-                "Risk: the two libraries that check a timestamp default to 5 minutes, and one accepts a missing header.",
-                "Riesgo: las dos bibliotecas que revisan la marca de tiempo usan 5 minutos por defecto, y una acepta la cabecera ausente.",
-            ),
-            _ => desktop(
-                "Checking each claim against the file it names.",
-                "Revisando cada afirmación contra el archivo que nombra.",
-            ),
-        }));
-    }
-    lines
-}
-
-fn finalizer_lines(phase: Phase) -> Vec<Line> {
-    if phase != Phase::Finished {
-        return vec![Line::lead(desktop(
-            "Wait for the critics' gaps, then write the answer from the validated reports.",
-            "Espera los huecos de los críticos y luego escribe la respuesta con los informes validados.",
-        ))];
-    }
-    vec![
-        Line::lead(desktop(
-            "Write the answer: what to use, and why.",
-            "Escribe la respuesta: qué usar y por qué.",
-        )),
-        Line::child(report()),
-    ]
-}
-
-/// The finalizer's answer: what the panes of a finished run hold.
-fn report() -> String {
+/// The finalizer's answer: what its pane holds when the run is done.
+pub fn report() -> String {
     desktop(
         "Use the library that rejects a replayed timestamp window by default, and keep the constant-time compare. Two of the four accept a missing signature header, so wrap the call rather than trusting it. Retries belong to the sender: idempotency keys on POST, and a tolerance of five minutes, matched to the sender's retry budget.",
         "Usa la biblioteca que rechaza por defecto una ventana de marca de tiempo repetida y conserva la comparación en tiempo constante. Dos de las cuatro aceptan la cabecera de firma ausente, así que envuelve la llamada en lugar de confiar en ella. Los reintentos son del emisor: claves de idempotencia en POST y una tolerancia de cinco minutos, acorde al presupuesto de reintentos del emisor.",
     )
     .to_string()
+}
+
+/// A run: its question, its phase and its children.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// The parent thread's title: the run is one row in the thread list.
+    pub parent: String,
+    pub question: String,
+    pub phase: Phase,
+    /// How long it has run, as the titlebar reads it.
+    pub elapsed: String,
+    /// The budget it was approved with.
+    pub threads: usize,
+    pub tokens: String,
+    pub children: Vec<Child>,
+    /// The finalizer's report, once it has written one.
+    pub report: Option<String>,
+    /// The plan it was approved with: the block its parent's reply carries.
+    pub plan: Plan,
+}
+
+impl Run {
+    pub fn child(&self, id: &str) -> Option<&Child> {
+        self.children.iter().find(|child| child.id == id)
+    }
+
+    pub fn panes(&self) -> Vec<String> {
+        self.children.iter().map(|child| child.id.clone()).collect()
+    }
+
+    /// How many of the run's children are still on their way.
+    pub fn working(&self) -> usize {
+        self.children
+            .iter()
+            .filter(|child| child.state == ChildState::Working)
+            .count()
+    }
+
+    /// The parent thread's fixture: the lead's replies with the plan block in
+    /// them, as the reply in the conversation has it.
+    pub fn thread_name(&self) -> &str {
+        "research-parent"
+    }
 }
 
 /// The run's children in the sidebar: the role each plays, for the rows that

@@ -15,9 +15,12 @@ mod roles;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
+
 use moxen_agent_data::{
     language::desktop,
     research_mock::{self, Run},
+    research_plan::PlanBlock,
 };
 use moxen_ui::{Palette, Theme, controls, tokens::type_};
 use rune::{Cursor, El, Phase, ScrollSpec, col, el, row, text};
@@ -28,7 +31,9 @@ use crate::{
 };
 
 /// The strip the panes that do not fit wait in, along the pane area's edge.
-pub const STRIP: f32 = 44.;
+/// Wide enough for a chip to name the child it holds rather than abbreviating
+/// it past reading.
+pub const STRIP: f32 = 76.;
 /// How far in from a pane's edge a drop means "beside it" rather than "swap".
 pub const DROP_BAND: f32 = 0.28;
 /// The strip at the window's edge that brings the floating sidebar back.
@@ -54,9 +59,6 @@ pub struct Dragged {
     pub pane: Pane,
     /// The pane under the pointer and the zone of it the drop would use.
     pub at: Option<(Pane, DropZone)>,
-    /// The drag started on a sidebar row rather than on a pane's header: it
-    /// brings that child into the split instead of moving a pane.
-    pub from_sidebar: bool,
 }
 
 /// Everything the run view carries between frames.
@@ -67,6 +69,9 @@ pub struct Ui {
     /// The run itself: the mock run's children, their transcripts and the
     /// budget it was approved with.
     pub run: Run,
+    /// Each child's own thread, drawn in its pane by the thread screen's own
+    /// rows: the run's children are threads, not summaries of them.
+    pub threads: HashMap<Pane, crate::thread::Thread>,
     /// The person's own arrangement of the run's panes. `None` until the first
     /// frame, which is when the panes and the area are both known.
     pub layout: Option<tiling::Layout>,
@@ -91,6 +96,10 @@ pub struct Ui {
     pub peek: bool,
     /// The plan card: the orchestrator's proposal, before anything runs.
     pub card: plan::Card,
+    /// The parent thread whose reply carries a plan is the thread on screen:
+    /// the window leaves its transcript alone rather than following whatever
+    /// thread its source lists first (`--screen research-plan`).
+    pub plan_open: bool,
     /// The orchestrator's dock: the lead's own thread, over the panes.
     pub dock: dock::Dock,
 }
@@ -100,6 +109,7 @@ impl Default for Ui {
         Self {
             open: false,
             run: research_mock::run("running", 5),
+            threads: HashMap::new(),
             layout: None,
             area: Rect::default(),
             origin: (0., 0.),
@@ -111,6 +121,7 @@ impl Default for Ui {
             saved: None,
             peek: false,
             card: plan::Card::default(),
+            plan_open: false,
             dock: dock::Dock::default(),
         }
     }
@@ -126,6 +137,20 @@ impl Ui {
         if run.phase == research_mock::Phase::Finished {
             self.dock.pill = true;
         }
+        // Every child is a thread of its own, built from the same fixtures the
+        // thread screen reads, so a pane draws a real conversation.
+        self.threads = run
+            .children
+            .iter()
+            .map(|child| {
+                (
+                    child.id.clone(),
+                    crate::thread::Thread::of(moxen_agent_data::thread_fixtures::research_child(
+                        child,
+                    )),
+                )
+            })
+            .collect();
         self.run = run;
         // The arrangement the run was last left in comes back with it, read
         // from the JSON a thread's saved layout would hold. A run seen for the
@@ -211,7 +236,7 @@ pub fn open(s: &mut State) {
         Some("open")
     ));
     let run = research_mock::run(&fixture, children);
-    s.research_run.open(run);
+    start(s, run);
     // The dock as `--dock` asks for it: folded to its pill, opened over the
     // view as the parent thread, or the card it starts as.
     match crate::state::arg_value("--dock").as_deref() {
@@ -219,6 +244,110 @@ pub fn open(s: &mut State) {
         Some("full") => s.research_run.dock.full = true,
         _ => {}
     }
+}
+
+/// Starts the run and makes the app's open thread its parent, so the dock and
+/// a pane opened full screen are the thread views they claim to be.
+pub(crate) fn start(s: &mut State, run: Run) {
+    // The run's roles are its children: the group is open while the run is
+    // what the person is looking at.
+    s.delegated_open.insert(run.parent.clone());
+    // The thread is in research mode: its reply's plan is a plan this thread
+    // made, so the block reads as the run's own history rather than as a block
+    // that wandered in from somewhere else.
+    if let Some(at) = moxen_agent_data::model::INTERACTION_MODES
+        .iter()
+        .position(|(id, _)| *id == "research")
+    {
+        s.pickers.mode = at;
+    }
+    // A run that is going was approved: its parent's reply keeps the plan and
+    // says what became of it.
+    if !s
+        .research_run
+        .card
+        .answered
+        .iter()
+        .any(|(id, _)| id == &run.plan.id)
+    {
+        s.research_run
+            .card
+            .answered
+            .push((run.plan.id.clone(), plan::Answered::Approved));
+    }
+    // The parent's own conversation, with the plan it was approved with in the
+    // lead's reply, as history.
+    s.thread = crate::thread::Thread::of(moxen_agent_data::thread_fixtures::research_parent(
+        &run.plan,
+        run.phase.started(),
+    ));
+    s.research_run.open(run);
+}
+
+/// Shows a run's plan in its parent thread's transcript, waiting for an answer:
+/// `--screen research-plan` opens this for a still. The plan is a part of the
+/// lead's reply, so there is no card to open — only a thread to read.
+pub fn open_plan(s: &mut State) -> bool {
+    let fixture = crate::state::arg_value("--fixture").unwrap_or_else(|| "plan".into());
+    let children = crate::state::arg_value("--children")
+        .and_then(|count| count.parse::<usize>().ok())
+        .unwrap_or(5);
+    let run = research_mock::run(&fixture, children);
+    s.thread = crate::thread::Thread::of(moxen_agent_data::thread_fixtures::research_parent(
+        &run.plan, false,
+    ));
+    // The thread is in research mode, which is what makes the block answerable.
+    if let Some(at) = moxen_agent_data::model::INTERACTION_MODES
+        .iter()
+        .position(|(id, _)| *id == "research")
+    {
+        s.pickers.mode = at;
+    }
+    s.research_run.run = run;
+    s.research_run.card.asking = None;
+    s.research_run.plan_open = true;
+    s.screen = crate::state::Screen::Thread;
+    true
+}
+
+/// The plan a block carries, as the transcript draws it where the block sits.
+pub(crate) fn plan_block(s: &State, theme: Theme, plan: &PlanBlock, column: f32) -> El {
+    plan::block(s, theme, plan, column)
+}
+
+/// Approves a plan: the lead's reply stays in the transcript as history, and
+/// the run's panes take the parent thread's view.
+pub fn approve(s: &mut State, id: &str) {
+    let plan = s.research_run.run.plan.clone();
+    let children = plan.areas.len() + plan.critics.len() + 1;
+    s.research_run
+        .card
+        .answered
+        .push((id.to_string(), plan::Answered::Approved));
+    s.research_run.card.asking = None;
+    let run = research_mock::run("running", children);
+    start(s, run);
+}
+
+/// Cancels a plan: nothing starts, and the block stays as history.
+pub fn cancel(s: &mut State, id: &str) {
+    s.research_run
+        .card
+        .answered
+        .push((id.to_string(), plan::Answered::Cancelled));
+    s.research_run.card.asking = None;
+}
+
+/// Asks the lead for changes: the mock answers by revising its own reply, so
+/// the block the person reads is a new plan with a new id, waiting again.
+pub fn ask_for_changes(s: &mut State, id: &str) {
+    let mut plan = s.research_run.run.plan.clone();
+    plan = plan.revised();
+    plan.id = format!("{id}-r{}", plan.revisions);
+    let reply = plan.reply(false);
+    s.research_run.run.plan = plan;
+    s.thread.restate_plan(&reply);
+    s.research_run.card.forget(id);
 }
 
 /// The run's phase and clock, as the titlebar shows them: researching, with how
@@ -248,48 +377,80 @@ pub fn phase_pill(s: &State, theme: Theme) -> El {
         )
 }
 
-/// Shows the plan card in the parent thread's transcript, as the orchestrator
-/// proposes a run. `--screen research-plan` opens it for a still.
-pub fn open_plan(s: &mut State) -> bool {
-    let fixture = crate::state::arg_value("--fixture").unwrap_or_else(|| "plan".into());
-    let children = crate::state::arg_value("--children")
-        .and_then(|count| count.parse::<usize>().ok())
-        .unwrap_or(5);
-    s.research_run.card.show(&fixture, children);
-    true
-}
-
-/// Approves the card: it folds away and the run's panes take the view.
-pub fn approve(s: &mut State) {
-    let card = &s.research_run.card;
-    let children = card.plan.areas.len() + card.plan.critics.len() + 1;
-    s.research_run.card.answered = Some(plan::Answered::Approved);
-    s.research_run.card.open = false;
-    let run = research_mock::run("running", children);
-    s.research_run.open(run);
-}
-
 /// The run's roles, for the sidebar to list under the parent thread.
 pub(crate) fn sidebar_family(s: &State, t: moxen_ui::Palette) -> El {
     roles::family(s, t)
 }
 
-/// The plan card, for the thread view to place at the foot of the transcript.
-pub(crate) fn card_view(s: &State, theme: Theme, column: f32, height: f32) -> Option<El> {
-    plan::view(s, theme, column, height)
+/// The parent thread on its own, for the plan still: the thread whose reply
+/// carries the plan is a row of the list before the run exists.
+pub(crate) fn sidebar_parent(s: &State, t: moxen_ui::Palette) -> El {
+    roles::parent_only(s, t)
 }
 
-/// Escape in the run view: the card's "ask for changes" field first, then a
-/// pane opened full screen folds back, then the view returns to the parent
-/// thread, then the card itself. None of those — and nothing else on this
-/// screen — stops the run's turns; only a composer's Stop does.
+/// A child's row dragged by the pointer: moves a pane, or brings a parked child
+/// back into the split.
+pub(crate) fn drag_child(s: &mut State, pane: &str, drag: &mut rune::Drag) {
+    roles::drag_child(s, pane, drag)
+}
+
+/// A steer from a run's composer.
+///
+/// The prototype's threads are mock, so rather than reach a server the message
+/// joins the lead's conversation and the lead answers it: the dock is the
+/// parent thread, and steering is a turn of that thread. `false` for every
+/// other thread, which sends the way it always did.
+pub(crate) fn steer(s: &mut State) -> bool {
+    if !s.research_run.open || s.thread.origin == crate::thread::Origin::Source {
+        return false;
+    }
+    let text = s.pickers.edit.text.trim().to_string();
+    if text.is_empty() {
+        return false;
+    }
+    let when = s.thread.fixture.thread["messages"]
+        .as_array()
+        .and_then(|all| all.last())
+        .and_then(|last| last["createdAt"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let at = s.thread.fixture.thread["messages"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let answer = desktop(
+        "Noted. I will fold that into the next pass.",
+        "Anotado. Lo sumo a la próxima pasada.",
+    );
+    if let Some(all) = s.thread.fixture.thread["messages"].as_array_mut() {
+        all.push(serde_json::json!({
+            "id": format!("steer-{at}"),
+            "role": "user",
+            "text": text,
+            "createdAt": &when,
+            "turnId": format!("turn-steer-{at}"),
+        }));
+        all.push(serde_json::json!({
+            "id": format!("steer-{at}-lead"),
+            "role": "assistant",
+            "text": answer,
+            "createdAt": &when,
+            "turnId": format!("turn-steer-{at}"),
+        }));
+    }
+    s.pickers.edit = rune::TextEdit::default();
+    s.thread.reload();
+    true
+}
+
+/// Escape in the run view: the plan's "ask for changes" field first, then the
+/// lead's thread folds back, then a pane opened full screen folds back, then
+/// the view returns to the parent thread. None of those — and nothing else on
+/// this screen — stops the run's turns; only a composer's Stop does.
 pub fn escape(s: &mut State) -> bool {
     if s.research_run.dock.full {
         s.research_run.dock.full = false;
         return true;
     }
-    if s.research_run.card.asking {
-        s.research_run.card.asking = false;
+    if s.research_run.card.asking.take().is_some() {
         return true;
     }
     if let Some(layout) = s.research_run.layout.as_mut()
@@ -299,10 +460,6 @@ pub fn escape(s: &mut State) -> bool {
     }
     if s.research_run.open {
         s.research_run.close();
-        return true;
-    }
-    if s.research_run.card.open {
-        s.research_run.card.open = false;
         return true;
     }
     false
@@ -339,7 +496,7 @@ pub(crate) fn clear_drop(s: &mut State) {
 /// The panes are placed at exactly the rects the [tiling model](crate::tiling)
 /// fits them to, so what is drawn is what the model computed: no pane is laid
 /// out over another, and none is drawn below its minimum.
-pub fn view(s: &State, theme: Theme, width: f32, height: f32, leading: f32) -> El {
+pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     let t = theme.palette();
     // The lead opened over everything: the parent thread itself, with a way
     // back to the split the panes keep untouched behind it.
@@ -368,9 +525,17 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32, leading: f32) -> E
                 s.research_run
                     .measured(Rect::new(0., 0., rect[2], rect[3]), (rect[0], rect[1]));
             });
+    // The pane the person is in: theirs once they press one, and the first
+    // pane the arrangement holds until then, so the first frame is right.
+    let focused = s
+        .research_run
+        .focus
+        .clone()
+        .or_else(|| fitted.panes.first().map(|(pane, _)| pane.clone()));
     for (pane, rect) in &fitted.panes {
+        let mine = focused.as_ref() == Some(pane);
         panes = panes.child(
-            panes::pane(s, &layout, pane, *rect, theme)
+            panes::pane(s, &layout, pane, *rect, mine, theme)
                 .absolute(rect.x, rect.y)
                 .size(rect.w, rect.h),
         );
@@ -404,19 +569,11 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32, leading: f32) -> E
     {
         root = root.child(dock);
     }
-    // The sidebar, over the panes rather than beside them: summoned by the
-    // sidebar toggle, by the pointer resting at the window's edge, and hidden
-    // again by pressing a pane.
-    let sidebar = s.sidebar_open.unwrap_or(false) || s.research_run.peek;
-    if sidebar {
-        root = root.child(
-            row().absolute(0., 0.).h(height).child(
-                moxen_ui::tokens::Elevation::Float
-                    .apply(crate::sidebar::view(s, theme, leading), theme),
-            ),
-        );
-    } else {
-        // The edge the pointer can bring it back from.
+    // The sidebar is drawn by the window itself, at full height over the
+    // panes and over the title row (`main::view`): it keeps its own column's
+    // height the way a normal thread's does. While it is away, the window's
+    // left edge brings it back, and pressing a pane puts it away again.
+    if !sidebar_shown(s) {
         root = root.child(
             el().key("run-sidebar-edge")
                 .absolute(0., 0.)
@@ -426,6 +583,14 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32, leading: f32) -> E
         );
     }
     root
+}
+
+/// Whether the run's sidebar is showing: the sidebar toggle summoned it, or
+/// the pointer rests at the window's edge. The window reads this to lay the
+/// sidebar over both the panes and the title row, and slides the title row to
+/// its right edge, exactly as a normal thread does.
+pub(crate) fn sidebar_shown(s: &State) -> bool {
+    s.sidebar_open.unwrap_or(false) || s.research_run.peek
 }
 
 /// The tint over the pane half a dragged pane would take.
@@ -559,16 +724,10 @@ fn fitted_rect_of_split(
     ))
 }
 
-/// The parent thread, opened over the run's panes: the lead's own conversation
-/// with a bar that puts the split back exactly as it was.
-///
-/// It is drawn from the run's own data rather than the app's thread fixtures:
-/// the question the person asked, what the lead said it would do, the children
-/// it has out working, and whatever they have steered it with since.
+/// The parent thread, opened over the run's panes: the thread view itself, with
+/// a bar that puts the split back exactly as it was.
 fn parent_thread(s: &State, theme: Theme, width: f32, height: f32) -> El {
     let t = theme.palette();
-    let run = &s.research_run.run;
-    let plan = &s.research_run.card.plan;
     let bar = row()
         .key("run-parent-bar")
         .w_full()
@@ -578,9 +737,9 @@ fn parent_thread(s: &State, theme: Theme, width: f32, height: f32) -> El {
         .px(16.)
         .border_sides([0., 0., 1., 0.], t.line_1)
         .child(
-            text(desktop("The lead's thread", "El hilo del lead"))
+            text(desktop("Lead", "Lead"))
                 .font(type_::UI_MEDIUM)
-                .color(t.ink_1)
+                .color(t.ink_2)
                 .grow(1.),
         )
         .child(
@@ -599,124 +758,13 @@ fn parent_thread(s: &State, theme: Theme, width: f32, height: f32) -> El {
             )
             .on_press(|s: &mut State| s.research_run.dock.full = false),
         );
-    // The transcript's own column: prose at a readable measure, the same as a
-    // thread's, centred in whatever the window has.
-    let inner = (width - 96.).min(720.);
-    // The person's own message, at the app's bubble measure and against the
-    // right edge of the column, as a thread draws it.
-    let asked = (inner * 0.72).min(520.);
-    let mut body = col().w(inner).gap(16.).pt(22.).pb(28.);
-    body = body.child(
-        col().w(inner).items_end().child(
-            col()
-                .w(asked)
-                .radius(14.)
-                .fill(t.surface_raised)
-                .px(14.)
-                .py(10.)
-                .child(
-                    text(run.question.clone())
-                        .font(type_::UI)
-                        .color(t.ink_1)
-                        .w(asked - 28.)
-                        .wrap(),
-                ),
-        ),
-    );
-    body = body.child(
-        row()
-            .w(inner)
-            .items_center()
-            .gap(6.)
-            .child({
-                // The lead speaks in the mark of the model it runs on.
-                let provider = run
-                    .child("finalizer")
-                    .map(|child| child.provider)
-                    .unwrap_or("claudeAgent");
-                rune::icon(
-                    moxen_ui::marks::mark(provider).unwrap_or(&moxen_ui::icons::PROVIDER),
-                    13.,
-                )
-                .color(moxen_ui::marks::color(provider, t))
-            })
-            .child(
-                text(plan.finalizer.clone())
-                    .font(type_::UI_MEDIUM)
-                    .color(t.ink_1),
-            )
-            .child(text("·").font(type_::SMALL).color(t.ink_3))
-            .child(
-                text(desktop("planned this run", "planeó esta ejecución"))
-                    .font(type_::SMALL)
-                    .color(t.ink_3),
-            ),
-    );
-    body = body.child(
-        text(desktop(
-            "I split this into one thread per area and a critic over each, then \
-write the answer myself from what they report. Change any of it below and \
-I will re-plan.",
-            "Lo dividí en un hilo por área y un crítico sobre cada uno, y escribiré \
-la respuesta con lo que informen. Cambia lo que quieras abajo y volveré a \
-planearlo.",
-        ))
-        .font(type_::UI)
-        .color(t.ink_2)
-        .w(inner)
-        .wrap(),
-    );
-    body = body.child(dock::progress(s, theme));
-    for (sent, answer) in &s.research_run.dock.steered {
-        body = body.child(dock::bubble(
-            desktop("You", "Tú"),
-            sent.clone(),
-            t.ink_1,
-            inner,
-            theme,
-        ));
-        body = body.child(dock::bubble(
-            desktop("The lead", "El lead"),
-            answer.clone(),
-            t.ink_2,
-            inner,
-            theme,
-        ));
-    }
-    if let Some(report) = &run.report {
-        body = body.child(dock::bubble(
-            desktop("The lead", "El lead"),
-            report.clone(),
-            t.ink_1,
-            inner,
-            theme,
-        ));
-    }
     col()
         .key("run-parent")
         .w_full()
         .h(height)
         .fill(t.surface_canvas)
         .child(bar)
-        .child(
-            col()
-                .key("run-parent-thread")
-                .w_full()
-                .grow(1.)
-                .min_h(0.)
-                .scroll(ScrollSpec::default())
-                .child(row().w_full().justify_center().child(body)),
-        )
-        .child(
-            row()
-                .w_full()
-                .justify_center()
-                .child(
-                    col()
-                        .w(inner)
-                        .child(dock::composer(s, theme, run.working() > 0)),
-                ),
-        )
+        .child(crate::thread::view(s, theme, width, height - 38.))
 }
 
 /// The panes the window has no room for, as small chips along the area's
@@ -764,10 +812,10 @@ fn strip_column(s: &State, overflow: &[Pane], theme: Theme, strip: f32, height: 
             row()
                 .key(format!("overflow-{pane}"))
                 .w_full()
-                .h(28.)
+                .h(30.)
                 .items_center()
-                .justify_center()
-                .gap(3.)
+                .gap(4.)
+                .px(6.)
                 .radius(6.)
                 .fill(t.overlay_hover)
                 .help(format!(
@@ -779,7 +827,26 @@ fn strip_column(s: &State, overflow: &[Pane], theme: Theme, strip: f32, height: 
                     Some(state) => panes::status_of(state).glyph(9., t),
                     None => el().size(9., 9.),
                 })
-                .child(text(initials(pane)).font(type_::MICRO).color(t.ink_2))
+                .child(
+                    // The first word of what the child is doing, which is what
+                    // a strip 68 points wide can hold; the tooltip has the rest.
+                    text(child.map_or_else(
+                        || initials(pane),
+                        |child| {
+                            child
+                                .title
+                                .split_whitespace()
+                                .next()
+                                .unwrap_or_default()
+                                .to_string()
+                        },
+                    ))
+                    .font(type_::MICRO)
+                    .color(t.ink_2)
+                    .truncate()
+                    .grow(1.)
+                    .min_w(0.),
+                )
                 // A chip opens that child over the run: it is the only way to
                 // see one that the area has no room to hold.
                 .on_press(move |s: &mut State| {
@@ -794,10 +861,11 @@ fn strip_column(s: &State, overflow: &[Pane], theme: Theme, strip: f32, height: 
 
 /// A chip's two letters: the pane's own words, shortened.
 fn initials(pane: &str) -> String {
-    let letters: String = pane
-        .split(['-', ' '])
-        .filter(|word| !word.is_empty())
-        .filter_map(|word| word.chars().next())
-        .collect();
-    letters.chars().take(2).collect()
+    let mut words = pane.split(['-', ' ']).filter(|word| !word.is_empty());
+    let first = words.next().unwrap_or_default();
+    let mut letters: String = first.chars().take(4).collect();
+    if let Some(word) = words.next().and_then(|word| word.chars().next()) {
+        letters.push_str(&format!(" {word}"));
+    }
+    letters
 }
