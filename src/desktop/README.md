@@ -47,7 +47,7 @@ environment instead:
 MOXEN_DESKTOP_SOURCE=live cargo run --locked -p moxen-agent -- --snap .private/live.png --settle
 ```
 
-macOS is the only desktop target for now. The macOS-only `rune` CI job runs
+macOS is the only desktop target for now. The macOS-only `desktop` CI job runs
 the three Rust checks from this workspace and fetches the pinned Git
 dependency. A GPU is required for the screenshot path, not for the unit tests.
 
