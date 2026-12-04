@@ -315,6 +315,9 @@ pub enum StatsFixture {
     Rich,
     /// A handful of active days, one model, no price ever reported.
     Sparse,
+    /// Thirteen providers and thirty-nine models, long profile ids and a bill
+    /// in the thousands: the account after a long run on everything.
+    Crowded,
     /// An answer with nothing in it: the range holds no usage.
     Empty,
     /// An answer that never came: the read is still running.
@@ -323,11 +326,12 @@ pub enum StatsFixture {
 
 impl StatsFixture {
     /// The `--fixture` value the render harness passes: `rich`, `sparse`,
-    /// `empty` or `loading`, with anything else reading the default.
+    /// `crowded`, `empty` or `loading`, with anything else reading the default.
     pub fn from_flag(flag: Option<&str>) -> Self {
         match flag {
             Some("rich") => Self::Rich,
             Some("sparse") => Self::Sparse,
+            Some("crowded") => Self::Crowded,
             Some("empty") => Self::Empty,
             Some("loading") => Self::Loading,
             _ => Self::Default,
@@ -544,6 +548,218 @@ fn rich_stats(range: StatsRange, days: &[(String, BTreeMap<&'static str, i64>)])
 fn day_key_seed(day: &str) -> u64 {
     day.bytes()
         .fold(1_u64, |seed, byte| seed.wrapping_mul(31) + byte as u64)
+}
+
+/// The crowded stats fixture's models: `(model, provider, weight, price per
+/// million tokens)`. Thirteen providers and thirty-nine models, the long
+/// profile ids a Harness or ACP install reports among them, and a `None` price
+/// on a model whose turns never reported one.
+#[rustfmt::skip]
+const CROWDED_MODELS: [(&str, &str, f64, Option<f64>); 39] = [
+    ("claude-sonnet-5-5", "claude", 30.5, Some(0.11)),
+    ("claude-opus-5-5", "claude", 18.0, Some(0.42)),
+    ("claude-haiku-4-5", "claude", 3.6, Some(0.09)),
+    ("claude-fable-5-1", "claude", 2.0, Some(0.12)),
+    ("claude-opus-4", "claude", 0.9, Some(0.30)),
+    ("mistral-medium-4", "vibe", 10.0, Some(0.22)),
+    ("mistral-small-5", "vibe", 4.4, Some(0.05)),
+    ("devstral-2", "vibe", 1.6, Some(0.03)),
+    ("grok-code-fast-1", "opencode/opencode-go", 4.0, Some(0.02)),
+    ("qwen3-coder-480b", "opencode/opencode-go", 2.6, Some(0.01)),
+    ("kimi-k2-thinking", "opencode/opencode-go", 1.4, Some(0.01)),
+    ("big-pickle", "opencode/opencode-go", 0.6, None),
+    ("gpt-6-luna", "codex", 4.2, Some(0.10)),
+    ("gpt-6-sol", "codex", 2.4, Some(0.28)),
+    ("gpt-5-codex-mini", "codex", 0.6, Some(0.03)),
+    ("gpt-6-nano", "codex", 0.2, Some(0.01)),
+    ("gemini-3-pro", "antigravity", 2.6, Some(0.12)),
+    ("gemini-3-flash", "antigravity", 1.4, Some(0.02)),
+    ("gemini-3-pro-high", "antigravity", 0.3, Some(0.18)),
+    ("gpt-6-thinking", "chatgpt", 1.9, Some(0.16)),
+    ("gpt-6-mini", "chatgpt", 0.7, Some(0.03)),
+    ("gpt-6-tiny", "chatgpt", 0.2, Some(0.01)),
+    ("glm-air-4-5", "harness/modelstudio", 0.9, None),
+    ("glm-flash-4", "harness/modelstudio", 0.7, None),
+    ("step-3-flash", "harness/modelstudio", 0.6, None),
+    ("ling-2-flash", "harness/modelstudio", 0.4, None),
+    ("mimo-2-flash", "harness/modelstudio", 0.3, None),
+    ("magistral-medium-3", "harness/mistral", 0.6, Some(0.21)),
+    ("codestral-2", "harness/mistral", 0.4, Some(0.04)),
+    ("devstral-small-2", "harness/mistral", 0.2, Some(0.02)),
+    ("space-bunny-free", "opencode/opencode", 0.4, Some(0.0)),
+    ("big-pickle-lite", "opencode/opencode", 0.2, Some(0.0)),
+    ("ablated-opus-5-5", "harness/abliteration", 0.2, None),
+    ("ablated-sonnet-5-5", "harness/abliteration", 0.1, None),
+    ("colab-gemma-3-27b", "harness/colab", 0.1, None),
+    ("colab-qwen-3-8b", "harness/colab", 0.05, None),
+    ("muse-spark-1.3-contributor", "acp/local-agent", 7.4, Some(0.02)),
+    ("muse-spark-mini-1.2", "acp/local-agent", 0.6, Some(0.01)),
+    ("zai-glm-5-3", "zai", 9.0, Some(0.04)),
+];
+
+/// How many days the crowded fixture spans: enough for the heatmap, the
+/// chart and a table too tall for the popover.
+const CROWDED_DAYS: i64 = 90;
+
+/// The crowded stats fixture: an account used hard on thirteen providers, with
+/// names long enough to crowd the tables and a bill in the thousands. Every
+/// bucket is derived from the same ninety days, so the tables, the chart and
+/// the totals agree with each other.
+fn crowded_stats(range: StatsRange) -> StatsState {
+    use chrono::{Datelike, TimeDelta};
+    let today = chrono::Local::now().date_naive();
+    let start = crate::stats::range_start_day(range, &today.format("%Y-%m-%d").to_string());
+    let mut daily: Vec<DayStats> = Vec::new();
+    for back in (0..CROWDED_DAYS).rev() {
+        let date = today - TimeDelta::days(back);
+        let day = date.format("%Y-%m-%d").to_string();
+        if start.as_deref().is_some_and(|start| day.as_str() < start) {
+            continue;
+        }
+        let seed = (back + 1) as u64;
+        let base = if date.weekday().num_days_from_monday() < 5 {
+            340_000_000.
+        } else {
+            95_000_000.
+        };
+        let tokens = (base * (0.65 + 0.7 * wobble(seed))).round() as i64;
+        // Each day splits its tokens across the models by weight, a little
+        // unevenly, so no two days read alike.
+        let raw: Vec<f64> = CROWDED_MODELS
+            .iter()
+            .enumerate()
+            .map(|(at, (_, _, weight, _))| weight * (0.6 + 0.8 * wobble(seed * 397 + at as u64)))
+            .collect();
+        let total: f64 = raw.iter().sum();
+        let mut by_model = BTreeMap::new();
+        let mut by_provider: BTreeMap<String, i64> = BTreeMap::new();
+        for (at, (model, provider, _, _)) in CROWDED_MODELS.iter().enumerate() {
+            let part = (tokens as f64 * raw[at] / total).round() as i64;
+            if part <= 0 {
+                continue;
+            }
+            *by_model.entry((*model).to_string()).or_insert(0) += part;
+            *by_provider.entry((*provider).to_string()).or_insert(0) += part;
+        }
+        let tokens = by_model.values().sum();
+        daily.push(DayStats {
+            day,
+            tokens,
+            by_model,
+            by_provider,
+        });
+    }
+    let total: i64 = daily.iter().map(|day| day.tokens).sum();
+    let mut unpriced = 0;
+    let mut models: BTreeMap<&str, Bucket> = BTreeMap::new();
+    for day in &daily {
+        for (model, spent) in &day.by_model {
+            let key = CROWDED_MODELS
+                .iter()
+                .find(|(key, _, _, _)| *key == model.as_str())
+                .map(|(key, _, _, _)| *key)
+                .unwrap_or("unknown");
+            let bucket = models.entry(key).or_insert_with(|| Bucket {
+                key: key.to_string(),
+                ..Bucket::default()
+            });
+            bucket.tokens += spent;
+            bucket.cache += spent * 3 / 10;
+            bucket.output += spent / 5;
+            bucket.input += spent - spent * 3 / 10 - spent / 5;
+            bucket.turns += (spent / 4_000_000).max(1);
+            bucket.sessions += if wobble(day_key_seed(&day.day)) > 0.55 {
+                1
+            } else {
+                0
+            };
+        }
+    }
+    let mut cost = 0.;
+    for (key, bucket) in models.iter_mut() {
+        let rate = CROWDED_MODELS
+            .iter()
+            .find(|(model, _, _, _)| model == key)
+            .and_then(|(_, _, _, rate)| *rate);
+        bucket.share = bucket.tokens as f64 / total as f64;
+        match rate {
+            Some(rate) => {
+                bucket.cost_usd = Some((bucket.tokens as f64 / 1e6 * rate * 100.).round() / 100.);
+                // A few turns report no price, as in a real run.
+                bucket.unpriced_turns = (bucket.turns / 12).max(1);
+            }
+            None => bucket.unpriced_turns = bucket.turns,
+        }
+        if let Some(spent) = bucket.cost_usd {
+            cost += spent;
+        }
+        unpriced += bucket.unpriced_turns;
+    }
+    let mut providers: BTreeMap<&str, Bucket> = BTreeMap::new();
+    for (model, bucket) in &models {
+        let provider = CROWDED_MODELS
+            .iter()
+            .find(|(key, _, _, _)| key == model)
+            .map(|(_, provider, _, _)| *provider)
+            .unwrap_or("claude");
+        let own = providers.entry(provider).or_insert_with(|| Bucket {
+            key: provider.to_string(),
+            ..Bucket::default()
+        });
+        own.tokens += bucket.tokens;
+        own.input += bucket.input;
+        own.cache += bucket.cache;
+        own.output += bucket.output;
+        own.turns += bucket.turns;
+        own.sessions += bucket.sessions;
+        own.unpriced_turns += bucket.unpriced_turns;
+        own.cost_usd = match (own.cost_usd, bucket.cost_usd) {
+            (Some(own), Some(cost)) => Some(own + cost),
+            (own, cost) => own.or(cost),
+        };
+    }
+    let turns: i64 = models.values().map(|bucket| bucket.turns).sum();
+    let mut by_provider: Vec<Bucket> = providers.into_values().collect();
+    by_provider.sort_by_key(|bucket| std::cmp::Reverse(bucket.tokens));
+    let mut by_model: Vec<Bucket> = models.into_values().collect();
+    by_model.sort_by_key(|bucket| std::cmp::Reverse(bucket.tokens));
+    StatsState {
+        data: Some(StatsData {
+            range,
+            sessions: by_provider.iter().map(|bucket| bucket.sessions).sum(),
+            messages: turns * 6,
+            turns,
+            total_tokens: total,
+            cost_usd: Some((cost * 100.).round() / 100.),
+            unpriced_turns: unpriced,
+            active_days: daily.len() as i64,
+            best_streak: longest_streak(&daily),
+            peak_hour: Some(22),
+            favorite_model: Some("claude-sonnet-5-5".to_string()),
+            by_provider,
+            by_model,
+            daily,
+        }),
+        error: None,
+    }
+}
+
+/// The longest run of consecutive active days a fixture's days hold.
+fn longest_streak(daily: &[DayStats]) -> i64 {
+    let mut best = 0;
+    let mut run = 0;
+    let mut previous: Option<String> = None;
+    for day in daily {
+        run = match &previous {
+            Some(previous) if crate::stats::add_days(previous, 1).as_deref() == Some(&day.day) => {
+                run + 1
+            }
+            _ => 1,
+        };
+        best = best.max(run);
+        previous = Some(day.day.clone());
+    }
+    best
 }
 
 /// The sparse stats fixture: four days of light work in ninety, one model
@@ -1545,6 +1761,7 @@ impl ThreadSource for MockSource {
             StatsFixture::Default => fixture_stats(range),
             StatsFixture::Rich => rich_stats(range, &rich_days()),
             StatsFixture::Sparse => sparse_stats(range),
+            StatsFixture::Crowded => crowded_stats(range),
             StatsFixture::Empty => StatsState {
                 data: Some(StatsData {
                     range,
@@ -2824,6 +3041,35 @@ impl MockSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The crowded fixture keeps the account that broke the stats tables:
+    /// thirteen providers with the long profile ids among them, thirty-nine
+    /// models, and a bill wide enough to crowd a column.
+    #[test]
+    fn the_crowded_fixture_keeps_a_crowded_bill_across_thirteen_providers() {
+        let state = crowded_stats(StatsRange::All);
+        let data = state.data.expect("an answer");
+        assert_eq!(data.by_provider.len(), 13);
+        assert_eq!(data.by_model.len(), 39);
+        assert!(
+            data.by_provider
+                .iter()
+                .any(|bucket| bucket.key == "harness/modelstudio")
+        );
+        assert!(data.total_tokens > 20_000_000_000, "{}", data.total_tokens);
+        assert!(data.cost_usd.unwrap_or(0.) > 3_000., "{:?}", data.cost_usd);
+        assert!(
+            data.by_provider
+                .iter()
+                .any(|bucket| bucket.cost_usd.is_none())
+        );
+        assert!(
+            data.by_provider
+                .iter()
+                .any(|bucket| bucket.cost_usd.is_some_and(|cost| cost > 1_000.))
+        );
+    }
+
     /// A queued send waits with its conditions even when the thread is idle,
     /// and the queue reports them: what the queue modal draws.
     #[test]
