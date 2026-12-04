@@ -336,8 +336,25 @@ pub enum Connection {
     Connecting,
     Starting,
     Live,
-    /// The server could not be reached, or hung up; the text says why.
-    Failed(String),
+    /// The server could not be reached, or hung up. `code` is the wire's own
+    /// (`BUILD_MISMATCH`, `SERVER_START_FAILED`, `NOT_CONNECTED`, …), so a
+    /// window can tell a failure worth asking again about from one that will
+    /// not change; `message` is what the launcher or the server said, and
+    /// names the fix when there is one.
+    Failed {
+        code: String,
+        message: String,
+    },
+}
+
+impl Connection {
+    /// The failure, as a code and the sentence that says what to do.
+    pub fn failed(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Failed {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
 }
 
 /// What a message sent while a turn runs does.

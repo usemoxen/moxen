@@ -4,6 +4,8 @@ mod experience_view;
 mod fixtures;
 mod glyphs;
 mod inspector;
+mod live;
+mod live_check;
 mod look;
 mod new_thread;
 mod notify;
@@ -14,6 +16,7 @@ mod research_view;
 mod settings;
 mod sidebar;
 mod slash;
+mod source;
 mod state;
 mod stats_view;
 #[cfg(test)]
@@ -64,7 +67,7 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Text(letter) if letter == "," => {
-            s.settings.toggle();
+            s.settings.toggle(s.source.server_mut());
             tx.focus_when_shown("settings-search", false);
             true
         }
@@ -147,9 +150,43 @@ fn escape(s: &mut State) -> bool {
 /// Runs before each frame: the open thread follows its source, appending
 /// what arrived since the last frame, and a reply a send started streams
 /// in a word at a time.
+///
+/// Nothing here waits on the network. A live connection answers on its own
+/// thread, and this only copies what that thread has already put in place:
+/// one mutex lock per question, never a round trip.
 fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     use moxen_agent_data::model::ThreadSource;
-    let mut streamed = false;
+    // What the source holds now: a live connection re-lays the sidebar, the
+    // titlebar and the composer's catalog as its snapshots arrive.
+    let mut streamed = s.source.refresh();
+    streamed |= s.pickers.refresh(s.source.server());
+    // A connection that is down comes back on its own: the server restarts,
+    // or the window opened before it did.
+    streamed |= reconnect(s, std::time::Instant::now());
+    // A still of a thread with none named: the source's first, as the server
+    // lists it. The fixtures keep their own `--fixture` transcript.
+    if s.screen == state::Screen::Thread
+        && s.open.is_none()
+        && !s.source.server().preview()
+        && let Some(row) = s
+            .source
+            .snapshot()
+            .threads
+            .first()
+            .map(|row| row.id.clone())
+    {
+        s.open_thread(&row);
+        streamed = true;
+    }
+    // A thread the person started: the server names it in its own time, and
+    // the window opens it once it is listed.
+    if s.awaiting_thread
+        && let Some(id) = s.source.server_mut().take_opened()
+    {
+        s.awaiting_thread = false;
+        s.open_server_thread(id);
+        streamed = true;
+    }
     if let Some(stream) = s.stream.as_mut() {
         stream.tick += 1;
         if stream.tick % 4 == 0 && stream.at < stream.words.len() {
@@ -173,7 +210,59 @@ fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     let Some(id) = s.open else {
         return streamed;
     };
+    // Tell the source which thread the window is showing: a live one follows
+    // that thread's conversation (*subscribes* to it) and drops the previous
+    // one, and it is idempotent, so a frame that changes nothing costs one
+    // lock.
+    s.source.server_mut().focus(id);
     follow(&mut s.thread, s.source.server(), id) || streamed
+}
+
+/// The wait before the next attempt, from a second up to half a minute, and
+/// `None` for a failure that will not change: a build that does not match the
+/// server's will still not match in a second, and its message already names
+/// the one thing that fixes it. Neither is a `--server` that named nothing.
+fn next_wait(code: &str, last: std::time::Duration) -> Option<std::time::Duration> {
+    match code {
+        "BUILD_MISMATCH" | "INVALID_SERVER" => None,
+        _ => Some((last * 2).clamp(
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(30),
+        )),
+    }
+}
+
+/// Keeps a dropped connection coming back: schedules the next attempt while
+/// one has failed, and asks for it when its time comes. The attempt itself is
+/// a thread of the source's own, so this never waits on the network.
+fn reconnect(s: &mut State, now: std::time::Instant) -> bool {
+    use moxen_agent_data::model::Connection;
+    let Some(trouble) = live::trouble(s.source.as_ref()) else {
+        // A live connection: the last failure is history, so the next one
+        // starts its wait over.
+        s.reconnect_at = None;
+        s.reconnect_wait = std::time::Duration::ZERO;
+        return false;
+    };
+    let Connection::Failed { code, .. } = trouble else {
+        // Connecting or starting: the source is already on its way.
+        return false;
+    };
+    match s.reconnect_at {
+        Some(at) if now >= at => {
+            s.reconnect_at = None;
+            s.source.server_mut().retry();
+            true
+        }
+        Some(_) => false,
+        None => {
+            if let Some(wait) = next_wait(&code, s.reconnect_wait) {
+                s.reconnect_wait = wait;
+                s.reconnect_at = Some(now + wait);
+            }
+            false
+        }
+    }
 }
 
 /// Points the transcript at a source's thread, and keeps it there: what the
@@ -191,7 +280,7 @@ fn follow(thread: &mut thread::Thread, source: &dyn Source, id: ThreadId) -> boo
 /// The state the app starts from, with the snapshot flags applied
 /// (`--screen settings --page <id>` renders that page headlessly).
 fn initial() -> State {
-    let mut s = State::default();
+    let mut s = State::app();
     let args = rune::extra_args().to_vec();
     let mut screen = None;
     let mut page = None;
@@ -353,6 +442,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.web_focus();
     let chrome = cx.chrome_insets();
     let (w, h) = cx.window_size();
+    // A live window draws its connection before anything else: rows it has
+    // not been sent, and a composer that cannot send, are worse than a
+    // sentence saying where the window is.
+    if let Some(waiting) = connection(s, theme, w, h) {
+        return waiting;
+    }
     let open = s.sidebar_open.unwrap_or(w >= SIDEBAR_MIN);
     let title = s
         .source
@@ -571,7 +666,87 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     root
 }
 
+/// The window while its connection is not there: what it is doing, or what
+/// went wrong and the one thing that puts it right. Nothing else is drawn —
+/// a sidebar of rows the server has not sent would be invented — and the
+/// fixtures, whose connection is not a connection, answer `None` and never
+/// see this screen.
+fn connection(s: &State, theme: moxen_ui::Theme, width: f32, height: f32) -> Option<El> {
+    use moxen_agent_data::model::Connection;
+    let t = theme.palette();
+    let (title, detail, retry) = match live::trouble(s.source.as_ref())? {
+        Connection::Failed { message, .. } => (words::unreachable(), message, true),
+        Connection::Connecting | Connection::Starting => {
+            (words::connecting(), String::new(), false)
+        }
+        Connection::Live => return None,
+    };
+    let mut body = col()
+        .key("connection")
+        .w(width)
+        .h(height)
+        .items_center()
+        .justify_center()
+        .gap(10.)
+        .fill(t.surface_canvas)
+        .child(
+            row()
+                .gap(8.)
+                .items_center()
+                .child(icon(&icons::MARK, 18.).color(t.ink_2))
+                .child(text(title).font(type_::UI_MEDIUM).color(t.ink_1)),
+        );
+    if !detail.is_empty() {
+        body = body.child(
+            text(&detail)
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .wrap()
+                .w(420.)
+                .role("status"),
+        );
+    }
+    if retry {
+        body = body.child(
+            moxen_ui::controls::button(
+                row().h(30.).px(14.).items_center().gap(6.),
+                "retry-connection",
+                words::retry(),
+                t,
+            )
+            .radius(moxen_ui::tokens::radius::FULL)
+            .fill(t.overlay_hover)
+            .on_press(|s: &mut State| s.source.server_mut().retry())
+            .child(text(words::retry()).font(type_::UI_MEDIUM).color(t.ink_1)),
+        );
+    }
+    Some(body)
+}
+
+/// Whether a still would be complete. A live window waits for its connection
+/// first — a capture a frame earlier would show the connecting sentence
+/// instead of the server's threads — and for the thread a `--screen thread`
+/// capture opens. A failed connection counts as ready: the still is of the
+/// failure, which is the honest picture.
+fn ready(s: &State) -> bool {
+    use moxen_agent_data::model::Connection;
+    if s.source.server().preview() {
+        return true;
+    }
+    match live::trouble(s.source.as_ref()) {
+        Some(Connection::Failed { .. }) => true,
+        Some(_) => false,
+        None if s.screen == state::Screen::Thread => s.open.is_some() && !s.thread.rows.is_empty(),
+        None => true,
+    }
+}
+
 fn main() {
+    // The headless end-to-end check drives the same state and the same view
+    // the window does, without a window (`agent/src/live_check.rs`).
+    if std::env::args().any(|arg| arg == "--check-live") {
+        std::process::exit(live_check::run());
+    }
     rune::App::new(AppSpec {
         fonts: tokens::FONTS,
         families: tokens::FAMILIES,
@@ -602,5 +777,6 @@ fn main() {
         ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), initial, view)
     })
     .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18., 19.))
+    .settle_ready(std::time::Duration::from_secs(20), ready)
     .run();
 }

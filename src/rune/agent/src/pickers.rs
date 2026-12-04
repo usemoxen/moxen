@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use moxen_agent_data::{
     catalog::{self, Catalog, CatalogState, ModelInfo, Provider, Selection},
+    composer_menu::Inventory,
     model::{INTERACTION_MODES, ThreadSource},
     usage::{self, LimitsData},
 };
@@ -66,37 +67,10 @@ impl Pickers {
     /// Reads the catalog, the plan limits and the skill inventory from the
     /// app's own source, so the composer and the palette share one server.
     pub fn new(source: &dyn ThreadSource) -> Self {
-        let (catalog, catalog_error) = match source.catalog() {
-            CatalogState::Ready(catalog) => (catalog, None),
-            CatalogState::Failed(why) => (Arc::new(Catalog::default()), Some(why)),
-            CatalogState::Loading => (Arc::new(Catalog::default()), None),
-        };
-        let selection = source
-            .project_selection("")
-            .or_else(|| {
-                catalog
-                    .offerable()
-                    .find_map(|provider| provider.models.first())
-                    .map(|model| Selection {
-                        instance: catalog
-                            .providers
-                            .iter()
-                            .find(|provider| provider.models.iter().any(|m| m.slug == model.slug))
-                            .map_or_else(String::new, |provider| provider.instance.clone()),
-                        model: model.slug.clone(),
-                        options: vec![],
-                    })
-            })
-            .unwrap_or(Selection {
-                instance: String::new(),
-                model: String::new(),
-                options: vec![],
-            });
-        let inventory = source.skills(
-            &moxen_agent_data::composer_menu::Destination::Project(String::new()),
-            Some(&selection),
-        );
+        let (catalog, catalog_error) = read(source);
+        let selection = first_choice(source, &catalog);
         Self {
+            slash: slash::Slash::new(inventory(source, &selection)),
             catalog,
             limits: source.limits(),
             catalog_error,
@@ -107,11 +81,85 @@ impl Pickers {
             cursor: 0,
             query: TextEdit::default(),
             edit: TextEdit::default(),
-            slash: slash::Slash::new(inventory),
             approval_pending: false,
             notice: None,
         }
     }
+
+    /// Reads the catalog again once the source has it: a live connection
+    /// answers after the window is already up, and the composer's model,
+    /// effort and mode menus are empty until it does. Keeps the choice the
+    /// person made when the server still offers it, and says whether
+    /// anything moved so the frame can skip the redraw.
+    pub fn refresh(&mut self, source: &dyn ThreadSource) -> bool {
+        let (catalog, catalog_error) = read(source);
+        if Arc::ptr_eq(&catalog, &self.catalog) && catalog_error == self.catalog_error {
+            return false;
+        }
+        self.catalog = catalog;
+        self.catalog_error = catalog_error;
+        self.limits = source.limits();
+        let offered = |selection: &Selection| {
+            self.catalog
+                .provider(&selection.instance)
+                .is_some_and(|provider| {
+                    provider
+                        .offerable_models(Some(&selection.model))
+                        .any(|model| model.slug == selection.model)
+                })
+        };
+        if !offered(&self.selection) {
+            self.selection = first_choice(source, &self.catalog);
+        }
+        self.slash = slash::Slash::new(inventory(source, &self.selection));
+        true
+    }
+}
+
+/// The catalog and what went wrong reading it, as the source holds them now.
+fn read(source: &dyn ThreadSource) -> (Arc<Catalog>, Option<String>) {
+    match source.catalog() {
+        CatalogState::Ready(catalog) => (catalog, None),
+        CatalogState::Failed(why) => (Arc::new(Catalog::default()), Some(why)),
+        CatalogState::Loading => (Arc::new(Catalog::default()), None),
+    }
+}
+
+/// The model a new draft starts on: the one the project's newest thread runs
+/// on, else the first an offerable provider lists.
+fn first_choice(source: &dyn ThreadSource, catalog: &Catalog) -> Selection {
+    source
+        .project_selection("")
+        .or_else(|| {
+            catalog
+                .offerable()
+                .find_map(|provider| provider.models.first())
+                .map(|model| Selection {
+                    instance: catalog
+                        .providers
+                        .iter()
+                        .find(|provider| provider.models.iter().any(|m| m.slug == model.slug))
+                        .map_or_else(String::new, |provider| provider.instance.clone()),
+                    model: model.slug.clone(),
+                    options: vec![],
+                })
+        })
+        .unwrap_or(Selection {
+            instance: String::new(),
+            model: String::new(),
+            options: vec![],
+        })
+}
+
+/// What the composer's `/` and `$` menus offer for that model.
+fn inventory(
+    source: &dyn ThreadSource,
+    selection: &Selection,
+) -> Option<Arc<Result<Inventory, String>>> {
+    source.skills(
+        &moxen_agent_data::composer_menu::Destination::Project(String::new()),
+        Some(selection),
+    )
 }
 
 impl Pickers {

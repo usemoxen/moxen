@@ -1,0 +1,316 @@
+//! The app's live source: the Moxen server, read through the stdio bridge the
+//! old desktop app held (`moxen_agent_data::live`, `moxen_agent_data::client`).
+//!
+//! Everything the window reads comes from here: the sidebar's rows are the
+//! server's own threads under its own ids, and the transcript, the inspector,
+//! the palette, settings and the stats screen all reach the same connection
+//! through `server()` and `server_mut()`.
+//!
+//! Connecting never touches the UI thread. The source hands the connection to
+//! `moxen_agent_data::live`, which opens it on a thread of its own, so the
+//! window draws the fixtures' shape while the handshake runs and this file
+//! only copies what arrived.
+
+use std::collections::HashMap;
+
+use moxen_agent_data::{
+    attachments::Prompt,
+    catalog::CatalogState,
+    live::ServerSource,
+    model::{Connection, NewThread, ThreadId, ThreadSource as Source},
+    wire::WireError,
+};
+use moxen_ui::controls::Status;
+
+use crate::{
+    fixtures::{Draft, Project, Snapshot, Thread, ThreadSource},
+    words,
+};
+
+pub struct Live {
+    server: ServerSource,
+    /// The rows the sidebar and the titlebar read, rebuilt whenever the
+    /// connection's data changes: the trait hands out a reference, so the
+    /// source keeps the copy instead of building one per frame.
+    snapshot: Snapshot,
+    /// Row id (the thread's id on the wire) → the source's own thread id.
+    rows: HashMap<String, ThreadId>,
+    threads: HashMap<ThreadId, String>,
+    /// The revision `snapshot` was built from; `None` until the first.
+    revision: Option<u64>,
+}
+
+impl Live {
+    /// Opens the connection a `--server` names, or this machine's when it
+    /// names none. An unusable `--server` is kept as the failure it is, so
+    /// the window can say why instead of falling back to the fixtures.
+    pub fn desktop(target: Result<Option<String>, WireError>) -> Self {
+        let mut live = Self {
+            server: ServerSource::desktop(target),
+            snapshot: Snapshot {
+                projects: vec![],
+                threads: vec![],
+                machines: vec![words::this_machine().to_string()],
+            },
+            rows: HashMap::new(),
+            threads: HashMap::new(),
+            revision: None,
+        };
+        let revision = live.server.revision();
+        live.rebuild(revision);
+        live
+    }
+
+    /// The project a draft starts in: the sidebar's chips index `projects`,
+    /// the server reads its id.
+    fn project_id(&self, at: usize) -> Option<String> {
+        self.server
+            .projects()
+            .get(at)
+            .map(|project| project.id.clone())
+    }
+
+    /// The provider a row's mark draws, from the catalog's own instance:
+    /// `claudeAgent` is the `claude` mark, and a provider Moxen does not
+    /// know yet draws its monogram or the bare placeholder.
+    fn provider_of(&self, id: ThreadId) -> String {
+        let Some(selection) = self.server.selection(id) else {
+            return String::new();
+        };
+        let CatalogState::Ready(catalog) = self.server.catalog() else {
+            return String::new();
+        };
+        catalog
+            .provider(&selection.instance)
+            .map(|provider| provider.settings_kind().to_string())
+            .unwrap_or_default()
+    }
+
+    /// The branch a row shows, when a read of the thread's Git has answered:
+    /// the rows never wait on it, and a thread with no checkout keeps the
+    /// line out.
+    fn branch_of(&self, id: ThreadId) -> String {
+        let git = self.server.git(id);
+        git.overview
+            .as_ref()
+            .and_then(|overview| overview.checked_out())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// Rebuilds the rows from what the source holds now. `revision` is read
+    /// *before* the data: an update that lands while this reads is then newer
+    /// than the revision recorded here, so the next frame picks it up instead
+    /// of the change being lost.
+    fn rebuild(&mut self, revision: u64) {
+        let projects: Vec<Project> = self
+            .server
+            .projects()
+            .into_iter()
+            .map(|project| Project {
+                name: project.title,
+                branch: String::new(),
+            })
+            .collect();
+        let listed = self.server.list_threads();
+        let order = self.server.order(false);
+        let mut parent: HashMap<ThreadId, String> = HashMap::new();
+        for &id in &order {
+            let uuid = self.server.thread_uuid(id).unwrap_or_default();
+            for child in self.server.children(id) {
+                parent.entry(child).or_insert_with(|| uuid.clone());
+            }
+        }
+        let mut threads = Vec::with_capacity(order.len());
+        let mut rows = HashMap::with_capacity(order.len());
+        let mut back = HashMap::with_capacity(order.len());
+        for &id in &order {
+            let Some(thread) = listed.get(id) else {
+                continue;
+            };
+            let uuid = self
+                .server
+                .thread_uuid(id)
+                .filter(|uuid| !uuid.is_empty())
+                .unwrap_or_else(|| format!("thread-{id}"));
+            let project = self
+                .server
+                .project_id(id)
+                .and_then(|wanted| {
+                    self.server
+                        .projects()
+                        .iter()
+                        .position(|project| project.id == wanted)
+                })
+                .unwrap_or(0);
+            rows.insert(uuid.clone(), id);
+            back.insert(id, uuid.clone());
+            threads.push(Thread {
+                id: uuid,
+                project,
+                title: thread.title.clone(),
+                // The source's own status word says what the row's summary
+                // line cannot: "Up next" and "Snoozed" both draw quietly.
+                detail: thread.status.label().to_string(),
+                age: thread.activity.clone(),
+                status: status(thread.status),
+                branch: self.branch_of(id),
+                worktree: false,
+                provider: self.provider_of(id),
+                parent: parent.get(&id).cloned(),
+                settled: self.server.sidebar_section(id).unwrap_or(thread.settled),
+            });
+        }
+        self.snapshot = Snapshot {
+            projects,
+            threads,
+            machines: vec![words::this_machine().to_string()],
+        };
+        self.rows = rows;
+        self.threads = back;
+        self.revision = Some(revision);
+    }
+}
+
+/// The thread a draft asks the server for: its message is the thread, and its
+/// model, runtime mode and interaction mode are the ones the composer's
+/// pickers show. A selection that names no model is left out — the server then
+/// starts the thread on the project's model, rather than being handed an empty
+/// one that resolves to whatever its own default is.
+fn new_thread(draft: Draft, project: Option<String>) -> NewThread {
+    NewThread {
+        project,
+        prompt: Prompt::from(draft.message),
+        runtime_mode: Some(draft.runtime_mode),
+        interaction_mode: draft.interaction_mode,
+        model: draft
+            .selection
+            .filter(|selection| !selection.instance.is_empty() && !selection.model.is_empty()),
+    }
+}
+
+/// The sidebar's own four states, from the source's six.
+fn status(status: moxen_agent_data::model::Status) -> Status {
+    use moxen_agent_data::model::Status as From;
+    match status {
+        From::Running | From::Queued => Status::Running,
+        From::Idle | From::Snoozed => Status::Done,
+        From::Error => Status::Failed,
+        From::Held => Status::Waiting,
+    }
+}
+
+impl ThreadSource for Live {
+    fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    fn submit(&mut self, draft: Draft) -> Result<(), String> {
+        let project = self.project_id(draft.project);
+        self.server.create_thread(new_thread(draft, project));
+        Ok(())
+    }
+
+    fn server(&self) -> &dyn Source {
+        &self.server
+    }
+
+    fn server_mut(&mut self) -> &mut dyn Source {
+        &mut self.server
+    }
+
+    fn thread_of(&self, row: &str) -> Option<ThreadId> {
+        self.rows.get(row).copied()
+    }
+
+    fn row_of(&self, id: ThreadId) -> Option<String> {
+        self.threads.get(&id).cloned()
+    }
+
+    fn refresh(&mut self) -> bool {
+        // The connection's revision moves on every snapshot, delta and
+        // answer, so one comparison per frame is all the following costs.
+        let revision = self.server.revision();
+        if self.revision == Some(revision) {
+            return false;
+        }
+        self.rebuild(revision);
+        true
+    }
+}
+
+/// The connection the window says out loud: `None` while it is fine, else
+/// what to draw in its place.
+pub fn trouble(source: &dyn ThreadSource) -> Option<Connection> {
+    if source.server().preview() {
+        return None;
+    }
+    match source.server().connection() {
+        Connection::Live => None,
+        other => Some(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::new_thread;
+    use crate::fixtures::Draft;
+    use moxen_agent_data::catalog::Selection;
+
+    fn draft(selection: Option<Selection>) -> Draft {
+        Draft {
+            project: 0,
+            machine: "this machine".into(),
+            environment: "a new worktree".into(),
+            mode: "Build".into(),
+            model: "test-model".into(),
+            effort: String::new(),
+            permission: "Auto-accept edits".into(),
+            message: "A thread the composer started.".into(),
+            attachments: vec![],
+            interaction_mode: "default".into(),
+            runtime_mode: "auto-accept-edits".into(),
+            selection,
+        }
+    }
+
+    /// A draft the pickers have not loaded a catalog for yet names no model;
+    /// sending it as one would have the server run the thread on its own
+    /// default. The empty selection is dropped instead.
+    #[test]
+    fn a_new_thread_carries_only_a_model_the_composer_names() {
+        let named = new_thread(
+            draft(Some(Selection {
+                instance: "harness/local".into(),
+                model: "test-model".into(),
+                options: vec![],
+            })),
+            Some("project-1".into()),
+        );
+        assert_eq!(
+            named.model.as_ref().map(|model| model.instance.as_str()),
+            Some("harness/local")
+        );
+        assert_eq!(named.interaction_mode, "default");
+        assert_eq!(named.runtime_mode.as_deref(), Some("auto-accept-edits"));
+        assert_eq!(named.project.as_deref(), Some("project-1"));
+
+        for empty in [
+            None,
+            Some(Selection {
+                instance: String::new(),
+                model: String::new(),
+                options: vec![],
+            }),
+            Some(Selection {
+                instance: "harness/local".into(),
+                model: String::new(),
+                options: vec![],
+            }),
+        ] {
+            let thread = new_thread(draft(empty), None);
+            assert!(thread.model.is_none(), "no model was named");
+            assert!(thread.project.is_none(), "a scratch thread");
+        }
+    }
+}

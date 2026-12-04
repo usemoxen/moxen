@@ -1,8 +1,25 @@
 # Moxen Agent — Rune desktop
 
-The standalone, fixture-only New thread preview. It does not read or connect to
-Moxen's server or settings, and submissions are kept only in memory. The existing
-client stays in `src/desktop`.
+The standalone Moxen Agent window. It reads Moxen's own server over the stdio
+bridge the old desktop app held (`moxen_agent_data::live` and `client`): the
+sidebar's threads, the open thread's transcript, the inspector, the palette, the
+settings table and the stats screen all come from that one connection. The
+existing client stays in `src/desktop`.
+
+Two sources stand behind the window, and everything reads through whichever is
+chosen:
+
+- **The server** — this machine's when it runs one, else a paired one named with
+  `--server <name>`. `MOXEN_DESKTOP_SOURCE=live` asks for this machine's without
+  naming it. While the connection opens the window says so; when it cannot be
+  made it says why and offers Retry, rather than drawing threads no server sent.
+  A build that does not match the running server is refused by the launcher and
+  the window shows its message, which names the fix (`moxen server stop`, then
+  run again from this build).
+- **The fixtures** — `MOXEN_DESKTOP_SOURCE=fixtures`, and every headless run
+  (`--snap`, `--tree`, `--screen`, `--fixture`). A still renders what it was
+  asked for, never whatever threads a server on the same machine happens to
+  hold.
 
 ## Run and check
 
@@ -20,6 +37,15 @@ Use **Switch theme** in the command palette (Cmd/Ctrl+K) to switch between light
 and dark. Cmd/Ctrl+N returns to the draft. Enter sends to the fixture;
 Shift+Enter inserts a newline.
 
+A still of live data asks for the server explicitly, which is also how the
+end-to-end check takes its pictures (see `NOTES.md`, "Live end to end check").
+`--server` names a paired server, so this machine's own is asked for with the
+environment instead:
+
+```sh
+MOXEN_DESKTOP_SOURCE=live cargo run --locked -p moxen-agent -- --snap .private/live.png --settle
+```
+
 macOS is the only desktop target for now. The macOS-only `rune` CI job runs
 the three Rust checks from this workspace and fetches the pinned Git
 dependency. A GPU is required for the screenshot path, not for the unit tests.
@@ -36,8 +62,7 @@ cargo shot .private/light.png --theme light --scene evening --at 1.2
 cargo run --locked -p moxen-agent -- --snap .private/small.png --theme dark --scene evening --size 1280x800 --scale 2
 ```
 
-The screens this slice adds snapshot the same way, reading a fixture source
-(never a server):
+The screens this slice adds snapshot the same way, reading the fixture source:
 
 ```sh
 cargo run --locked -p moxen-agent -- --snap .private/palette.png --theme dark --screen palette

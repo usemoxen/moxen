@@ -7,7 +7,6 @@
 use moxen_agent_data::{
     catalog::CatalogState,
     language::{self, message},
-    model::ThreadSource,
     settings::{Choice, ModelPriceField, SettingValue, SettingView, Snapshot},
 };
 use moxen_ui::{
@@ -26,7 +25,7 @@ use super::Editor;
 pub fn view(s: &State, theme: Theme, editor: &Editor, width: f32) -> El {
     let ui = &s.settings;
     let t = theme.palette();
-    let Some(arc) = ui.snapshot() else {
+    let Some(arc) = ui.snapshot(s.source.server()) else {
         return col();
     };
     let Ok(snapshot) = arc.as_ref() else {
@@ -212,7 +211,7 @@ fn web_order(s: &State, theme: Theme, snapshot: &Snapshot, view: &SettingView, w
                         move |s: &mut State| {
                             let mut ids = ids.clone();
                             ids.swap(rank - 1, rank - 2);
-                            s.settings.set(&key, &ids.join(","));
+                            s.settings.set(s.source.server_mut(), &key, &ids.join(","));
                         },
                     )
                     .rotate(180.),
@@ -228,7 +227,7 @@ fn web_order(s: &State, theme: Theme, snapshot: &Snapshot, view: &SettingView, w
                     move |s: &mut State| {
                         let mut ids = ids.clone();
                         ids.swap(rank - 1, rank);
-                        s.settings.set(&key, &ids.join(","));
+                        s.settings.set(s.source.server_mut(), &key, &ids.join(","));
                     },
                 ));
             }
@@ -245,7 +244,7 @@ fn web_order(s: &State, theme: Theme, snapshot: &Snapshot, view: &SettingView, w
                         .filter(|(at, _)| *at != rank - 1)
                         .map(|(_, id)| id.clone())
                         .collect();
-                    s.settings.set(&key, &ids.join(","));
+                    s.settings.set(s.source.server_mut(), &key, &ids.join(","));
                 },
             ));
         } else if !locked_now {
@@ -260,7 +259,7 @@ fn web_order(s: &State, theme: Theme, snapshot: &Snapshot, view: &SettingView, w
                 .on_press(move |s: &mut State| {
                     let mut ids = ids.clone();
                     ids.push(id.clone());
-                    s.settings.set(&key, &ids.join(","));
+                    s.settings.set(s.source.server_mut(), &key, &ids.join(","));
                 })
                 .child(
                     text(language::desktop("Rank", "Ordenar"))
@@ -500,7 +499,8 @@ fn checklist(
                 } else {
                     names.push(name.clone());
                 }
-                s.settings.set(&key, &names.join(","));
+                s.settings
+                    .set(s.source.server_mut(), &key, &names.join(","));
             });
         }
         body = body.child(row_el);
@@ -568,7 +568,7 @@ fn model_overrides(
         (None, _) => (vec![], None),
     };
     // The models: the catalog's for this provider, then any the maps name.
-    let catalog = match ui.source.catalog() {
+    let catalog = match s.source.server().catalog() {
         CatalogState::Ready(catalog) => Some(catalog),
         _ => None,
     };
@@ -698,7 +698,7 @@ fn model_overrides(
                         t,
                         move |s: &mut State| {
                             let text = with_override(&key, &snapshot_text(s, &key), &slug, None);
-                            s.settings.set(&key, &text);
+                            s.settings.set(s.source.server_mut(), &key, &text);
                         },
                     )
                 },
@@ -730,7 +730,7 @@ fn model_overrides(
                     .on_press(move |s: &mut State| {
                         let text =
                             with_override(&key, &snapshot_text(s, &key), &slug, Some(&value));
-                        s.settings.set(&key, &text);
+                        s.settings.set(s.source.server_mut(), &key, &text);
                     })
                     .child(text(label).font(type_::SMALL).color(if chosen {
                         t.accent_ink
@@ -774,7 +774,7 @@ fn model_overrides(
                             let value = SettingValue::Number(stop).wire();
                             let text =
                                 with_override(&key, &snapshot_text(s, &key), &slug, Some(&value));
-                            s.settings.set(&key, &text);
+                            s.settings.set(s.source.server_mut(), &key, &text);
                         })
                         .child(
                             text(handoff_tokens_label(stop))
@@ -924,7 +924,7 @@ fn map_get(view: &Option<SettingView>, slug: &str) -> Option<String> {
 
 fn snapshot_text(s: &State, key: &str) -> String {
     s.settings
-        .snapshot()
+        .snapshot(s.source.server())
         .and_then(|arc| match arc.as_ref() {
             Ok(snapshot) => snapshot.find(key).map(|view| view.value.wire()),
             Err(_) => None,
@@ -986,7 +986,7 @@ fn model_prices(
         }
         _ => None,
     };
-    let catalog = match ui.source.catalog() {
+    let catalog = match s.source.server().catalog() {
         CatalogState::Ready(catalog) => Some(catalog),
         _ => None,
     };
@@ -1090,7 +1090,8 @@ fn price_field_cell(
                     let current = snapshot_text(s, &setting_key);
                     let updated =
                         moxen_agent_data::settings::with_model_price(&current, slug.as_str(), next);
-                    s.settings.set(&setting_key, &updated);
+                    s.settings
+                        .set(s.source.server_mut(), &setting_key, &updated);
                     s.settings.drafts.remove(&draft_key_submit);
                 }
                 Err(error) => {

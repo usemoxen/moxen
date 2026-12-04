@@ -27,7 +27,7 @@ pub fn view(s: &State, theme: Theme, snapshot: Option<&Snapshot>, width: f32) ->
         }
         page if page.starts_with("provider:") => {
             let mut out = super::providers::page(s, theme, snapshot, width);
-            out.extend(generic(ui, snapshot, theme, width));
+            out.extend(generic(s, ui, snapshot, theme, width));
             return out;
         }
         _ => {}
@@ -36,12 +36,12 @@ pub fn view(s: &State, theme: Theme, snapshot: Option<&Snapshot>, width: f32) ->
     if ui.page == "interface" {
         out.push(look_cards(s, theme));
     }
-    out.extend(generic(ui, snapshot, theme, width));
+    out.extend(generic(s, ui, snapshot, theme, width));
     out
 }
 
 /// The section's rows, grouped the way the table groups them.
-fn generic(ui: &Ui, snapshot: &Snapshot, theme: Theme, width: f32) -> Vec<El> {
+fn generic(s: &State, ui: &Ui, snapshot: &Snapshot, theme: Theme, width: f32) -> Vec<El> {
     let section = &ui.page;
     let views: Vec<&moxen_agent_data::settings::SettingView> = snapshot
         .settings
@@ -77,7 +77,14 @@ fn generic(ui: &Ui, snapshot: &Snapshot, theme: Theme, width: f32) -> Vec<El> {
     for (at, (group, rows)) in groups.iter().enumerate() {
         let mut els: Vec<El> = Vec::new();
         for at in rows {
-            els.extend(render::setting_row(ui, snapshot, views[*at], theme, width));
+            els.extend(render::setting_row(
+                s.source.server(),
+                ui,
+                snapshot,
+                views[*at],
+                theme,
+                width,
+            ));
         }
         let title = if group.is_empty() {
             None

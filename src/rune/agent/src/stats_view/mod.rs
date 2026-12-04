@@ -4,8 +4,6 @@
 
 use moxen_agent_data::{
     language::{self, message},
-    mock::MockSource,
-    model::ThreadSource,
     stats::{self as usage, StatsRange},
 };
 use moxen_ui::{Palette, Theme, controls::button, field, marks, tokens::type_};
@@ -13,28 +11,38 @@ use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
 
 use crate::State;
 
-/// Everything the screen carries between frames. The mock source is the
-/// desktop's own answer store; the live server is never read.
+/// Everything the screen carries between frames. The numbers come from the
+/// app's own source: a live window reads the server's stats answer, a still
+/// reads the fixture's.
 #[derive(Default)]
 pub struct Ui {
     pub open: bool,
     pub range: StatsRange,
-    pub source: MockSource,
 }
 
 /// Open the screen, with the range the snapshot or the caller asked for.
 pub fn open(s: &mut State, range: Option<&str>) {
     s.stats.open = true;
-    s.stats.range = match range {
-        Some("7d") => StatsRange::Day7,
-        Some("30d") => StatsRange::Month30,
-        _ => StatsRange::All,
-    };
+    choose(
+        s,
+        range.map_or(s.stats.range, |range| match range {
+            "7d" => StatsRange::Day7,
+            "30d" => StatsRange::Month30,
+            _ => StatsRange::All,
+        }),
+    );
+}
+
+/// Show one range: the source reads it, so a live window asks its server and
+/// a fixture answers from what it already holds.
+fn choose(s: &mut State, range: StatsRange) {
+    s.stats.range = range;
+    s.source.server_mut().read_stats(range);
 }
 
 pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     let t = theme.palette();
-    let Some(state) = s.stats.source.stats(s.stats.range) else {
+    let Some(state) = s.source.server().stats(s.stats.range) else {
         return empty(theme);
     };
     let mut out = col().key("stats").w_full().grow(1.).min_h(0.).gap(16.);
@@ -100,7 +108,7 @@ fn header(s: &State, theme: Theme) -> El {
             } else {
                 Color::TRANSPARENT
             })
-            .on_press(move |s: &mut State| s.stats.range = range)
+            .on_press(move |s: &mut State| choose(s, range))
             .child(
                 text(message(key))
                     .font(if chosen { type_::UI_MEDIUM } else { type_::UI })

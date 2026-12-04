@@ -1,7 +1,8 @@
 //! The settings window: a searchable rail of the server's own sections and a
 //! page of rows rendered from the settings table, never from a key list of
-//! the client's. It runs on the mock source only; the live server is never
-//! connected to from here.
+//! the client's. Every read and every write goes through the app's own
+//! source, so a live window edits the server's table and a still edits the
+//! fixture's.
 
 pub mod editors;
 pub mod listeditor;
@@ -14,7 +15,6 @@ use std::collections::HashMap;
 
 use moxen_agent_data::{
     language::{self, message},
-    mock::MockSource,
     model::ThreadSource,
     settings::{SETTING_SECTIONS, SettingKind, Snapshot},
 };
@@ -64,7 +64,6 @@ impl Editor {
 /// fixture mock; the real server is reached only by the live client, which
 /// this preview never starts.
 pub struct Ui {
-    pub source: MockSource,
     pub open: bool,
     pub page: String,
     pub search: TextEdit,
@@ -94,7 +93,6 @@ pub struct Ui {
 impl Default for Ui {
     fn default() -> Self {
         Self {
-            source: MockSource::new(),
             open: false,
             page: "general".into(),
             search: TextEdit::default(),
@@ -115,13 +113,16 @@ impl Default for Ui {
 
 impl Ui {
     /// The snapshot the page renders from, once the first read has answered.
-    pub fn snapshot(&self) -> Option<std::sync::Arc<Result<Snapshot, String>>> {
-        self.source.settings()
+    pub fn snapshot(
+        &self,
+        source: &dyn ThreadSource,
+    ) -> Option<std::sync::Arc<Result<Snapshot, String>>> {
+        source.settings()
     }
 
     /// Apply one scalar edit through the server's own validation.
-    pub fn set(&mut self, key: &str, value: &str) {
-        let Some(snapshot) = self.snapshot() else {
+    pub fn set(&mut self, source: &mut dyn ThreadSource, key: &str, value: &str) {
+        let Some(snapshot) = self.snapshot(source) else {
             return;
         };
         let Ok(snapshot) = snapshot.as_ref() else {
@@ -133,7 +134,7 @@ impl Ui {
         match moxen_agent_data::settings::normalize_setting_value(&view.kind, value) {
             Ok(value) => {
                 self.errors.remove(key);
-                self.source.set_setting(key, &value);
+                source.set_setting(key, &value);
                 if key == "ui.language" {
                     language::apply(Some(value.as_str()), None);
                 }
@@ -145,30 +146,30 @@ impl Ui {
     }
 
     /// Pick up whatever the source wants to say after an action.
-    pub fn collect(&mut self) {
-        if let Some(notice) = self.source.take_settings_notice() {
+    pub fn collect(&mut self, source: &mut dyn ThreadSource) {
+        if let Some(notice) = source.take_settings_notice() {
             self.notice = Some((notice.text, notice.error));
         }
     }
 
     /// Open the window on a page, reading what that page needs.
-    pub fn open_page(&mut self, page: &str) {
+    pub fn open_page(&mut self, source: &mut dyn ThreadSource, page: &str) {
         self.page = page.to_string();
         self.editor = None;
         self.list = None;
         self.add = None;
         self.hit = None;
         self.select = None;
-        if self.snapshot().is_none() {
-            self.source.read_settings();
-            self.apply_language();
+        if self.snapshot(source).is_none() {
+            source.read_settings();
+            self.apply_language(source);
         }
-        self.read_for_page(page);
+        self.read_for_page(source, page);
     }
 
     /// Re-read the interface language the table carries.
-    pub fn apply_language(&mut self) {
-        let Some(snapshot) = self.snapshot() else {
+    pub fn apply_language(&mut self, source: &dyn ThreadSource) {
+        let Some(snapshot) = self.snapshot(source) else {
             return;
         };
         let Ok(snapshot) = snapshot.as_ref() else {
@@ -183,35 +184,35 @@ impl Ui {
         language::apply(value.as_deref(), None);
     }
 
-    fn read_for_page(&mut self, page: &str) {
+    fn read_for_page(&mut self, source: &mut dyn ThreadSource, page: &str) {
         if page == "providers" || page.starts_with("provider:") {
-            self.source.read_provider_accounts();
-            self.source.read_limits();
-            self.source.read_updates();
+            source.read_provider_accounts();
+            source.read_limits();
+            source.read_updates();
         }
         match page {
             "memory-manager" => {
-                self.source.read_memories(None);
-                self.source.read_embeddings();
+                source.read_memories(None);
+                source.read_embeddings();
             }
             "skills" => {
-                self.source.read_managed_skills(None);
+                source.read_managed_skills(None);
             }
             "general" => {
-                self.source.read_remote();
-                self.source.read_updates();
+                source.read_remote();
+                source.read_updates();
             }
             "provider:acp" => {
-                self.source.read_acp_registry(false);
+                source.read_acp_registry(false);
             }
             _ => {}
         }
     }
 
-    pub fn toggle(&mut self) {
+    pub fn toggle(&mut self, source: &mut dyn ThreadSource) {
         self.open = !self.open;
         if self.open {
-            self.open_page(&self.page.clone());
+            self.open_page(source, &self.page.clone());
         } else {
             self.notice = None;
         }
@@ -394,7 +395,7 @@ fn search_hits(ui: &Ui, snapshot: Option<&Snapshot>) -> Vec<Hit> {
 pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     let ui = &s.settings;
     let t = theme.palette();
-    let snapshot_arc = ui.snapshot();
+    let snapshot_arc = ui.snapshot(s.source.server());
     let snapshot_ref: Option<&Snapshot> = snapshot_arc
         .as_deref()
         .and_then(|result| result.as_ref().ok());
@@ -457,7 +458,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                     t,
                 )
                 .on_press(move |s: &mut State| {
-                    s.settings.open_page(page.as_str());
+                    s.settings.open_page(s.source.server_mut(), page.as_str());
                     s.settings.hit = Some(hit_label.clone());
                     s.settings.search = TextEdit::default();
                 })
@@ -503,7 +504,9 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                         rune::Color::TRANSPARENT
                     })
                     .checked(selected)
-                    .on_press(move |s: &mut State| s.settings.open_page(page.as_str()))
+                    .on_press(move |s: &mut State| {
+                        s.settings.open_page(s.source.server_mut(), page.as_str())
+                    })
                     .child(nav_icon(&section, t))
                     .child(
                         text(label)
@@ -573,16 +576,19 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         .px(28.)
         .pt(6.)
         .pb(40.);
-    if ui.snapshot().is_none() {
+    if ui.snapshot(s.source.server()).is_none() {
         inner = inner.child(
             text(message("settings.reading"))
                 .font(type_::UI)
                 .color(t.ink_3),
         );
-    } else if let Some(error) = ui.snapshot().and_then(|result| match result.as_ref() {
-        Ok(_) => None,
-        Err(error) => Some(error.clone()),
-    }) {
+    } else if let Some(error) =
+        ui.snapshot(s.source.server())
+            .and_then(|result| match result.as_ref() {
+                Ok(_) => None,
+                Err(error) => Some(error.clone()),
+            })
+    {
         inner = inner.child(field::inline_notice("settings-error", &error, true, t));
     } else if let Some(editor) = &ui.editor {
         inner = inner.child(editors::view(s, theme, editor, page_width));
@@ -642,13 +648,13 @@ fn title_style() -> rune::tok::TextStyle {
 /// Open the window from outside (the gear, the shortcut, a snapshot run).
 pub fn open(s: &mut State, page: &str) {
     s.settings.open = true;
-    s.settings.open_page(page);
+    s.settings.open_page(s.source.server_mut(), page);
 }
 
 /// Open the structured editor for one setting key (the snapshot `--editor`
 /// flag), so the editors can be rendered headlessly.
 pub fn open_editor(s: &mut State, key: &str) {
-    let Some(arc) = s.settings.snapshot() else {
+    let Some(arc) = s.settings.snapshot(s.source.server()) else {
         return;
     };
     let Ok(snapshot) = arc.as_ref() else {

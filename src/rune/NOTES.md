@@ -48,6 +48,146 @@ use `c56b9816d8d158be506981168018cf5421a5a4db`.
   run. The probe closed its own window; frontmost polling detected an ASN change
   but did not log its identity, so it does not prove that focus stayed untouched.
 
+## Connection lifecycle
+
+`moxen_agent_data::live` opens the stdio bridge on a thread of its own and
+publishes what arrives into one mutex-guarded state. Nothing the window calls
+waits on the network: `list_threads`, `messages`, `git`, `catalog` and the rest
+lock that state and copy, and every command (`send_message`, `stop`, `decide`,
+`set_setting`, a thread action) clones the `Arc<Wire>` under the same brief lock
+and dispatches on a spawned thread. The write to the bridge is therefore never
+on the UI thread either. `poll` adds one `revision()` read per frame and rebuilds
+the sidebar's rows only when the revision moved, which is once per snapshot or
+delta, not per frame.
+
+Three states are drawn instead of the app while the connection is not live:
+`Connecting`/`Starting` (a sentence, no controls) and `Failed` (the launcher's
+or the server's own message, with Retry). A failed connection is asked for
+again on its own: a second after the first failure, then 2, 4, 8, 16, and every
+30 seconds after that, so a server that restarts comes back without a click.
+Two failures are never retried, per the "mismatched builds fail directly"
+decision: `BUILD_MISMATCH` (the message already names the fix — `moxen server
+stop`, then start Moxen again from this build) and `INVALID_SERVER` (a
+`--server` with no name after it). The window shows the failure's code and
+message verbatim, so a mismatch reads as the launcher writes it.
+
+## Live end to end check
+
+The window was driven against a real, isolated Moxen server from this checkout,
+with a stand-in model endpoint instead of a provider: no account, no key, no
+real turn. Everything below ran with a temp store; the commands are the ones
+that were run, with the temp folder written as `<tmp>`.
+
+One temp folder holds the store, the config, the socket and a launcher wrapper
+for the CLI in this checkout:
+
+```sh
+TMP=$(mktemp -d) && cd "$TMP" && pwd -P    # macOS /tmp is a symlink: resolve it
+mkdir -p store work
+printf '#!/bin/sh\nexec bun <checkout>/src/cli/index.ts "$@"\n' > moxen.sh
+chmod +x moxen.sh
+```
+
+`config.json` in that folder names a Moxen Harness profile pointing at a local
+stand-in (`<tmp>/fake-provider.ts`: a Bun server on 127.0.0.1:18899 answering
+`POST /v1/chat/completions` with one fixed SSE reply):
+
+```json
+{"providers": {"harness": {"enabled": true, "profiles": [{"id": "local",
+  "apiFormat": "chat", "baseUrl": "http://127.0.0.1:18899/v1",
+  "models": [{"id": "test-model", "contextWindow": 32768}]}]}}}
+```
+
+Every process below is started with these three set in the same command, so a
+missed export can never reach the real store or the real server:
+
+```sh
+export MOXEN_STORE_ROOT="$TMP/store" MOXEN_CONFIG="$TMP/config.json" \
+       MOXEN_SERVER_ENDPOINT="$TMP/server.sock" MOXEN_DESKTOP_CLI="$TMP/moxen.sh"
+```
+
+1. The stand-in endpoint, then the isolated server in the foreground. Note the
+   server's own PID from its first line; it is the only process this check may
+   stop.
+
+   ```sh
+   bun "$TMP/fake-provider.ts" &
+   bun <checkout>/src/cli/index.ts server start    # prints "(pid N)"
+   ```
+
+2. A project and one thread in it, so the sidebar has something real to list.
+   A first turn runs against the stand-in.
+
+   ```sh
+   cd "$TMP/work" && git init -b main . && git add -A && git commit -m init
+   bun <checkout>/src/cli/index.ts threads create --cwd "$TMP/work" \
+       --prompt "Say hello to the end-to-end check." \
+       --provider harness/local --model test-model --checkout current --open none
+   ```
+
+3. The window itself, headless: the same state, `poll` and `view` the app runs,
+   with no window. It waits for the connection, lists the threads, opens one,
+   sends a message into it, starts a new thread from the draft, and waits for
+   that thread's first reply. Exit code 0 means every step happened.
+
+   ```sh
+   cd <checkout>/src/rune
+   MOXEN_DESKTOP_SOURCE=live cargo run --locked -j 4 -p moxen-agent -- --check-live
+   ```
+
+   What it printed, against this checkout:
+
+   ```
+   check-live: connected
+   check-live: 1 sidebar rows over 1 source threads
+   check-live: first row "<uuid>" -> thread Some(0)
+   check-live: opened "The fake provider answers" with 0 rows
+   check-live: new row "you: Say hello to the end-to-end check."
+   check-live: new row "agent: The fake provider answers."
+   check-live: the draft's model is Selection { instance: "harness/local", model: "test-model", options: [] }
+   check-live: started thread Some(1) "A thread the end-to-end check started."
+   check-live: row "you: A thread the end-to-end check started."
+   check-live: row "agent: The fake provider answers."
+   check-live: all steps passed
+   ```
+
+4. The two stills, dark, 1440 × 900 points at 2×, waited for with `--settle` so
+   the connection and the transcript are in them:
+
+   ```sh
+   MOXEN_DESKTOP_SOURCE=live cargo run --locked -j 4 -p moxen-agent -- \
+       --snap "$TMP/live-sidebar.png" --theme dark --scene still --size 1440x900 --scale 2 --settle
+   MOXEN_DESKTOP_SOURCE=live cargo run --locked -j 4 -p moxen-agent -- \
+       --snap "$TMP/live-thread.png" --theme dark --scene still --size 1440x900 --scale 2 --settle --screen thread
+   ```
+
+   Both were inspected. The sidebar reads the project `work` with its badge, both
+   server threads with their own ages, and the composer's model chip says the
+   harness profile's own model; the usage line the fixtures carry is gone, since
+   a live window has no reading to draw there. The thread still shows the
+   server's transcript — the message sent from the app, and the stand-in's reply
+   under `test-model` — with the sidebar row selected.
+
+5. Shutting it down: only the process this check started, then the temp folder.
+
+   ```sh
+   kill <server pid>
+   rm -rf "$TMP"
+   ```
+
+The check found, in this order: the sidebar's rows rebuilt from a revision read
+*after* the data (so the first snapshot was missed and the sidebar stayed empty),
+nothing telling the source which thread is focused (so the transcript never
+subscribed), a transcript that stayed on its empty state after rows arrived, a
+draft that submitted an empty model selection, the fixtures' plan-usage line
+drawn in a live window, and a lone branch glyph beside an empty branch name.
+All six are fixed in the commit that follows.
+
+The one blocking call in `poll` is not the network: the first frame of the
+notifier (its listener registration) takes 27–34 ms in a debug build, once per
+process — Rune's own `poll` warning. Every source call in `poll` only locks the
+connection's state, and the network itself is on the source's threads.
+
 ## Fidelity before further fixes
 
 I inspected the actual 2880 × 1800 dark and light renders and the 2560 × 1600

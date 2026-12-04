@@ -177,6 +177,7 @@ pub fn ranked_ids(view: &SettingView) -> Vec<String> {
 /// One setting's row: label, description, the applies-when note, the inline
 /// error, and the control its kind asks for.
 pub fn setting_row(
+    data: &dyn ThreadSource,
     ui: &Ui,
     snapshot: &Snapshot,
     view: &SettingView,
@@ -205,7 +206,7 @@ pub fn setting_row(
             false,
         )
     } else {
-        control(ui, snapshot, view, theme, width)
+        control(data, ui, snapshot, view, theme, width)
     };
     let mut rows = vec![field::set_row(
         &row_key(&view.key),
@@ -277,6 +278,7 @@ fn default_option(effective: &Option<Effective>) -> (String, String) {
 
 /// The control for one setting, and whether it wants the row's full width.
 fn control(
+    data: &dyn ThreadSource,
     ui: &Ui,
     snapshot: &Snapshot,
     view: &SettingView,
@@ -332,6 +334,7 @@ fn control(
             provider_kinds,
         } => (
             catalog_control(
+                data,
                 ui,
                 snapshot,
                 view,
@@ -373,7 +376,7 @@ fn switch_control(ui: &Ui, view: &SettingView, theme: Theme) -> El {
                 Some(current) if current == "false" => "",
                 _ => "true",
             };
-            s.settings.set(&key, next);
+            s.settings.set(s.source.server_mut(), &key, next);
         });
     } else {
         switch = switch.on_toggle(move |s: &mut State| {
@@ -382,7 +385,7 @@ fn switch_control(ui: &Ui, view: &SettingView, theme: Theme) -> El {
             } else {
                 "true"
             };
-            s.settings.set(&key, next);
+            s.settings.set(s.source.server_mut(), &key, next);
         });
     }
     let _ = ui;
@@ -390,7 +393,7 @@ fn switch_control(ui: &Ui, view: &SettingView, theme: Theme) -> El {
 }
 
 fn current_of(s: &State, key: &str) -> Option<String> {
-    let arc = s.settings.snapshot()?;
+    let arc = s.settings.snapshot(s.source.server())?;
     let snapshot = match arc.as_ref() {
         Ok(snapshot) => snapshot,
         Err(_) => return None,
@@ -458,7 +461,7 @@ fn select_control(ui: &Ui, view: &SettingView, options: Vec<(String, String)>, t
                 .find(|(_, label)| label == chosen)
                 .map(|(value, _)| value.clone())
                 .unwrap_or_default();
-            s.settings.set(&key, &value);
+            s.settings.set(s.source.server_mut(), &key, &value);
         });
     if ui.errors.contains_key(&view.key) {
         select = select.invalid(true);
@@ -470,6 +473,7 @@ fn select_control(ui: &Ui, view: &SettingView, options: Vec<(String, String)>, t
 /// The provider/model/effort pickers, from the provider catalog.
 #[allow(clippy::too_many_arguments)]
 fn catalog_control(
+    data: &dyn ThreadSource,
     ui: &Ui,
     snapshot: &Snapshot,
     view: &SettingView,
@@ -479,7 +483,7 @@ fn catalog_control(
     provider_key: &Option<String>,
     provider_kinds: &[String],
 ) -> El {
-    let catalog = match ui.source.catalog() {
+    let catalog = match data.catalog() {
         CatalogState::Ready(catalog) => Some(catalog),
         _ => None,
     };
@@ -622,7 +626,7 @@ fn stepper_control(
         t,
         move |s: &mut State, next| {
             let wire = moxen_agent_data::settings::SettingValue::Number(next).wire();
-            s.settings.set(&key, &wire);
+            s.settings.set(s.source.server_mut(), &key, &wire);
         },
     )
 }
@@ -670,7 +674,8 @@ fn text_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32, multiline
                         .get(&key_for_submit)
                         .map(|edit| edit.text.clone())
                         .unwrap_or_default();
-                    s.settings.set(&key_for_submit, text.trim());
+                    s.settings
+                        .set(s.source.server_mut(), &key_for_submit, text.trim());
                     tx.focus_when_shown("settings-page", false);
                     true
                 } else {
@@ -692,7 +697,7 @@ fn text_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32, multiline
                 .get(&key2)
                 .map(|edit| edit.text.clone())
                 .unwrap_or_default();
-            s.settings.set(&key2, text.trim());
+            s.settings.set(s.source.server_mut(), &key2, text.trim());
         })
         .child(icon(&icons::CHECK, 14.).color(t.ink_2));
         return col()
@@ -712,7 +717,8 @@ fn text_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32, multiline
                 .get(&key_for_submit)
                 .map(|edit| edit.text.clone())
                 .unwrap_or_default();
-            s.settings.set(&key_for_submit, text.trim());
+            s.settings
+                .set(s.source.server_mut(), &key_for_submit, text.trim());
         })
 }
 
@@ -809,7 +815,7 @@ fn secret_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32) -> El {
             .get(&key_for_save)
             .map(|edit| edit.text.trim().to_string())
             .unwrap_or_default();
-        s.settings.set(&key_for_save, &text);
+        s.settings.set(s.source.server_mut(), &key_for_save, &text);
         s.settings.drafts.remove(&key_for_save);
     })
     .child(

@@ -1293,13 +1293,13 @@ impl ThreadSource for MockSource {
     }
     fn connection(&self) -> Connection {
         match self.experience_case.as_deref() {
-            Some("no-server") => Connection::Failed("No Moxen server is running.".into()),
+            Some("no-server") => Connection::failed("NO_SERVER", "No Moxen server is running."),
             Some("starting") => Connection::Starting,
             _ => Connection::Live,
         }
     }
     fn retry(&mut self) {
-        if self.connection() == Connection::Failed("No Moxen server is running.".into()) {
+        if self.connection() == Connection::failed("NO_SERVER", "No Moxen server is running.") {
             self.experience_case = Some("starting".into());
         }
     }

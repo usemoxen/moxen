@@ -160,38 +160,56 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette) -> El {
                     .color(ink),
             ),
         );
-    let branch = row()
+    let mut branch = row()
         .key("branch-provider")
         .w_full()
         .h(16.)
         .items_center()
-        .gap(5.)
-        .child(
+        .gap(5.);
+    // A live thread's checkout is read on request, and a thread with no
+    // checkout never has one: the row then says nothing rather than drawing a
+    // branch glyph with an empty name beside it.
+    if !thread.branch.is_empty() {
+        branch = branch
+            .child(
+                icon(
+                    if thread.worktree {
+                        &icons::WORKTREE
+                    } else {
+                        &icons::GITBRANCH
+                    },
+                    12.,
+                )
+                .color(t.ink_3),
+            )
+            .child(
+                text(&thread.branch)
+                    .font(type_::CODE_UI)
+                    .color(t.ink_3)
+                    .grow(1.)
+                    .shrink()
+                    .truncate(),
+            );
+        branch = branch.child(
             icon(
-                if thread.worktree {
-                    &icons::WORKTREE
-                } else {
-                    &icons::GITBRANCH
-                },
+                marks::mark(&thread.provider).unwrap_or(&icons::PROVIDER),
                 12.,
             )
-            .color(t.ink_3),
-        )
-        .child(
-            text(thread.branch)
-                .font(type_::CODE_UI)
-                .color(t.ink_3)
-                .grow(1.)
-                .shrink()
-                .truncate(),
-        )
-        .child(
-            icon(
-                marks::mark(thread.provider).unwrap_or(&icons::PROVIDER),
-                12.,
-            )
-            .color(marks::color(thread.provider, t)),
+            .color(marks::color(&thread.provider, t)),
         );
+    } else {
+        // No checkout to name: the provider's mark alone, at the start of the
+        // line, rather than a lone glyph at the far edge.
+        branch = branch
+            .child(
+                icon(
+                    marks::mark(&thread.provider).unwrap_or(&icons::PROVIDER),
+                    12.,
+                )
+                .color(marks::color(&thread.provider, t)),
+            )
+            .child(el().grow(1.));
+    }
     let key = format!("thread-{}", thread.id);
     let id = thread.id.clone();
     let selected = s.selected.as_deref() == Some(&id);
@@ -524,7 +542,7 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                     .child(
                         controls::icon_button("settings", "Settings", &icons::GEAR, t, true)
                             .on_press_tx(|s: &mut State, tx| {
-                                s.settings.toggle();
+                                s.settings.toggle(s.source.server_mut());
                                 tx.focus_when_shown("settings-search", false);
                             }),
                     ),
