@@ -69,9 +69,9 @@ settle a thread that is running or still has work you plan to act on.
 
 Moxen runs on Windows and macOS, and nothing you write may assume either.
 Never hardcode a path style, separator, home variable, shell, newline, or
-timing; follow the checklist in `docs/contributing.md`. If you can't run on a
-platform yourself, reason about how your change behaves there and say what you
-couldn't verify.
+timing; follow the checklist in `docs/contributing.md`, and say what you
+couldn't verify on a platform. Only the Rune desktop (`src/rune`) is
+macOS-only, until Windows desktop returns.
 
 ## Done means
 

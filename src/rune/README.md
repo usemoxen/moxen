@@ -20,10 +20,9 @@ Use **Switch theme** in the command palette (Cmd/Ctrl+K) to switch between light
 and dark. Cmd/Ctrl+N returns to the draft. Enter sends to the fixture;
 Shift+Enter inserts a newline.
 
-The macOS prototype is the only desktop target exercised so far. A separate
-macOS CI job can run the three Rust checks from this workspace with Rust 1.95 and
-fetch the pinned Git dependency. A GPU is required for the screenshot path, not
-for the unit tests.
+macOS is the only desktop target for now. The macOS-only `rune` CI job runs
+the three Rust checks from this workspace and fetches the pinned Git
+dependency. A GPU is required for the screenshot path, not for the unit tests.
 
 ## Off-screen snapshots
 
