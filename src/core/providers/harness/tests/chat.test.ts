@@ -176,6 +176,14 @@ describe("ThinkTagSplitter", () => {
     expect(join("reasoning")).toBe("plan");
   });
 
+  it("also separates <thinking> tags, which a model may write after seeing them in earlier turns", () => {
+    const splitter = new ThinkTagSplitter();
+    const pieces = [...splitter.push("<thinking>let me che"), ...splitter.push("ck</thinking>\nAnswer, then <thi"), ...splitter.push("nk>more</think> end"), ...splitter.flush()];
+    const join = (kind: string) => pieces.filter((piece) => piece.kind === kind).map((piece) => piece.text).join("");
+    expect(join("reasoning")).toBe("let me checkmore");
+    expect(join("text")).toBe("\nAnswer, then  end");
+  });
+
   it("does not hold back text that merely looks like a tag start once the stream ends", () => {
     const splitter = new ThinkTagSplitter();
     const pieces = [...splitter.push("a < b"), ...splitter.flush()];

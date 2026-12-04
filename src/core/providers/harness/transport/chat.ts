@@ -120,10 +120,16 @@ export function chatRequestBody(request: ChatRequest): Record<string, unknown> {
   return body;
 }
 
-/** Splits `<think>…</think>` out of streamed content, tolerating tags cut across chunks. */
+/** The reasoning tags a model may wrap its thinking in inside the answer text: `<think>` is the usual one, `<thinking>` appears when a model copies it from earlier turns or its own habit. */
+const REASONING_TAGS = [
+  { open: "<thinking>", close: "</thinking>" },
+  { open: "<think>", close: "</think>" },
+] as const;
+
+/** Splits `<think>…</think>` and `<thinking>…</thinking>` out of streamed content, tolerating tags cut across chunks. */
 export class ThinkTagSplitter {
   #buffer = "";
-  #inside = false;
+  #closing: string | null = null;
 
   /** Feed a chunk; get back what is reasoning and what is answer text. */
   push(chunk: string): Array<{ kind: "reasoning" | "text"; text: string }> {
@@ -141,25 +147,36 @@ export class ThinkTagSplitter {
       if (text !== "") out.push({ kind, text });
     };
     for (;;) {
-      const tag = this.#inside ? "</think>" : "<think>";
-      const at = this.#buffer.indexOf(tag);
+      const inside = this.#closing !== null;
+      const wanted: readonly string[] = inside ? [this.#closing!] : REASONING_TAGS.map((tag) => tag.open);
+      let at = -1;
+      let found = "";
+      for (const tag of wanted) {
+        const index = this.#buffer.indexOf(tag);
+        if (index >= 0 && (at < 0 || index < at)) {
+          at = index;
+          found = tag;
+        }
+      }
       if (at >= 0) {
-        emit(this.#inside ? "reasoning" : "text", this.#buffer.slice(0, at));
-        this.#buffer = this.#buffer.slice(at + tag.length);
-        this.#inside = !this.#inside;
+        emit(inside ? "reasoning" : "text", this.#buffer.slice(0, at));
+        this.#buffer = this.#buffer.slice(at + found.length);
+        this.#closing = inside ? null : (REASONING_TAGS.find((tag) => tag.open === found)?.close ?? null);
         continue;
       }
-      // Hold back a tail that could be the start of the tag until more text arrives.
+      // Hold back a tail that could be the start of a tag until more text arrives.
       let keep = 0;
       if (!final) {
-        for (let length = Math.min(tag.length - 1, this.#buffer.length); length > 0; length -= 1) {
-          if (tag.startsWith(this.#buffer.slice(this.#buffer.length - length))) {
-            keep = length;
-            break;
+        for (const tag of wanted) {
+          for (let length = Math.min(tag.length - 1, this.#buffer.length); length > keep; length -= 1) {
+            if (tag.startsWith(this.#buffer.slice(this.#buffer.length - length))) {
+              keep = length;
+              break;
+            }
           }
         }
       }
-      emit(this.#inside ? "reasoning" : "text", this.#buffer.slice(0, this.#buffer.length - keep));
+      emit(inside ? "reasoning" : "text", this.#buffer.slice(0, this.#buffer.length - keep));
       this.#buffer = this.#buffer.slice(this.#buffer.length - keep);
       return out;
     }
