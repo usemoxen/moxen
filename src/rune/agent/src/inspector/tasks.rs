@@ -1,130 +1,160 @@
-//! The Tasks tab: the thread's own todo list, as the server's last plan
-//! update carries it, with the state the prototype colours its steps by.
+//! The thread's own plan, as the section above the inspector's tab strip:
+//! a header with the done count and one segment per task, the chevron that
+//! collapses it, and the steps themselves.
 
 use moxen_agent_data::{
     language::{self, message},
     model::{Status, ThreadId},
 };
-use moxen_ui::{Theme, tokens::type_};
-use rune::{El, col, row, text};
+use moxen_ui::{Theme, controls::button, icons, tokens::type_};
+use rune::{El, col, el, icon, row, text};
 
 use crate::State;
 
-use super::{WIDTH, status_dot};
+use super::status_dot;
 
-pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
+/// How wide one segment of the header's progress meter draws.
+const SEGMENT: f32 = 33.;
+/// The gap between two segments.
+const SEGMENT_GAP: f32 = 3.5;
+
+/// The section the panel carries above its tab strip. Collapsed it hides
+/// whole, header included; with no plan yet it says so.
+pub fn section(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
     let data = s.source.server().inspector(id);
+    if data.tasks.is_empty() {
+        return col()
+            .key("inspector-tasks")
+            .w_full()
+            .px(12.)
+            .pt(12.)
+            .child(empty(theme));
+    }
+    let mut out = col()
+        .key("inspector-tasks")
+        .w_full()
+        .px(12.)
+        .pt(12.)
+        .pb(12.)
+        .gap(10.);
+    if !s.inspector.tasks_open {
+        // Collapsed: nothing of the section draws, as the reference's
+        // agents tab shows. The title bar's Tasks chip opens it again.
+        return col().key("inspector-tasks").w_full();
+    }
     let done = data
         .tasks
         .iter()
         .filter(|step| step.status == Status::Idle)
         .count();
-    let running = data
-        .tasks
-        .iter()
-        .filter(|step| step.status == Status::Running)
-        .count();
-    let open = data.tasks.len() - done - running;
-    // The catalog's summary line ends with the TUI's own "ctrl+t to hide"
-    // hint; the desktop's panel has no such key, so it stops at the dot.
-    let summary = language::fill(
-        "tasks.summary",
-        &[
-            ("{done}", &done.to_string()),
-            ("{inProgress}", &running.to_string()),
-            ("{open}", &open.to_string()),
-        ],
-    )
-    .split("· ctrl")
-    .next()
-    .unwrap_or_default()
-    .trim()
-    .trim_start_matches('(')
-    .trim_end_matches(')')
-    .to_string();
-    let mut col_el = col().key("inspector-tasks").w_full().gap(10.);
-    if data.tasks.is_empty() {
-        return empty(theme);
-    }
-    // The progress line: how much of the plan is done, as one meter.
-    let total = data.tasks.len().max(1) as f32;
-    col_el = col_el.child(
-        col()
-            .key("tasks-progress")
+    // "3 of 6": the count the reference's header carries, against the
+    // whole plan.
+    let summary = format!(
+        "{} {} {}",
+        done,
+        language::desktop("of", "de"),
+        data.tasks.len()
+    );
+    out = out.child(
+        row()
+            .key("inspector-tasks-header")
             .w_full()
-            .gap(6.)
+            .items_center()
+            .gap(8.)
             .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .gap(8.)
-                    .child(
-                        text(message("tasks.tasks_ef61"))
-                            .font(type_::UI_MEDIUM)
-                            .color(t.ink_1)
-                            .grow(1.)
-                            .min_w(0.)
-                            .wrap(),
-                    )
-                    .child(text(summary.trim()).font(type_::SMALL).color(t.ink_3)),
+                text(message("tasks.tasks_ef61"))
+                    .font(type_::UI_MEDIUM)
+                    .color(t.ink_1),
             )
+            .child(text(summary).font(type_::SMALL).color(t.ink_3))
+            .child(el().grow(1.))
+            .child(segments(&data.tasks, t))
             .child(
-                row()
-                    .w_full()
-                    .h(4.)
-                    .radius(2.)
-                    .fill(t.overlay_pressed)
-                    .child(
-                        rune::el()
-                            .h(4.)
-                            .w((WIDTH * 0.92 * done as f32 / total).min(WIDTH * 0.92))
-                            .radius(2.)
-                            .fill(t.diff_add),
-                    ),
+                button(
+                    row().size(20., 20.).center(),
+                    "inspector-tasks-toggle",
+                    message("tasks.tasks_ef61"),
+                    t,
+                )
+                .fill(rune::Color::TRANSPARENT)
+                .on_press(|s: &mut State| s.inspector.tasks_open = !s.inspector.tasks_open)
+                .child(
+                    icon(&icons::DOWN, 13.)
+                        .color(t.ink_3)
+                        .key("inspector-tasks-chevron"),
+                ),
             ),
     );
-    let mut list = col().w_full().gap(4.);
+    let mut list = col().w_full().gap(2.);
     for (at, step) in data.tasks.iter().enumerate() {
-        let color = match step.status {
-            Status::Idle => t.diff_add,
-            Status::Running => t.state_run,
-            Status::Error => t.state_fail,
-            _ => t.ink_3,
-        };
+        let running = step.status == Status::Running;
+        let color = segment_color(step.status, t);
         let filled = matches!(step.status, Status::Idle | Status::Running | Status::Error);
+        // Done steps carry a check; the rest keep their state dot.
+        let mark = if step.status == Status::Idle {
+            el().size(16., 16.)
+                .child(icon(&icons::CHECK, 13.).color(t.ink_3))
+        } else {
+            el().size(16., 16.).child(status_dot(filled, color, t))
+        };
         list = list.child(
             row()
                 .key(format!("task-{at}"))
                 .w_full()
-                .items_start()
+                .items_center()
                 .gap(8.)
-                .py(4.)
-                .child(
-                    rune::el()
-                        .size(8., 8.)
-                        .mt(4.)
-                        .child(status_dot(filled, color, t)),
-                )
+                .py(6.)
+                .px(8.)
+                .radius(6.)
+                .fill(if running {
+                    t.state_wait_soft
+                } else {
+                    rune::Color::TRANSPARENT
+                })
+                .child(mark)
                 .child(
                     text(step.title.trim())
-                        .font(if step.status == Status::Idle {
-                            type_::UI
-                        } else {
-                            type_::UI_MEDIUM
+                        .font(if running { type_::UI_MEDIUM } else { type_::UI })
+                        .color(match step.status {
+                            Status::Running => t.ink_1,
+                            Status::Idle => t.ink_2,
+                            _ => t.ink_3,
                         })
-                        .color(if step.status == Status::Idle {
-                            t.ink_3
-                        } else {
-                            t.ink_1
-                        })
-                        .w_full()
+                        .grow(1.)
+                        .min_w(0.)
                         .wrap(),
                 ),
         );
     }
-    col_el = col_el.child(list);
-    col_el
+    out = out.child(list);
+    out
+}
+
+/// The header's progress meter: one segment per task, its colour the
+/// step's own state — the plan at a glance.
+pub(crate) fn segments(steps: &[moxen_agent_data::work::Step], t: moxen_ui::Palette) -> El {
+    let mut bar = row().key("tasks-progress").gap(SEGMENT_GAP);
+    for (at, step) in steps.iter().enumerate() {
+        bar = bar.child(
+            el().key(format!("tasks-progress-segment-{at}"))
+                .w(SEGMENT)
+                .h(4.)
+                .radius(2.)
+                .fill(segment_color(step.status, t)),
+        );
+    }
+    bar
+}
+
+/// The colour one segment of the plan's meter, and one step's dot, draws.
+pub(crate) fn segment_color(status: Status, t: moxen_ui::Palette) -> rune::Color {
+    match status {
+        Status::Idle => t.ink_2,
+        Status::Running => t.state_wait,
+        Status::Error => t.state_fail,
+        _ => t.overlay_hover,
+    }
 }
 
 /// What the tab says when the thread has no plan yet.

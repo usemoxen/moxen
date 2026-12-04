@@ -1,11 +1,12 @@
-//! The thread inspector: the right-hand panel of an open thread, with the
-//! work-in-the-thread tabs the TUI's side panel carries — Tasks, Diff, Git,
-//! Context, Agents and Background — each rendered from the data crate's
-//! answers, never from a list of the client's own.
+//! The thread inspector: the right-hand panel of an open thread. The
+//! thread's own plan stands as a section above the tab strip — its header
+//! carries the done count and one segment per task — and the strip's tabs
+//! (Diff, Git, Context, Agents, Background) each render from the data
+//! crate's answers, never from a list of the client's own.
 
 use std::collections::HashSet;
 
-use moxen_agent_data::{language::message, model::ThreadId};
+use moxen_agent_data::{git::Patch, language::message, model::ThreadId};
 use moxen_ui::{Theme, controls::button, tokens::type_};
 use rune::{El, ScrollSpec, TextEdit, col, el, row, text};
 
@@ -17,6 +18,9 @@ pub mod context;
 pub mod diff;
 pub mod git;
 pub mod tasks;
+
+#[cfg(test)]
+mod tests;
 
 /// How wide the inspector column draws.
 pub const WIDTH: f32 = 380.;
@@ -57,6 +61,17 @@ impl Tab {
         }
     }
 
+    /// The tabs the strip offers. Tasks is the section above the strip, so
+    /// it has no tab of its own; `Tab::Tasks` still names the section's
+    /// own state for the snapshot run.
+    pub const STRIP: [Self; 5] = [
+        Self::Diff,
+        Self::Git,
+        Self::Context,
+        Self::Agents,
+        Self::Background,
+    ];
+
     fn from_arg(name: &str) -> Self {
         match name {
             "diff" => Self::Diff,
@@ -70,7 +85,6 @@ impl Tab {
 }
 
 /// Everything the panel carries between frames.
-#[derive(Default)]
 pub struct Ui {
     pub open: bool,
     pub tab: Tab,
@@ -78,6 +92,10 @@ pub struct Ui {
     pub thread: ThreadId,
     /// The Diff tab's own state, rebuilt from the thread's patch on open.
     pub diff: rune_kit::diff::DiffState,
+    /// Whether the tasks section stands open above the tab row. Collapsed
+    /// it hides whole, header included, as the reference's agents tab
+    /// shows; the title bar's Tasks chip opens it again.
+    pub tasks_open: bool,
     /// Which agents stand expanded, by id.
     pub agents_open: HashSet<String>,
     /// Which background tasks show their output, by id.
@@ -86,6 +104,22 @@ pub struct Ui {
     pub commit: TextEdit,
     /// The line the last action left.
     pub notice: Option<String>,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            open: false,
+            tab: Tab::Tasks,
+            thread: ThreadId::default(),
+            diff: rune_kit::diff::DiffState::default(),
+            tasks_open: true,
+            agents_open: HashSet::new(),
+            outputs_open: HashSet::new(),
+            commit: TextEdit::default(),
+            notice: None,
+        }
+    }
 }
 
 impl Ui {
@@ -114,57 +148,16 @@ pub fn thread_id(_: &State) -> ThreadId {
     0
 }
 
-/// The whole panel: a tab strip over the tab's scrolled content.
+/// The whole panel: the collapsible tasks section over the tab strip, and
+/// the chosen tab's scrolled content under it — one scroll, laid out the
+/// way the reference flows them.
 pub fn view(s: &State, theme: Theme, height: f32) -> El {
     let t = theme.palette();
     let id = s.inspector.thread;
-    let mut strip = row()
-        .key("inspector-tabs")
-        .w_full()
-        .h(36.)
-        .items_center()
-        .gap(2.)
-        .px(8.)
-        .border_sides([0., 0., 1., 0.], t.line_1)
-        .child(el().grow(1.));
-    for tab in [
-        Tab::Tasks,
-        Tab::Diff,
-        Tab::Git,
-        Tab::Context,
-        Tab::Agents,
-        Tab::Background,
-    ] {
-        let active = s.inspector.tab == tab;
-        strip = strip.child(
-            button(
-                row().h(24.).px(8.).items_center().radius(6.),
-                &format!("inspector-tab-{}", tab_label_key(tab)),
-                tab.label(),
-                t,
-            )
-            .role("tab")
-            .checked(active)
-            .fill(if active {
-                t.overlay_selected
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .on_press(move |s: &mut State| {
-                s.inspector.tab = tab;
-                if tab == Tab::Diff {
-                    s.inspector.diff = diff::state(s, thread_id(s));
-                }
-            })
-            .child(
-                text(tab.label())
-                    .font(if active { type_::UI_MEDIUM } else { type_::UI })
-                    .color(if active { t.ink_1 } else { t.ink_2 }),
-            ),
-        );
-    }
     let content = match s.inspector.tab {
-        Tab::Tasks => tasks::view(s, theme, id),
+        // Tasks has no tab of its own: the section above the strip is
+        // its content, so the area under the strip stays empty.
+        Tab::Tasks => col().key("inspector-tasks-content").w_full(),
         Tab::Diff => diff::view(s, theme, id),
         Tab::Git => git::view(s, theme, id),
         Tab::Context => context::view(s, theme, id),
@@ -178,8 +171,8 @@ pub fn view(s: &State, theme: Theme, height: f32) -> El {
         .min_w(WIDTH)
         .h_full()
         .fill(t.surface_panel)
-        .border_sides([1., 0., 0., 0.], t.line_1)
-        .child(strip)
+        // The hairline that parts the panel from the transcript.
+        .border_sides([0., 0., 0., 1.], t.line_1)
         .child(
             col()
                 .key("inspector-scroll")
@@ -188,8 +181,116 @@ pub fn view(s: &State, theme: Theme, height: f32) -> El {
                 .min_h(0.)
                 .scroll(ScrollSpec::default())
                 .scroll_edge_fade(8.)
-                .child(col().w_full().px(12.).py(12.).gap(12.).child(content)),
+                .child(
+                    col()
+                        .w_full()
+                        .child(tasks::section(s, theme, id))
+                        .child(strip(s, theme, id))
+                        .child(
+                            col()
+                                .key("inspector-content")
+                                .w_full()
+                                .px(12.)
+                                .py(12.)
+                                .gap(12.)
+                                .child(content),
+                        ),
+                ),
         )
+}
+
+/// The tab strip: one label per tab, each with its own count, the active
+/// one marked by an underline over the strip's bottom hairline.
+fn strip(s: &State, theme: Theme, id: ThreadId) -> El {
+    let t = theme.palette();
+    let mut tabs = row()
+        .key("inspector-tabs")
+        .w_full()
+        .h(40.)
+        .items_center()
+        .gap(4.)
+        .px(12.)
+        .border_sides([1., 0., 1., 0.], t.line_1);
+    for tab in Tab::STRIP {
+        let active = s.inspector.tab == tab;
+        let label = match tab_count(s, tab, id) {
+            Some(count) => format!("{} {}", tab.label(), count),
+            None => tab.label().to_string(),
+        };
+        let key = format!("inspector-tab-{}", tab_label_key(tab));
+        tabs = tabs.child(
+            button(col().key(&key).h(40.), &key, &label, t)
+                .role("tab")
+                .checked(active)
+                .on_press(move |s: &mut State| {
+                    s.inspector.tab = tab;
+                    if tab == Tab::Diff {
+                        s.inspector.diff = diff::state(s, thread_id(s));
+                    }
+                })
+                .child(
+                    row()
+                        .key(format!("{}-label", key))
+                        .h(38.)
+                        .px(4.)
+                        .items_center()
+                        .child(
+                            text(label)
+                                .font(if active { type_::UI_MEDIUM } else { type_::UI })
+                                .color(if active { t.ink_1 } else { t.ink_3 }),
+                        ),
+                )
+                .child(
+                    el().key(format!("{}-underline", key))
+                        .h(2.)
+                        .w_full()
+                        .radius(1.)
+                        .fill(if active {
+                            t.ink_1
+                        } else {
+                            rune::Color::TRANSPARENT
+                        }),
+                ),
+        );
+    }
+    tabs.child(el().grow(1.))
+}
+
+/// The count a tab's own label carries: the patch's files under Diff,
+/// the window's share under Context, the counts the inspector reads for
+/// Agents and Background. Git and the Tasks section carry none.
+pub(crate) fn tab_count(s: &State, tab: Tab, id: ThreadId) -> Option<String> {
+    match tab {
+        Tab::Tasks | Tab::Git => None,
+        Tab::Diff => match s.source.server().tree_patch(id) {
+            Some(Patch::Ready(files)) if !files.is_empty() => Some(files.len().to_string()),
+            _ => None,
+        },
+        Tab::Context => {
+            let breakdown = s
+                .source
+                .server()
+                .context(id)
+                .and_then(|context| context.breakdown.clone());
+            match breakdown {
+                Some(breakdown) => breakdown.max.filter(|max| *max > 0).map(|max| {
+                    format!(
+                        "{}%",
+                        (breakdown.used as f64 / max as f64 * 100.).round() as i64
+                    )
+                }),
+                None => None,
+            }
+        }
+        Tab::Agents => {
+            let count = s.source.server().inspector(id).agents.len();
+            (count > 0).then(|| count.to_string())
+        }
+        Tab::Background => {
+            let count = s.source.server().inspector(id).background_count;
+            (count > 0).then(|| count.to_string())
+        }
+    }
 }
 
 fn tab_label_key(tab: Tab) -> &'static str {
