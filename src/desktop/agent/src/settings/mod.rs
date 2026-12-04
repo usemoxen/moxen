@@ -71,6 +71,8 @@ pub struct Ui {
     pub page: String,
     pub search: TextEdit,
     pub hit: Option<String>,
+    resetting: Vec<String>,
+    reset_pending: bool,
     /// Text drafts, one per setting key (text, secret, multiline, pairs).
     pub drafts: HashMap<String, TextEdit>,
     /// Which select popup is open, by setting key.
@@ -100,6 +102,8 @@ impl Default for Ui {
             page: "general".into(),
             search: TextEdit::default(),
             hit: None,
+            resetting: Vec::new(),
+            reset_pending: false,
             drafts: HashMap::new(),
             select: None,
             reveal: std::collections::HashSet::new(),
@@ -157,6 +161,33 @@ impl Ui {
                 self.errors.insert(key.to_string(), error);
             }
         }
+    }
+
+    /// The server accepts one write at a time. Wait for its receipt before
+    /// resetting the next row; stop on a refusal instead of dropping writes.
+    pub fn advance_reset(&mut self, source: &mut dyn ThreadSource) -> bool {
+        if self.reset_pending {
+            match source.take_settings_write() {
+                None => return false,
+                Some(Err(error)) => {
+                    self.reset_pending = false;
+                    self.resetting.clear();
+                    self.notice = Some((error, true));
+                    return true;
+                }
+                Some(Ok(())) => {
+                    self.reset_pending = false;
+                }
+            }
+        } else if self.resetting.is_empty() {
+            return false;
+        }
+        if let Some(key) = self.resetting.pop() {
+            self.drafts.remove(&key);
+            self.set(source, &key, "");
+            self.reset_pending = true;
+        }
+        true
     }
 
     /// Pick up whatever the source wants to say after an action.
@@ -634,28 +665,69 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     let modal_y = crate::TITLEBAR + ((below_bar - modal_h) / 2.).max(0.);
     let page_width = modal_w - RAIL;
     let mut page = col().key("settings-page").grow(1.).min_w(0.).min_h(0.);
-    let title = nav_label(&ui.page).to_string();
-    page = page.child(
-        row()
-            .key("settings-head")
-            .w_full()
-            .items_center()
-            .justify_between()
-            .px(28.)
-            .pt(20.)
-            .pb(10.)
-            .child(text(title).font(title_style()).color(t.ink_1))
-            .child(
-                button(
-                    row().size(28., 28.).center(),
-                    "settings-close",
-                    "Close settings (Esc)",
-                    t,
-                )
-                .on_press(|s: &mut State| s.settings.close())
-                .child(icon(&icons::CLOSE, 15.).color(t.ink_2)),
-            ),
+    let section = nav_label(&ui.page);
+    let sub = ui
+        .editor
+        .as_ref()
+        .map(Editor::key)
+        .or_else(|| ui.list.as_ref().map(|list| list.key.as_str()))
+        .and_then(|key| snapshot_ref?.find(key));
+    let title = sub.map_or_else(
+        || {
+            if ui.page == "providers" {
+                "Providers"
+            } else {
+                section
+            }
+        },
+        |v| v.label.as_str(),
     );
+    let eyebrow = if sub.is_some() {
+        Some(section)
+    } else if ui.page.starts_with("provider:") {
+        Some(group_of(&ui.page))
+    } else {
+        None
+    };
+    let mut actions = vec![];
+    if sub.is_none() {
+        let changes: Vec<_> = snapshot_ref
+            .into_iter()
+            .flat_map(|snap| &snap.settings)
+            .filter(|v| v.section == ui.page && !v.hidden && v.modified())
+            .map(|v| v.key.clone())
+            .collect();
+        if !changes.is_empty() {
+            let count = changes.len();
+            let label = format!(
+                "Reset {count} {}",
+                if count == 1 { "change" } else { "changes" }
+            );
+            actions.push(
+                field::secondary_button("settings-reset", &label, theme)
+                    .disabled(ui.reset_pending || s.source.server().settings_saving().is_some())
+                    .on_press(move |s: &mut State| {
+                        s.settings.resetting = changes.clone();
+                        s.settings.advance_reset(s.source.server_mut());
+                    }),
+            );
+        }
+        if ui.page == "providers" {
+            actions.push(providers::add_link(theme, None));
+        }
+    }
+    let close = button(
+        row().size(28., 28.).center(),
+        "settings-close",
+        "Close settings (Esc)",
+        t,
+    )
+    .on_press(|s: &mut State| s.settings.close())
+    .child(icon(&icons::CLOSE, 15.).color(t.ink_2));
+    let hairline = rune::Live::new(0.);
+    page = page.child(field::page_header(
+        title, eyebrow, actions, close, &hairline, t,
+    ));
     // The listboxes of the selects on this page: anchored overlays that have
     // to hang off the window's root to escape the page's clipping viewport,
     // so they are mounted after the modal rather than inside it.
@@ -699,6 +771,9 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
             .grow(1.)
             .min_h(0.)
             .scroll(ScrollSpec::default())
+            .on_scroll_offset(move |pos| {
+                hairline.set(if pos.offset[1] > 0.5 { 1. } else { 0. });
+            })
             .clip_fade(0., 8., 0., 24.)
             .child(inner),
     );
@@ -732,12 +807,6 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         .child(scrim)
         .child(modal)
         .children(popups)
-}
-
-fn title_style() -> rune::tok::TextStyle {
-    rune::tok::TextStyle::new(22., 600.)
-        .lh(28.)
-        .tracking(-0.015 * 22.)
 }
 
 /// Open the window from outside (the gear, the shortcut, a snapshot run).

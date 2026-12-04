@@ -201,15 +201,20 @@ pub fn setting_row(
     } else {
         control(data, ui, snapshot, view, theme, width, popups)
     };
-    let mut rows = vec![field::set_row(
-        &row_key(&view.key),
-        &view.label,
-        Some(&description),
-        control,
-        stack,
-        ui.hit.as_deref() == Some(view.label.as_str()),
-        t,
-    )];
+    let applies = view.applies_at.map(labels::applies);
+    let id = row_key(&view.key);
+    let mut rows = vec![
+        field::SettingRow {
+            key: &id,
+            label: &view.label,
+            description: Some(&description),
+            modified: view.modified(),
+            applies: applies.as_deref(),
+            dependent: view.visible_when.as_ref().map(|_| view.visible(snapshot)),
+            highlight: ui.hit.as_deref() == Some(view.label.as_str()),
+        }
+        .build(control, stack, t),
+    ];
     if let Some(error) = ui.errors.get(&view.key) {
         rows.push(field::inline_notice(
             &format!("{}-error", row_key(&view.key)),
@@ -275,26 +280,9 @@ fn control(
             stepper_control(ui, view, theme, *min, *max, unit.as_deref(), *binary),
             false,
         ),
-        SettingKind::Duration(presets) => (
-            select_control(
-                ui,
-                view,
-                labels::presets(view, presets, labels::duration),
-                theme,
-                popups,
-            ),
-            false,
-        ),
-        SettingKind::Line(presets) => (
-            select_control(
-                ui,
-                view,
-                labels::presets(view, presets, labels::line),
-                theme,
-                popups,
-            ),
-            false,
-        ),
+        SettingKind::Duration(presets) | SettingKind::Line(presets) => {
+            (preset_field(ui, view, presets, theme, popups), false)
+        }
         SettingKind::Catalog {
             source,
             provider_kind,
@@ -326,6 +314,106 @@ fn control(
         SettingKind::List(schema) => (list_control(ui, view, schema, theme), false),
         SettingKind::Other(_) => (field::value_pill(&row_id, &display_value(view), t), false),
     }
+}
+
+/// Durations advance through the server's presets. A context line has two
+/// separate scales: switching units picks a real preset, not a guessed conversion.
+fn preset_field(
+    ui: &Ui,
+    view: &SettingView,
+    presets: &[String],
+    theme: Theme,
+    popups: &mut Vec<El>,
+) -> El {
+    let line = matches!(view.kind, SettingKind::Line(_));
+    let raw = if view.value == SettingValue::Unset {
+        view.effective
+            .as_ref()
+            .map(|v| v.value.wire())
+            .unwrap_or_else(|| view.default.wire())
+    } else {
+        view.value.wire()
+    };
+    if raw.is_empty() {
+        return select_control(
+            ui,
+            view,
+            labels::presets(
+                view,
+                presets,
+                if line { labels::line } else { labels::duration },
+            ),
+            theme,
+            popups,
+        );
+    }
+    let percent = raw.ends_with('%');
+    let mut scale: Vec<_> = presets
+        .iter()
+        .filter(|p| !line || p.ends_with('%') == percent)
+        .cloned()
+        .collect();
+    let at = scale.iter().position(|p| p == &raw).unwrap_or_else(|| {
+        scale.push(raw.clone());
+        scale.len() - 1
+    });
+    let shown = if line {
+        raw.trim_end_matches('%').to_string()
+    } else {
+        labels::duration(&raw)
+    };
+    let (digits, unit) = if line {
+        (shown.as_str(), if percent { "%" } else { "" })
+    } else {
+        shown.split_once(' ').unwrap_or((&shown, ""))
+    };
+    let key = view.key.clone();
+    let mut number = field::number_field(
+        &row_key(&key),
+        &view.label,
+        at as f64,
+        digits,
+        Some(unit),
+        0.,
+        (scale.len() - 1) as f64,
+        1.,
+        theme.palette(),
+        move |s: &mut State, next| {
+            s.settings
+                .set(s.source.server_mut(), &key, &scale[next as usize])
+        },
+    );
+    if view.value == SettingValue::Unset {
+        number = number.label(labels::default_label(view.effective.as_ref()));
+    }
+    if !line {
+        return number;
+    }
+    let mut options = vec![];
+    for (pct, label) in [
+        (true, language::desktop("of the window", "de la ventana")),
+        (false, "tokens"),
+    ] {
+        if let Some(first) = presets.iter().find(|p| p.ends_with('%') == pct) {
+            options.push((
+                if percent == pct {
+                    raw.clone()
+                } else {
+                    first.clone()
+                },
+                label.to_string(),
+            ));
+        }
+    }
+    let id = options
+        .iter()
+        .find(|(v, _)| v == &raw)
+        .map(|(_, l)| l.clone())
+        .unwrap_or_default();
+    field::line_field(
+        number,
+        select_named(ui, view, options, &id, theme, popups).max_w(field::SELECT_WIDTH),
+    )
 }
 
 /// The toggle. A two-way switch flips; one with no default of its own cycles
@@ -376,7 +464,7 @@ fn current_of(s: &State, key: &str) -> Option<String> {
 /// longer word, or a setting with no default of its own (whose row needs a
 /// Default entry) stays a select.
 fn segments(view: &SettingView, choices: &[Choice]) -> Option<Vec<(String, String)>> {
-    if choices.len() != 3 || view.default == SettingValue::Unset {
+    if !(2..=3).contains(&choices.len()) || view.default == SettingValue::Unset {
         return None;
     }
     let segments: Vec<(String, String)> = choices
@@ -390,7 +478,10 @@ fn segments(view: &SettingView, choices: &[Choice]) -> Option<Vec<(String, Strin
         .collect();
     segments
         .iter()
-        .all(|(_, label)| label.chars().count() <= 10)
+        .all(|(_, label)| {
+            label.chars().count() <= 11
+                && !(view.key == "ui.language" && view.value.wire() == "auto")
+        })
         .then_some(segments)
 }
 
@@ -433,22 +524,25 @@ fn select_control(
     theme: Theme,
     popups: &mut Vec<El>,
 ) -> El {
-    let t = theme.palette();
+    let chosen = labels::chosen(view, &options);
+    select_named(ui, view, options, &chosen, theme, popups)
+}
+fn select_named(
+    ui: &Ui,
+    view: &SettingView,
+    options: Vec<(String, String)>,
+    chosen: &str,
+    theme: Theme,
+    popups: &mut Vec<El>,
+) -> El {
     let row_id = row_key(&view.key);
     let key = view.key.clone();
-    let open = ui.select.as_deref() == Some(view.key.as_str());
-    // What the closed control shows: the chosen option's own words, or the
-    // default's, never an empty box.
-    let current_label = Some(labels::chosen(view, &options));
+    let open = ui.select.as_deref() == Some(&key);
     let labels: Vec<String> = options.iter().map(|(_, label)| label.clone()).collect();
     let key_toggle = view.key.clone();
-    let mut select = rune_kit::Select::new(row_id.clone(), &labels)
+    let mut select = field::select(&row_id, &labels)
         .label(view.label.clone())
-        .width(220.)
-        // The listbox is as wide as the control column, not the kit's own
-        // 160-point minimum: "Require an existing project" fits whole.
-        .menu_width(field::CONTROL)
-        .current(current_label.as_deref())
+        .current(Some(chosen))
         .open(open)
         .on_toggle(move |s: &mut State| {
             s.settings.select = (s.settings.select.as_deref() != Some(key_toggle.as_str()))
@@ -467,7 +561,6 @@ fn select_control(
     if ui.errors.contains_key(&view.key) {
         select = select.invalid(true);
     }
-    let _ = t;
     // The listbox is an anchored overlay: it must hang off the window's own
     // root to escape the page's clipping viewport, so the caller mounts what
     // this pushes after the modal.
@@ -681,12 +774,16 @@ fn stepper_control(
     };
     // The bounds are the server's own: a setting with no upper bound keeps
     // none, rather than gaining one that moves as the value does.
-    field::stepper(
+    field::number_field(
         &row_id,
         &view.label,
         current,
         &labels::number(current, binary),
-        unit,
+        unit.map(|u| match u {
+            "d" if current == 1. => language::desktop("day", "día"),
+            "d" => language::desktop("days", "días"),
+            _ => u,
+        }),
         min,
         max,
         1.,

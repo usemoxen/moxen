@@ -319,7 +319,7 @@ fn the_rail_scrolls_when_its_groups_run_past_the_modal() {
 /// wheel over the page, not only its title bar.
 #[test]
 fn the_page_pane_scrolls_when_its_rows_run_past_the_modal() {
-    let mut rt = sized(1440., 620.);
+    let mut rt = sized(1440., 420.);
     page(&mut rt, "provider:harness");
     let viewport = rt.presented("settings-page-scroll").expect("page pane").0;
     let inner = rt.presented("settings-page-inner").expect("page rows").0;
@@ -368,8 +368,7 @@ fn a_select_setting_opens_and_writes_what_the_person_picks() {
 fn every_select_kind_opens_and_writes_its_pick() {
     for (page, key, option, written) in [
         ("general", "projectPolicy", 1, "existing"),
-        ("sessions", "sessionTtl", 1, "5m"),
-        ("long-threads", "longThreads.handoffAt", 1, "40%"),
+        ("long-threads", "longThreads.handoffAt", 1, "8K"),
         // A model and an effort offer the provider's own default first.
         ("defaults", "model", 1, "fable-5-1"),
         ("defaults", "thinkingEffort", 1, "low"),
@@ -425,13 +424,12 @@ fn no_settings_page_leaves_a_placeholder_on_screen() {
 fn a_duration_setting_reads_as_words_and_names_when_it_applies() {
     let mut rt = app(1440.);
     page_at(&mut rt, "sessions");
-    assert!(said(&rt, "1 hour"), "the idle session lifetime is 1h");
-    assert!(said(&rt, "Applies: next session"));
-    // Its listbox offers the presets in the same words.
-    click(&mut rt, "setting-sessionTtl-trigger");
-    rt.frame(1. / 60.);
-    assert!(said(&rt, "2 minutes"));
-    assert!(said(&rt, "30 minutes"));
+    assert!(said(&rt, "hour"));
+    assert!(said(&rt, "Next session"));
+    click(&mut rt, "setting-sessionTtl-stepper-up");
+    assert_eq!(setting(&rt, "sessionTtl"), "2h");
+    click(&mut rt, "settings-reset");
+    assert_eq!(setting(&rt, "sessionTtl"), "1h");
 }
 
 /// A line the table leaves unset reads as the default it falls back to, so
@@ -440,7 +438,8 @@ fn a_duration_setting_reads_as_words_and_names_when_it_applies() {
 fn an_unset_line_reads_as_the_default_it_falls_back_to() {
     let mut rt = app(1440.);
     page_at(&mut rt, "long-threads");
-    assert!(said(&rt, "Default (50% of the window)"));
+    assert!(said(&rt, "50"));
+    assert!(said(&rt, "of the window"));
 }
 
 /// Every number setting draws the same control: one width, the value in the
@@ -449,16 +448,16 @@ fn an_unset_line_reads_as_the_default_it_falls_back_to() {
 #[test]
 fn every_number_setting_draws_the_same_stepper() {
     let kinds = [
-        ("sessions", "usageColdResumeTokens", "128K", ""),
+        ("sessions", "usageColdResumeTokens", "64K", "tokens"),
         ("sessions", "usageMinimumSession", "3", "%"),
         ("sessions", "usageLimitContinues", "2", ""),
         ("interface", "ui.usageRefreshSeconds", "20", "s"),
-        ("git", "branchPruneDays", "14", "d"),
+        ("git", "branchPruneDays", "14", "days"),
         (
             "provider:harness",
             "providers.harness.keepRecentTokens",
             "16K",
-            "",
+            "tokens",
         ),
     ];
     let mut seen: Vec<([f32; 4], [f32; 4])> = Vec::new();
@@ -675,4 +674,36 @@ fn a_provider_page_names_its_model_and_effort_as_the_picker_does() {
     page_at(&mut rt, "provider:vibe");
     assert!(said(&rt, "Vibe 1"), "the Mistral Vibe model reads by name");
     assert!(said(&rt, "Medium"), "its effort reads by its label");
+}
+
+#[test]
+fn dormant_children_cannot_change_and_reset_only_touches_this_page() {
+    let mut rt = app(1440.);
+    page(&mut rt, "sessions");
+    let key = "setting-usageColdResumeTokens-stepper-up";
+    click(&mut rt, key);
+    assert_eq!(setting(&rt, "usageColdResumeTokens"), "65536");
+    click(&mut rt, "setting-usageColdResume-segment-handoff");
+    click(&mut rt, key);
+    assert!(
+        rt.presented("setting-usageColdResumeTokens-modified")
+            .is_some()
+    );
+    assert_ne!(setting(&rt, "usageColdResumeTokens"), "65536");
+    click(&mut rt, "settings-reset");
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(setting(&rt, "usageColdResumeTokens"), "65536");
+    assert_eq!(setting(&rt, "usageColdResume"), "same-thread");
+    assert!(
+        !snapshot(&rt)
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .settings
+            .iter()
+            .any(|v| v.section == "sessions" && v.modified())
+    );
+    assert_eq!(setting(&rt, "providers.codex.model"), "gpt-6-sol");
 }

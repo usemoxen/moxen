@@ -57,7 +57,6 @@ pub fn overview(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec
             rows.push(single_provider_block(s, theme, page, instance, mark));
         }
     }
-    rows.push(add_link(s, theme, None));
     rows.extend(add_form(s, theme));
     let mut out = vec![field::group(
         "providers-accounts",
@@ -103,7 +102,7 @@ pub fn page(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<El>
             ),
         );
     }
-    rows.push(add_link(s, theme, Some(kind.clone())));
+    rows.push(add_link(theme, Some(kind.clone())));
     rows.extend(add_form(s, theme));
     vec![field::group(
         &format!("provider-{}-accounts", kind),
@@ -127,9 +126,8 @@ fn account_list(source: &dyn ThreadSource) -> Vec<ProviderAccountSummary> {
         .unwrap_or_default()
 }
 
-fn add_link(s: &State, theme: Theme, kind: Option<String>) -> El {
+pub(super) fn add_link(theme: Theme, kind: Option<String>) -> El {
     let t = theme.palette();
-    let _ = s;
     let mut link = field::link_button(
         "providers-account-add",
         message("settings.providers.addTitle"),
@@ -139,7 +137,7 @@ fn add_link(s: &State, theme: Theme, kind: Option<String>) -> El {
         let kind = kind.clone().unwrap_or_else(|| ACCOUNT_KINDS[0].to_string());
         s.settings.accounts.add = Some((kind, TextEdit::default(), TextEdit::default()));
     });
-    row().px(16.).py(10.).child(link)
+    link
 }
 
 fn add_form(s: &State, theme: Theme) -> Vec<El> {
@@ -282,13 +280,13 @@ fn account_block(s: &State, theme: Theme, account: &ProviderAccountSummary, widt
         .color(t.ink_1),
     );
     if let Some(reason) = &account.disabled_reason {
-        name_col = name_col.child(text(reason).font(type_::SMALL).color(t.state_fail_ink));
+        name_col = name_col.child(field::status_dot(field::Status::Fail, reason, t));
     } else if account.signed_in == Some(false) {
-        name_col = name_col.child(
-            text(message("settings.providers.notSignedIn"))
-                .font(type_::SMALL)
-                .color(t.ink_3),
-        );
+        name_col = name_col.child(field::status_dot(
+            field::Status::Warn,
+            message("settings.providers.notSignedIn"),
+            t,
+        ));
     } else if ui.accounts.login.as_deref() == Some(account.instance_id.as_str()) {
         name_col = name_col.child(
             text(message("settings.providers.signingIn"))

@@ -59,7 +59,7 @@ fn generic(
     let views: Vec<&moxen_agent_data::settings::SettingView> = snapshot
         .settings
         .iter()
-        .filter(|view| &view.section == section && !view.hidden && view.visible(snapshot))
+        .filter(|view| &view.section == section && !view.hidden)
         .collect();
     if views.is_empty() && ui.page != "skills" {
         // A server section this table has nothing to show for: say so rather
@@ -100,7 +100,7 @@ fn generic(
                 popups,
             ));
         }
-        let title = if group.is_empty() {
+        let title = if rows.len() < 2 || group.is_empty() {
             None
         } else {
             Some(group.as_str())

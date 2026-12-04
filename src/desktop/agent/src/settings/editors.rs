@@ -24,7 +24,6 @@ use super::Editor;
 /// The whole editor, replacing the page's rows.
 pub fn view(s: &State, theme: Theme, editor: &Editor, width: f32) -> El {
     let ui = &s.settings;
-    let t = theme.palette();
     let Some(arc) = ui.snapshot(s.source.server()) else {
         return col();
     };
@@ -36,17 +35,6 @@ pub fn view(s: &State, theme: Theme, editor: &Editor, width: f32) -> El {
     };
     let mut out = col().gap(12.);
     out = out.child(back_row(theme));
-    out = out.child(
-        col()
-            .gap(4.)
-            .child(text(view.label.clone()).font(title_style()).color(t.ink_1))
-            .child(
-                text(view.description.clone())
-                    .font(type_::UI)
-                    .color(t.ink_3)
-                    .pr(8.),
-            ),
-    );
     match editor {
         Editor::WebOrder(_) => out.child(web_order(s, theme, snapshot, &view, width)),
         Editor::McpAccess(_) => out.child(checklist(

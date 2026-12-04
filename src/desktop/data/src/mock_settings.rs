@@ -46,11 +46,12 @@ pub fn snapshot_fixture() -> Snapshot {
                 "section": "sessions", "defaultValue": "same-thread", "kind": {"type": "enum", "choices": [
                     {"value": "same-thread", "label": "Same thread"}, {"value": "handoff", "label": "New thread"}]}},
              "value": "same-thread", "explicit": false},
+            {"descriptor": {"key": "usageColdResume", "label": "After a long usage wait", "description": "Where work continues after the cache is cold.", "section":"sessions", "defaultValue":"same-thread", "kind":{"type":"enum", "choices":[{"value":"same-thread","label":"Same thread"},{"value":"handoff","label":"New thread"}]}}, "value":"same-thread", "explicit":false},
             {"descriptor": {"key": "usageColdResumeTokens", "label": "Only for contexts over",
                 "description": "A smaller conversation is cheap to read again, so it stays in its thread.",
-                "section": "sessions", "defaultValue": 65536,
+                "section": "sessions", "defaultValue": 65536, "visibleWhen":{"key":"usageColdResume","in":["handoff"]},
                 "kind": {"type": "integer", "min": 0, "max": 2000000, "binary": true, "presets": [0, 32768, 65536, 131072, 262144]}},
-             "value": 131072, "explicit": false},
+             "value": 65536, "explicit": false},
             {"descriptor": {"key": "usageMinimumSession", "label": "Minimum session usage remaining",
                 "description": "Hold automatic continuation until this share of the allowance remains. Zero removes the reserve, but never bypasses an exhausted window.",
                 "section": "sessions", "defaultValue": 3,
@@ -482,7 +483,11 @@ pub fn apply_set(snapshot: &mut Snapshot, key: &str, value: &str) {
     let (head, rest) = match key.split_once('[') {
         None => {
             if let Some(view) = snapshot.settings.iter_mut().find(|view| view.key == key) {
-                view.value = scalar(value);
+                view.value = if value.is_empty() {
+                    view.default.clone()
+                } else {
+                    scalar(value)
+                };
                 view.explicit = !value.is_empty();
             }
             return;

@@ -30,6 +30,8 @@ pub mod type_ {
     pub const DISPLAY: TextStyle = style(30.0, 36.0, 600.0, -0.022);
     pub const GREETING: TextStyle = style(30.0, 50.0, 500.0, -0.022);
     pub const TITLE: TextStyle = style(15.0, 20.0, 600.0, -0.011);
+    pub const PAGE_TITLE: TextStyle = style(20., 26., 600., -0.013);
+    pub const SECTION: TextStyle = style(13., 18., 600., -0.003);
     pub const BODY: TextStyle = style(14.0, 22.0, 400.0, -0.006);
     pub const UI: TextStyle = style(13.0, 18.0, 400.0, -0.003);
     pub const UI_MEDIUM: TextStyle = style(13.0, 18.0, 500.0, -0.003);

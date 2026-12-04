@@ -224,6 +224,7 @@ fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     // What the source holds now: a live connection re-lays the sidebar, the
     // titlebar and the composer's catalog as its snapshots arrive.
     let mut streamed = s.source.refresh();
+    streamed |= s.settings.advance_reset(s.source.server_mut());
     streamed |= s.pickers.refresh(s.source.server());
     // A connection that is down comes back on its own: the server restarts,
     // or the window opened before it did.

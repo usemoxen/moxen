@@ -10,6 +10,20 @@ pub fn kit(theme: Theme) -> rune_kit::Kit {
     let dark = matches!(theme, Theme::Dark);
     let t = theme.palette();
     let mut k = rune_kit::Kit::neutral(dark);
+    let switch = rune_kit::SwitchMetrics {
+        track_width: 30.,
+        track_height: 18.,
+        knob_width: 14.,
+        knob_height: 14.,
+        inset: 2.,
+    };
+    k.metrics.switch = Some(rune_kit::BySize {
+        mini: switch,
+        small: switch,
+        regular: switch,
+        large: switch,
+        extra_large: switch,
+    });
     let c = &mut k.c;
     c.page = t.surface_canvas;
     c.bg_base = t.surface_raised;

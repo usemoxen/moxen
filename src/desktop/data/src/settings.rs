@@ -760,6 +760,12 @@ pub fn custom_price_model_count(view: &SettingView, snapshot: Option<&Snapshot>)
 }
 
 impl SettingView {
+    pub fn modified(&self) -> bool {
+        self.value != SettingValue::Unset
+            && self.value != self.default
+            && (self.explicit || self.default != SettingValue::Unset)
+    }
+
     fn from_json(view: &Value) -> Option<Self> {
         let descriptor = view.get("descriptor")?;
         Some(Self {
@@ -768,7 +774,18 @@ impl SettingView {
             description: text(descriptor, "description").unwrap_or_default(),
             section: text(descriptor, "section").unwrap_or_else(|| "general".into()),
             group: text(descriptor, "group"),
-            kind: SettingKind::from_json(descriptor.get("kind")?),
+            kind: {
+                let mut kind = SettingKind::from_json(descriptor.get("kind")?);
+                // Older wire descriptors omit the unit on token counts. Keep that
+                // presentation metadata here without changing the server contract.
+                if let SettingKind::Integer { unit, binary, .. } = &mut kind
+                    && unit.is_none()
+                    && (*binary || descriptor["key"] == "providers.harness.keepRecentTokens")
+                {
+                    *unit = Some("tokens".into());
+                }
+                kind
+            },
             default: SettingValue::from_json(&descriptor["defaultValue"]),
             applies_at: match descriptor["appliesAt"].as_str() {
                 Some("next-session") => Some("next session"),

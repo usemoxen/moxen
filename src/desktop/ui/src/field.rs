@@ -17,6 +17,97 @@ use crate::{
 /// control aligns to the same edge.
 pub const CONTROL: f32 = 240.;
 
+pub const SELECT_WIDTH: f32 = 190.;
+pub const CONTROL_HEIGHT: f32 = 28.;
+
+pub fn select(key: &str, labels: &[String]) -> rune_kit::Select {
+    rune_kit::Select::new(key, labels)
+        .width(SELECT_WIDTH)
+        .menu_width(CONTROL)
+}
+
+pub fn page_header(
+    title: &str,
+    eyebrow: Option<&str>,
+    actions: Vec<El>,
+    close: El,
+    hairline: &rune::Live<f32>,
+    t: Palette,
+) -> El {
+    let name = col()
+        .min_w(0.)
+        .grow(1.)
+        .children(eyebrow.map(|word| text(word).font(type_::MICRO).color(t.ink_3)))
+        .child(
+            text(title)
+                .font(type_::PAGE_TITLE)
+                .color(t.ink_1)
+                .truncate(),
+        );
+    col()
+        .key("settings-head")
+        .w_full()
+        .h(64.)
+        .child(
+            row()
+                .w_full()
+                .grow(1.)
+                .items_center()
+                .px(28.)
+                .gap(12.)
+                .child(name)
+                .children(actions)
+                .child(close),
+        )
+        .child(el().w_full().h(1.).fill(t.line_1).live_opacity(hairline))
+}
+
+#[derive(Clone, Copy)]
+pub enum Status {
+    Ok,
+    Warn,
+    Fail,
+    None,
+    Running,
+}
+
+pub fn status_dot(status: Status, word: &str, t: Palette) -> El {
+    let dot = el().size(6., 6.).radius(radius::FULL);
+    let dot = match status {
+        Status::Ok => dot.fill(t.diff_add),
+        Status::Warn => dot.fill(t.state_wait),
+        Status::Fail => dot.fill(t.state_fail),
+        Status::Running => dot.fill(t.state_run),
+        Status::None => dot.border(1., t.ink_3),
+    };
+    row()
+        .items_center()
+        .gap(6.)
+        .child(dot)
+        .child(text(word).font(type_::SMALL).color(t.ink_2).truncate())
+}
+
+pub fn command_row<S: 'static>(key: &str, command: &str, copy_label: &str, theme: Theme) -> El {
+    let copy = command.to_owned();
+    row()
+        .w_full()
+        .items_center()
+        .gap(8.)
+        .child(
+            text(command)
+                .font(type_::CODE_UI)
+                .color(theme.palette().ink_1)
+                .min_w(0.)
+                .grow(1.)
+                .truncate()
+                .label(command),
+        )
+        .child(
+            secondary_button(key, copy_label, theme)
+                .on_press_tx(move |_: &mut S, tx| tx.copy(copy.clone())),
+        )
+}
+
 /// A group card: a small title, one rounded card of rows, an optional note
 /// under it.
 pub fn group(
@@ -35,6 +126,7 @@ pub fn group(
             .fill(t.surface_raised),
         theme,
     );
+    let title = title.filter(|_| rows.len() > 1);
     let mut first = true;
     for row in rows {
         if !first {
@@ -53,7 +145,7 @@ pub fn group(
     if let Some(title) = title {
         // Section titles are sentence case, small and quiet; the group's
         // own name comes through as the server spells it.
-        out = out.child(text(title).font(type_::SMALL).color(t.ink_3).pl(4.));
+        out = out.child(text(title).font(type_::SECTION).color(t.ink_1));
     }
     out = out.child(card);
     if let Some(note) = note {
@@ -82,51 +174,102 @@ pub fn set_row(
     highlight: bool,
     t: Palette,
 ) -> El {
-    // Long labels and descriptions wrap inside the row; the control keeps
-    // its own width on the right.
-    let mut text_col = col().gap(2.).w_full().child(
-        text(label)
-            .font(type_::UI_MEDIUM)
-            .color(t.ink_1)
-            .w_full()
-            .wrap(),
-    );
-    if let Some(description) = description {
-        text_col = text_col.child(
-            text(description)
-                .font(type_::SMALL)
-                .color(t.ink_3)
-                .w_full()
-                .wrap(),
+    SettingRow {
+        key,
+        label,
+        description,
+        modified: false,
+        applies: None,
+        dependent: None,
+        highlight,
+    }
+    .build(control, stack, t)
+}
+
+pub struct SettingRow<'a> {
+    pub key: &'a str,
+    pub label: &'a str,
+    pub description: Option<&'a str>,
+    pub modified: bool,
+    pub applies: Option<&'a str>,
+    /// None for a root, otherwise whether its parent enables this row.
+    pub dependent: Option<bool>,
+    pub highlight: bool,
+}
+
+impl SettingRow<'_> {
+    pub fn build(self, control: El, stack: bool, t: Palette) -> El {
+        let mut name = row().items_center().gap(6.).child(
+            text(self.label)
+                .font(type_::UI_MEDIUM)
+                .color(t.ink_1)
+                .truncate(),
         );
-    }
-    let mut row_el = if stack {
-        // The control goes under the text, not beside it: two full-width
-        // children in a row would each take the row's whole width and push
-        // one of them past the card's edge.
-        col()
-            .key(key)
+        if let Some(tag) = self.applies {
+            name = name.child(
+                row()
+                    .gap(3.)
+                    .px(4.)
+                    .radius(radius::XS)
+                    .border(1., t.line_1)
+                    .items_center()
+                    .child(icon(&icons::REFRESH, 10.).color(t.ink_3))
+                    .child(text(tag).font(type_::MICRO).color(t.ink_3)),
+            );
+        }
+        let words = col()
+            .grow(1.)
+            .min_w(0.)
+            .child(name)
+            .children(self.description.map(|desc| {
+                text(desc)
+                    .w_full()
+                    .truncate()
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+                    .label(desc)
+            }));
+        let mut head = row()
             .w_full()
-            .py(12.)
-            .px(16.)
             .gap(8.)
-            .child(text_col.w_full())
-            .child(control.w_full())
-    } else {
-        row()
-            .key(key)
-            .w_full()
             .items_center()
-            .py(12.)
-            .px(16.)
-            .gap(24.)
-            .child(text_col.grow(1.).min_w(0.))
-            .child(row().w(CONTROL).justify_end().items_center().child(control))
-    };
-    if highlight {
-        row_el = row_el.fill(t.accent_soft);
+            .children(
+                self.dependent
+                    .map(|_| el().size(12., 16.).border_sides([0., 0., 1., 1.], t.line_2)),
+            )
+            .child(words);
+        let node = if stack {
+            col().gap(6.).child(head).child(control.w_full())
+        } else {
+            head = head.child(
+                row()
+                    .min_w(SELECT_WIDTH)
+                    .justify_end()
+                    .items_center()
+                    .child(control),
+            );
+            head
+        };
+        let mut node = node.w_full().key(self.key).px(16.).py(9.).min_h(46.);
+        if self.modified {
+            node = node.child(
+                el().key(format!("{}-modified", self.key))
+                    .absolute(5., 21.)
+                    .size(5., 5.)
+                    .radius(radius::FULL)
+                    .fill(t.accent),
+            );
+        }
+        if self.highlight {
+            node = node
+                .fill(t.accent_soft)
+                .border_sides([0., 0., 0., 2.], t.accent);
+        }
+        if self.dependent == Some(false) {
+            node = node.opacity(0.5).inert();
+        }
+        node
     }
-    row_el
 }
 
 /// A row-level note in the wait tone, as the prototype's inline warnings.
@@ -333,7 +476,7 @@ pub fn segmented<S: 'static>(
         .key(key)
         .role("group")
         .label(label)
-        .h(30.)
+        .h(CONTROL_HEIGHT)
         .items_center()
         .padding(2.)
         .gap(2.)
@@ -344,7 +487,7 @@ pub fn segmented<S: 'static>(
         let value = value.clone();
         let on_pick = on_pick.clone();
         let mut segment = button(
-            row().h(26.).px(10.).items_center().radius(radius::XS),
+            row().h(24.).px(10.).items_center().radius(radius::XS),
             &format!("{key}-segment-{}", value.replace([' ', '/', '['], "-")),
             words,
             t,
@@ -387,7 +530,7 @@ pub fn locked_label(key: &str, label: &str, t: Palette) -> El {
 pub fn search_field(key: &str, label: &str, edit: &TextEdit, placeholder: &str, t: Palette) -> El {
     row()
         .key(key)
-        .h(30.)
+        .h(CONTROL_HEIGHT)
         .items_center()
         .gap(6.)
         .px(8.)
@@ -426,7 +569,7 @@ pub fn hint(keycap: &str, message: &str, t: Palette) -> El {
 /// carries one or not.
 pub const STEPPER: f32 = 136.;
 
-/// A stepper: minus, the value, the unit, plus, as the prototype draws it.
+/// A number field with a separate unit and a vertical stepper.
 ///
 /// One geometry for every number setting. The value is shown as the caller
 /// words it (`14`, `3`, `128K`), right-aligned in a slot wide enough for the
@@ -434,7 +577,7 @@ pub const STEPPER: f32 = 136.;
 /// muted style and left empty rather than closing the gap when the setting has
 /// none, so neither the buttons nor the value move from row to row.
 #[allow(clippy::too_many_arguments)]
-pub fn stepper<S: 'static>(
+pub fn number_field<S: 'static>(
     key: &str,
     label: &str,
     value: f64,
@@ -450,32 +593,36 @@ pub fn stepper<S: 'static>(
         let on_change = on_change.clone();
         let next = (value - step).max(min);
         button(
-            row().size(28., 28.).center().radius(radius::SM),
+            row().size(23., 14.).center().radius(radius::XS),
             &format!("{key}-stepper-down"),
             &format!("Decrease {label}"),
             t,
         )
         .disabled(value <= min)
         .on_press(move |s: &mut S| on_change(s, next))
-        .child(icon(&icons::MINUS, 13.).color(if value <= min {
+        .child(icon(&icons::DOWN, 9.).color(if value <= min {
             t.ink_disabled
         } else {
             t.ink_2
         }))
     };
     let up = button(
-        row().size(28., 28.).center().radius(radius::SM),
+        row().size(23., 14.).center().radius(radius::XS),
         &format!("{key}-stepper-up"),
         &format!("Increase {label}"),
         t,
     )
     .disabled(value >= max)
     .on_press(move |s: &mut S| on_change(s, (value + step).min(max)))
-    .child(icon(&icons::PLUS, 13.).color(if value >= max {
-        t.ink_disabled
-    } else {
-        t.ink_2
-    }));
+    .child(
+        icon(&icons::DOWN, 9.)
+            .rotate(std::f32::consts::PI)
+            .color(if value >= max {
+                t.ink_disabled
+            } else {
+                t.ink_2
+            }),
+    );
     row()
         .key(format!("{key}-stepper"))
         .w(STEPPER)
@@ -484,11 +631,10 @@ pub fn stepper<S: 'static>(
         .radius(radius::SM)
         .fill(t.surface_sunk)
         .border_sides([1., 1., 1., 1.], t.line_2)
-        .child(down)
         .child(
             text(shown)
                 .key(format!("{key}-stepper-value"))
-                .font(type_::UI)
+                .font(type_::UI.features("'tnum' 1"))
                 .color(t.ink_1)
                 .w(56.)
                 .align(Align::End),
@@ -498,10 +644,15 @@ pub fn stepper<S: 'static>(
                 .key(format!("{key}-stepper-unit"))
                 .font(type_::SMALL)
                 .color(t.ink_3)
-                .w(20.)
+                .w(54.)
                 .pl(4.),
         )
-        .child(up)
+        .child(
+            col()
+                .border_sides([0., 0., 0., 1.], t.line_2)
+                .child(up)
+                .child(down),
+        )
 }
 
 /// A value pill for read-only facts on rows (a saved key, a count).
@@ -515,4 +666,9 @@ pub fn value_pill(key: &str, value: &str, t: Palette) -> El {
         .fill(t.surface_raised_2)
         .border_sides([1., 1., 1., 1.], t.line_1)
         .child(text(value).font(type_::CODE_UI).color(t.ink_2))
+}
+
+/// A context threshold: the number changes within one unit; the adjacent selector changes units.
+pub fn line_field(number: El, unit: El) -> El {
+    row().items_center().gap(8.).child(number).child(unit)
 }

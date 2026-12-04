@@ -30,6 +30,16 @@ pub fn duration(preset: &str) -> String {
         ("m", _) => "duration.m.other",
         ("h", "one") => "duration.h.one",
         ("h", _) => "duration.h.other",
+        ("d", _) if !count.is_empty() => {
+            return format!(
+                "{count} {}",
+                if count == "1" {
+                    language::desktop("day", "día")
+                } else {
+                    language::desktop("days", "días")
+                }
+            );
+        }
         _ => return preset.to_string(),
     };
     if count.is_empty() {
@@ -52,20 +62,20 @@ pub fn line(preset: &str) -> String {
 /// When a change takes effect, in the page's language: the server sends
 /// `server-restart`, and the tag reads "next server start".
 pub fn applies(when: &str) -> String {
-    language::tr(when).into_owned()
+    match when {
+        "next server start" => {
+            language::desktop("After server restart", "Tras reiniciar el servidor").into()
+        }
+        "next session" => language::desktop("Next session", "Próxima sesión").into(),
+        "restarts OpenCode" => language::desktop("Restarts OpenCode", "Reinicia OpenCode").into(),
+        _ => language::tr(when).into_owned(),
+    }
 }
 
 /// A row's description: what the setting does, when a change applies, and what
 /// the server says is in force right now.
 pub fn description(view: &SettingView) -> String {
     let mut description = view.description.clone();
-    if let Some(when) = view.applies_at {
-        description.push(' ');
-        description.push_str(&language::fill(
-            "settings.applies",
-            &[("{when}", &applies(when))],
-        ));
-    }
     if let Some(in_force) = &view.in_force {
         description.push(' ');
         description.push_str(in_force);
@@ -130,6 +140,13 @@ pub fn chosen(view: &SettingView, options: &[(String, String)]) -> String {
     if let Some((_, label)) = options.iter().find(|(value, _)| *value == current)
         && !(current.is_empty() && label == message("settings.default"))
     {
+        if view.key == "ui.language" && current == "auto" {
+            return format!(
+                "{} · {}",
+                language::desktop("Automatic", "Automático"),
+                language::desktop("English", "Español")
+            );
+        }
         return label.clone();
     }
     if current.is_empty() {
@@ -210,7 +227,7 @@ mod tests {
         assert_eq!(duration("2h"), "2 hours");
         assert_eq!(duration("30s"), "30 seconds");
         assert_eq!(duration("250ms"), "250 milliseconds");
-        assert_eq!(duration("3d"), "3d");
+        assert_eq!(duration("3d"), "3 days");
         language::apply(Some("es-ES"), None);
         assert_eq!(duration("5m"), "5 minutos");
         assert_eq!(duration("1h"), "1 hora");
@@ -238,16 +255,10 @@ mod tests {
             SettingValue::Text("1h".into()),
         );
         one.applies_at = Some("next server start");
-        assert_eq!(
-            description(&one),
-            "What it does. Applies: next server start"
-        );
-        assert!(!description(&one).contains('{'));
+        assert_eq!(description(&one), "What it does.");
+        assert_eq!(applies(one.applies_at.unwrap()), "After server restart");
         language::apply(Some("es-ES"), None);
-        assert_eq!(
-            description(&one),
-            "What it does. Se aplica: próximo arranque del servidor"
-        );
+        assert_eq!(description(&one), "What it does.");
         language::apply(Some("en"), None);
     }
 
