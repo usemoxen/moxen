@@ -31,6 +31,9 @@ use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, el, icon, row, tex
 use state::State;
 
 const SIDEBAR: f32 = 280.;
+/// The width the sidebar stops fitting on its own, matching the reference
+/// screenshots: at 1100 it starts hidden, at 1280 it shows.
+const SIDEBAR_MIN: f32 = 1180.;
 pub(crate) const TITLEBAR: f32 = 44.;
 const MOD: &str = if cfg!(target_os = "macos") {
     "⌘"
@@ -55,7 +58,7 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Text(letter) if letter == "b" => {
-            let open = s.sidebar_open.unwrap_or(s.window_width >= 980.);
+            let open = s.sidebar_open.unwrap_or(s.window_width >= SIDEBAR_MIN);
             s.sidebar_open = Some(!open);
             true
         }
@@ -233,10 +236,13 @@ fn initial() -> State {
         stats_view::open(&mut s, range.as_deref());
     }
     // A first run — the source's own experience says the guide was never
-    // completed — opens it over the app. The stills (`--screen`, `--scene`,
-    // `--snap`) never do; they render what they were asked for.
+    // completed — opens it over the app. The stills never do: they render
+    // what they were asked for. Rune consumes its own tooling flags before
+    // `extra_args` sees them, so the headless markers are read from the
+    // process's arguments themselves.
+    let headless = std::env::args().any(|arg| arg == "--snap" || arg.starts_with("--tree"));
     if screen.is_none()
-        && !args.iter().any(|arg| arg == "--snap" || arg == "--scene")
+        && !headless
         && let Some(experience) = s.source.server().experience()
         && let Ok(value) = experience.as_ref()
         && !moxen_agent_data::experience::completed(value)
@@ -343,7 +349,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.web_focus();
     let chrome = cx.chrome_insets();
     let (w, h) = cx.window_size();
-    let open = s.sidebar_open.unwrap_or(w >= 980.);
+    let open = s.sidebar_open.unwrap_or(w >= SIDEBAR_MIN);
     let title = s
         .source
         .snapshot()
