@@ -225,6 +225,7 @@ pub struct Menu<S: 'static> {
     row_height: Option<f32>,
     search: Option<Search<S>>,
     search_style: Option<(TextStyle, f32)>,
+    search_icon: &'static rune::Icon,
     header: Option<El>,
     radius: f32,
     on_tab: Option<TabHandler<S>>,
@@ -250,6 +251,7 @@ impl<S: 'static> Menu<S> {
             row_height: None,
             search: None,
             search_style: None,
+            search_icon: &icons::SEARCH,
             header: None,
             radius: radius::LG,
             on_tab: None,
@@ -313,6 +315,13 @@ impl<S: 'static> Menu<S> {
     /// larger field than a menu's.
     pub fn search_style(mut self, style: TextStyle, height: f32) -> Self {
         self.search_style = Some((style, height));
+        self
+    }
+
+    /// The mark the search field leads with, for a panel that searches
+    /// something other than text.
+    pub fn search_icon(mut self, icon: &'static rune::Icon) -> Self {
+        self.search_icon = icon;
         self
     }
 
@@ -420,6 +429,7 @@ impl<S: 'static> Menu<S> {
             row_height,
             search,
             search_style,
+            search_icon,
             header,
             radius: corners,
             on_tab,
@@ -510,7 +520,7 @@ impl<S: 'static> Menu<S> {
             );
         }
         if let Some(search) = search {
-            panel = panel.child(search_view(&key, search, search_style, t));
+            panel = panel.child(search_view(&key, search, search_style, search_icon, t));
         }
         if let Some(header) = header {
             panel = panel.child(header);
@@ -727,6 +737,7 @@ fn search_view<S: 'static>(
     key: &str,
     search: Search<S>,
     style: Option<(TextStyle, f32)>,
+    glyph: &'static rune::Icon,
     t: Palette,
 ) -> El {
     let Search {
@@ -755,7 +766,7 @@ fn search_view<S: 'static>(
         .gap(if height > 40. { 10. } else { 6. })
         .items_center()
         .border_sides([0., 0., 1., 0.], t.line_1)
-        .child(icon(&icons::SEARCH, if height > 40. { 17. } else { 14. }).color(t.ink_3))
+        .child(icon(glyph, if height > 40. { 17. } else { 14. }).color(t.ink_3))
         .child(field)
 }
 

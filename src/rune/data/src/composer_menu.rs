@@ -43,7 +43,7 @@ pub struct Choice {
 
 impl Choice {
     /// What the picker row shows: the provider's display name with the
-    /// trigger (`/Spreadsheets`), like the TUI's skill picker — choosing
+    /// trigger (`/spreadsheets`), like the TUI's skill picker — choosing
     /// the row still inserts `invocation` (`/xlsx`).
     pub fn label(&self) -> String {
         if self.display_name.is_empty() {
@@ -52,10 +52,29 @@ impl Choice {
             format!(
                 "{}{}",
                 self.invocation.chars().next().unwrap_or('/'),
-                self.display_name
+                sentence_case(&self.display_name)
             )
         }
     }
+}
+
+/// A display name in sentence case: providers title-case it
+/// (`Spreadsheets`), which shouts in a list of lowercase commands, so the
+/// words are lowered unless they are acronyms someone typed as such
+/// (`OpenAPI` stays).
+fn sentence_case(name: &str) -> String {
+    name.split(' ')
+        .map(|word| {
+            let letters: Vec<char> = word.chars().filter(|ch| ch.is_alphabetic()).collect();
+            let acronym = letters.len() > 1 && letters.iter().all(|ch| ch.is_uppercase());
+            if acronym {
+                word.to_string()
+            } else {
+                word.to_lowercase()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Default, Debug)]
@@ -315,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_labels_a_skill_with_its_display_name_but_inserts_its_name() {
+    fn the_picker_labels_a_skill_in_sentence_case_but_inserts_its_name() {
         let inventory = Inventory::decode(&json!({
             "trigger":"/",
             "skills":[
@@ -327,7 +346,7 @@ mod tests {
         .unwrap();
         let found = choices("/spread", Some(&inventory), true);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].label(), "/Spreadsheets");
+        assert_eq!(found[0].label(), "/spreadsheets");
         // Choosing the row inserts the trigger and the name, not the label.
         assert_eq!(found[0].invocation, "/xlsx");
         let plain = choices("/pdf", Some(&inventory), true);
