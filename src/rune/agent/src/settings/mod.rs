@@ -10,6 +10,8 @@ pub mod manager;
 pub mod pages;
 pub mod providers;
 pub mod render;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 
@@ -120,8 +122,19 @@ impl Ui {
         source.settings()
     }
 
-    /// Apply one scalar edit through the server's own validation.
+    /// Apply one edit through the server's own validation.
+    ///
+    /// A key that addresses one entry of a list (`mcpServers[search].disabled`)
+    /// is not a setting of its own: the table has no descriptor for it, and the
+    /// server normalizes it against the entry. It is written as given, so the
+    /// servers a list page shows can be switched off from their own row.
     pub fn set(&mut self, source: &mut dyn ThreadSource, key: &str, value: &str) {
+        if key.contains('[') {
+            self.errors.remove(key);
+            source.set_setting(key, value);
+            self.collect(source);
+            return;
+        }
         let Some(snapshot) = self.snapshot(source) else {
             return;
         };
@@ -259,6 +272,27 @@ pub fn nav_label(section: &str) -> &str {
     }
 }
 
+/// The providers the rail lists first, in the reference's order. A provider
+/// page the table has that this list does not name follows them, in the
+/// table's own order, so a newer server's provider still shows up.
+const PROVIDERS: [&str; 4] = [
+    "provider:claude",
+    "provider:codex",
+    "provider:opencode",
+    "provider:antigravity",
+];
+
+/// The desktop's word for one choice value, where the table's label reads
+/// differently here. The table calls the still backdrop `static`; the window
+/// says "Still", as the reference does and as the CLI's `--scene still` does.
+/// Anything else keeps the table's own label.
+pub fn choice_label(value: &str, label: &str) -> String {
+    match value {
+        "static" => language::tr(language::desktop("Still", "Static")).to_string(),
+        _ => label.to_string(),
+    }
+}
+
 fn group_of(section: &str) -> &'static str {
     match section {
         "providers" => "Providers",
@@ -299,12 +333,36 @@ pub fn rail_sections(snapshot: Option<&Snapshot>) -> Vec<String> {
             sections.push(section.to_string());
         }
     }
+    order_providers(&mut sections);
     for section in extensions {
         if listed.iter().any(|known| known == section) || section == "memory-manager" {
             sections.push(section.into());
         }
     }
     sections
+}
+
+/// Put the provider pages in the reference's order, Claude, Codex, OpenCode,
+/// Antigravity, keeping every other page where the table has it. The table
+/// orders providers by its own list, which reads OpenCode before Codex.
+fn order_providers(sections: &mut [String]) {
+    let mut slots: Vec<usize> = Vec::new();
+    let mut wanted: Vec<String> = Vec::new();
+    for (at, section) in sections.iter().enumerate() {
+        if PROVIDERS.contains(&section.as_str()) {
+            slots.push(at);
+            wanted.push(section.clone());
+        }
+    }
+    wanted.sort_by_key(|section| {
+        PROVIDERS
+            .iter()
+            .position(|known| known == section)
+            .unwrap_or(PROVIDERS.len())
+    });
+    for (slot, section) in slots.into_iter().zip(wanted) {
+        sections[slot] = section;
+    }
 }
 
 fn nav_icon(section: &str, t: Palette) -> El {

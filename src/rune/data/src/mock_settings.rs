@@ -198,6 +198,11 @@ pub fn snapshot_fixture() -> Snapshot {
                 "section": "interface", "defaultValue": "animated", "kind": {"type": "enum", "choices": [
                     {"value": "animated", "label": "Animated"}, {"value": "static", "label": "Static"},
                     {"value": "off", "label": "Off"}]}}, "value": "animated", "explicit": false},
+            {"descriptor": {"key": "ui.defaultSidePanel", "label": "Side panel on open", "description": "Which view the side panel shows the first time it is opened in a session.",
+                "section": "interface", "defaultValue": "context", "kind": {"type": "enum", "choices": [
+                    {"value": "context", "label": "Context"}, {"value": "git", "label": "Git"},
+                    {"value": "agents", "label": "Agents"}, {"value": "background", "label": "Background"}]}},
+             "value": "context", "explicit": false},
             {"descriptor": {"key": "ui.hideBinaryDiffs", "label": "Hide binary files in diffs",
                 "description": "Leave images, archives and other binary files out of the Diff panel, which can only say that they changed. Ignored files are never in a diff.",
                 "section": "interface", "defaultValue": true, "kind": {"type": "boolean"}},
