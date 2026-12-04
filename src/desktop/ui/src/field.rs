@@ -421,12 +421,24 @@ pub fn hint(keycap: &str, message: &str, t: Palette) -> El {
         )
 }
 
+/// How wide a stepper is: the same for every number setting, so a page's
+/// numbers line up and the unit sits in the same place whether the setting
+/// carries one or not.
+pub const STEPPER: f32 = 136.;
+
 /// A stepper: minus, the value, the unit, plus, as the prototype draws it.
+///
+/// One geometry for every number setting. The value is shown as the caller
+/// words it (`14`, `3`, `128K`), right-aligned in a slot wide enough for the
+/// longest of them; the unit holds its own slot, drawn in the same small,
+/// muted style and left empty rather than closing the gap when the setting has
+/// none, so neither the buttons nor the value move from row to row.
 #[allow(clippy::too_many_arguments)]
 pub fn stepper<S: 'static>(
     key: &str,
     label: &str,
     value: f64,
+    shown: &str,
     unit: Option<&str>,
     min: f64,
     max: f64,
@@ -439,7 +451,7 @@ pub fn stepper<S: 'static>(
         let next = (value - step).max(min);
         button(
             row().size(28., 28.).center().radius(radius::SM),
-            &format!("{key}-down"),
+            &format!("{key}-stepper-down"),
             &format!("Decrease {label}"),
             t,
         )
@@ -453,7 +465,7 @@ pub fn stepper<S: 'static>(
     };
     let up = button(
         row().size(28., 28.).center().radius(radius::SM),
-        &format!("{key}-up"),
+        &format!("{key}-stepper-up"),
         &format!("Increase {label}"),
         t,
     )
@@ -464,13 +476,9 @@ pub fn stepper<S: 'static>(
     } else {
         t.ink_2
     }));
-    let shown = if value.fract() == 0. && value.abs() < 1e15 {
-        format!("{}", value as i64)
-    } else {
-        format!("{value}")
-    };
     row()
-        .key(key)
+        .key(format!("{key}-stepper"))
+        .w(STEPPER)
         .h(28.)
         .items_center()
         .radius(radius::SM)
@@ -479,12 +487,20 @@ pub fn stepper<S: 'static>(
         .child(down)
         .child(
             text(shown)
+                .key(format!("{key}-stepper-value"))
                 .font(type_::UI)
                 .color(t.ink_1)
-                .w(40.)
+                .w(56.)
                 .align(Align::End),
         )
-        .children(unit.map(|unit| text(unit).font(type_::SMALL).color(t.ink_3).pl(4.).pr(4.)))
+        .child(
+            text(unit.unwrap_or_default())
+                .key(format!("{key}-stepper-unit"))
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .w(20.)
+                .pl(4.),
+        )
         .child(up)
 }
 

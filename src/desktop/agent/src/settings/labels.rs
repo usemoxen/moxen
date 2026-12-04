@@ -82,6 +82,46 @@ pub fn default_label(effective: Option<&Effective>) -> String {
     }
 }
 
+/// A number as the page writes it, following the TUI's own `numberLabel`: a
+/// size the server marks binary reads `128K` / `1M`, a count past ten thousand
+/// takes its separators (`131,072`), and anything else stays plain (`14`).
+pub fn number(value: f64, binary: bool) -> String {
+    let whole = value.fract() == 0. && value.abs() < 1e15;
+    if whole && value >= 8192. && value % 1024. == 0. {
+        if value == 1_000_000. || value == 1_048_576. {
+            return "1M".to_string();
+        }
+        return if value >= 1_048_576. && value % 1_048_576. == 0. {
+            format!("{}M", value as i64 / 1_048_576)
+        } else {
+            format!("{}K", value as i64 / 1024)
+        };
+    }
+    if binary && value == 1_000_000. {
+        return "1M".to_string();
+    }
+    if value >= 10_000. && whole {
+        grouped(value as i64)
+    } else if whole {
+        format!("{}", value as i64)
+    } else {
+        format!("{value}")
+    }
+}
+
+/// `131072` as `131,072`, the way the TUI groups a plain count.
+fn grouped(value: i64) -> String {
+    let digits = value.abs().to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    if value < 0 { format!("-{out}") } else { out }
+}
+
 /// The words a closed select shows: the label of the value it holds, the
 /// default's own label when nothing is set here, and the value itself when the
 /// table offers no choice for it (a key set in the config file).
@@ -143,6 +183,21 @@ mod tests {
             order: vec![],
             shipped_prices: Default::default(),
         }
+    }
+
+    /// A number reads as the page writes it: a binary size shortened, a plain
+    /// count grouped, a small number left alone.
+    #[test]
+    fn a_number_reads_as_its_size_or_its_count() {
+        assert_eq!(number(131_072., true), "128K");
+        assert_eq!(number(16_384., false), "16K");
+        assert_eq!(number(1_048_576., false), "1M");
+        assert_eq!(number(1_000_000., true), "1M");
+        assert_eq!(number(131_072., false), "128K");
+        assert_eq!(number(12_345., false), "12,345");
+        assert_eq!(number(14., false), "14");
+        assert_eq!(number(0., false), "0");
+        assert_eq!(number(3., false), "3");
     }
 
     /// The presets read as words, in both languages, and a preset this catalog

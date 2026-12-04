@@ -266,8 +266,13 @@ fn control(
         SettingKind::Text { multiline } => {
             (text_control(ui, view, theme, width, *multiline), *multiline)
         }
-        SettingKind::Integer { min, max, unit } => (
-            stepper_control(ui, view, theme, *min, *max, unit.as_deref()),
+        SettingKind::Integer {
+            min,
+            max,
+            unit,
+            binary,
+        } => (
+            stepper_control(ui, view, theme, *min, *max, unit.as_deref(), *binary),
             false,
         ),
         SettingKind::Duration(presets) => (
@@ -593,7 +598,8 @@ fn scoped_providers<'a>(
     }
 }
 
-/// A number with bounds, as the prototype's stepper.
+/// A number with bounds, as the prototype's stepper: the same control, the
+/// same width and the same place for the unit, whatever the setting holds.
 fn stepper_control(
     _ui: &Ui,
     view: &SettingView,
@@ -601,6 +607,7 @@ fn stepper_control(
     min: f64,
     max: f64,
     unit: Option<&str>,
+    binary: bool,
 ) -> El {
     let t = theme.palette();
     let key = view.key.clone();
@@ -613,14 +620,13 @@ fn stepper_control(
             _ => min,
         },
     };
-    let (min, max) = (
-        min.max(0.),
-        if max.is_finite() { max } else { current + 100. },
-    );
+    // The bounds are the server's own: a setting with no upper bound keeps
+    // none, rather than gaining one that moves as the value does.
     field::stepper(
         &row_id,
         &view.label,
         current,
+        &labels::number(current, binary),
         unit,
         min,
         max,
@@ -938,11 +944,13 @@ pub fn entry_view(
             min: min.unwrap_or(0.),
             max: max.unwrap_or(f64::MAX),
             unit: None,
+            binary: false,
         },
         FieldKind::Number { min, max } => SettingKind::Integer {
             min: min.unwrap_or(f64::MIN),
             max: max.unwrap_or(f64::MAX),
             unit: None,
+            binary: false,
         },
         FieldKind::Boolean => SettingKind::Boolean,
         FieldKind::Secret => SettingKind::Secret,

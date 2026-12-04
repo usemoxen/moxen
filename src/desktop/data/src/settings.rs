@@ -177,6 +177,9 @@ pub enum SettingKind {
         min: f64,
         max: f64,
         unit: Option<String>,
+        /// The server marks sizes a model counts in powers of two: `128K`
+        /// rather than `131,072`.
+        binary: bool,
     },
     Duration(Vec<String>),
     Line(Vec<String>),
@@ -236,6 +239,7 @@ impl SettingKind {
                 min: number(kind, "min").unwrap_or(f64::MIN),
                 max: number(kind, "max").unwrap_or(f64::MAX),
                 unit: text(kind, "unit"),
+                binary: boolean(kind, "binary").unwrap_or(false),
             },
             "duration" => Self::Duration(strings(&kind["presets"])),
             "line" => Self::Line(strings(&kind["presets"])),
@@ -2242,6 +2246,7 @@ mod tests {
             min: 5.,
             max: 600.,
             unit: None,
+            binary: false,
         };
         assert_eq!(
             normalize_setting_value(&kind, "30").expect("in range"),

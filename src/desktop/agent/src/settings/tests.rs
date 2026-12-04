@@ -440,3 +440,85 @@ fn an_unset_line_reads_as_the_default_it_falls_back_to() {
     page_at(&mut rt, "long-threads");
     assert!(said(&rt, "Default (50% of the window)"));
 }
+
+/// Every number setting draws the same control: one width, the value in the
+/// same slot and the unit in the same place, whether the setting carries a
+/// unit or not, and whatever its digits.
+#[test]
+fn every_number_setting_draws_the_same_stepper() {
+    let kinds = [
+        ("sessions", "usageColdResumeTokens", "128K", ""),
+        ("sessions", "usageMinimumSession", "3", "%"),
+        ("sessions", "usageLimitContinues", "2", ""),
+        ("interface", "ui.usageRefreshSeconds", "20", "s"),
+        ("git", "branchPruneDays", "14", "d"),
+        (
+            "provider:harness",
+            "providers.harness.keepRecentTokens",
+            "16K",
+            "",
+        ),
+    ];
+    let mut seen: Vec<([f32; 4], [f32; 4])> = Vec::new();
+    for (page, key, shown, unit) in kinds {
+        let mut rt = app(1440.);
+        page_at(&mut rt, page);
+        let id = format!("setting-{}", key.replace('.', "-"));
+        let stepper = rt
+            .presented(&format!("{id}-stepper"))
+            .unwrap_or_else(|| panic!("{key}: no stepper"))
+            .0;
+        assert_eq!(stepper[2], moxen_ui::field::STEPPER, "{key}: width");
+        let value = rt
+            .presented(&format!("{id}-stepper-value"))
+            .unwrap_or_else(|| panic!("{key}: no value slot"))
+            .0;
+        let slot = rt
+            .presented(&format!("{id}-stepper-unit"))
+            .unwrap_or_else(|| panic!("{key}: no unit slot"))
+            .0;
+        assert!(said(&rt, shown), "{key}: the value does not read {shown:?}");
+        assert_eq!(
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(&format!("{id}-stepper-unit")[..]))
+                .and_then(|element| element.text)
+                .unwrap_or_default(),
+            unit,
+            "{key}: unit"
+        );
+        let slot_at = [
+            (value[0] - stepper[0]) as i32,
+            (slot[0] - stepper[0]) as i32,
+        ];
+        seen.push((stepper, [slot_at[0] as f32, slot_at[1] as f32, slot[2], 0.]));
+        assert_eq!(
+            slot_at[1] - slot_at[0],
+            56,
+            "{key}: the unit follows the value"
+        );
+    }
+    let first = seen[0];
+    for (stepper, layout) in &seen {
+        assert_eq!(stepper[2], first.0[2], "one width for every stepper");
+        assert_eq!(layout[..3], first.1[..3], "one layout for every stepper");
+    }
+}
+
+/// A number setting keeps to the bounds the server gave it: the buttons stop
+/// at each end, and a press past one writes nothing.
+#[test]
+fn a_stepper_keeps_to_the_servers_bounds() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "sessions");
+    assert_eq!(setting(&rt, "usageLimitContinues"), "2");
+    // The server's own bounds are 1 to 5.
+    for _ in 0..6 {
+        click(&mut rt, "setting-usageLimitContinues-stepper-up");
+    }
+    assert_eq!(setting(&rt, "usageLimitContinues"), "5");
+    for _ in 0..9 {
+        click(&mut rt, "setting-usageLimitContinues-stepper-down");
+    }
+    assert_eq!(setting(&rt, "usageLimitContinues"), "1");
+}
