@@ -374,6 +374,23 @@ fn rank(section: &str) -> (usize, usize) {
 }
 
 fn nav_icon(section: &str, t: Palette) -> El {
+    // The overview is every provider at once, so it carries no one provider's
+    // mark: four tiles, one for each family the page lists, in the rail's own
+    // grey. (`icons::PROVIDER` is a twelve-ray starburst, which is Claude's
+    // mark: it read as Claude's row in grey.)
+    if section == "providers" {
+        let tile = || el().size(5.5, 5.5).radius(1.5).fill(t.ink_2);
+        return el()
+            .key("settings-nav-providers-mark")
+            .size(15., 15.)
+            .center()
+            .child(
+                col()
+                    .gap(2.)
+                    .child(row().gap(2.).child(tile()).child(tile()))
+                    .child(row().gap(2.).child(tile()).child(tile())),
+            );
+    }
     let glyph = match section {
         "general" => Some(&icons::GEAR),
         "defaults" => Some(&icons::SLIDERS),
@@ -388,7 +405,6 @@ fn nav_icon(section: &str, t: Palette) -> El {
         "memory-manager" => Some(&icons::BRAIN),
         "provider:harness" => Some(&icons::TERMINAL),
         "provider:acp" => Some(&icons::BOT),
-        "providers" => Some(&icons::PROVIDER),
         _ => None,
     };
     if let Some(glyph) = glyph {

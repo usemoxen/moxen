@@ -580,3 +580,37 @@ fn the_rail_files_its_pages_the_way_the_tui_does() {
         assert!(!listed.contains(&old), "{old} is gone from the rail");
     }
 }
+
+/// The Providers overview stands for every provider, so its row carries no one
+/// provider's mark: a neutral four-tile glyph, where a provider's own row
+/// keeps its brand mark.
+#[test]
+fn the_providers_overview_carries_no_one_providers_mark() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "general");
+    let glyphs = |rt: &Runtime<State>, section: &str| {
+        let row = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(&format!("settings-nav-{section}")[..]))
+            .unwrap_or_else(|| panic!("no {section} row"));
+        rt.elements()
+            .into_iter()
+            .filter(|element| element.path.starts_with(&row.path) && element.role == "icon")
+            .count()
+    };
+    assert_eq!(
+        glyphs(&rt, "providers"),
+        0,
+        "the overview row drew a provider's own mark"
+    );
+    assert_eq!(
+        glyphs(&rt, "provider:claude"),
+        1,
+        "a provider's row keeps its own mark"
+    );
+    assert!(
+        rt.presented("settings-nav-providers-mark").is_some(),
+        "the overview has its neutral mark"
+    );
+}
