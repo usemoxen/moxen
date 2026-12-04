@@ -7,7 +7,7 @@ use std::sync::Arc;
 use moxen_agent_data::{
     catalog::{self, Catalog, CatalogState, ModelInfo, Provider, Selection},
     composer_menu::Inventory,
-    model::{INTERACTION_MODES, ThreadSource},
+    model::{INTERACTION_MODES, ThreadId, ThreadSource},
     usage::{self, LimitsData},
 };
 use moxen_ui::{
@@ -105,6 +105,21 @@ pub struct Pickers {
     /// answered.
     pub approval_pending: bool,
     pub notice: Option<String>,
+    /// The thread the composer is showing, while one is open. Its own mode,
+    /// model, effort and permissions stand in the chips, and a new draft's
+    /// defaults only for a thread that is not there yet (`LOCAL-079`).
+    follows: Option<Followed>,
+}
+
+/// An open thread's own composer values, as the source last reported them.
+/// They are kept beside the composer's choice so a value the server changes
+/// shows up, while a choice the person just made stands until it does.
+#[derive(Clone, PartialEq, Eq)]
+struct Followed {
+    thread: ThreadId,
+    interaction: String,
+    runtime: String,
+    selection: Selection,
 }
 
 impl Pickers {
@@ -128,6 +143,7 @@ impl Pickers {
             edit: TextEdit::default(),
             approval_pending: false,
             notice: None,
+            follows: None,
         }
     }
 
@@ -137,27 +153,97 @@ impl Pickers {
     /// person made when the server still offers it, and says whether
     /// anything moved so the frame can skip the redraw.
     pub fn refresh(&mut self, source: &dyn ThreadSource) -> bool {
+        let mut moved = false;
         let (catalog, catalog_error) = read(source);
-        if Arc::ptr_eq(&catalog, &self.catalog) && catalog_error == self.catalog_error {
-            return false;
+        if !(Arc::ptr_eq(&catalog, &self.catalog) && catalog_error == self.catalog_error) {
+            self.catalog = catalog;
+            self.catalog_error = catalog_error;
+            self.limits = source.limits();
+            let offered = |selection: &Selection| {
+                self.catalog
+                    .provider(&selection.instance)
+                    .is_some_and(|provider| {
+                        provider
+                            .offerable_models(Some(&selection.model))
+                            .any(|model| model.slug == selection.model)
+                    })
+            };
+            if !offered(&self.selection) {
+                self.selection = first_choice(source, &self.catalog);
+            }
+            self.slash = slash::Slash::new(inventory(source, &self.selection));
+            moved = true;
         }
-        self.catalog = catalog;
-        self.catalog_error = catalog_error;
-        self.limits = source.limits();
-        let offered = |selection: &Selection| {
-            self.catalog
-                .provider(&selection.instance)
-                .is_some_and(|provider| {
-                    provider
-                        .offerable_models(Some(&selection.model))
-                        .any(|model| model.slug == selection.model)
-                })
-        };
-        if !offered(&self.selection) {
+        self.follow(source) || moved
+    }
+
+    /// Points the composer at an open thread — its own mode, model, effort and
+    /// permissions — or back at the draft's defaults for a new one.
+    pub fn follow_thread(&mut self, source: &dyn ThreadSource, id: Option<ThreadId>) {
+        if id.is_none() {
+            // A draft again: what a new thread starts on.
             self.selection = first_choice(source, &self.catalog);
+            self.mode = 0;
+            self.permission = 1;
         }
-        self.slash = slash::Slash::new(inventory(source, &self.selection));
-        true
+        self.follows = id.map(|thread| Followed {
+            thread,
+            // Nothing is known yet, so the next read of the thread fills
+            // all three in.
+            interaction: String::new(),
+            runtime: String::new(),
+            selection: Selection {
+                instance: String::new(),
+                model: String::new(),
+                options: vec![],
+            },
+        });
+        self.follow(source);
+    }
+
+    /// Takes the open thread's values again, when the source reports them
+    /// moved: a thread started from a draft keeps the values it was started
+    /// with, and a model or a mode changed elsewhere shows here without the
+    /// thread being reopened. Says whether it changed the composer.
+    fn follow(&mut self, source: &dyn ThreadSource) -> bool {
+        let Some(follows) = &mut self.follows else {
+            return false;
+        };
+        let threads = source.list_threads();
+        let Some(thread) = threads.get(follows.thread) else {
+            // The thread is gone: the composer is a draft's again.
+            self.follows = None;
+            return true;
+        };
+        let mut moved = false;
+        if thread.interaction_mode != follows.interaction {
+            if let Some(at) = INTERACTION_MODES
+                .iter()
+                .position(|(id, _)| *id == thread.interaction_mode)
+            {
+                self.mode = at;
+            }
+            follows.interaction = thread.interaction_mode.clone();
+            moved = true;
+        }
+        if thread.runtime_mode != follows.runtime {
+            if let Some(at) = words::RUNTIME_MODES
+                .iter()
+                .position(|id| *id == thread.runtime_mode)
+            {
+                self.permission = at;
+            }
+            follows.runtime = thread.runtime_mode.clone();
+            moved = true;
+        }
+        if let Some(selection) = source.selection(follows.thread)
+            && selection != follows.selection
+        {
+            self.selection = selection.clone();
+            follows.selection = selection;
+            moved = true;
+        }
+        moved
     }
 }
 
@@ -628,6 +714,7 @@ impl Pickers {
 
     /// The same composer inside an open thread: while a turn runs the field
     /// steers it and Stop stands beside Send, which queues the message.
+    /// `attachments` rides above the bar, when the draft has any.
     pub fn thread_composer(&self, theme: Theme, running: bool, attachments: Option<El>) -> El {
         self.composer_with(theme, running, true, false, attachments)
     }

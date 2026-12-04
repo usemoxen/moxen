@@ -568,6 +568,15 @@ fn temp_file(name: &str) -> std::path::PathBuf {
     path
 }
 
+/// The label of the element keyed `key`, as assistive technology reads it.
+fn label(rt: &Runtime<State>, key: &str) -> String {
+    rt.elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some(key) && !element.exiting)
+        .and_then(|element| element.label)
+        .unwrap_or_else(|| panic!("no element keyed {key:?}"))
+}
+
 fn click(rt: &mut Runtime<State>, key: &str) {
     let (x, y) = rt
         .find(key)
@@ -694,4 +703,68 @@ fn a_file_the_draft_cannot_read_is_said_rather_than_sent() {
     );
     assert_eq!(rt.state.attachments, vec![missing], "the draft keeps it");
     assert_eq!(rt.state.thread.rows.len(), rows, "and nothing was sent");
+}
+
+/// An open thread's composer shows that thread's own mode, model, effort and
+/// permissions — from the data the source sent — and the draft's defaults
+/// only while a draft is being written.
+#[test]
+fn an_open_threads_composer_shows_the_threads_own_values() {
+    let mut rt = app(1440.);
+    let draft_permission = label(&rt, "chip-permission");
+    assert!(
+        draft_permission.contains(&crate::words::runtime_name("auto-accept-edits")),
+        "a draft starts on the composer's own default: {draft_permission}"
+    );
+    let (x, y) = rt.find("thread-restore").expect("a sidebar row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let id = rt.state.open.expect("the row opened a thread");
+    let thread = rt.state.source.server().list_threads()[id].clone();
+    let permission = label(&rt, "chip-permission");
+    assert!(
+        permission.contains(&crate::words::runtime_name(&thread.runtime_mode)),
+        "the thread runs as {}, not as the draft: {permission}",
+        thread.runtime_mode
+    );
+    assert!(!permission.contains("Auto-accept edits"));
+    let mode = label(&rt, "chip-mode");
+    assert!(
+        mode.contains(&crate::words::mode(&thread.interaction_mode)),
+        "the thread's own mode: {mode}"
+    );
+    // A change the server makes shows without reopening the thread: another
+    // mode, another permission, and another model at another effort.
+    rt.update(move |s, _| {
+        s.source.server_mut().set_modes(id, "auto", "orchestrate");
+        s.source.server_mut().set_model(
+            id,
+            moxen_agent_data::catalog::Selection {
+                instance: "claudeAgent".into(),
+                model: "sonnet-5-5".into(),
+                options: vec![(
+                    "effort".into(),
+                    moxen_agent_data::catalog::OptionValue::Text("high".into()),
+                )],
+            },
+        );
+    });
+    rt.frame(1. / 60.);
+    assert!(label(&rt, "chip-mode").contains(&crate::words::mode("orchestrate")));
+    assert!(label(&rt, "chip-permission").contains(&crate::words::runtime_name("auto")));
+    assert!(
+        label(&rt, "chip-model").contains("Sonnet 5.5"),
+        "the thread's own model: {}",
+        label(&rt, "chip-model")
+    );
+    assert!(
+        label(&rt, "chip-effort").contains("High"),
+        "and its own effort: {}",
+        label(&rt, "chip-effort")
+    );
+    // Back to a draft: the composer's defaults again.
+    rt.update(|s, tx| s.new_thread(tx));
+    rt.frame(1. / 60.);
+    assert_eq!(label(&rt, "chip-permission"), draft_permission);
 }

@@ -324,6 +324,9 @@ impl State {
         self.open = self.source.thread_of(id);
         self.screen = Screen::Thread;
         self.stream = None;
+        // The composer shows this thread's own mode, model, effort and
+        // permissions from here on, not the draft's defaults.
+        self.pickers.follow_thread(self.source.server(), self.open);
         // The inspector opens with the thread, as every thread reference
         // shows it.
         self.inspector.open = true;
@@ -337,6 +340,7 @@ impl State {
         self.screen = Screen::Thread;
         self.stream = None;
         self.selected = self.source.row_of(id);
+        self.pickers.follow_thread(self.source.server(), Some(id));
         self.inspector.open = true;
     }
 
@@ -428,6 +432,9 @@ impl State {
         self.screen = Screen::Work;
         self.stream = None;
         self.picker = None;
+        // A draft again: the composer's chips go back to what a new thread
+        // starts on.
+        self.pickers.follow_thread(self.source.server(), None);
         // No thread is selected on the draft screen, so its panel closes.
         self.inspector.open = false;
         tx.focus_when_shown("message", false);
