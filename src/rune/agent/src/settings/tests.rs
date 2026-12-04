@@ -102,6 +102,17 @@ fn a_server_row_still_opens_its_editor_entry() {
     click(&mut rt, "entry-mcpServers-search");
     assert!(rt.presented("setting-mcpServers-search--command").is_some());
     assert!(rt.presented("entry-search-test").is_some());
+    // A stacked field keeps to the card: its control sits under the text,
+    // never past the card's right edge.
+    let row = rt.presented("entry-mcpServers-search").expect("row").0;
+    let field = rt
+        .presented("setting-mcpServers-search--env")
+        .expect("env")
+        .0;
+    assert!(
+        field[0] >= row[0] && field[0] + field[2] <= row[0] + row[2],
+        "the environment field {field:?} runs past its row {row:?}"
+    );
 }
 
 /// The row's switch writes the entry's own `disabled` field, and the row
