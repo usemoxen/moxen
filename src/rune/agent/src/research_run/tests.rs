@@ -598,3 +598,118 @@ fn steering_the_run_from_the_dock_answers_but_starts_no_turn() {
         "the researchers the run had are still working: steering is not a restart"
     );
 }
+
+/// The run with the sidebar summoned over it, as the toggle and the window's
+/// edge bring it.
+fn sidebar_app() -> Runtime<State> {
+    let mut rt = Runtime::new(State::default(), screen, (1440., 900.), Env::new(true, 2.));
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::key);
+    rt.update(|s, _| {
+        s.sidebar_open = Some(true);
+        s.research_run.open(research_mock::run("running", 5));
+    });
+    rt.frame(0.);
+    rt.frame(1. / 60.);
+    rt
+}
+
+#[test]
+fn the_runs_roles_sit_under_their_parent_thread_in_the_sidebar() {
+    let rt = sidebar_app();
+    assert!(rt.presented("run-side-parent").is_some(), "the parent row");
+    let parent = rt.presented("run-side-parent").unwrap().0;
+    let mut last = parent[1] + parent[3];
+    // Every role is listed under it, in the run's own order.
+    for pane in rt.state.research_run.run.panes() {
+        let (rect, _) = rt
+            .presented(&format!("run-side-{pane}"))
+            .unwrap_or_else(|| panic!("{pane} is listed"));
+        assert!(
+            rect[1] >= last - 0.5,
+            "{pane} sits under the row before it: {rect:?} against {last}"
+        );
+        last = rect[1] + rect[3];
+    }
+}
+
+#[test]
+fn a_sidebar_child_opens_full_screen_over_the_run() {
+    let mut rt = sidebar_app();
+    let (x, y) = rt.find("run-side-critic-1").expect("the critic's row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let layout = rt.state.research_run.layout.clone().unwrap();
+    assert_eq!(layout.expanded(), Some(&"critic-1".to_string()));
+    assert_eq!(
+        layout.fit(rt.state.research_run.area).panes.len(),
+        1,
+        "the child has the pane area to itself"
+    );
+}
+
+#[test]
+fn dragging_a_parked_child_from_the_sidebar_puts_it_back_in_the_split() {
+    let mut rt = sidebar_app();
+    // Park the critic in the strip: it is still the run's, and still listed.
+    let (x, y) = rt
+        .find("run-pane-close-critic-1")
+        .expect("the critic's close");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    let layout = rt.state.research_run.layout.clone().unwrap();
+    let fitted = layout.fit(rt.state.research_run.area);
+    assert_eq!(fitted.overflow, vec!["critic-1".to_string()]);
+    assert!(rt.presented("run-side-critic-1").is_some(), "still listed");
+    // Drag it out of the sidebar onto the left edge of the first researcher.
+    let (from_x, from_y) = rt.find("run-side-critic-1").unwrap();
+    let (to_x, to_y) = point_in(&rt, "researcher-1", 0.06, 0.6);
+    rt.pointer_down(from_x, from_y);
+    rt.pointer_move(from_x + 20., from_y + 20.);
+    rt.frame(1. / 60.);
+    rt.pointer_move(to_x, to_y);
+    rt.frame(1. / 60.);
+    assert_eq!(
+        rt.state
+            .research_run
+            .hover
+            .as_ref()
+            .map(|(pane, _)| pane.clone()),
+        Some("researcher-1".to_string())
+    );
+    rt.pointer_up(to_x, to_y);
+    settle(&mut rt);
+    let layout = rt.state.research_run.layout.clone().unwrap();
+    let fitted = layout.fit(rt.state.research_run.area);
+    assert!(
+        fitted.panes.iter().any(|(pane, _)| pane == "critic-1"),
+        "the critic is back among the panes"
+    );
+    assert!(
+        !fitted.overflow.contains(&"critic-1".to_string()),
+        "and out of the strip"
+    );
+    let critic = rt.presented("run-pane-critic-1").unwrap().0;
+    let first = rt.presented("run-pane-researcher-1").unwrap().0;
+    assert!(critic[0] < first[0], "{critic:?} is left of {first:?}");
+    assert_eq!(
+        rt.state.sidebar_open,
+        Some(false),
+        "the sidebar steps aside for the pane that just arrived"
+    );
+}
+
+#[test]
+fn pressing_a_pane_puts_the_floating_sidebar_away() {
+    let mut rt = sidebar_app();
+    let (x, y) = point_in(&rt, "researcher-2", 0.5, 0.75);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.sidebar_open, Some(false));
+    settle(&mut rt);
+    assert!(rt.presented("run-side-parent").is_none());
+}

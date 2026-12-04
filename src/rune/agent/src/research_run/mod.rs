@@ -11,6 +11,7 @@
 mod dock;
 mod panes;
 mod plan;
+mod roles;
 #[cfg(test)]
 mod tests;
 
@@ -53,6 +54,9 @@ pub struct Dragged {
     pub pane: Pane,
     /// The pane under the pointer and the zone of it the drop would use.
     pub at: Option<(Pane, DropZone)>,
+    /// The drag started on a sidebar row rather than on a pane's header: it
+    /// brings that child into the split instead of moving a pane.
+    pub from_sidebar: bool,
 }
 
 /// Everything the run view carries between frames.
@@ -257,6 +261,11 @@ pub fn approve(s: &mut State) {
     s.research_run.card.open = false;
     let run = research_mock::run("running", children);
     s.research_run.open(run);
+}
+
+/// The run's roles, for the sidebar to list under the parent thread.
+pub(crate) fn sidebar_family(s: &State, t: moxen_ui::Palette) -> El {
+    roles::family(s, t)
 }
 
 /// The plan card, for the thread view to place at the foot of the transcript.

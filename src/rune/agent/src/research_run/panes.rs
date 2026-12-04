@@ -65,6 +65,10 @@ pub fn pane(s: &State, layout: &Layout, id: &Pane, rect: Rect, theme: Theme) -> 
                 let id = id.clone();
                 move |s: &mut State| {
                     s.research_run.focus = Some(id.clone());
+                    // The sidebar floats over the panes: pressing one puts it
+                    // away and gives the pane the window.
+                    s.sidebar_open = Some(false);
+                    s.research_run.peek = false;
                     clear_drop(s);
                 }
             })
@@ -143,6 +147,7 @@ fn header(s: &State, id: &Pane, expanded: bool, theme: Theme) -> El {
                 s.research_run.drag = Some(crate::research_run::Dragged {
                     pane: pane.clone(),
                     at: None,
+                    from_sidebar: false,
                 });
                 clear_drop(s);
             }

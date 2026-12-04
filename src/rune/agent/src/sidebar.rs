@@ -356,6 +356,12 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         .pt(6.)
         .scroll(ScrollSpec::default())
         .gap(4.);
+    // A research run is one row of the list — its parent thread — with the
+    // roles it has out working indented under it (LOCAL-075). They lead the
+    // list while the run is going, whichever filter is showing.
+    if s.research_run.open {
+        list = list.child(crate::research_run::sidebar_family(s, t));
+    }
     let roots = || {
         snap.threads
             .iter()
