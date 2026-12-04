@@ -4,11 +4,13 @@
  * messages (`StatsThreadInput`) and a clock, so the result is
  * deterministic. Days and the peak hour are in the machine's local time.
  * Turns whose driver reported no usage add activity but no tokens —
- * graceful degradation, never invention. See docs/threads.md.
+ * graceful degradation, never invention. A turn that only launched a queued
+ * delegation adds neither: it ran nothing here (LOCAL-081). See
+ * docs/threads.md.
  */
 import type { StoredMessage, StoredThread, StoredTurn, TurnUsage } from "../threads/types.js";
 import { driverKindOfInstance } from "../types.js";
-import { type UsageTotals, emptyUsageTotals, summarizeUsage } from "./usage.js";
+import { type UsageTotals, emptyUsageTotals, launchesDelegation, summarizeUsage } from "./usage.js";
 import { isFastSelection, usageCost, type ModelPrice, type ModelPriceKind } from "./prices.js";
 
 export type StatsRange = "7d" | "30d" | "all";
@@ -178,9 +180,13 @@ function activityTime(turn: StoredTurn): Date | null {
   return Number.isNaN(time.getTime()) ? null : time;
 }
 
-/** Whether the turn did work: a turn still queued (or scheduled) hasn't. */
+/**
+ * Whether the turn did work: a turn still queued (or scheduled) hasn't, and
+ * neither has one that only launched a queued delegation — it ran no session
+ * here, so it adds no turn, no session and no activity to this thread.
+ */
 function ran(turn: StoredTurn): boolean {
-  return turn.status !== "queued";
+  return turn.status !== "queued" && !launchesDelegation(turn);
 }
 
 /** What one turn cost: what it reported, else the current price for its kind and model, else unpriced. */

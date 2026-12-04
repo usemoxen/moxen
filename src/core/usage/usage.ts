@@ -7,6 +7,17 @@
  */
 import type { StoredTurn } from "../threads/types.js";
 
+/**
+ * Whether this turn only launched a queued delegation: it carries the
+ * `delegate` request and runs no provider session on this thread, because the
+ * child thread holds the work, its usage and its cost (MXN-370). Such a turn
+ * is nothing a thread's own figures count, whatever status the launch left it
+ * in. Turns written before the field existed have no `delegation` at all.
+ */
+export function launchesDelegation(turn: Pick<StoredTurn, "delegation">): boolean {
+  return turn.delegation !== undefined;
+}
+
 export interface UsageTotals {
   readonly input: number;
   readonly cacheRead: number;

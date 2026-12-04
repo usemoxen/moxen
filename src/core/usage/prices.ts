@@ -9,6 +9,7 @@
 import type { StoredThread, StoredTurn, TurnUsage } from "../threads/types.js";
 import { driverKindOfInstance, resolveProfileProviderConfig, type CliConfig, type ModelSelection } from "../types.js";
 import generatedOpencodePrices from "./opencode-prices.generated.json" with { type: "json" };
+import { launchesDelegation } from "./usage.js";
 
 /** Context-size pricing tier: applies when prompt tokens (`input + cacheRead + cacheCreate`) exceed `afterTokens`. */
 export interface ModelPriceTier {
@@ -268,8 +269,9 @@ export function emptyThreadCost(): ThreadCost {
 /**
  * A thread's cost by model — settled turns from the store plus any live
  * in-flight turn usage not yet written, priced exactly as `threadCostUsd` and
- * the stats screen do. `byModel` adds up to `totalUsd` by construction, so a
- * client never has to reconcile two figures.
+ * the stats screen do. A turn that only launched a queued delegation spent
+ * nothing here and is left out (LOCAL-081). `byModel` adds up to `totalUsd` by
+ * construction, so a client never has to reconcile two figures.
  */
 export function threadCostSplit(
   thread: Pick<StoredThread, "modelSelection">,
@@ -328,6 +330,9 @@ export function threadCostSplit(
 
   for (const turn of turns) {
     if (turn.status === "queued") continue;
+    // A queued delegation's launch ran nothing here, so it spent nothing here:
+    // the child thread's own turns carry that work's cost (LOCAL-081).
+    if (launchesDelegation(turn)) continue;
     const matchesInFlight =
       inFlight != null &&
       !inFlightConsumed &&

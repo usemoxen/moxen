@@ -371,6 +371,36 @@ describe("threadCostSplit (MXN-412)", () => {
     expect(threadCostSplit({ modelSelection: chatgpt }, [queued], { providers: {} })).toEqual(emptyThreadCost());
   });
 
+  it("does not count a turn that only launched a queued delegation (LOCAL-081)", () => {
+    const parent = { instanceId: "claude/default", model: "claude-sonnet-5-5" };
+    const child = { instanceId: "claude/default", model: "claude-opus-5-5" };
+    // 1M input at $2/M: $2.00.
+    const priced = storedTurn("s1", parent, { input: 1_000_000, cacheRead: 0, cacheCreate: 0, output: 0, thinking: 0 });
+    // The thread's own turn, cut off before it reported anything: still unpriced.
+    const interrupted = storedTurn("s2", parent, null, "interrupted");
+    // `delegate` with `queue`: the store keeps it as a turn of this thread, carrying
+    // the request and the child's model, but nothing runs here — the child holds it.
+    const launcher: StoredTurn = {
+      ...storedTurn("s3", child, null),
+      delivery: "queued",
+      delegation: { task: "Design the receipts screen", provider: "claude", model: "claude-opus-5-5" },
+    };
+    const turns = [priced, interrupted, launcher];
+    const split = threadCostSplit({ modelSelection: parent }, turns, { providers: {} });
+
+    // The launcher has no model row, no turn count and no unpriced count.
+    expect(split.byModel.map((row) => row.model)).toEqual(["claude-sonnet-5-5"]);
+    expect(split.byModel.find((row) => row.model === "claude-opus-5-5")).toBeUndefined();
+    const own = split.byModel[0]!;
+    expect(own.turns).toBe(2);
+    expect(own.unpricedTurns).toBe(1);
+    expect(own.costUsd).toBeCloseTo(2, 9);
+    expect(split).toMatchObject({ pricedTurns: 1, unpricedTurns: 1 });
+    expect(split.totalUsd).toBeCloseTo(2, 9);
+    // The flat figure every other surface reads is the same number.
+    expect(threadCostUsd({ modelSelection: parent }, turns, { providers: {} })).toBe(split.totalUsd);
+  });
+
   it("keeps the rows adding up to the total exactly, whatever order the turns ran in", () => {
     // Float-hostile fixtures: costs that only add up in one order, and models
     // interleaved so a per-turn running total and a per-model fold can differ.

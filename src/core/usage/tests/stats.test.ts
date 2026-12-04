@@ -240,9 +240,18 @@ describe("computeUsageStats", () => {
     });
   });
 
-  it("ignores turns still queued", () => {
-    const stats = computeUsageStats([thread("a", [turn(at(0), "opus", small, { status: "queued" })])], "all", NOW);
+  it("ignores turns still queued and a turn that only launched a queued delegation (LOCAL-081)", () => {
+    // The launcher is a turn of the parent thread with the child's model and no
+    // usage, but it ran nothing here: no session, no turn, no unpriced count.
+    const launcher = turn(at(0), "gpt-6.1-sol", null, {
+      delivery: "queued",
+      delegation: { task: "Design the receipts screen", provider: "codex", model: "gpt-6.1-sol" },
+    });
+    const stats = computeUsageStats([thread("a", [turn(at(0), "opus", small, { status: "queued" }), launcher])], "all", NOW);
     expect(stats.sessions).toBe(0);
+    expect(stats.turns).toBe(0);
+    expect(stats.byModel).toEqual([]);
+    expect(stats.unpricedTurns).toBe(0);
   });
 
   it("filters by range, covering today and the days before it", () => {
