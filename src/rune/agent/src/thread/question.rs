@@ -139,8 +139,9 @@ pub fn dock(s: &State, theme: Theme, column: f32) -> Option<El> {
                     .max_lines(LINES),
             );
         }
+        let key = format!("question-option-{index}");
         options = options.child(
-            controls::button(line, "question-option", choice.label.as_str(), t)
+            controls::button(line, &key, choice.label.as_str(), t)
                 .radius(radius::SM)
                 .hover_fill(t.overlay_hover)
                 .on_press(move |s: &mut State| {
@@ -240,36 +241,32 @@ fn tabs(s: &State, theme: Theme, ask: &moxen_agent_data::model::Ask, at: usize) 
         } else {
             format!("{}{}", index + 1, if answered { " ✓" } else { "" })
         };
+        let key = format!("question-tab-{index}");
         bar = bar.child(
-            controls::button(
-                row().h(22.).px(8.).items_center(),
-                "question-tab",
-                &label,
-                t,
-            )
-            .radius(radius::XS)
-            .fill(if open {
-                t.overlay_selected
-            } else {
-                t.surface_raised_2
-            })
-            .hover_fill(t.overlay_hover)
-            .on_press(move |s: &mut State| {
-                if index
-                    < s.thread
-                        .fixture
-                        .asks
-                        .first()
-                        .map_or(0, |a| a.questions.len())
-                {
-                    s.thread.picking = index;
-                }
-            })
-            .child(
-                text(label)
-                    .font(type_::SMALL)
-                    .color(if open { t.ink_1 } else { t.ink_3 }),
-            ),
+            controls::button(row().h(22.).px(8.).items_center(), &key, &label, t)
+                .radius(radius::XS)
+                .fill(if open {
+                    t.overlay_selected
+                } else {
+                    t.surface_raised_2
+                })
+                .hover_fill(t.overlay_hover)
+                .on_press(move |s: &mut State| {
+                    if index
+                        < s.thread
+                            .fixture
+                            .asks
+                            .first()
+                            .map_or(0, |a| a.questions.len())
+                    {
+                        s.thread.picking = index;
+                    }
+                })
+                .child(
+                    text(label)
+                        .font(type_::SMALL)
+                        .color(if open { t.ink_1 } else { t.ink_3 }),
+                ),
         );
     }
     bar
