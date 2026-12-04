@@ -35,19 +35,59 @@ pub fn mode_ink(id: &str, t: Palette) -> Color {
     }
 }
 
+/// The kind the marks are keyed by, for a catalog driver id.
+pub fn provider_kind(driver: &str) -> &str {
+    match driver {
+        "claudeAgent" => "claude",
+        other => other,
+    }
+}
+
 /// A provider's mark as a small tile: the vendored brand mark when there is
-/// one, else the monogram the prototype spells.
+/// one, else the monogram the prototype spells. The catalog's driver ids are
+/// wire names (`claudeAgent`), the marks are keyed by the settings kind, so the
+/// driver is mapped first; an id with neither mark nor monogram draws its first
+/// two letters, never the whole id over the label beside it.
 pub fn provider_tile(driver: &str, t: Palette, size: f32) -> El {
-    if let Some(mark) = marks::mark(driver) {
+    let kind = provider_kind(driver);
+    if let Some(mark) = marks::mark(kind) {
         return el()
             .size(size, size)
             .center()
-            .child(rune::icon(mark, size - 1.).color(marks::color(driver, t)));
+            .child(rune::icon(mark, size - 1.).color(marks::color(kind, t)));
     }
-    let mono = marks::monogram(driver).unwrap_or(driver);
+    let fallback: String = kind.chars().take(2).collect();
+    let mono = marks::monogram(kind).unwrap_or(&fallback);
     el().size(size, size)
         .center()
         .radius(3.)
         .fill(t.overlay_hover)
-        .child(text(mono).font(type_::MICRO).color(marks::color(driver, t)))
+        .child(text(mono).font(type_::MICRO).color(marks::color(kind, t)))
+}
+
+#[cfg(test)]
+mod provider_kind_tests {
+    use super::*;
+
+    /// The catalog names Claude `claudeAgent`; a tile keyed by that id fell back
+    /// to drawing the whole id over the model name beside it.
+    #[test]
+    fn every_catalog_driver_resolves_to_a_mark_or_a_monogram() {
+        for driver in [
+            "claudeAgent",
+            "codex",
+            "opencode",
+            "antigravity",
+            "vibe",
+            "chatgpt",
+            "acp",
+            "harness",
+        ] {
+            let kind = provider_kind(driver);
+            assert!(
+                marks::mark(kind).is_some() || marks::monogram(kind).is_some(),
+                "{driver} would draw its raw id"
+            );
+        }
+    }
 }
