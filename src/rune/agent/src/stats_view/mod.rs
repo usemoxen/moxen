@@ -14,12 +14,26 @@ use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
 use crate::State;
 
 /// Everything the screen carries between frames. The mock source is the
-/// desktop's own answer store; the live server is never read.
-#[derive(Default)]
+/// desktop's own answer store; the live server is never read. The stats
+/// fixture it answers with is the render harness's `--fixture` flag, the
+/// same one the thread fixtures read.
 pub struct Ui {
     pub open: bool,
     pub range: StatsRange,
     pub source: MockSource,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        let fixture = moxen_agent_data::mock::StatsFixture::from_flag(
+            crate::state::arg_value("--fixture").as_deref(),
+        );
+        Self {
+            open: false,
+            range: StatsRange::default(),
+            source: MockSource::default().with_stats(fixture),
+        }
+    }
 }
 
 /// Open the screen, with the range the snapshot or the caller asked for.

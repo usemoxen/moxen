@@ -3,11 +3,12 @@ use crate::catalog::{Catalog, OptionValue};
 use crate::composer_menu::{Destination, Improvement, Inventory};
 use crate::model::*;
 use crate::settings::MemoryMatch;
+use crate::stats::{Bucket, DayStats};
 use crate::work::{
     self, Agent, Background, BackgroundTask, Delegated, Delegation, InspectorData, Read, View,
 };
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -42,6 +43,8 @@ pub struct MockSource {
     limits: std::sync::Arc<LimitsData>,
     protection: std::sync::Arc<ProtectionData>,
     card: Option<std::sync::Arc<CardState>>,
+    /// Which stats answer the mock gives (`--fixture rich|sparse|empty|loading`).
+    stats: StatsFixture,
     /// Project ids without their title override (rename keeps the id).
     renamed_projects: HashMap<String, String>,
     /// Project ids the person removed: listed nowhere, their threads stay.
@@ -256,6 +259,314 @@ fn fixture_stats(range: StatsRange) -> StatsState {
     );
     StatsState { data, error: None }
 }
+
+/// Which stats answer the mock gives: the default week of work, or one of
+/// the named fixtures the stills ask for with `--fixture`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatsFixture {
+    #[default]
+    Default,
+    /// Ninety days of believable work, three models, two providers.
+    Rich,
+    /// A handful of active days, one model, no price ever reported.
+    Sparse,
+    /// An answer with nothing in it: the range holds no usage.
+    Empty,
+    /// An answer that never came: the read is still running.
+    Loading,
+}
+
+impl StatsFixture {
+    /// The `--fixture` value the render harness passes: `rich`, `sparse`,
+    /// `empty` or `loading`, with anything else reading the default.
+    pub fn from_flag(flag: Option<&str>) -> Self {
+        match flag {
+            Some("rich") => Self::Rich,
+            Some("sparse") => Self::Sparse,
+            Some("empty") => Self::Empty,
+            Some("loading") => Self::Loading,
+            _ => Self::Default,
+        }
+    }
+}
+
+/// A deterministic 0..1 wobble off a day index, so the rich fixture's days
+/// look lived in without a random source: the same day always spends the
+/// same tokens.
+fn wobble(seed: u64) -> f64 {
+    let hash = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(17);
+    (hash >> 40) as f64 / (1u64 << 24) as f64
+}
+
+/// The rich fixture's ninety days: each active day's tokens, split across
+/// the three models the fixture works with. Opus and haiku run on Claude,
+/// sonnet on OpenCode.
+fn rich_days() -> Vec<(String, BTreeMap<&'static str, i64>)> {
+    use chrono::{Datelike, TimeDelta};
+    let today = chrono::Local::now().date_naive();
+    let mut days = Vec::new();
+    for back in (0..90).rev() {
+        let date = today - TimeDelta::days(back);
+        let seed = (back + 1) as u64;
+        let weekday = date.weekday().num_days_from_monday();
+        let quiet = wobble(seed) < 0.08;
+        let working = if weekday < 5 {
+            !quiet
+        } else {
+            wobble(seed + 91) > 0.72
+        };
+        if !working {
+            continue;
+        }
+        // A busy stretch in the middle of the window, so the heatmap has a
+        // streak and the chart a peak that is not the last column.
+        let mut tokens = if weekday < 5 {
+            120_000. + 260_000. * wobble(seed + 7)
+        } else {
+            18_000. + 64_000. * wobble(seed + 7)
+        };
+        if (55..=68).contains(&back) {
+            tokens *= 1.9;
+        }
+        let tokens = tokens.round() as i64;
+        let opus = (tokens as f64 * (0.45 + 0.25 * wobble(seed + 13))).round() as i64;
+        let sonnet = ((tokens - opus) as f64 * (0.55 + 0.2 * wobble(seed + 29))).round() as i64;
+        let haiku = tokens - opus - sonnet;
+        let mut by_model = BTreeMap::new();
+        for (model, spent) in [
+            ("opus-5-5", opus),
+            ("sonnet-5-5", sonnet),
+            ("haiku-4-5", haiku),
+        ] {
+            if spent > 0 {
+                by_model.insert(model, spent);
+            }
+        }
+        days.push((date.format("%Y-%m-%d").to_string(), by_model));
+    }
+    days
+}
+
+/// The rich stats fixture, sliced to the range the screen asked for: the
+/// day chart and heatmap carry the range's own days, the totals and the
+/// buckets add up to them, and a few turns report no price.
+fn rich_stats(range: StatsRange, days: &[(String, BTreeMap<&'static str, i64>)]) -> StatsState {
+    let today = chrono::Local::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
+    let start = crate::stats::range_start_day(range, &today);
+    let in_range = |day: &str| start.as_deref().is_none_or(|start| day >= start);
+    let slice: Vec<_> = days
+        .iter()
+        .filter(|(day, _)| in_range(day))
+        .cloned()
+        .collect();
+    let total: i64 = slice
+        .iter()
+        .map(|(_, by_model)| by_model.values().sum::<i64>())
+        .sum();
+    // The per-model rows: tokens, cost at API-equivalent prices, the turns
+    // and sessions a day of that size buys.
+    let rate = |model: &str| match model {
+        "opus-5-5" => 12.,
+        "sonnet-5-5" => 4.5,
+        _ => 1.6,
+    };
+    let mut models: BTreeMap<&'static str, Bucket> = BTreeMap::new();
+    for (day, by_model) in &slice {
+        for (model, spent) in by_model {
+            let bucket = models.entry(model).or_insert_with(|| Bucket {
+                key: (*model).to_string(),
+                ..Bucket::default()
+            });
+            bucket.tokens += spent;
+            bucket.input += *spent / 5 * 2;
+            bucket.cache += *spent / 5 * 2 + *spent / 5;
+            bucket.output += *spent / 5;
+            bucket.turns += (*spent / 9_000).max(1);
+            bucket.sessions += if wobble(day_key_seed(day)) > 0.4 {
+                1
+            } else {
+                0
+            };
+        }
+    }
+    let mut cost = 0.;
+    let mut unpriced = 0;
+    for (model, bucket) in models.iter_mut() {
+        bucket.share = bucket.tokens as f64 / total as f64;
+        cost += bucket.tokens as f64 / 1e6 * rate(model);
+        // Most turns report a price; a few straggle.
+        unpriced += (bucket.turns as f64 * 0.04).round() as i64;
+        bucket.unpriced_turns = (bucket.turns as f64 * 0.04).round() as i64;
+        bucket.cost_usd = Some(bucket.tokens as f64 / 1e6 * rate(model));
+    }
+    // Providers: opus and haiku on Claude, sonnet on OpenCode.
+    let mut providers: BTreeMap<&'static str, Bucket> = BTreeMap::new();
+    for (model, bucket) in &models {
+        let provider = match *model {
+            "sonnet-5-5" => "codex",
+            _ => "claude",
+        };
+        let own = providers.entry(provider).or_insert_with(|| Bucket {
+            key: provider.to_string(),
+            ..Bucket::default()
+        });
+        own.tokens += bucket.tokens;
+        own.input += bucket.input;
+        own.cache += bucket.cache;
+        own.output += bucket.output;
+        own.turns += bucket.turns;
+        own.sessions += bucket.sessions;
+        own.unpriced_turns += bucket.unpriced_turns;
+        own.cost_usd = Some(own.cost_usd.unwrap_or(0.) + bucket.cost_usd.unwrap_or(0.));
+    }
+    for bucket in providers.values_mut() {
+        bucket.share = bucket.tokens as f64 / total as f64;
+    }
+    let turns: i64 = models.values().map(|bucket| bucket.turns).sum();
+    let active_days = slice.len() as i64;
+    // The longest run of consecutive active days, over the whole window so
+    // the streak survives a narrower range's slice.
+    let active: HashSet<String> = days.iter().map(|(day, _)| day.clone()).collect();
+    let mut streak = 0;
+    let mut best = 0;
+    for back in (0..90).rev() {
+        let day = (chrono::Local::now().date_naive() - chrono::TimeDelta::days(back))
+            .format("%Y-%m-%d")
+            .to_string();
+        if active.contains(&day) {
+            streak += 1;
+            best = best.max(streak);
+        } else {
+            streak = 0;
+        }
+    }
+    let daily = slice
+        .into_iter()
+        .map(|(day, by_model)| {
+            let tokens = by_model.values().sum();
+            let by_model: BTreeMap<String, i64> = by_model
+                .iter()
+                .map(|(model, spent)| ((*model).to_string(), *spent))
+                .collect();
+            let by_provider = by_model
+                .iter()
+                .map(|(model, spent)| {
+                    let provider = if model == "sonnet-5-5" {
+                        "codex"
+                    } else {
+                        "claude"
+                    };
+                    (provider.to_string(), *spent)
+                })
+                .collect();
+            DayStats {
+                day,
+                tokens,
+                by_model,
+                by_provider,
+            }
+        })
+        .collect();
+    StatsState {
+        data: Some(StatsData {
+            range,
+            sessions: models
+                .values()
+                .map(|bucket| bucket.sessions)
+                .sum::<i64>()
+                .max(4),
+            messages: turns * 3,
+            turns,
+            total_tokens: total,
+            cost_usd: Some((cost * 100.).round() / 100.),
+            unpriced_turns: unpriced,
+            active_days,
+            best_streak: best as i64,
+            peak_hour: Some(10),
+            favorite_model: Some("opus-5-5".to_string()),
+            by_provider: providers.into_values().collect(),
+            by_model: models.into_values().collect(),
+            daily,
+        }),
+        error: None,
+    }
+}
+
+/// A day key's own seed, so per-day counts stay stable.
+fn day_key_seed(day: &str) -> u64 {
+    day.bytes()
+        .fold(1_u64, |seed, byte| seed.wrapping_mul(31) + byte as u64)
+}
+
+/// The sparse stats fixture: four days of light work in ninety, one model
+/// on one provider, and no turn ever reported a price.
+fn sparse_stats(range: StatsRange) -> StatsState {
+    let today = chrono::Local::now().date_naive();
+    let spent = [(1, 8_700_i64), (2, 2_100), (12, 4_400), (41, 1_200)];
+    let start = crate::stats::range_start_day(range, &today.format("%Y-%m-%d").to_string());
+    let daily: Vec<DayStats> = spent
+        .iter()
+        .filter_map(|(back, tokens)| {
+            let day = (today - chrono::TimeDelta::days(*back as i64))
+                .format("%Y-%m-%d")
+                .to_string();
+            let inside = start.as_deref().is_none_or(|start| day.as_str() >= start);
+            inside.then(|| DayStats {
+                day,
+                tokens: *tokens,
+                by_model: [("opus-5-5".to_string(), *tokens)].into_iter().collect(),
+                by_provider: [("claude".to_string(), *tokens)].into_iter().collect(),
+            })
+        })
+        .collect();
+    let total: i64 = daily.iter().map(|day| day.tokens).sum();
+    let turns = daily.len() as i64 * 2;
+    let bucket = Bucket {
+        key: "opus-5-5".to_string(),
+        input: total / 2,
+        cache: total / 4,
+        output: total / 4,
+        turns,
+        tokens: total,
+        share: 1.,
+        sessions: daily.len() as i64,
+        cost_usd: None,
+        unpriced_turns: turns,
+    };
+    StatsState {
+        data: Some(StatsData {
+            range,
+            sessions: daily.len() as i64,
+            messages: turns * 2,
+            turns,
+            total_tokens: total,
+            cost_usd: None,
+            unpriced_turns: turns,
+            active_days: daily.len() as i64,
+            best_streak: 2,
+            peak_hour: Some(21),
+            favorite_model: Some("opus-5-5".to_string()),
+            by_provider: vec![Bucket {
+                key: "claude".to_string(),
+                input: total / 2,
+                cache: total / 4,
+                output: total / 4,
+                turns,
+                tokens: total,
+                share: 1.,
+                sessions: daily.len() as i64,
+                cost_usd: None,
+                unpriced_turns: turns,
+            }],
+            by_model: vec![bucket],
+            daily,
+        }),
+        error: None,
+    }
+}
 impl Default for MockSource {
     fn default() -> Self {
         Self::new()
@@ -266,6 +577,12 @@ impl MockSource {
     #[cfg(all(test, feature = "render-harness"))]
     pub fn with_project_title(mut self, id: &str, title: &str) -> Self {
         self.renamed_projects.insert(id.into(), title.into());
+        self
+    }
+
+    /// The stats fixture the source answers with, from `--fixture`.
+    pub fn with_stats(mut self, fixture: StatsFixture) -> Self {
+        self.stats = fixture;
         self
     }
 
@@ -414,6 +731,7 @@ impl MockSource {
             limits: std::sync::Arc::new(fixture_limits()),
             protection: std::sync::Arc::new(fixture_protection()),
             card: None,
+            stats: StatsFixture::Default,
             renamed_projects: HashMap::new(),
             removed_projects: HashSet::new(),
             search: SearchState::Idle,
@@ -1066,7 +1384,20 @@ impl ThreadSource for MockSource {
         Some(self.protection.clone())
     }
     fn stats(&self, range: StatsRange) -> Option<Arc<StatsState>> {
-        Some(Arc::new(fixture_stats(range)))
+        let state = match self.stats {
+            StatsFixture::Default => fixture_stats(range),
+            StatsFixture::Rich => rich_stats(range, &rich_days()),
+            StatsFixture::Sparse => sparse_stats(range),
+            StatsFixture::Empty => StatsState {
+                data: Some(StatsData {
+                    range,
+                    ..StatsData::default()
+                }),
+                error: None,
+            },
+            StatsFixture::Loading => StatsState::default(),
+        };
+        Some(Arc::new(state))
     }
     fn card(&self, _: StatsRange) -> Option<Arc<CardState>> {
         self.card.clone()
@@ -2482,6 +2813,84 @@ mod tests {
             matches!(&source.messages(0)[new.message],Message::Assistant{text: s, ..} if s=="new")
         );
     }
+    /// The stats fixtures answer the `--fixture` flag they are named for:
+    /// the default week stays as it was, rich covers ninety days across
+    /// three models and two providers, sparse is a few unpriced days, empty
+    /// holds nothing and loading never answered.
+    #[test]
+    fn stats_fixtures_answer_the_flag_they_are_named_for() {
+        use crate::model::ThreadSource;
+        for (flag, wanted) in [
+            (Some("rich"), StatsFixture::Rich),
+            (Some("sparse"), StatsFixture::Sparse),
+            (Some("empty"), StatsFixture::Empty),
+            (Some("loading"), StatsFixture::Loading),
+            (None, StatsFixture::Default),
+            (Some("long"), StatsFixture::Default),
+        ] {
+            assert_eq!(StatsFixture::from_flag(flag), wanted);
+        }
+        // The default fixture stays the week it always was.
+        let default = MockSource::default().stats(StatsRange::All).unwrap();
+        assert_eq!(default.data.as_ref().unwrap().sessions, 3);
+        // Rich: ninety days of work, three models on two providers, priced
+        // with a few turns that report no cost.
+        let rich = MockSource::default()
+            .with_stats(StatsFixture::Rich)
+            .stats(StatsRange::All)
+            .unwrap();
+        let data = rich.data.as_ref().unwrap();
+        assert!(data.daily.len() > 55, "rich covers the window");
+        assert_eq!(data.by_model.len(), 3);
+        assert_eq!(data.by_provider.len(), 2);
+        assert!(data.total_tokens > 10_000_000);
+        assert!(data.cost_usd.is_some());
+        assert!(data.unpriced_turns > 0);
+        assert!(
+            data.daily.iter().all(|day| data.total_tokens >= day.tokens),
+            "the days add up under the totals"
+        );
+        // A narrower range slices the days and the totals follow.
+        let week = MockSource::default()
+            .with_stats(StatsFixture::Rich)
+            .stats(StatsRange::Day7)
+            .unwrap();
+        let week = week.data.as_ref().unwrap();
+        assert!(week.daily.len() <= 7);
+        assert!(week.total_tokens < data.total_tokens);
+        assert_eq!(week.range, StatsRange::Day7);
+        // The same day always spends the same tokens.
+        let again = MockSource::default()
+            .with_stats(StatsFixture::Rich)
+            .stats(StatsRange::All)
+            .unwrap();
+        assert_eq!(rich, again);
+        // Sparse: a few light days, and no turn ever reported a price.
+        let sparse = MockSource::default()
+            .with_stats(StatsFixture::Sparse)
+            .stats(StatsRange::All)
+            .unwrap();
+        let sparse = sparse.data.as_ref().unwrap();
+        assert_eq!(sparse.daily.len(), 4);
+        assert_eq!(sparse.cost_usd, None);
+        assert_eq!(sparse.unpriced_turns, sparse.turns);
+        // Empty: an answer with nothing in it.
+        let empty = MockSource::default()
+            .with_stats(StatsFixture::Empty)
+            .stats(StatsRange::Month30)
+            .unwrap();
+        let empty = empty.data.as_ref().unwrap();
+        assert_eq!(empty.total_tokens, 0);
+        assert!(empty.daily.is_empty());
+        // Loading: the read never answered.
+        let loading = MockSource::default()
+            .with_stats(StatsFixture::Loading)
+            .stats(StatsRange::All)
+            .unwrap();
+        assert_eq!(loading.data, None);
+        assert_eq!(loading.error, None);
+    }
+
     #[test]
     fn running_send_queues_without_mutating_another_thread() {
         let mut source = MockSource::new();
