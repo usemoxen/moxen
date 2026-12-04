@@ -131,15 +131,29 @@ pub fn attach() -> &'static str {
 }
 
 pub fn improve() -> &'static str {
-    own("Improve the prompt", "Mejorar la indicación")
+    own("Improve prompt", "Mejorar la indicación")
+}
+
+pub fn improve_note() -> &'static str {
+    own(
+        "Improve prompt · not connected yet",
+        "Mejorar la indicación · sin conectar",
+    )
 }
 
 pub fn copy_draft() -> &'static str {
-    own("Copy the draft", "Copiar el borrador")
+    own("Copy draft", "Copiar borrador")
 }
 
 pub fn external_editor() -> &'static str {
     own("Open in external editor", "Abrir en el editor externo")
+}
+
+pub fn external_editor_note() -> &'static str {
+    own(
+        "Open in external editor · not connected yet",
+        "Abrir en el editor externo · sin conectar",
+    )
 }
 
 pub fn skills() -> &'static str {

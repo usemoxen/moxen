@@ -147,7 +147,7 @@ fn editor(s: &State, theme: Theme) -> El {
     let mode_ink = look::mode_ink(mode_id, t);
     let mode = controls::picker_chip(
         pickers::MODE_CHIP,
-        words::mode_title(),
+        &format!("{} · {}", words::mode_title(), words::mode(mode_id)),
         text(words::mode(mode_id))
             .font(type_::UI_MEDIUM)
             .color(mode_ink),
@@ -161,7 +161,7 @@ fn editor(s: &State, theme: Theme) -> El {
     let model = controls::button(
         row().h(26.).items_center().gap(6.).pl(6.),
         pickers::MODEL_CHIP,
-        &words::model_title(),
+        &format!("{} · {}", words::model_title(), pickers.model_name()),
         t,
     )
     .expanded(pickers.open == Some(pickers::Kind::Model))
@@ -178,12 +178,11 @@ fn editor(s: &State, theme: Theme) -> El {
             .color(model_ink),
     )
     .on_press(|s: &mut State| s.pickers.open(pickers::Kind::Model));
+    let effort_label = pickers.effort_label().unwrap_or_default();
     let effort = controls::picker_chip(
         pickers::EFFORT_CHIP,
-        &words::effort_title(),
-        text(pickers.effort_label().unwrap_or_default())
-            .font(type_::UI_MEDIUM)
-            .color(t.effort),
+        &format!("{} · {effort_label}", words::effort_title()),
+        text(effort_label).font(type_::UI_MEDIUM).color(t.effort),
         t,
         pickers.open == Some(pickers::Kind::Effort),
     )
@@ -191,7 +190,11 @@ fn editor(s: &State, theme: Theme) -> El {
     let permission_id = pickers.permission_id();
     let access = controls::picker_chip(
         pickers::PERMISSION_CHIP,
-        &words::permission_title(),
+        &format!(
+            "{} · {}",
+            words::permission_title(),
+            words::runtime_name(permission_id)
+        ),
         row()
             .items_center()
             .gap(6.)
@@ -234,7 +237,7 @@ fn editor(s: &State, theme: Theme) -> El {
             t.ink_disabled
         }))
         .on_press_tx(State::send);
-    let attach = controls::icon_button("attach", "Attach files", &icons::ATTACH, t, true)
+    let attach = controls::icon_button("attach", words::attach(), &icons::ATTACH, t, true)
         .on_press_tx(|_: &mut State, tx| {
             tx.open_files(
                 FileDialogOptions {
@@ -259,30 +262,32 @@ fn editor(s: &State, theme: Theme) -> El {
     }
     footer = footer
         .child(el().grow(1.))
-        .child(controls::icon_button(
-            "improve",
-            "Improve draft is not connected in this preview",
-            &icons::SPARK,
-            t,
-            false,
-        ))
+        // Neither of these is connected: a press says so where it is drawn,
+        // and the tooltip names the action it would be.
+        .child(
+            controls::icon_button("improve", words::improve(), &icons::SPARK, t, false)
+                .help(words::improve_note()),
+        )
         .child(
             controls::icon_button(
                 "copy",
-                "Copy draft",
+                words::copy_draft(),
                 &icons::COPY,
                 t,
                 !s.edit.text.is_empty(),
             )
             .on_press_tx(|s: &mut State, tx| tx.copy(s.edit.text.clone())),
         )
-        .child(controls::icon_button(
-            "external",
-            "External editor is not connected in this preview",
-            &icons::EXTERNAL,
-            t,
-            false,
-        ))
+        .child(
+            controls::icon_button(
+                "external",
+                words::external_editor(),
+                &icons::EXTERNAL,
+                t,
+                false,
+            )
+            .help(words::external_editor_note()),
+        )
         .child(el().size(1., 14.).fill(t.line_2))
         .child(send);
     let card = controls::composer(

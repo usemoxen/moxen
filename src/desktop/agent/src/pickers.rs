@@ -698,27 +698,38 @@ impl Pickers {
         };
         let bar = bar
             .child(el().grow(1.))
-            .child(moxen_ui::controls::icon_button(
-                "improve",
-                words::improve(),
-                &icons::SPARK,
-                t,
-                true,
-            ))
-            .child(moxen_ui::controls::icon_button(
-                "copy",
-                words::copy_draft(),
-                &icons::COPY,
-                t,
-                can_send,
-            ))
-            .child(moxen_ui::controls::icon_button(
-                "external",
-                words::external_editor(),
-                &icons::EXTERNAL,
-                t,
-                true,
-            ))
+            // Neither of these is connected: a press says so where it is
+            // drawn, and the tooltip names the action it would be.
+            .child(
+                moxen_ui::controls::icon_button(
+                    "improve",
+                    words::improve(),
+                    &icons::SPARK,
+                    t,
+                    false,
+                )
+                .help(words::improve_note()),
+            )
+            .child(
+                moxen_ui::controls::icon_button(
+                    "copy",
+                    words::copy_draft(),
+                    &icons::COPY,
+                    t,
+                    !self.edit.text.is_empty(),
+                )
+                .on_press_tx(|state: &mut State, tx| tx.copy(state.pickers.edit.text.clone())),
+            )
+            .child(
+                moxen_ui::controls::icon_button(
+                    "external",
+                    words::external_editor(),
+                    &icons::EXTERNAL,
+                    t,
+                    false,
+                )
+                .help(words::external_editor_note()),
+            )
             .child(el().size(1., 14.).fill(t.line_2));
         let bar = if running {
             bar.child(
@@ -771,10 +782,11 @@ impl Pickers {
     fn mode_chip(&self, t: Palette) -> El {
         let id = self.mode_id();
         let ink = look::mode_ink(id, t);
+        let said = words::mode(id);
         moxen_ui::controls::button(
             row().h(28.).px(8.).items_center().gap(6.),
             MODE_CHIP,
-            words::mode_title(),
+            &format!("{} · {said}", words::mode_title()),
             t,
         )
         .fill(if self.open == Some(Kind::Mode) {
@@ -786,9 +798,9 @@ impl Pickers {
         .expanded(self.open == Some(Kind::Mode))
         .child(
             text(if id == "research" {
-                format!("{} · {}", words::mode(id), self.research_scope.label())
+                format!("{said} · {}", self.research_scope.label())
             } else {
-                words::mode(id).to_string()
+                said
             })
             .font(type_::UI_MEDIUM)
             .color(ink),
@@ -812,7 +824,7 @@ impl Pickers {
                 moxen_ui::controls::button(
                     row().h(28.).px(6.).items_center().gap(6.),
                     MODEL_CHIP,
-                    &title,
+                    &format!("{title} · {}", self.model_name()),
                     t,
                 )
                 .fill(if self.open == Some(Kind::Model) {
@@ -838,7 +850,7 @@ impl Pickers {
                 moxen_ui::controls::button(
                     row().h(28.).px(6.).items_center().gap(6.),
                     EFFORT_CHIP,
-                    &effort_title,
+                    &format!("{effort_title} · {effort}"),
                     t,
                 )
                 .fill(if self.open == Some(Kind::Effort) {
@@ -855,8 +867,8 @@ impl Pickers {
     }
 
     fn permission_chip(&self, t: Palette) -> El {
-        let title = words::permission_title();
         let id = self.permission_id();
+        let said = words::runtime_name(id);
         let ink = if id == "full-access" {
             t.state_wait_ink
         } else {
@@ -865,7 +877,7 @@ impl Pickers {
         moxen_ui::controls::button(
             row().h(28.).px(8.).items_center().gap(6.),
             PERMISSION_CHIP,
-            &title,
+            &format!("{} · {said}", words::permission_title()),
             t,
         )
         .fill(if self.open == Some(Kind::Permission) {
