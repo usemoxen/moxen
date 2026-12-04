@@ -549,36 +549,36 @@ fn the_rail_files_its_pages_the_way_the_tui_does() {
 
     let listed: Vec<&str> = rows.iter().map(|(_, text)| text.as_str()).collect();
     let expected = [
-        "Moxen",
+        "MOXEN",
         "General",
         "Defaults",
-        "Sessions",
+        "Sessions and usage",
         "Long threads",
         "Agent context",
         "Memory",
         "Memory manager",
         "Interface",
         "Git and forges",
-        "Providers",
+        "PROVIDERS",
         "Overview",
         "Claude Code",
+        "Personal",
         "OpenCode",
         "Codex",
         "Antigravity",
         "Mistral Vibe",
+        "ChatGPT",
+        "Work",
+        "ACP",
+        "ACP",
+        "MOXEN HARNESS",
         "Moxen Harness",
-        "Moxen Harness",
-        "Integrations",
+        "INTEGRATIONS",
         "MCP servers",
         "Skills",
     ];
     assert_eq!(listed, expected, "the rail's groups, labels and order");
-    for old in [
-        "Extensions",
-        "Appearance",
-        "New threads",
-        "Sessions and usage",
-    ] {
+    for old in ["Extensions", "Appearance", "New threads"] {
         assert!(!listed.contains(&old), "{old} is gone from the rail");
     }
 }

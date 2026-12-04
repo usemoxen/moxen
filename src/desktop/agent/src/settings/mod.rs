@@ -11,6 +11,7 @@ pub mod manager;
 pub mod pages;
 pub mod providers;
 pub mod render;
+pub(crate) mod search;
 #[cfg(test)]
 mod tests;
 
@@ -32,9 +33,7 @@ use rune::{El, ScrollSpec, TextEdit, col, el, icon, row, text};
 use crate::State;
 
 /// How wide the rail is, in points.
-pub const RAIL: f32 = 260.;
-/// The page column never runs wider than this.
-pub const PAGE: f32 = 720.;
+pub const RAIL: f32 = 240.;
 
 /// Which structured editor is open over the page, replacing its rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +70,9 @@ pub struct Ui {
     pub page: String,
     pub search: TextEdit,
     pub hit: Option<String>,
+    flash_until: Option<std::time::Instant>,
+    selected_result: usize,
+    collapsed: std::collections::HashSet<String>,
     resetting: Vec<String>,
     reset_pending: bool,
     /// Text drafts, one per setting key (text, secret, multiline, pairs).
@@ -102,6 +104,9 @@ impl Default for Ui {
             page: "general".into(),
             search: TextEdit::default(),
             hit: None,
+            flash_until: None,
+            selected_result: 0,
+            collapsed: Default::default(),
             resetting: Vec::new(),
             reset_pending: false,
             drafts: HashMap::new(),
@@ -200,6 +205,7 @@ impl Ui {
     /// Open the window on a page, reading what that page needs.
     pub fn open_page(&mut self, source: &mut dyn ThreadSource, page: &str) {
         self.page = page.to_string();
+        self.accounts.open = page.strip_prefix("account:").map(str::to_string);
         self.editor = None;
         self.list = None;
         self.add = None;
@@ -208,6 +214,9 @@ impl Ui {
         if self.snapshot(source).is_none() {
             source.read_settings();
             self.apply_language(source);
+        }
+        if source.provider_accounts().is_none() {
+            source.read_provider_accounts();
         }
         self.read_for_page(source, page);
     }
@@ -230,7 +239,7 @@ impl Ui {
     }
 
     fn read_for_page(&mut self, source: &mut dyn ThreadSource, page: &str) {
-        if page == "providers" || page.starts_with("provider:") {
+        if page == "providers" || page.starts_with("provider:") || page.starts_with("account:") {
             source.read_provider_accounts();
             source.read_limits();
             // A provider that has not run a turn since the server started has
@@ -316,6 +325,7 @@ pub const CATEGORIES: [(&str, &[&str]); 5] = [
 /// the TUI's own words for the pages the table has no section for.
 pub fn nav_label(section: &str) -> &str {
     match section {
+        "sessions" => language::desktop("Sessions and usage", "Sesiones y uso"),
         "providers" => message("settings.providers.overview"),
         "memory-manager" => "Memory manager",
         _ => SETTING_SECTIONS
@@ -367,7 +377,7 @@ pub fn rail_sections(snapshot: Option<&Snapshot>) -> Vec<String> {
             .map(|(id, _)| (*id).into())
             .collect()
     };
-    let mut sections: Vec<String> = vec!["providers".into()];
+    let mut sections: Vec<String> = vec!["providers".into(), "provider:acp".into()];
     for section in listed {
         if !sections.contains(&section) {
             sections.push(section);
@@ -462,52 +472,6 @@ fn nav_icon(section: &str, t: Palette) -> El {
     }
 }
 
-/// One search hit: a setting's label and the page it lives on.
-struct Hit {
-    page: String,
-    label: String,
-}
-
-fn search_hits(ui: &Ui, snapshot: Option<&Snapshot>) -> Vec<Hit> {
-    let query = ui.search.text.trim().to_lowercase();
-    if query.is_empty() {
-        return vec![];
-    }
-    let words: Vec<&str> = query.split_whitespace().collect();
-    let matches = |text: &str| {
-        let lower = text.to_lowercase();
-        words.iter().all(|word| lower.contains(word))
-    };
-    let mut out = Vec::new();
-    if let Some(snapshot) = snapshot {
-        for section in rail_sections(Some(snapshot)) {
-            let label = nav_label(&section);
-            if matches(label) {
-                out.push(Hit {
-                    page: section.clone(),
-                    label: label.to_string(),
-                });
-            }
-            for view in snapshot
-                .settings
-                .iter()
-                .filter(|view| view.section == section)
-            {
-                if view.hidden || !view.visible(snapshot) {
-                    continue;
-                }
-                if matches(&view.label) || matches(&view.description) {
-                    out.push(Hit {
-                        page: section.clone(),
-                        label: view.label.clone(),
-                    });
-                }
-            }
-        }
-    }
-    out
-}
-
 /// The whole window: rail on the left, the current page on the right.
 pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     let ui = &s.settings;
@@ -538,68 +502,66 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
             &ui.search,
             "Search settings",
             t,
+            |s: &mut State| {
+                s.settings.selected_result = 0;
+                &mut s.settings.search
+            },
         ));
     rail = if has_query {
-        let hits = search_hits(ui, snapshot_ref);
-        let mut list = col()
-            .key("settings-results")
-            .gap(2.)
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .scroll(ScrollSpec::default())
-            .scroll_edge_fade(8.);
-        if hits.is_empty() {
-            list = list.child(
-                text(language::fill(
-                    "mem.noMatches",
-                    &[("query", ui.search.text.trim())],
-                ))
-                .font(type_::SMALL)
-                .color(t.ink_3)
-                .py(6.)
-                .px(8.),
-            );
-        }
-        for (at, hit) in hits.iter().enumerate() {
-            let key = format!("settings-result-{at}");
-            let page = hit.page.clone();
-            let label = hit.label.clone();
-            let hit_label = hit.label.clone();
-            let page_label = nav_label(&page).to_string();
-            list = list.child(
-                button(
-                    col().w_full().gap(1.).px(8.).py(6.).radius(radius::SM),
-                    &key,
-                    &label,
-                    t,
-                )
-                .on_press(move |s: &mut State| {
-                    s.settings.open_page(s.source.server_mut(), page.as_str());
-                    s.settings.hit = Some(hit_label.clone());
-                    s.settings.search = TextEdit::default();
-                })
-                .child(text(label).font(type_::UI).color(t.ink_1))
-                .child(text(&page_label).font(type_::SMALL).color(t.ink_3)),
-            );
-        }
-        rail.child(list)
+        search::results(rail, ui, snapshot_ref, t)
     } else {
         // The groups take their own height inside the viewport, never a share
         // of it: a growing column is laid out at the viewport's height, so the
         // groups that run past it have nothing left to scroll.
-        let mut nav = col().w_full().gap(16.);
+        let mut nav = col().w_full().gap(10.);
+        let accounts = s.source.server().provider_accounts();
+        let accounts = accounts
+            .as_deref()
+            .and_then(|r| r.as_ref().ok())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut available = rail_sections(snapshot_ref);
+        for account in accounts {
+            let page = format!("provider:{}", account.kind);
+            if !available.contains(&page) {
+                available.push(page);
+            }
+        }
+        available.sort_by_key(|section| rank(section));
         for (group, _) in CATEGORIES {
-            let sections: Vec<String> = rail_sections(snapshot_ref)
-                .into_iter()
+            let sections: Vec<String> = available
+                .iter()
                 .filter(|section| group_of(section) == group)
+                .cloned()
                 .collect();
             if sections.is_empty() {
                 continue;
             }
-            let mut group_el = col()
-                .gap(2.)
-                .child(text(group).font(type_::SMALL).color(t.ink_3).pl(8.).pb(4.));
+            let closed = ui.collapsed.contains(group);
+            let heading = button(
+                row().w_full().h(22.).px(8.).gap(5.).items_center(),
+                &format!("settings-group-{group}"),
+                group,
+                t,
+            )
+            .on_press(move |s: &mut State| {
+                if !s.settings.collapsed.remove(group) {
+                    s.settings.collapsed.insert(group.to_string());
+                }
+            })
+            .child(text(group.to_uppercase()).font(type_::MICRO).color(t.ink_3))
+            .children(closed.then(|| {
+                text(sections.len().to_string())
+                    .font(type_::MICRO)
+                    .color(t.ink_3)
+            }))
+            .child(el().grow(1.))
+            .child(icon(if closed { &icons::RIGHT } else { &icons::DOWN }, 10.).color(t.ink_3));
+            let mut group_el = col().gap(1.).child(heading);
+            if closed {
+                nav = nav.child(group_el);
+                continue;
+            }
             for section in sections {
                 let selected = ui.page == section;
                 let label = nav_label(&section).to_string();
@@ -609,7 +571,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                     button(
                         row()
                             .w_full()
-                            .h(30.)
+                            .h(27.)
                             .px(8.)
                             .items_center()
                             .gap(7.)
@@ -638,6 +600,54 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                             .color(if selected { t.ink_1 } else { t.ink_2 }),
                     ),
                 );
+                for account in accounts
+                    .iter()
+                    .filter(|a| section.strip_prefix("provider:") == Some(&a.kind))
+                {
+                    let page = format!("account:{}", account.instance_id);
+                    let chosen = ui.page == page;
+                    group_el = group_el.child(
+                        button(
+                            row()
+                                .h(24.)
+                                .w_full()
+                                .pl(24.)
+                                .pr(8.)
+                                .gap(8.)
+                                .items_center()
+                                .radius(radius::SM),
+                            &format!("settings-nav-{page}"),
+                            &account.label,
+                            t,
+                        )
+                        .checked(chosen)
+                        .fill(if chosen {
+                            t.overlay_selected
+                        } else {
+                            rune::Color::TRANSPARENT
+                        })
+                        .on_press(move |s: &mut State| {
+                            s.settings.open_page(s.source.server_mut(), &page)
+                        })
+                        .child(el().size(8., 12.).border_sides([0., 0., 1., 1.], t.line_2))
+                        .child(
+                            text(&account.label)
+                                .grow(1.)
+                                .truncate()
+                                .font(type_::SMALL)
+                                .color(t.ink_2),
+                        )
+                        .children(
+                            (account.signed_in == Some(false) || account.disabled_reason.is_some())
+                                .then(|| {
+                                    el().size(5., 5.)
+                                        .radius(radius::FULL)
+                                        .fill(t.state_wait)
+                                        .label("Needs attention")
+                                }),
+                        ),
+                    );
+                }
             }
             nav = nav.child(group_el);
         }
@@ -655,17 +665,23 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 .child(nav),
         )
     };
-    // The modal: about 1000 wide and 88% of the window below the title
-    // bar, centred over the app, which stays visible and dimmed behind it.
-    let margin = 24.;
-    let modal_w = (width - 2. * margin).min(1000.);
-    let below_bar = (height - crate::TITLEBAR).max(200.);
-    let modal_h = below_bar * 0.88;
-    let modal_x = ((width - modal_w) / 2.).max(margin);
-    let modal_y = crate::TITLEBAR + ((below_bar - modal_h) / 2.).max(0.);
+    let modal_w = (width - 48.).clamp(0., 1120.);
+    let below_bar = (height - crate::TITLEBAR).max(0.);
+    let modal_h = (below_bar - 32.).clamp(0., 800.);
+    let modal_x = (width - modal_w) / 2.;
+    let modal_y = crate::TITLEBAR + (below_bar - modal_h) / 2.;
     let page_width = modal_w - RAIL;
     let mut page = col().key("settings-page").grow(1.).min_w(0.).min_h(0.);
-    let section = nav_label(&ui.page);
+    let accounts = s.source.server().provider_accounts();
+    let account = ui.page.strip_prefix("account:").and_then(|id| {
+        accounts
+            .as_deref()?
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|a| a.instance_id == id)
+    });
+    let section = account.map_or_else(|| nav_label(&ui.page), |a| a.label.as_str());
     let sub = ui
         .editor
         .as_ref()
@@ -682,7 +698,11 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         },
         |v| v.label.as_str(),
     );
-    let eyebrow = if sub.is_some() {
+    let parent =
+        account.map(|a| format!("Providers › {}", nav_label(&format!("provider:{}", a.kind))));
+    let eyebrow = if parent.is_some() {
+        parent.as_deref()
+    } else if sub.is_some() {
         Some(section)
     } else if ui.page.starts_with("provider:") {
         Some(group_of(&ui.page))
@@ -693,8 +713,8 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     if sub.is_none() {
         let changes: Vec<_> = snapshot_ref
             .into_iter()
-            .flat_map(|snap| &snap.settings)
-            .filter(|v| v.section == ui.page && !v.hidden && v.modified())
+            .flat_map(|snap| pages::page_rows(snap, &ui.page))
+            .filter(|v| v.modified())
             .map(|v| v.key.clone())
             .collect();
         if !changes.is_empty() {
@@ -734,7 +754,6 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     let mut popups: Vec<El> = Vec::new();
     let mut inner = col()
         .key("settings-page-inner")
-        .max_w(PAGE)
         .w_full()
         .self_center()
         .gap(12.)
@@ -788,7 +807,13 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
             .radius(16.)
             .fill(t.surface_canvas)
             .clip_rounded(16.)
-            .modal(true, |s: &mut State| s.settings.close())
+            .modal(true, |s: &mut State| {
+                if !s.settings.search.text.is_empty() {
+                    s.settings.search = TextEdit::default();
+                } else {
+                    s.settings.close();
+                }
+            })
             .child(rail)
             .child(page),
         theme,

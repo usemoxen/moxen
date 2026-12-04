@@ -265,7 +265,12 @@ fn labeled_field(
 
 /// One account: the header (who, which plan, in use or a switch), the plan
 /// usage bars, and its actions.
-fn account_block(s: &State, theme: Theme, account: &ProviderAccountSummary, width: f32) -> El {
+pub(super) fn account_block(
+    s: &State,
+    theme: Theme,
+    account: &ProviderAccountSummary,
+    width: f32,
+) -> El {
     let ui = &s.settings;
     let t = theme.palette();
     let key = format!("account-{}", account.instance_id.replace(['/', '.'], "-"));

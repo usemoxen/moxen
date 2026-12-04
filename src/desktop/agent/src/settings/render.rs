@@ -211,7 +211,7 @@ pub fn setting_row(
             modified: view.modified(),
             applies: applies.as_deref(),
             dependent: view.visible_when.as_ref().map(|_| view.visible(snapshot)),
-            highlight: ui.hit.as_deref() == Some(view.label.as_str()),
+            highlight: ui.hit.as_deref() == Some(view.key.as_str()),
         }
         .build(control, stack, t),
     ];
@@ -226,7 +226,7 @@ pub fn setting_row(
     rows
 }
 
-fn row_key(key: &str) -> String {
+pub(super) fn row_key(key: &str) -> String {
     format!("setting-{}", key.replace(['.', '[', ']'], "-"))
 }
 

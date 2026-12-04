@@ -31,6 +31,27 @@ pub fn view(
         "memory-manager" => {
             return super::manager::memory(s, theme, snapshot, width);
         }
+        page if page.starts_with("account:") => {
+            let mut out = vec![];
+            if let Some(arc) = s.source.server().provider_accounts()
+                && let Ok(accounts) = arc.as_ref()
+                && let Some(a) = accounts
+                    .iter()
+                    .find(|a| page.strip_prefix("account:") == Some(&a.instance_id))
+            {
+                out.push(field::group(
+                    "account-details",
+                    None,
+                    None,
+                    vec![super::providers::account_block(s, theme, a, width)],
+                    theme,
+                ));
+            }
+            if !page_rows(snapshot, page).is_empty() {
+                out.extend(generic(s, ui, snapshot, theme, width, popups));
+            }
+            return out;
+        }
         page if page.starts_with("provider:") => {
             let mut out = super::providers::page(s, theme, snapshot, width);
             out.extend(generic(s, ui, snapshot, theme, width, popups));
@@ -46,6 +67,26 @@ pub fn view(
     out
 }
 
+pub(super) fn page_rows<'a>(
+    snapshot: &'a Snapshot,
+    page: &str,
+) -> Vec<&'a moxen_agent_data::settings::SettingView> {
+    if let Some(id) = page.strip_prefix("account:") {
+        return snapshot
+            .account_settings
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|v| !v.hidden)
+            .collect();
+    }
+    snapshot
+        .settings
+        .iter()
+        .filter(|v| v.section == page && !v.hidden)
+        .collect()
+}
+
 /// The section's rows, grouped the way the table groups them.
 fn generic(
     s: &State,
@@ -56,11 +97,7 @@ fn generic(
     popups: &mut Vec<El>,
 ) -> Vec<El> {
     let section = &ui.page;
-    let views: Vec<&moxen_agent_data::settings::SettingView> = snapshot
-        .settings
-        .iter()
-        .filter(|view| &view.section == section && !view.hidden)
-        .collect();
+    let views = page_rows(snapshot, section);
     if views.is_empty() && ui.page != "skills" {
         // A server section this table has nothing to show for: say so rather
         // than leave a blank page.

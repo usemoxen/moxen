@@ -268,6 +268,7 @@ pub fn memory(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
         &ui.manager.memory_query,
         language::desktop("Filter memories", "Filtrar recuerdos"),
         t,
+        |s: &mut State| &mut s.settings.manager.memory_query,
     )));
     match memories {
         None => rows.push(

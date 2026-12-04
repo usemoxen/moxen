@@ -527,9 +527,16 @@ pub fn locked_label(key: &str, label: &str, t: Palette) -> El {
 }
 
 /// A field with a search glyph, as the rail and the memory manager show it.
-pub fn search_field(key: &str, label: &str, edit: &TextEdit, placeholder: &str, t: Palette) -> El {
+pub fn search_field<S: 'static>(
+    key: &str,
+    label: &str,
+    edit: &TextEdit,
+    placeholder: &str,
+    t: Palette,
+    on_edit: impl Fn(&mut S) -> &mut TextEdit + 'static,
+) -> El {
     row()
-        .key(key)
+        .key(format!("{key}-frame"))
         .h(CONTROL_HEIGHT)
         .items_center()
         .gap(6.)
@@ -540,6 +547,8 @@ pub fn search_field(key: &str, label: &str, edit: &TextEdit, placeholder: &str, 
         .child(icon(&icons::SEARCH, 13.).color(t.ink_3))
         .child(
             text_input(edit, type_::UI)
+                .key(key)
+                .on_edit(on_edit)
                 .grow(1.)
                 .min_w(0.)
                 .single_line()
