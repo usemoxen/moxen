@@ -55,6 +55,24 @@ fn nav(
 }
 
 pub(crate) fn thread_row(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El {
+    let id = thread.id.clone();
+    row_body(s, thread, t, show_project).on_press(move |s: &mut State| s.open_thread(&id))
+}
+
+/// A thread row whose press is the caller's: a research run's children open
+/// over their run rather than in the sidebar's own thread screen
+/// (`LOCAL-075`). The row itself is the same.
+pub(crate) fn thread_row_with(
+    s: &State,
+    thread: &Thread,
+    t: Palette,
+    show_project: bool,
+    press: impl Fn(&mut State) + 'static,
+) -> El {
+    row_body(s, thread, t, show_project).on_press(press)
+}
+
+fn row_body(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El {
     let project = &s.source.snapshot().projects[thread.project];
     let active = thread.status != Status::Done;
     let mut title = row().w_full().items_center().gap(6.);
@@ -107,17 +125,15 @@ pub(crate) fn thread_row(s: &State, thread: &Thread, t: Palette, show_project: b
         )
     });
     let key = format!("thread-{}", thread.id);
-    let id = thread.id.clone();
     controls::sidebar_row(
         &key,
         &thread.title,
         title,
         detail,
         t,
-        s.selected.as_deref() == Some(&id),
+        s.selected.as_deref() == Some(thread.id.as_str()),
     )
     .help(format!("{} · {}", project.name, thread.detail))
-    .on_press(move |s: &mut State| s.open_thread(&id))
 }
 
 fn rich_thread(s: &State, thread: &Thread, t: Palette) -> El {

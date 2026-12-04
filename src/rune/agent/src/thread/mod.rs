@@ -804,7 +804,15 @@ pub fn pill(s: &State, theme: Theme) -> Option<El> {
 pub fn transcript_of(s: &State, thread: &Thread, theme: Theme, column: f32, key: &str) -> El {
     let mut rows = col().key(key).w_full().growth(GrowthSpec::default());
     for i in 0..thread.blocks.len() {
-        rows = rows.child(blocks::row_of(s, thread, theme, i, column));
+        // A row carries its own keys inside (the model header, the tool group);
+        // the wrapper gives the row its place, so two rows of the same kind do
+        // not collide as siblings the way they never do in the screen's list.
+        rows = rows.child(
+            col()
+                .key(format!("{key}-row-{i}"))
+                .w_full()
+                .child(blocks::row_of(s, thread, theme, i, column)),
+        );
     }
     rows
 }

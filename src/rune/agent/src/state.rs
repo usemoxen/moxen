@@ -375,6 +375,11 @@ impl State {
     /// steered into a running turn, queued for the next one — and a reply
     /// the source hands back streams in word by word.
     pub fn send_to_thread(&mut self, _: &mut Tx) {
+        // A research run's threads are mock, so a steer from its composer joins
+        // the lead's conversation rather than reaching a server (`LOCAL-075`).
+        if crate::research_run::steer(self) {
+            return;
+        }
         if self.thread.origin != crate::thread::Origin::Source {
             return;
         }

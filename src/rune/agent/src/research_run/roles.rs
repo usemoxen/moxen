@@ -28,23 +28,38 @@ pub fn family(s: &State, t: Palette) -> El {
         .key("run-side-family")
         .w_full()
         .gap(2.)
-        .child(sidebar::thread_row(s, &parent_row_thread(s), t, false));
+        // The parent's row is a thread row like any other; pressing it opens
+        // the lead's own thread over the run.
+        .child(sidebar::thread_row_with(
+            s,
+            &parent_row_thread(s),
+            t,
+            false,
+            |s: &mut State| s.research_run.dock.full = true,
+        ));
     block = block.child(toggle(s, &children, t));
     if !s.delegated_open.contains(&run.parent) {
         return block;
     }
     for thread in &children {
         let pane = thread.id.clone();
-        // A child row is the sidebar's row; the drag is the run view's, and it
-        // sits over the row so a drag starts wherever the row is pressed.
+        // A child row is the sidebar's row, indented under the run; pressing it
+        // opens that child over the run, and dragging it places the pane where
+        // it is dropped.
+        let opened = thread.id.clone();
+        let grabbed = thread.id.clone();
         block = block.child(
-            col()
-                .key(format!("run-side-{pane}"))
-                .w_full()
-                .on_drag(move |s: &mut State, drag: &mut rune::Drag, _tx| {
-                    crate::research_run::drag_child(s, &pane, drag)
+            col().key(format!("run-side-{pane}")).w_full().child(
+                sidebar::thread_row_with(s, thread, t, false, move |s: &mut State| {
+                    if let Some(layout) = s.research_run.layout.as_mut() {
+                        layout.expand(&opened);
+                    }
+                    s.research_run.focus = Some(opened.clone());
                 })
-                .child(sidebar::thread_row(s, thread, t, false)),
+                .on_drag(move |s: &mut State, drag: &mut rune::Drag, _tx| {
+                    crate::research_run::drag_child(s, &grabbed, drag)
+                }),
+            ),
         );
     }
     block

@@ -85,6 +85,7 @@ impl Answered {
 
 /// The card's own state, between frames: what the person changed and answered,
 /// by plan.
+#[derive(Default)]
 pub struct Card {
     /// The model row whose picker is open under it, with the plan it is in.
     pub anchor: Option<(String, Target)>,
@@ -95,18 +96,6 @@ pub struct Card {
     pub changes: TextEdit,
     /// What this client answered, by plan id.
     pub answered: Vec<(String, Answered)>,
-}
-
-impl Default for Card {
-    fn default() -> Self {
-        Self {
-            anchor: None,
-            picks: Vec::new(),
-            asking: None,
-            changes: TextEdit::default(),
-            answered: Vec::new(),
-        }
-    }
 }
 
 impl Card {
@@ -205,7 +194,6 @@ pub fn block(s: &State, theme: Theme, plan: &PlanBlock, column: f32) -> El {
     let live = research && answered.is_none();
     let width = (column - 32.).clamp(300., 680.);
     let mut body = col()
-        .key(format!("research-plan-{}", plan.plan))
         .w(width)
         .radius(radius::LG)
         .fill(t.surface_raised)
@@ -258,7 +246,15 @@ pub fn block(s: &State, theme: Theme, plan: &PlanBlock, column: f32) -> El {
                 ),
         );
     }
-    body
+    // The card keeps a key of its own inside the message's row (the row wears
+    // the message's key), so a plan can be found whether it rides the
+    // transcript's virtual list or a pane's column of rows.
+    col().w_full().child(
+        col()
+            .key(format!("research-plan-{}", plan.plan))
+            .w_full()
+            .child(body),
+    )
 }
 
 /// What the card is, and the question it plans for.
@@ -514,7 +510,7 @@ fn changes(s: &State, theme: Theme) -> El {
             .gap(8.)
             .child(
                 text(desktop(
-                    "The lead answers by revising the plan.",
+                    "Lead answers by revising the plan.",
                     "El lead responde revisando el plan.",
                 ))
                 .font(type_::SMALL)

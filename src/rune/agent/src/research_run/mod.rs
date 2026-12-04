@@ -357,6 +357,53 @@ pub(crate) fn drag_child(s: &mut State, pane: &str, drag: &mut rune::Drag) {
     roles::drag_child(s, pane, drag)
 }
 
+/// A steer from a run's composer.
+///
+/// The prototype's threads are mock, so rather than reach a server the message
+/// joins the lead's conversation and the lead answers it: the dock is the
+/// parent thread, and steering is a turn of that thread. `false` for every
+/// other thread, which sends the way it always did.
+pub(crate) fn steer(s: &mut State) -> bool {
+    if !s.research_run.open || s.thread.origin == crate::thread::Origin::Source {
+        return false;
+    }
+    let text = s.pickers.edit.text.trim().to_string();
+    if text.is_empty() {
+        return false;
+    }
+    let when = s.thread.fixture.thread["messages"]
+        .as_array()
+        .and_then(|all| all.last())
+        .and_then(|last| last["createdAt"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let at = s.thread.fixture.thread["messages"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let answer = desktop(
+        "Noted. I will fold that into the next pass.",
+        "Anotado. Lo sumo a la próxima pasada.",
+    );
+    if let Some(all) = s.thread.fixture.thread["messages"].as_array_mut() {
+        all.push(serde_json::json!({
+            "id": format!("steer-{at}"),
+            "role": "user",
+            "text": text,
+            "createdAt": &when,
+            "turnId": format!("turn-steer-{at}"),
+        }));
+        all.push(serde_json::json!({
+            "id": format!("steer-{at}-lead"),
+            "role": "assistant",
+            "text": answer,
+            "createdAt": &when,
+            "turnId": format!("turn-steer-{at}"),
+        }));
+    }
+    s.pickers.edit = rune::TextEdit::default();
+    s.thread.reload();
+    true
+}
+
 /// Escape in the run view: the plan's "ask for changes" field first, then the
 /// lead's thread folds back, then a pane opened full screen folds back, then
 /// the view returns to the parent thread. None of those — and nothing else on

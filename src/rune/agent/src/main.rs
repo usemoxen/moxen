@@ -161,9 +161,10 @@ fn escape(s: &mut State) -> bool {
         s.stats.open = false;
         return true;
     }
-    // The run view's own layers: a pane opened full screen folds back, then the
-    // view returns to the parent thread. Neither stops the run's turns.
-    if s.research_run.open && research_run::escape(s) {
+    // The run view's own layers, and a plan's change request wherever its card
+    // sits: the field closes, then a pane opened full screen folds back, then
+    // the view returns to the parent thread. None of them stops a turn.
+    if research_run::escape(s) {
         return true;
     }
     // Modals.
@@ -567,7 +568,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             |t| t.title.clone(),
         )
     };
-    if s.screen == state::Screen::Thread {
+    if s.screen == state::Screen::Thread || s.research_run.open {
         // The project crumb rides only while the sidebar is open, as in the
         // narrow references; the title takes the remaining width and
         // truncates, so the pill, the Tasks chip and the toggle keep their
