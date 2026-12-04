@@ -137,6 +137,66 @@ impl Thread {
         }
     }
 
+    /// A thread from a fixture the app built rather than named: a run's
+    /// child, or the parent thread whose reply carries a plan.
+    pub fn of(fixture: Fixture) -> Self {
+        let rows = fixture.rows();
+        let blocks = blocks::project(&rows, &fixture);
+        let (open, full) = unfolded(&blocks);
+        Self {
+            stage: if rows.is_empty() {
+                Stage::Empty
+            } else {
+                Stage::Ready
+            },
+            fixture,
+            rows,
+            origin: Origin::Fixture,
+            source_id: 0,
+            blocks,
+            open,
+            full,
+            decision: None,
+            settled: None,
+            answers: vec![],
+            picking: 0,
+            custom: TextEdit::default(),
+            at_bottom: true,
+            far: false,
+            opened: None,
+        }
+    }
+
+    /// Reads the conversation again after the mock rewrote it: the rows are
+    /// the fixture's, and the blocks are what a reader scans of them.
+    pub fn reload(&mut self) {
+        self.rows = self.fixture.rows();
+        self.blocks = blocks::project(&self.rows, &self.fixture);
+    }
+
+    /// Rewrites the reply that carries `moxen-research-plan`, which is how the
+    /// mock lead answers a change request: the same message, a new plan.
+    /// `false` when the conversation carries no such reply.
+    pub fn restate_plan(&mut self, text: &str) -> bool {
+        let language = moxen_agent_data::research_plan::LANGUAGE;
+        let mut found = false;
+        if let Some(messages) = self.fixture.thread["messages"].as_array_mut() {
+            for message in messages {
+                if message["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(language))
+                {
+                    message["text"] = serde_json::Value::String(text.to_string());
+                    found = true;
+                }
+            }
+        }
+        if found {
+            self.reload();
+        }
+        found
+    }
+
     /// The open thread as its source holds it: the rows come from
     /// `messages`, and the facts beside them from the source's own thread.
     pub fn from_source(source: &dyn ThreadSource, id: ThreadId) -> Self {
@@ -549,12 +609,6 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 .child(stage(s, theme, column)),
         );
     }
-    // A research run's plan card rides at the foot of its parent's transcript,
-    // above the approval dock and the composer, until it is approved or
-    // cancelled (`research_run::plan`).
-    if let Some(card) = crate::research_run::card_view(s, theme, column, height) {
-        pane = pane.child(col().w_full().items_center().px(32.).pb(10.).child(card));
-    }
     if let Some(dock) = approval::dock(s, theme, column) {
         pane = pane.child(col().w_full().items_center().px(32.).pb(12.).child(dock));
     }
@@ -739,6 +793,25 @@ pub fn pill(s: &State, theme: Theme) -> Option<El> {
                     .color(ink),
             ),
     )
+}
+
+/// A thread's transcript as a pane or the dock draws it: the screen's own
+/// rows, every one of them, in a plain column.
+///
+/// The screen scrolls a virtual list because a conversation can be any length;
+/// a child's thread is a handful of rows, so a pane lays them all out and lets
+/// the pane's own viewport scroll them.
+pub fn transcript_of(s: &State, thread: &Thread, theme: Theme, column: f32, key: &str) -> El {
+    let mut rows = col().key(key).w_full().growth(GrowthSpec::default());
+    for i in 0..thread.blocks.len() {
+        rows = rows.child(blocks::row_of(s, thread, theme, i, column));
+    }
+    rows
+}
+
+/// The thread's composer, for a pane or the dock that holds one.
+pub fn composer_of(s: &State, theme: Theme, column: f32) -> El {
+    composer::composer(s, theme, column)
 }
 
 /// The transcript viewport's key, for scrolling and revealing rows.

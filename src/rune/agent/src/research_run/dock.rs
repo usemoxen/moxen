@@ -1,20 +1,21 @@
-//! The orchestrator's dock: the parent thread's own conversation, as a card
-//! over the run's panes.
+//! The lead's thread, docked over the run's panes.
 //!
-//! The lead planned the run and can still be steered while it goes, so its
-//! thread is always within reach: a card at one of the pane area's corners,
-//! about 420 × 520 points, which the person can drag to another corner, pull
-//! larger by its grip, fold to a pill that still says what the run is doing, or
-//! open over the whole view as the parent thread it is.
+//! The dock is the parent thread itself — the same transcript, the same
+//! composer — floating at one of the pane area's corners so the lead stays
+//! within reach while the run goes. It adds nothing of its own: the run's
+//! summary lives in the titlebar's pill and in the sidebar's rows, and what the
+//! lead said is the conversation. The person can drag it to another corner,
+//! pull it larger, fold it to a pill that still says what the run is doing, or
+//! open it over the whole view as the thread it is.
 
-use moxen_agent_data::{language::desktop, research_mock::ChildState};
+use moxen_agent_data::language::desktop;
 use moxen_ui::{
     Theme, controls,
     tokens::{Elevation, radius, type_},
 };
-use rune::{Cursor, El, Phase, ScrollSpec, TextEdit, col, el, icon, row, text, text_input};
+use rune::{Cursor, El, Phase, ScrollSpec, col, el, row, text};
 
-use crate::{State, research_run::panes};
+use crate::State;
 
 /// Where the dock sits: one of the pane area's four corners.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,8 +27,7 @@ pub enum Corner {
 }
 
 impl Corner {
-    /// The corners a drag can land in, in the order a pointer moving over the
-    /// area meets them.
+    /// The corners a drag can land in, by where the pointer is over the area.
     pub fn nearest(at: (f32, f32), area: (f32, f32)) -> Self {
         match (at.0 > area.0 / 2., at.1 > area.1 / 2.) {
             (false, false) => Self::TopLeft,
@@ -64,15 +64,11 @@ pub struct Dock {
     pub resizing: Option<(f32, f32)>,
     /// The card is being dragged to another corner.
     pub moving: bool,
-    /// What the person typed to steer the run.
-    pub edit: TextEdit,
-    /// What they have steered it with, and what the lead answered.
-    pub steered: Vec<(String, String)>,
 }
 
 /// The smallest and largest the card may be pulled to.
-const MIN: (f32, f32) = (320., 240.);
-const MAX: (f32, f32) = (640., 760.);
+const MIN: (f32, f32) = (340., 280.);
+const MAX: (f32, f32) = (680., 820.);
 /// How far in from the pane area's edge the card sits.
 const MARGIN: f32 = 16.;
 
@@ -80,33 +76,13 @@ impl Default for Dock {
     fn default() -> Self {
         Self {
             corner: Corner::BottomRight,
-            width: 420.,
-            height: 520.,
+            width: 460.,
+            height: 560.,
             pill: false,
             full: false,
             resizing: None,
             moving: false,
-            edit: TextEdit::default(),
-            steered: Vec::new(),
         }
-    }
-}
-
-impl Dock {
-    /// Sends what the person typed to the lead. The mock answers at once: the
-    /// run is steered, not restarted.
-    pub fn steer(&mut self) {
-        let text = self.edit.text.trim().to_string();
-        if text.is_empty() {
-            return;
-        }
-        self.edit = TextEdit::default();
-        let answer = desktop(
-            "Noted. I will tell the critics to weight that.",
-            "Anotado. Le diré a los críticos que lo ponderen.",
-        )
-        .to_string();
-        self.steered.push((text, answer));
     }
 }
 
@@ -118,12 +94,12 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> Option<El> {
     }
     let t = theme.palette();
     let (w, h) = if dock.pill {
-        (300., 40.)
+        (320., 40.)
     } else {
         // The card keeps within the area it floats over: a small window gets a
         // shorter card rather than one that hides most of the run.
-        let widest = (width - MARGIN * 2.).min((width * 0.52).max(MIN.0));
-        let tallest = (height - MARGIN * 2.).min((height * 0.66).max(MIN.1));
+        let widest = (width - MARGIN * 2.).min((width * 0.56).max(MIN.0));
+        let tallest = (height - MARGIN * 2.).min((height * 0.7).max(MIN.1));
         (dock.width.min(widest), dock.height.min(tallest))
     };
     let (x, y) = dock.corner.origin((width, height), (w, h), MARGIN);
@@ -138,7 +114,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> Option<El> {
         .w(w)
         .h(h)
         .radius(radius::LG)
-        .fill(t.surface_float)
+        .fill(t.surface_canvas)
         .border(1., t.line_2)
         .clip_rounded(radius::LG)
         .child(body);
@@ -166,7 +142,7 @@ fn pill(s: &State, theme: Theme, w: f32) -> El {
         .px(10.)
         .child(controls::Status::Running.glyph(10., t))
         .child(
-            text(desktop("The lead", "El lead"))
+            text(desktop("Lead", "Lead"))
                 .font(type_::UI_MEDIUM)
                 .color(t.ink_1),
         )
@@ -199,6 +175,7 @@ fn pill(s: &State, theme: Theme, w: f32) -> El {
 
 /// What the run's children are doing, in one line.
 fn working_line(s: &State) -> String {
+    use moxen_agent_data::research_mock::ChildState;
     let run = &s.research_run.run;
     let working = run
         .children
@@ -222,12 +199,10 @@ fn working_line(s: &State) -> String {
     }
 }
 
-/// The dock open: the lead's conversation with the run, and its composer.
+/// The dock open: the lead's own thread, with the composer for steering.
 fn card(s: &State, theme: Theme, w: f32, h: f32) -> El {
-    let run = &s.research_run.run;
-    // A wrapped line needs its width said out loud: a `w_full` text inside a
-    // padded column wraps to the column's outer width and clips its tail.
-    let inner = (w - 28.).max(80.);
+    let t = theme.palette();
+    let column = (w - 32.).max(120.);
     col()
         .key("run-dock-card")
         .w(w)
@@ -235,24 +210,40 @@ fn card(s: &State, theme: Theme, w: f32, h: f32) -> El {
         .child(header(s, theme, w))
         .child(
             col()
-                .key("run-dock-body")
+                .key("run-dock-thread")
                 .w_full()
                 .grow(1.)
                 .min_h(0.)
-                .px(14.)
-                .pt(10.)
-                .pb(6.)
-                .gap(10.)
-                .scroll(ScrollSpec::default())
-                .child(plan_line(s, inner, theme))
-                .child(progress(s, theme))
-                .child(conversation(s, inner, theme)),
+                .scroll(ScrollSpec::stick_bottom())
+                .child(
+                    col()
+                        .w_full()
+                        .px(16.)
+                        .pt(16.)
+                        .pb(8.)
+                        .child(crate::thread::transcript_of(
+                            s,
+                            &s.thread,
+                            theme,
+                            column,
+                            "run-dock-rows",
+                        )),
+                ),
         )
-        .child(composer(s, theme, run.working() > 0))
+        .child(
+            col()
+                .key("run-dock-composer")
+                .w_full()
+                .px(8.)
+                .pb(6.)
+                .border_sides([1., 0., 0., 0.], t.line_1)
+                .pt(6.)
+                .child(crate::thread::composer_of(s, theme, column)),
+        )
 }
 
-/// The dock's header: who it is, what it is doing, and the controls. Its
-/// stretch drags the card to another corner.
+/// The dock's header: whose thread it is and the controls. Its stretch drags
+/// the card to another corner.
 fn header(s: &State, theme: Theme, w: f32) -> El {
     let t = theme.palette();
     let mut head = row()
@@ -273,22 +264,18 @@ fn header(s: &State, theme: Theme, w: f32) -> El {
         .gap(7.)
         .child(controls::Status::Running.glyph(10., t))
         .child(
-            text(desktop("The lead", "El lead"))
+            text(desktop("Lead", "Lead"))
                 .font(type_::UI_MEDIUM)
                 .color(t.ink_1),
         )
         .child(text("·").font(type_::SMALL).color(t.ink_3))
         .child(
-            text(format!(
-                "{} · {}",
-                s.research_run.run.phase.label(),
-                working_line(s)
-            ))
-            .font(type_::SMALL)
-            .color(t.ink_3)
-            .truncate()
-            .grow(1.)
-            .min_w(0.),
+            text(s.research_run.run.parent.clone())
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .truncate()
+                .grow(1.)
+                .min_w(0.),
         );
     grab = grab.on_drag(move |s: &mut State, drag: &mut rune::Drag, _tx| {
         let width = s.research_run.area.w;
@@ -327,181 +314,10 @@ fn header(s: &State, theme: Theme, w: f32) -> El {
     head
 }
 
-/// The plan the run was approved with, as one line.
-fn plan_line(s: &State, width: f32, theme: Theme) -> El {
-    let t = theme.palette();
-    let plan = &s.research_run.card.plan;
-    col()
-        .w_full()
-        .gap(2.)
-        .child(
-            text(desktop("The plan", "El plan"))
-                .font(type_::MICRO)
-                .color(t.ink_3),
-        )
-        .child(
-            text(format!(
-                "{} {} · {} {}",
-                plan.areas.len(),
-                desktop("areas", "áreas"),
-                plan.critics.len(),
-                if plan.critics.len() == 1 {
-                    desktop("critic", "crítico")
-                } else {
-                    desktop("critics", "críticos")
-                }
-            ))
-            .font(type_::SMALL)
-            .color(t.ink_2)
-            .w(width)
-            .wrap(),
-        )
-}
-
-/// The run's children, by role and state: what the lead sees.
-pub(super) fn progress(s: &State, theme: Theme) -> El {
-    let t = theme.palette();
-    let mut body = col().w_full().gap(4.);
-    body = body.child(
-        text(desktop("The run", "La ejecución"))
-            .font(type_::MICRO)
-            .color(t.ink_3),
-    );
-    for child in &s.research_run.run.children {
-        body = body.child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(6.)
-                .child(panes::status_of(child.state).glyph(8., t))
-                .child(
-                    text(child.lens.clone().unwrap_or_else(|| child.title.clone()))
-                        .font(type_::SMALL)
-                        .color(t.ink_2)
-                        .truncate()
-                        .grow(1.)
-                        .min_w(0.),
-                )
-                .child(text(child.note.clone()).font(type_::MICRO).color(t.ink_3)),
-        );
-    }
-    body
-}
-
-/// What the lead has said, and what the person steered it with.
-fn conversation(s: &State, width: f32, theme: Theme) -> El {
-    let t = theme.palette();
-    let run = &s.research_run.run;
-    let mut body = col().w_full().gap(8.);
-    body = body.child(
-        text(desktop("The conversation", "La conversación"))
-            .font(type_::MICRO)
-            .color(t.ink_3),
-    );
-    body = body.child(bubble(
-        desktop("The lead", "El lead"),
-        format!(
-            "{} {}",
-            desktop("I split this into", "Lo dividí en"),
-            run.question.to_lowercase()
-        ),
-        t.ink_2,
-        width,
-        theme,
-    ));
-    for (sent, answer) in &s.research_run.dock.steered {
-        body = body.child(bubble(
-            desktop("You", "Tú"),
-            sent.clone(),
-            t.ink_1,
-            width,
-            theme,
-        ));
-        body = body.child(bubble(
-            desktop("The lead", "El lead"),
-            answer.clone(),
-            t.ink_2,
-            width,
-            theme,
-        ));
-    }
-    body
-}
-
-/// One line of the lead's conversation, with who said it.
-pub(super) fn bubble(author: &str, line: String, ink: rune::Color, width: f32, theme: Theme) -> El {
-    let t = theme.palette();
-    let _ = theme;
-    col()
-        .w_full()
-        .gap(2.)
-        .child(text(author.to_string()).font(type_::MICRO).color(t.ink_3))
-        .child(text(line).font(type_::UI).color(ink).w(width).wrap())
-}
-
-/// The dock's composer: steering, not starting.
-pub(super) fn composer(s: &State, theme: Theme, running: bool) -> El {
-    let t = theme.palette();
-    let placeholder = if running {
-        desktop("Steer the run", "Dirige la ejecución")
-    } else {
-        desktop(
-            "Ask the lead about the run",
-            "Pregúntale al lead por la ejecución",
-        )
-    };
-    let can_send = !s.research_run.dock.edit.text.trim().is_empty();
-    let field = text_input(&s.research_run.dock.edit, type_::UI)
-        .key("run-dock-message")
-        .w_full()
-        .h(34.)
-        .single_line()
-        .label(placeholder)
-        .placeholder(placeholder, t.ink_3)
-        .caret(t.ink_1, t.accent_soft)
-        .fill(t.surface_sunk)
-        .radius(radius::SM)
-        .border_sides([1., 1., 1., 1.], t.line_2)
-        .on_edit(|s: &mut State| &mut s.research_run.dock.edit)
-        .on_submit(|s: &mut State, _| s.research_run.dock.steer());
-    row()
-        .key("run-dock-composer")
-        .w_full()
-        .items_center()
-        .gap(6.)
-        .px(10.)
-        .py(8.)
-        .border_sides([1., 0., 0., 0.], t.line_1)
-        .child(field.grow(1.))
-        .child(
-            controls::button(
-                row().size(30., 30.).center(),
-                "run-dock-send",
-                desktop("Send", "Enviar"),
-                t,
-            )
-            .radius(radius::FULL)
-            .fill(if can_send {
-                t.surface_inverse
-            } else {
-                t.overlay_selected
-            })
-            .disabled(!can_send)
-            .child(icon(&moxen_ui::icons::SEND, 16.).color(if can_send {
-                t.ink_inverse
-            } else {
-                t.ink_disabled
-            }))
-            .on_press(|s: &mut State| s.research_run.dock.steer()),
-        )
-}
-
 /// The grip the card is pulled larger by, at the corner facing the middle of
 /// the pane area.
 fn grip(theme: Theme, corner: Corner, size: (f32, f32)) -> El {
     let _ = theme;
-    // The corner facing the middle of the pane area, where the card is pulled
-    // from.
     let (x, y) = match corner {
         Corner::TopLeft => (size.0 - 18., size.1 - 18.),
         Corner::TopRight => (0., size.1 - 18.),

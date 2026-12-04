@@ -163,7 +163,7 @@ fn escape(s: &mut State) -> bool {
     }
     // The run view's own layers: a pane opened full screen folds back, then the
     // view returns to the parent thread. Neither stops the run's turns.
-    if (s.research_run.open || s.research_run.card.open) && research_run::escape(s) {
+    if s.research_run.open && research_run::escape(s) {
         return true;
     }
     // Modals.
@@ -519,7 +519,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(waiting) = connection(s, theme, w, h) {
         return waiting;
     }
-    let open = s.sidebar_open.unwrap_or(w >= SIDEBAR_MIN);
+    // A run's sidebar floats over its panes, and the window draws it last at
+    // full height, so the run's title row slides over to its right edge while
+    // the panes keep the rects the tiling model gave them.
+    let floating = s.research_run.open;
+    let open = if floating {
+        research_run::sidebar_shown(s)
+    } else {
+        s.sidebar_open.unwrap_or(w >= SIDEBAR_MIN)
+    };
     let title = s
         .source
         .snapshot()
@@ -533,7 +541,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .gap(10.)
         .pr(chrome.trailing + 20.)
-        .pl(if open { 20. } else { chrome.leading + 12. })
+        .pl(if floating && open {
+            SIDEBAR + 20.
+        } else if open {
+            20.
+        } else {
+            chrome.leading + 12.
+        })
         .window_drag()
         .border_sides([0., 0., 1., 0.], t.line_1);
     if !open {
@@ -647,7 +661,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             h - TITLEBAR,
         )
     } else if s.research_run.open {
-        research_run::view(s, theme, w, h - TITLEBAR, chrome.leading)
+        research_run::view(s, theme, w, h - TITLEBAR)
     } else if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
         s.pickers
             .screen(theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
@@ -707,12 +721,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The window's width, measured where the frame lays it out, so keys
     // can act on the layout the eye sees (Cmd/Ctrl+B).
     root = root.on_layout(|s: &mut State, rect| s.window_width = rect[2]);
-    // A run's sidebar floats over its panes rather than pushing them: the run
-    // draws it itself (`research_run::view`).
-    if open && !s.research_run.open {
+    if open && !floating {
         root = root.child(sidebar::view(s, theme, chrome.leading));
     }
     root = root.child(col().grow(1.).min_w(0.).h_full().child(bar).child(content));
+    // A run's sidebar floats over its panes rather than pushing them, so it is
+    // drawn after the column, at the full window height: it covers the title
+    // row it made room for, and the panes stay where they were.
+    if open && floating {
+        root =
+            root.child(row().absolute(0., 0.).h_full().child(
+                tokens::Elevation::Float.apply(sidebar::view(s, theme, chrome.leading), theme),
+            ));
+    }
     if let Some(popup) = s.picker {
         root = root.child(new_thread::popup(s, theme, popup, open));
     }

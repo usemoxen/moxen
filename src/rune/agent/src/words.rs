@@ -236,6 +236,10 @@ pub fn stopped() -> &'static str {
     own("Stopped", "Detenido")
 }
 
+pub fn research() -> &'static str {
+    own("Research", "Investigación")
+}
+
 pub fn delegated(count: usize) -> String {
     if count == 1 {
         own("1 delegated", "1 delegada").to_string()

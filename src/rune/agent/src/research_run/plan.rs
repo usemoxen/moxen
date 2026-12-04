@@ -1,24 +1,28 @@
-//! The plan card: the orchestrator's proposal for a run, as a box in the
-//! parent thread's transcript.
+//! The plan card: the orchestrator's proposal for a run, as a part of its reply.
 //!
-//! The card shows the areas the question is split into (each with the model it
-//! runs on), the critics with their lens, the finalizer, and the budget. Every
-//! model is a dropdown over *any* model Moxen offers: the row opens the
-//! composer's own model picker, anchored to itself, and the pick lands back on
-//! that row.
+//! The plan is a `moxen-research-plan` block in the lead's message
+//! ([`moxen_agent_data::research_plan`]), so the card is drawn where the block
+//! sits — between the reply's paragraphs, scrolling with the transcript — and
+//! not as a widget above the composer. An answered plan stays in the
+//! conversation as history: read-only, the chosen models shown, no buttons.
 //!
-//! The three answers are the person's: approve the run, ask for changes (the
-//! mock orchestrator answers by revising a line of the card), or cancel.
+//! What the person can do with a pending plan: approve the run, ask for changes
+//! (the mock lead answers by revising the block, which is a new fence in the
+//! same message), or cancel. Every model is a dropdown over *any* model Moxen
+//! offers: the row opens the composer's own model picker, anchored to itself,
+//! and the pick lands back on that row. A plan in a thread that is not in
+//! research mode is drawn the same way, with no buttons: only a plan the server
+//! recorded for a research-mode thread can start a run.
 
 use moxen_agent_data::{
     language::desktop,
-    research_mock::{Critic, Plan},
+    research_plan::{PlanBlock, Role},
 };
 use moxen_ui::{
     Theme, controls, field,
     tokens::{radius, type_},
 };
-use rune::{El, ScrollSpec, TextEdit, auto_grow, col, el, icon, row, text, text_input};
+use rune::{El, TextEdit, auto_grow, col, el, icon, row, text, text_input};
 
 use crate::{State, pickers, research_run};
 
@@ -44,6 +48,9 @@ impl Target {
 /// the server runs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pick {
+    /// The plan the row belongs to, and the row: two plans in one thread keep
+    /// their own picks.
+    pub plan: String,
     pub key: String,
     pub instance: String,
     pub model: String,
@@ -57,79 +64,89 @@ pub enum Answered {
     Cancelled,
 }
 
-/// The card's own state, between frames.
+impl Answered {
+    /// What a resolved plan's line says, and the ink it says it in.
+    fn line(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Approved => (
+                desktop(
+                    "Approved · the run started",
+                    "Aprobado · la ejecución empezó",
+                ),
+                "diff_add",
+            ),
+            Self::Cancelled => (
+                desktop("Cancelled · nothing ran", "Cancelado · no se ejecutó nada"),
+                "ink_3",
+            ),
+        }
+    }
+}
+
+/// The card's own state, between frames: what the person changed and answered,
+/// by plan.
 pub struct Card {
-    /// Whether the card rides in the parent thread's transcript.
-    pub open: bool,
-    pub plan: Plan,
-    /// The model row whose picker is open under it.
-    pub anchor: Option<Target>,
-    /// The models the person has changed, by row key.
+    /// The model row whose picker is open under it, with the plan it is in.
+    pub anchor: Option<(String, Target)>,
+    /// The models the person has changed, by plan and row key.
     pub picks: Vec<Pick>,
-    /// The person is writing what they want changed.
-    pub asking: bool,
+    /// The plan the person is writing a change request for.
+    pub asking: Option<String>,
     pub changes: TextEdit,
-    pub answered: Option<Answered>,
+    /// What this client answered, by plan id.
+    pub answered: Vec<(String, Answered)>,
 }
 
 impl Default for Card {
     fn default() -> Self {
         Self {
-            open: false,
-            plan: moxen_agent_data::research_mock::plan("plan"),
             anchor: None,
             picks: Vec::new(),
-            asking: false,
+            asking: None,
             changes: TextEdit::default(),
-            answered: None,
+            answered: Vec::new(),
         }
     }
 }
 
 impl Card {
-    /// Shows the card for a run of `children` children.
-    pub fn show(&mut self, fixture: &str, children: usize) {
-        self.plan = moxen_agent_data::research_mock::plan(fixture).for_children(children);
-        self.open = true;
-        self.anchor = None;
-        self.picks.clear();
-        self.asking = false;
-        self.changes = TextEdit::default();
-        self.answered = None;
+    /// Whether the person is writing a change request for `plan`.
+    pub fn is_asking(&self, plan: &str) -> bool {
+        self.asking.as_deref() == Some(plan)
+    }
+
+    /// What this client answered to `plan`, if anything.
+    pub fn answer_to(&self, plan: &str) -> Option<Answered> {
+        self.answered
+            .iter()
+            .find(|(id, _)| id == plan)
+            .map(|(_, answered)| *answered)
     }
 
     /// The model one row shows: the person's pick, else the plan's suggestion.
-    fn label_of(&self, target: Target) -> String {
+    fn label_of(&self, plan: &PlanBlock, target: Target) -> String {
         let key = target.key();
-        if let Some(pick) = self.picks.iter().find(|pick| pick.key == key) {
+        if let Some(pick) = self
+            .picks
+            .iter()
+            .find(|pick| pick.plan == plan.plan && pick.key == key)
+        {
             return pick.label.clone();
         }
-        match target {
-            Target::Area(at) => self
-                .plan
-                .areas
-                .get(at)
-                .map(|area| area.model.clone())
-                .unwrap_or_default(),
-            Target::Critic(at) => self
-                .plan
-                .critics
-                .get(at)
-                .map(|critic| critic.model.clone())
-                .unwrap_or_default(),
-            Target::Finalizer => self.plan.finalizer.clone(),
-        }
+        role_of(plan, target).label
     }
 
     /// Takes a model picked in the model popover for the row whose dropdown is
     /// open. `false` when no row is waiting for one.
     pub fn set_model(&mut self, instance: &str, model: &str, label: &str) -> bool {
-        let Some(target) = self.anchor.take() else {
+        let Some((plan, target)) = self.anchor.take() else {
             return false;
         };
         let key = target.key();
-        self.picks.retain(|pick| pick.key != key);
+        self.picks
+            .retain(|pick| !(pick.plan == plan && pick.key == key));
         self.picks.push(Pick {
+            plan,
             key,
             instance: instance.to_string(),
             model: model.to_string(),
@@ -138,83 +155,115 @@ impl Card {
         true
     }
 
-    /// The orchestrator's answer to "ask for changes": it revises the card and
-    /// says what it changed.
-    pub fn ask_for_changes(&mut self) {
-        self.plan = self.plan.revised();
-        self.asking = false;
+    /// Opens or closes the change request for `plan`.
+    pub fn toggle_asking(&mut self, plan: &str) {
+        self.asking = if self.is_asking(plan) {
+            None
+        } else {
+            Some(plan.to_string())
+        };
         self.changes = TextEdit::default();
+    }
+
+    /// Forgets everything about a plan this client has answered, so a changed
+    /// plan is proposed afresh.
+    pub fn forget(&mut self, plan: &str) {
+        self.answered.retain(|(id, _)| id != plan);
+        self.asking = None;
+        self.changes = TextEdit::default();
+        if self.anchor.as_ref().is_some_and(|(id, _)| id == plan) {
+            self.anchor = None;
+        }
     }
 }
 
-/// The card, when the run is still waiting for its approval.
-pub fn view(s: &State, theme: Theme, column: f32, height: f32) -> Option<El> {
-    let card = &s.research_run.card;
-    if !card.open {
-        return None;
+/// The model a row runs on.
+fn role_of(plan: &PlanBlock, target: Target) -> Role {
+    match target {
+        Target::Area(at) => plan
+            .areas
+            .get(at)
+            .map(|area| area.role.clone())
+            .unwrap_or_default(),
+        Target::Critic(at) => plan
+            .critics
+            .get(at)
+            .map(|critic| critic.role.clone())
+            .unwrap_or_default(),
+        Target::Finalizer => plan.finalizer.clone(),
     }
+}
+
+/// The card, drawn where the block sits in the lead's reply.
+pub fn block(s: &State, theme: Theme, plan: &PlanBlock, column: f32) -> El {
     let t = theme.palette();
-    let plan = &card.plan;
-    let width = (column - 32.).clamp(320., 680.);
+    let card = &s.research_run.card;
+    let research = s.pickers.mode_id() == "research";
+    let answered = card.answer_to(&plan.plan);
+    // A plan only answers to a person in a research-mode thread, and only
+    // once: after that it is history.
+    let live = research && answered.is_none();
+    let width = (column - 32.).clamp(300., 680.);
     let mut body = col()
-        .key("research-plan")
+        .key(format!("research-plan-{}", plan.plan))
         .w(width)
         .radius(radius::LG)
         .fill(t.surface_raised)
-        .border(1., t.line_1)
+        .border(1., if live { t.line_2 } else { t.line_1 })
         .px(16.)
         .py(14.)
         .gap(10.);
-    body = body.child(head(s, theme));
-    // The roster: the areas, the critics and the finalizer, each with the
-    // model it would run on.
-    let mut roster = col().key("plan-roster").w_full().gap(2.).pt(2.);
+    body = body.child(head(plan, live, theme));
+    let mut roster = col().w_full().gap(2.).pt(2.);
     for at in 0..plan.areas.len() {
-        roster = roster.child(area_row(s, at, theme));
+        roster = roster.child(area_row(s, plan, at, live, theme));
     }
     for at in 0..plan.critics.len() {
-        roster = roster.child(critic_row(s, at, theme));
+        roster = roster.child(critic_row(s, plan, at, live, theme));
     }
-    roster = roster.child(finalizer_row(s, theme));
-    // The roster scrolls rather than pushing the answers off the window.
-    let room = (height - 300.).max(150.);
-    body = body.child(
-        col()
-            .key("plan-rows")
-            .w_full()
-            .max_h(room)
-            .scroll(ScrollSpec::default())
-            .child(roster),
-    );
-    body = body.child(budget(s, theme));
-    if let Some(note) = &plan.note {
+    roster = roster.child(finalizer_row(s, plan, live, theme));
+    body = body.child(roster);
+    body = body.child(budget(plan, theme));
+    if card.is_asking(&plan.plan) {
+        body = body.child(changes(s, theme));
+    }
+    if let Some(answer) = answered {
+        body = body.child(resolved(answer, theme));
+    } else if live {
+        body = body.child(answers(plan, theme));
+    } else if research {
+        // Nothing answered but not live: the plan is waiting on another card's
+        // answer, so it says only that.
+        body = body.child(
+            text(desktop("Waiting on your answer", "Esperando tu respuesta"))
+                .font(type_::SMALL)
+                .color(t.ink_3),
+        );
+    } else {
+        // A block in an ordinary reply: read-only, and it says why.
         body = body.child(
             row()
-                .key("plan-note")
+                .key("plan-read-only")
                 .w_full()
+                .items_center()
                 .gap(6.)
-                .items_start()
-                .child(icon(&moxen_ui::icons::SPARK, 12.).color(t.accent_ink))
+                .child(rune::icon(&moxen_ui::icons::LOCK, 11.).color(t.ink_3))
                 .child(
-                    text(note.clone())
-                        .font(type_::SMALL)
-                        .color(t.accent_ink)
-                        .grow(1.)
-                        .wrap(),
+                    text(desktop(
+                        "Read-only · this thread is not in research mode",
+                        "Solo lectura · este hilo no está en modo investigación",
+                    ))
+                    .font(type_::SMALL)
+                    .color(t.ink_3),
                 ),
         );
     }
-    if card.asking {
-        body = body.child(changes(s, theme));
-    }
-    body = body.child(answers(s, theme, width));
-    Some(body)
+    body
 }
 
 /// What the card is, and the question it plans for.
-fn head(s: &State, theme: Theme) -> El {
+fn head(plan: &PlanBlock, live: bool, theme: Theme) -> El {
     let t = theme.palette();
-    let plan = &s.research_run.card.plan;
     col()
         .key("plan-head")
         .w_full()
@@ -225,15 +274,19 @@ fn head(s: &State, theme: Theme) -> El {
                 .items_center()
                 .gap(6.)
                 .child(
-                    text(desktop("Plan for this run", "Plan de esta ejecución"))
+                    text(desktop("Plan", "Plan"))
                         .font(type_::MICRO)
                         .color(t.ink_3)
                         .grow(1.),
                 )
                 .child(
-                    text(desktop("the lead proposes it", "lo propone el lead"))
-                        .font(type_::MICRO)
-                        .color(t.ink_3),
+                    text(if live {
+                        desktop("waiting for you", "esperando por ti")
+                    } else {
+                        desktop("proposed by the lead", "propuesto por el lead")
+                    })
+                    .font(type_::MICRO)
+                    .color(t.ink_3),
                 ),
         )
         .child(
@@ -246,50 +299,70 @@ fn head(s: &State, theme: Theme) -> El {
 }
 
 /// One area: what it covers and the model that researches it.
-fn area_row(s: &State, at: usize, theme: Theme) -> El {
-    let plan = &s.research_run.card.plan;
+fn area_row(s: &State, plan: &PlanBlock, at: usize, live: bool, theme: Theme) -> El {
     let Some(area) = plan.areas.get(at) else {
         return el();
     };
     model_row(
         s,
+        plan,
         Target::Area(at),
         format!("{} {}", at + 1, area.title),
         area.covers.clone(),
+        live,
         theme,
     )
 }
 
 /// One critic: the lens it reads through and the model it runs on.
-fn critic_row(s: &State, at: usize, theme: Theme) -> El {
-    let plan = &s.research_run.card.plan;
+fn critic_row(s: &State, plan: &PlanBlock, at: usize, live: bool, theme: Theme) -> El {
     let Some(critic) = plan.critics.get(at) else {
         return el();
     };
-    let Critic { lens, covers, .. } = critic;
-    model_row(s, Target::Critic(at), lens.clone(), covers.clone(), theme)
-}
-
-fn finalizer_row(s: &State, theme: Theme) -> El {
-    let plan = &s.research_run.card.plan;
     model_row(
         s,
+        plan,
+        Target::Critic(at),
+        critic.lens.clone(),
+        critic.covers.clone(),
+        live,
+        theme,
+    )
+}
+
+fn finalizer_row(s: &State, plan: &PlanBlock, live: bool, theme: Theme) -> El {
+    model_row(
+        s,
+        plan,
         Target::Finalizer,
-        desktop("The answer", "La respuesta").to_string(),
+        desktop("Answer", "Respuesta").to_string(),
         plan.finalizer_covers.clone(),
+        live,
         theme,
     )
 }
 
 /// A row of the roster: its title, one line of what it covers, and its model.
-fn model_row(s: &State, target: Target, title: String, covers: String, theme: Theme) -> El {
+fn model_row(
+    s: &State,
+    plan: &PlanBlock,
+    target: Target,
+    title: String,
+    covers: String,
+    live: bool,
+    theme: Theme,
+) -> El {
     let t = theme.palette();
     let card = &s.research_run.card;
     let key = target.key();
-    let open = card.anchor == Some(target);
-    let label = card.label_of(target);
+    let open = card
+        .anchor
+        .as_ref()
+        .is_some_and(|(id, at)| id == &plan.plan && *at == target);
+    let label = card.label_of(plan, target);
+    let row_key = format!("plan-row-{key}");
     row()
-        .key(format!("plan-row-{key}"))
+        .key(row_key)
         .w_full()
         .items_start()
         .gap(10.)
@@ -314,13 +387,38 @@ fn model_row(s: &State, target: Target, title: String, covers: String, theme: Th
                         .wrap(),
                 ),
         )
-        .child(model_chip(target, &label, open, theme))
+        .child(model_chip(plan, target, &label, open, live, theme))
 }
 
-/// A row's model, as the dropdown that opens the model picker.
-fn model_chip(target: Target, label: &str, open: bool, theme: Theme) -> El {
+/// A row's model: the dropdown that opens the model picker while the plan is
+/// live, and the name it runs on once it is history.
+fn model_chip(
+    plan: &PlanBlock,
+    target: Target,
+    label: &str,
+    open: bool,
+    live: bool,
+    theme: Theme,
+) -> El {
     let t = theme.palette();
     let key = target.key();
+    let role = role_of(plan, target);
+    if !live {
+        return row()
+            .key(format!("plan-model-{key}"))
+            .h(24.)
+            .px(7.)
+            .items_center()
+            .gap(5.)
+            .radius(radius::SM)
+            .fill(t.overlay_hover)
+            .child(
+                el().size(6., 6.)
+                    .radius(3.)
+                    .fill(moxen_ui::marks::color(&role.provider, t)),
+            )
+            .child(text(label.to_string()).font(type_::SMALL).color(t.ink_2));
+    }
     // While this row's picker is open the chip takes the composer's own
     // model-chip key, which is the anchor the popover places itself against.
     let chip_key = if open {
@@ -328,6 +426,7 @@ fn model_chip(target: Target, label: &str, open: bool, theme: Theme) -> El {
     } else {
         format!("plan-model-{key}")
     };
+    let plan_id = plan.plan.clone();
     controls::button(
         row()
             .h(24.)
@@ -345,19 +444,22 @@ fn model_chip(target: Target, label: &str, open: bool, theme: Theme) -> El {
         t.overlay_hover
     })
     .expanded(open)
-    .child(el().size(6., 6.).radius(3.).fill(t.provider_claude))
+    .child(
+        el().size(6., 6.)
+            .radius(3.)
+            .fill(moxen_ui::marks::color(&role.provider, t)),
+    )
     .child(text(label.to_string()).font(type_::SMALL).color(t.ink_2))
     .child(icon(&moxen_ui::icons::DOWN, 11.).color(t.ink_3))
     .on_press(move |s: &mut State| {
-        s.research_run.card.anchor = Some(target);
+        s.research_run.card.anchor = Some((plan_id.clone(), target));
         s.pickers.open(pickers::Kind::Model);
     })
 }
 
 /// What the run would cost: its threads, and roughly its tokens.
-fn budget(s: &State, theme: Theme) -> El {
+fn budget(plan: &PlanBlock, theme: Theme) -> El {
     let t = theme.palette();
-    let plan = &s.research_run.card.plan;
     row()
         .key("plan-budget")
         .w_full()
@@ -367,7 +469,7 @@ fn budget(s: &State, theme: Theme) -> El {
         .child(
             text(format!(
                 "{} {}",
-                plan.threads,
+                plan.budget.threads,
                 desktop("threads, the lead included", "hilos, el lead incluido")
             ))
             .font(type_::SMALL)
@@ -375,7 +477,7 @@ fn budget(s: &State, theme: Theme) -> El {
         )
         .child(text("·").font(type_::SMALL).color(t.ink_3))
         .child(
-            text(plan.tokens.clone())
+            text(plan.budget.tokens.clone())
                 .font(type_::SMALL.features("'tnum' 1"))
                 .color(t.ink_3),
         )
@@ -384,6 +486,7 @@ fn budget(s: &State, theme: Theme) -> El {
 /// The field the person writes what they want changed in.
 fn changes(s: &State, theme: Theme) -> El {
     let t = theme.palette();
+    let plan = s.research_run.card.asking.clone().unwrap_or_default();
     let field = text_input(&s.research_run.card.changes, type_::UI)
         .key("plan-changes")
         .w_full()
@@ -400,7 +503,10 @@ fn changes(s: &State, theme: Theme) -> El {
         .radius(radius::SM)
         .border_sides([1., 1., 1., 1.], t.line_2)
         .on_edit(|s: &mut State| &mut s.research_run.card.changes)
-        .on_submit(|s: &mut State, _| s.research_run.card.ask_for_changes());
+        .on_submit({
+            let plan = plan.clone();
+            move |s: &mut State, _| research_run::ask_for_changes(s, &plan)
+        });
     col().w_full().gap(6.).child(auto_grow(field, 1, 5)).child(
         row()
             .w_full()
@@ -408,8 +514,8 @@ fn changes(s: &State, theme: Theme) -> El {
             .gap(8.)
             .child(
                 text(desktop(
-                    "The lead answers by revising the card.",
-                    "El lead responde revisando la tarjeta.",
+                    "The lead answers by revising the plan.",
+                    "El lead responde revisando el plan.",
                 ))
                 .font(type_::SMALL)
                 .color(t.ink_3)
@@ -417,16 +523,18 @@ fn changes(s: &State, theme: Theme) -> El {
             )
             .child(
                 field::primary_button("plan-changes-send", desktop("Send", "Enviar"), t)
-                    .on_press(|s: &mut State| s.research_run.card.ask_for_changes()),
+                    .on_press(move |s: &mut State| research_run::ask_for_changes(s, &plan)),
             ),
     )
 }
 
 /// Approve, ask for changes, cancel.
-fn answers(s: &State, theme: Theme, width: f32) -> El {
+fn answers(plan: &PlanBlock, theme: Theme) -> El {
     let t = theme.palette();
-    let answered = s.research_run.card.answered;
-    let mut bar = row()
+    let id = plan.plan.clone();
+    let ask = plan.plan.clone();
+    let cancel = plan.plan.clone();
+    row()
         .key("plan-answers")
         .w_full()
         .items_center()
@@ -438,7 +546,7 @@ fn answers(s: &State, theme: Theme, width: f32) -> El {
                 desktop("Approve and start", "Aprobar y empezar"),
                 t,
             )
-            .on_press(research_run::approve),
+            .on_press(move |s: &mut State| research_run::approve(s, &id)),
         )
         .child(
             field::secondary_button(
@@ -446,39 +554,29 @@ fn answers(s: &State, theme: Theme, width: f32) -> El {
                 desktop("Ask for changes", "Pedir cambios"),
                 theme,
             )
-            .on_press(|s: &mut State| {
-                s.research_run.card.asking = !s.research_run.card.asking;
-            }),
+            .on_press(move |s: &mut State| s.research_run.card.toggle_asking(&ask)),
         )
         .child(el().grow(1.))
         .child(
-            field::danger_button("plan-cancel", desktop("Cancel", "Cancelar"), t).on_press(
-                |s: &mut State| {
-                    s.research_run.card.open = false;
-                    s.research_run.card.answered = Some(Answered::Cancelled);
-                },
-            ),
-        );
-    if let Some(answer) = answered {
-        let (line, ink) = match answer {
-            Answered::Approved => (
-                desktop(
-                    "Approved. The run starts.",
-                    "Aprobado. La ejecución empieza.",
-                ),
-                t.diff_add,
-            ),
-            Answered::Cancelled => (
-                desktop("Cancelled. Nothing ran.", "Cancelado. No se ejecutó nada."),
-                t.ink_3,
-            ),
-        };
-        bar = bar.child(
-            text(line)
-                .font(type_::SMALL)
-                .color(ink)
-                .w((width * 0.4).max(120.)),
-        );
-    }
-    bar
+            field::danger_button("plan-cancel", desktop("Cancel", "Cancelar"), t)
+                .on_press(move |s: &mut State| research_run::cancel(s, &cancel)),
+        )
+}
+
+/// What an answered plan says where its buttons were.
+fn resolved(answer: Answered, theme: Theme) -> El {
+    let t = theme.palette();
+    let (line, ink) = answer.line();
+    let ink = match ink {
+        "diff_add" => t.diff_add,
+        _ => t.ink_3,
+    };
+    row()
+        .key("plan-resolved")
+        .w_full()
+        .items_center()
+        .gap(6.)
+        .pt(2.)
+        .child(controls::Status::Done.glyph(11., t))
+        .child(text(line).font(type_::SMALL).color(ink))
 }

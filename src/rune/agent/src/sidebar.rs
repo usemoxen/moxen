@@ -54,7 +54,7 @@ fn nav(
     .child(text(title).font(type_::UI_MEDIUM).color(ink).grow(1.))
 }
 
-fn thread_row(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El {
+pub(crate) fn thread_row(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El {
     let project = &s.source.snapshot().projects[thread.project];
     let active = thread.status != Status::Done;
     let mut title = row().w_full().items_center().gap(6.);
