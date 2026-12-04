@@ -387,7 +387,7 @@ pub fn view(s: &State, theme: Theme, list: &ListUi, width: f32, popups: &mut Vec
             _ => "entry".into(),
         };
         out = out.child(
-            text(language::fill("le.noProfiles", &[("noun", &noun)]))
+            text(language::fill("le.noProfiles", &[("{noun}", &noun)]))
                 .font(type_::UI)
                 .color(t.ink_3),
         );

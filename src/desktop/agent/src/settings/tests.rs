@@ -367,6 +367,8 @@ fn a_select_setting_opens_and_writes_what_the_person_picks() {
 fn every_select_kind_opens_and_writes_its_pick() {
     for (page, key, option, written) in [
         ("general", "projectPolicy", 1, "existing"),
+        ("sessions", "sessionTtl", 1, "5m"),
+        ("long-threads", "longThreads.handoffAt", 1, "40%"),
         ("defaults", "model", 0, "fable-5-1"),
         ("defaults", "thinkingEffort", 0, "low"),
     ] {
@@ -383,4 +385,58 @@ fn every_select_kind_opens_and_writes_its_pick() {
         click(&mut rt, &format!("option{option}"));
         assert_eq!(setting(&rt, key), written, "{page}: {key}");
     }
+}
+
+/// No page shows a raw template: the server's `{placeholder}`s are filled
+/// from the TUI's own catalog, and a preset reads as words ("1 hour",
+/// "40% of the window"), never as its unit key.
+#[test]
+fn no_settings_page_leaves_a_placeholder_on_screen() {
+    for page in [
+        "general",
+        "defaults",
+        "sessions",
+        "long-threads",
+        "agent",
+        "git",
+        "provider:claude",
+        "provider:harness",
+    ] {
+        let mut rt = app(1440.);
+        page_at(&mut rt, page);
+        let drawn: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect();
+        for text in &drawn {
+            assert!(
+                !text.contains('{') && !text.contains('}'),
+                "{page} shows a raw template: {text}"
+            );
+        }
+    }
+}
+
+/// A duration reads as its words, and its row says when a change applies.
+#[test]
+fn a_duration_setting_reads_as_words_and_names_when_it_applies() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "sessions");
+    assert!(said(&rt, "1 hour"), "the idle session lifetime is 1h");
+    assert!(said(&rt, "Applies: next session"));
+    // Its listbox offers the presets in the same words.
+    click(&mut rt, "setting-sessionTtl-trigger");
+    rt.frame(1. / 60.);
+    assert!(said(&rt, "2 minutes"));
+    assert!(said(&rt, "30 minutes"));
+}
+
+/// A line the table leaves unset reads as the default it falls back to, so
+/// "Compact at" is never an empty control.
+#[test]
+fn an_unset_line_reads_as_the_default_it_falls_back_to() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "long-threads");
+    assert!(said(&rt, "Default (50% of the window)"));
 }

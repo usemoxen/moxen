@@ -5,6 +5,7 @@
 //! fixture's.
 
 pub mod editors;
+pub mod labels;
 pub mod listeditor;
 pub mod manager;
 pub mod pages;

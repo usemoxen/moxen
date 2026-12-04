@@ -8,8 +8,8 @@ use moxen_agent_data::{
     language::{self, message},
     model::ThreadSource,
     settings::{
-        CatalogSource, Choice, Effective, FieldKind, ListSchema, SettingKind, SettingValue,
-        SettingView, Snapshot, display_value,
+        CatalogSource, Choice, FieldKind, ListSchema, SettingKind, SettingValue, SettingView,
+        Snapshot, display_value,
     },
 };
 use moxen_ui::{
@@ -20,7 +20,7 @@ use rune::{El, TextEdit, col, icon, row, text, text_input};
 
 use crate::State;
 
-use super::{Editor, Ui, listeditor};
+use super::{Editor, Ui, labels, listeditor};
 
 /// The summary a closed structured row shows, in the TUI's own words.
 pub fn closed_summary(view: &SettingView, snapshot: &Snapshot) -> String {
@@ -55,7 +55,7 @@ pub fn closed_summary(view: &SettingView, snapshot: &Snapshot) -> String {
             }
             match open.len() {
                 1 => message("settings.theServer").into(),
-                total => fill("settings.allServers", &[("count", &total.to_string())]),
+                total => fill("settings.allServers", &[("{count}", &total.to_string())]),
             }
         }
         SettingKind::WebOrder { .. } => {
@@ -115,7 +115,7 @@ pub fn closed_summary(view: &SettingView, snapshot: &Snapshot) -> String {
             if off == 0 {
                 message("settings.allOn").into()
             } else {
-                fill("settings.countOff", &[("count", &off.to_string())])
+                fill("settings.countOff", &[("{count}", &off.to_string())])
             }
         }
         SettingKind::ModelOverrides { .. } => {
@@ -127,9 +127,9 @@ pub fn closed_summary(view: &SettingView, snapshot: &Snapshot) -> String {
                 message("settings.noneAny").into()
             } else {
                 if set == 1 {
-                    fill("settings.models.one", &[("count", "1")])
+                    fill("settings.models.one", &[("{count}", "1")])
                 } else {
-                    fill("settings.models.other", &[("count", &set.to_string())])
+                    fill("settings.models.other", &[("{count}", &set.to_string())])
                 }
             }
         }
@@ -139,9 +139,9 @@ pub fn closed_summary(view: &SettingView, snapshot: &Snapshot) -> String {
                 message("mp.shippedSummary").into()
             } else {
                 if set == 1 {
-                    fill("settings.models.one", &[("count", "1")])
+                    fill("settings.models.one", &[("{count}", "1")])
                 } else {
-                    fill("settings.models.other", &[("count", &set.to_string())])
+                    fill("settings.models.other", &[("{count}", &set.to_string())])
                 }
             }
         }
@@ -186,15 +186,7 @@ pub fn setting_row(
     popups: &mut Vec<El>,
 ) -> Vec<El> {
     let t = theme.palette();
-    let mut description = view.description.clone();
-    if let Some(when) = view.applies_at {
-        description.push(' ');
-        description.push_str(&language::fill("settings.applies", &[("when", when)]));
-    }
-    if let Some(in_force) = &view.in_force {
-        description.push(' ');
-        description.push_str(in_force);
-    }
+    let description = labels::description(view);
     let (control, stack) = if let Some(reason) = &view.unavailable {
         // The server says this setting can do nothing right now: the row
         // says why instead of showing a control, as the TUI's card does.
@@ -231,50 +223,6 @@ pub fn setting_row(
 
 fn row_key(key: &str) -> String {
     format!("setting-{}", key.replace(['.', '[', ']'], "-"))
-}
-
-/// A duration preset as its label: `30m` reads "30 minutes".
-pub fn duration_label(preset: &str) -> String {
-    let (count, unit) = preset
-        .chars()
-        .partition::<Vec<char>, _>(|c| c.is_ascii_digit());
-    let count: String = count.into_iter().collect();
-    let unit: String = unit.into_iter().collect();
-    let key = match unit.as_str() {
-        "ms" => "duration.ms",
-        "s" => "duration.s",
-        "m" => "duration.m",
-        "h" => "duration.h",
-        "d" => "duration.d",
-        _ => return preset.to_string(),
-    };
-    language::fill(key, &[("count", &count)])
-}
-
-/// A line preset as its label: `70%` reads "70% of the window", `128K` reads
-/// "128K tokens".
-fn line_label(preset: &str) -> String {
-    if preset.ends_with('%') {
-        language::fill("settings.ofWindow", &[("preset", preset)])
-    } else {
-        language::fill("settings.tokensOf", &[("preset", preset)])
-    }
-}
-
-fn default_option(effective: &Option<Effective>) -> (String, String) {
-    match effective {
-        None => (
-            message("settings.default").into(),
-            message("settings.nothingSet").into(),
-        ),
-        Some(effective) => (
-            message("settings.default").into(),
-            match &effective.origin {
-                None => effective.label.clone(),
-                Some(origin) => format!("{}, {}", effective.label, origin),
-            },
-        ),
-    }
 }
 
 /// The control for one setting, and whether it wants the row's full width.
@@ -326,11 +274,7 @@ fn control(
             select_control(
                 ui,
                 view,
-                presets
-                    .iter()
-                    .map(|preset| preset.as_str())
-                    .map(|preset| (preset.to_string(), duration_label(preset)))
-                    .collect(),
+                labels::presets(view, presets, labels::duration),
                 theme,
                 popups,
             ),
@@ -340,10 +284,7 @@ fn control(
             select_control(
                 ui,
                 view,
-                presets
-                    .iter()
-                    .map(|preset| (preset.clone(), line_label(preset)))
-                    .collect(),
+                labels::presets(view, presets, labels::line),
                 theme,
                 popups,
             ),
@@ -453,8 +394,10 @@ fn segments(view: &SettingView, choices: &[Choice]) -> Option<Vec<(String, Strin
 fn enum_options(view: &SettingView, choices: &[Choice]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if view.default == SettingValue::Unset {
-        let (label, _detail) = default_option(&view.effective);
-        out.push((String::new(), label));
+        out.push((
+            String::new(),
+            labels::default_label(view.effective.as_ref()),
+        ));
     }
     for choice in choices {
         out.push((
@@ -489,14 +432,9 @@ fn select_control(
     let row_id = row_key(&view.key);
     let key = view.key.clone();
     let open = ui.select.as_deref() == Some(view.key.as_str());
-    let current_label = options
-        .iter()
-        .find(|(value, _)| *value == view.value.wire())
-        .map(|(_, label)| label.clone())
-        .or_else(|| {
-            let wire = view.value.wire();
-            (!wire.is_empty()).then_some(wire)
-        });
+    // What the closed control shows: the chosen option's own words, or the
+    // default's, never an empty box.
+    let current_label = Some(labels::chosen(view, &options));
     let labels: Vec<String> = options.iter().map(|(_, label)| label.clone()).collect();
     let key_toggle = view.key.clone();
     let mut select = rune_kit::Select::new(row_id.clone(), &labels)
@@ -552,8 +490,10 @@ fn catalog_control(
     let options: Vec<(String, String)> = match source {
         CatalogSource::Provider => {
             let mut out = vec![];
-            let (label, _detail) = default_option(&view.effective);
-            out.push((String::new(), label));
+            out.push((
+                String::new(),
+                labels::default_label(view.effective.as_ref()),
+            ));
             if let Some(catalog) = &catalog {
                 for provider in &catalog.providers {
                     if !provider.enabled {
@@ -786,8 +726,8 @@ fn text_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32, multiline
 
 fn placeholder_of(view: &SettingView) -> String {
     match &view.effective {
-        Some(effective) if view.value == SettingValue::Unset => {
-            language::fill("settings.defaultOf", &[("value", &effective.label)])
+        Some(_) if view.value == SettingValue::Unset => {
+            labels::default_label(view.effective.as_ref())
         }
         _ => String::new(),
     }

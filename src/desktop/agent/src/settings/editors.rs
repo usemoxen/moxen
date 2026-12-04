@@ -278,13 +278,13 @@ fn web_order(s: &State, theme: Theme, snapshot: &Snapshot, view: &SettingView, w
         );
     }
     let footer = if ranked.is_empty() {
-        language::fill("wo.footer", &[("state", message("wo.noPreference"))])
+        language::fill("wo.footer", &[("{state}", message("wo.noPreference"))])
     } else {
         language::fill(
             "wo.footer",
             &[(
-                "state",
-                &language::fill("wo.ranked", &[("count", &ranked.len().to_string())]),
+                "{state}",
+                &language::fill("wo.ranked", &[("{count}", &ranked.len().to_string())]),
             )],
         )
     };
@@ -507,7 +507,10 @@ fn checklist(
     }
     let footer = language::fill(
         "ma.footer",
-        &[("on", &on.to_string()), ("total", &rows.len().to_string())],
+        &[
+            ("{on}", &on.to_string()),
+            ("{total}", &rows.len().to_string()),
+        ],
     );
     let _ = (s, ui, width);
     col()
@@ -631,7 +634,7 @@ fn model_overrides(
                         .color(t.ink_1),
                 )
                 .child(
-                    text(language::fill("ho.modelPage", &[("slug", &slug)]))
+                    text(language::fill("ho.modelPage", &[("{slug}", &slug)]))
                         .font(type_::SMALL)
                         .color(t.ink_3),
                 ),
@@ -817,10 +820,10 @@ fn model_overrides(
                 let value = value.clone()?;
                 let size = handoff_tokens_label(value.parse::<f64>().unwrap_or(0.));
                 Some(match index {
-                    0 => language::fill("ho.handOff", &[("mode", &value)]),
-                    1 => language::fill("ho.handOffAt", &[("size", &size)]),
-                    2 => language::fill("ho.compaction", &[("mode", &value)]),
-                    _ => language::fill("ho.compactAt", &[("size", &size)]),
+                    0 => language::fill("ho.handOff", &[("{mode}", &value)]),
+                    1 => language::fill("ho.handOffAt", &[("{size}", &size)]),
+                    2 => language::fill("ho.compaction", &[("{mode}", &value)]),
+                    _ => language::fill("ho.compactAt", &[("{size}", &size)]),
                 })
             })
             .collect();
@@ -874,8 +877,8 @@ fn model_overrides(
     let footer = language::fill(
         "ho.footerList",
         &[
-            ("set", &set.to_string()),
-            ("total", &entries.len().to_string()),
+            ("{set}", &set.to_string()),
+            ("{total}", &entries.len().to_string()),
         ],
     );
     let _ = width;
@@ -1040,7 +1043,7 @@ fn model_prices(
     let footer = if set == 0 {
         message("mp.shippedSummary").to_string()
     } else {
-        language::fill("settings.models.other", &[("count", &set.to_string())])
+        language::fill("settings.models.other", &[("{count}", &set.to_string())])
     };
     let _ = (s, width);
     col()
