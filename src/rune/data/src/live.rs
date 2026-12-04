@@ -221,7 +221,12 @@ pub fn parse_iso_ms(text: &str) -> Option<i64> {
     let seconds = c.next().unwrap_or("0");
     let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
     let whole: i64 = whole.parse().ok()?;
-    let millis: i64 = format!("{fraction:0<3}")[..3].parse().ok()?;
+    let millis: i64 = format!("{fraction:0<3}")
+        .chars()
+        .take(3)
+        .collect::<String>()
+        .parse()
+        .ok()?;
     let offset_minutes = match offset.chars().next()? {
         'Z' => 0,
         sign @ ('+' | '-') => {
@@ -5665,6 +5670,13 @@ fn send_app_update(shared: &Arc<Shared>, command: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_timestamp_with_multibyte_fraction_text_is_not_a_time_and_does_not_panic() {
+        assert!(parse_iso_ms("2026-11-16T14:22:09.ab\u{20AC}Z").is_none());
+        assert!(parse_iso_ms("2026-11-16T14:22:09.\u{10348}00Z").is_none());
+        assert!(parse_iso_ms("2026-11-16T14:22:09.406Z").is_some());
+    }
 
     fn entry(
         id: ThreadId,

@@ -647,10 +647,10 @@ fn month_name(month: u32) -> &'static str {
     language::desktop(
         [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ][(month as usize - 1) % 12],
+        ][(month.clamp(1, 12) as usize - 1) % 12],
         [
             "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
-        ][(month as usize - 1) % 12],
+        ][(month.clamp(1, 12) as usize - 1) % 12],
     )
 }
 
@@ -712,4 +712,16 @@ fn answer_missing(error: &Option<String>, theme: Theme, height: f32) -> El {
 /// The page without an answer at all.
 fn empty(theme: Theme) -> El {
     answer_missing(&None, theme, 0.)
+}
+
+#[cfg(test)]
+mod month_tests {
+    use super::month_name;
+
+    #[test]
+    fn a_malformed_month_picks_the_nearest_name_instead_of_panicking() {
+        assert_eq!(month_name(0), month_name(1));
+        assert_eq!(month_name(13), month_name(12));
+        assert_eq!(month_name(11), month_name(11));
+    }
 }

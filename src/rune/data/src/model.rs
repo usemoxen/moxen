@@ -550,6 +550,8 @@ pub enum ScheduleReason {
     /// A continue after a usage limit, sent when the window resets.
     UsageReset,
     /// A wake-up persisted while protection held the thread.
+    /// Read from queue entries only: the server's `thread.turn.start` accepts
+    /// just `user` and `usage-reset`, so never send this one.
     UsageHold,
 }
 

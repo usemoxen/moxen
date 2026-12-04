@@ -188,6 +188,33 @@ pub struct Draft {
     file: PathBuf,
 }
 
+/// Creates the draft's directory readable by its owner only (the TUI's
+/// `mkdtemp` does the same): a draft can carry pasted secrets.
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(dir)
+    }
+}
+
+/// Writes the draft file readable by its owner only.
+fn write_private_file(file: &Path, text: &str) -> io::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(file)?.write_all(text.as_bytes())
+}
+
 impl Draft {
     /// Writes `text` to a fresh draft file under the system's temporary
     /// directory.
@@ -201,14 +228,14 @@ impl Draft {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir()
                 .join(format!("moxen-draft-{}-{at}-{nanos}", std::process::id()));
-            match std::fs::create_dir(&dir) {
+            match create_private_dir(&dir) {
                 Ok(()) => break dir,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
             }
         };
         let file = dir.join("draft.md");
-        std::fs::write(&file, text)?;
+        write_private_file(&file, text)?;
         Ok(Self { dir, file })
     }
 
@@ -238,6 +265,23 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_draft_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let draft = Draft::write("a pasted secret").unwrap();
+        let dir = draft.file().parent().unwrap();
+        let dir_mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+        let file_mode = std::fs::metadata(draft.file())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+        draft.clean();
+    }
 
     #[test]
     fn a_command_line_splits_into_a_program_and_its_arguments() {
