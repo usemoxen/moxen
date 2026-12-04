@@ -393,6 +393,12 @@ pub fn context_share() -> &'static str {
     own("Context used", "Contexto usado")
 }
 
+/// A window whose size the server has not reported: the tokens it holds, and
+/// no share to draw.
+pub fn tokens_in_context(count: &str) -> String {
+    format!("{count} {}", own("tokens in context", "tokens en contexto"))
+}
+
 pub fn uncommitted(count: usize) -> String {
     translate(
         format!("{count} uncommitted"),

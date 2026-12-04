@@ -49,15 +49,19 @@ pub fn status(s: &State, theme: Theme, _column: f32) -> El {
         );
     }
     let uncommitted = s.thread.fixture.uncommitted;
-    let mut branch = row()
-        .items_center()
-        .gap(6.)
-        .child(icon(&crate::glyphs::BRANCH, 12.).color(t.ink_3))
-        .child(
-            text(&s.thread.fixture.branch)
-                .font(type_::CODE_UI)
-                .color(t.ink_3),
-        );
+    // A checkout whose branch is not read yet names nothing: the glyph only
+    // stands where there is a name to stand beside, and a line with nothing
+    // to say is not drawn at all.
+    let mut branch = row().key("thread-branch").items_center().gap(6.);
+    if !s.thread.fixture.branch.is_empty() {
+        branch = branch
+            .child(icon(&crate::glyphs::BRANCH, 12.).color(t.ink_3))
+            .child(
+                text(&s.thread.fixture.branch)
+                    .font(type_::CODE_UI)
+                    .color(t.ink_3),
+            );
+    }
     if uncommitted > 0 {
         branch = branch.child(
             text(format!("· {}", words::uncommitted(uncommitted)))
@@ -65,13 +69,15 @@ pub fn status(s: &State, theme: Theme, _column: f32) -> El {
                 .color(t.ink_3),
         );
     }
-    if s.thread.running() {
+    let running = s.thread.running();
+    if running {
         branch = branch.child(
             text(format!("· {}", words::read_after_step()))
                 .font(type_::SMALL)
                 .color(t.ink_3),
         );
     }
+    let checkout = !s.thread.fixture.branch.is_empty() || uncommitted > 0 || running;
     row()
         .key("thread-status")
         .w_full()
@@ -80,11 +86,14 @@ pub fn status(s: &State, theme: Theme, _column: f32) -> El {
         .items_center()
         .gap(12.)
         .border_sides([1., 0., 0., 0.], t.line_1)
-        .child(branch)
+        .children(checkout.then_some(branch))
         .child(el().grow(1.))
         .child(meters)
-        .child(el().w(1.).h(14.).fill(t.line_2))
-        .child(
+        // The window's own reading: a share needs the size the server reports
+        // for the model, so a thread with no size yet reads its tokens alone
+        // and one with no reading at all shows none.
+        .children((fixture.context_size > 0).then(|| el().w(1.).h(14.).fill(t.line_2)))
+        .children((fixture.context_size > 0).then(|| {
             row()
                 .items_center()
                 .gap(6.)
@@ -95,16 +104,21 @@ pub fn status(s: &State, theme: Theme, _column: f32) -> El {
                     text(format!("{}%", fixture.context_percent))
                         .font(type_::SMALL.features("'tnum' 1"))
                         .color(t.ink_2),
-                ),
-        )
-        .child(
-            text(format!(
-                "· {}/{}",
-                tokens(fixture.context_used),
-                tokens(fixture.context_size)
-            ))
-            .font(type_::SMALL.features("'tnum' 1"))
-            .color(t.ink_3),
+                )
+        }))
+        .children(
+            match (fixture.context_size, fixture.context_used) {
+                (size, used) if size > 0 => Some(format!("· {}/{}", tokens(used), tokens(size))),
+                (_, used) if used > 0 => {
+                    Some(format!("· {}", words::tokens_in_context(&tokens(used))))
+                }
+                _ => None,
+            }
+            .map(|reading| {
+                text(reading)
+                    .font(type_::SMALL.features("'tnum' 1"))
+                    .color(t.ink_3)
+            }),
         )
 }
 

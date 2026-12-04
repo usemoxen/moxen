@@ -637,7 +637,6 @@ impl MockSource {
     /// with no live breakdown behind it. These are the gaps the old fixtures
     /// hid, because every one of them had a plan, a breakdown and subagents.
     pub fn with_live(mut self) -> Self {
-        const CHILDREN: usize = 26;
         let parent = Thread {
             id: 0,
             title: LIVE_TITLE.into(),

@@ -680,3 +680,81 @@ fn an_empty_transcript_leaves_its_empty_stage_when_rows_arrive() {
     assert_eq!(thread.stage, Stage::Ready);
     assert_eq!(thread.rows.len(), 1);
 }
+
+/// The app's own window, headless, on the thread screen with a panel thread
+/// selected, as the stills draw it.
+fn window(state: State) -> rune::Runtime<State> {
+    let mut rt = rune::Runtime::new(state, crate::view, (1440., 900.), rune::Env::new(true, 2.));
+    rt.text = rune::text::TextSystem::new(moxen_ui::tokens::FONTS, moxen_ui::tokens::FAMILIES);
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::key);
+    rt
+}
+
+/// Every text the frame drew. A screen the last frame replaced is still
+/// listed while it exits, so only what stands counts.
+fn written(rt: &rune::Runtime<State>) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|element| !element.exiting)
+        .filter_map(|element| element.text)
+        .collect()
+}
+
+/// The status line names the branch the thread has, and stands without one
+/// when the checkout is unread: a live thread drew a branch glyph with no
+/// name beside it.
+#[test]
+fn the_status_line_names_a_branch_only_when_the_thread_has_one() {
+    let mut rt = window(State::default());
+    rt.update(|s, _| s.open_overlay_thread(None));
+    rt.frame(0.);
+    rt.frame(1. / 60.);
+    assert!(written(&rt).iter().any(|text| text == "retry-backoff"));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("thread-branch"))
+    );
+
+    // The live-shaped fixture read no checkout: no line, no glyph.
+    let mut rt = window(State::over(Box::new(crate::fixtures::Fixtures::live())));
+    rt.update(|s, _| {
+        s.thread = Thread::open("live");
+        s.open_overlay_thread(None);
+    });
+    rt.frame(0.);
+    rt.frame(1. / 60.);
+    assert!(
+        !rt.elements()
+            .iter()
+            .filter(|element| !element.exiting)
+            .any(|element| element.key.as_deref() == Some("thread-branch")),
+        "no branch glyph without a branch name"
+    );
+    assert!(
+        written(&rt).iter().any(|text| text.contains("121k/400k")),
+        "the context reading still stands"
+    );
+}
+
+/// A share needs the window size the server reports for the model: without
+/// one the line reads the tokens alone, never "0k/0k".
+#[test]
+fn the_status_line_draws_no_share_without_a_window_size() {
+    let mut rt = window(State::default());
+    rt.update(|s, _| {
+        s.thread = Thread::open("live");
+        s.thread.fixture.context_size = 0;
+        s.thread.fixture.context_percent = 0;
+        s.open_overlay_thread(None);
+    });
+    rt.frame(0.);
+    rt.frame(1. / 60.);
+    let line = written(&rt).join(" ");
+    assert!(
+        line.contains("121k tokens in context"),
+        "the reading: {line}"
+    );
+    assert!(!line.contains(" %"), "no share without a size: {line}");
+}
