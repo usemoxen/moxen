@@ -84,6 +84,7 @@ export const HAND_EDITED_MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   "mistral-large-4-0": { input: 0.7, cacheRead: 0.07, output: 2.1 },
   "mistral-medium-latest": { input: 1.5, cacheRead: 0.15, output: 7.5 },
   "mistral-vibe-cli-latest": { input: 1.5, cacheRead: 0.15, output: 7.5 },
+  "zai-glm-5-4": { input: 1.4, cacheRead: 0.14, output: 4.4 },
   "zai-glm-5-3": { input: 1.4, cacheRead: 0.14, output: 4.4 },
   "zai-glm-5-3-flash": { input: 0.15, cacheRead: 0.03, output: 0.5 },
   "zai-glm-5-3-flash-vibe-free": { input: 0, cacheRead: 0, output: 0 },

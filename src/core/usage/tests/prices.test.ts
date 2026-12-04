@@ -105,6 +105,7 @@ describe("model prices", () => {
   it("ships API-equivalent prices for Mistral Vibe's native and Mistral-hosted models", () => {
     expect(modelPriceFor({ providers: {} }, "vibe", "mistral-large-4-0")).toEqual({ input: 0.7, cacheRead: 0.07, output: 2.1 });
     expect(modelPriceFor({ providers: {} }, "vibe", "mistral-medium-latest")).toEqual({ input: 1.5, cacheRead: 0.15, output: 7.5 });
+    expect(modelPriceFor({ providers: {} }, "vibe", "zai-glm-5-4")).toEqual({ input: 1.4, cacheRead: 0.14, output: 4.4 });
     expect(modelPriceFor({ providers: {} }, "vibe", "zai-glm-5-3")).toEqual({ input: 1.4, cacheRead: 0.14, output: 4.4 });
     expect(modelPriceFor({ providers: {} }, "vibe", "zai-glm-5-3-flash")).toEqual({ input: 0.15, cacheRead: 0.03, output: 0.5 });
     expect(modelPriceFor({ providers: {} }, "vibe", "deepseek-v4-1-flash-1017")).toEqual({ input: 0.3, cacheRead: 0.007, output: 1.2 });
