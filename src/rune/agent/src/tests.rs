@@ -273,4 +273,111 @@ fn a_running_thread_names_its_queue_in_the_title_bar() {
     rt.pointer_up(x, y);
     rt.frame(1. / 60.);
     assert!(rt.state.queue.open);
+    press(&mut rt, Key::Escape, Mods::default());
+    rt.frame(1. / 60.);
+    assert!(!rt.state.queue.open, "Escape closes the queue modal");
+}
+
+/// Escape closes the topmost overlay, one per press. The table walks the
+/// whole stack open at once: the palette (the app's topmost popover),
+/// then the scrim a modal holds focus on closes itself (the servers
+/// screen, the settings window — rune's modal Escape), then the
+/// composer's pickers and the chip's menu, then the stats and research
+/// pages, then the inspector panel. The queue, the other experience
+/// screens and the settings window close the same way the servers
+/// screen does here.
+#[test]
+fn escape_closes_the_topmost_overlay_in_the_layer_order() {
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.inspector.open = true;
+        s.settings.open = true;
+        s.stats.open = true;
+        s.experience.servers_open = true;
+        s.research.open = true;
+        s.picker = Some(crate::state::Picker::Project);
+        s.pickers.open(crate::pickers::Kind::Model);
+        s.palette.open = true;
+    });
+    rt.frame(1. / 60.);
+    // The table: one Escape, one layer, topmost first. Each row says what
+    // stands closed once that press is consumed.
+    for (step, closed) in [
+        (
+            "the palette closes first",
+            (&|s: &State| !s.palette.open) as &dyn Fn(&State) -> bool,
+        ),
+        ("then the servers screen", &|s: &State| {
+            !s.experience.servers_open
+        }),
+        ("then the settings window", &|s: &State| !s.settings.open),
+        ("then the composer's picker", &|s: &State| {
+            s.pickers.open.is_none()
+        }),
+        ("then the chip's menu", &|s: &State| s.picker.is_none()),
+        ("then stats", &|s: &State| !s.stats.open),
+        ("then research", &|s: &State| !s.research.open),
+        ("then the inspector panel", &|s: &State| !s.inspector.open),
+    ] {
+        press(&mut rt, Key::Escape, Mods::default());
+        assert!(closed(&rt.state), "Escape #{step}");
+    }
+    assert!(
+        !rt.state.palette.open
+            && rt.state.pickers.open.is_none()
+            && rt.state.picker.is_none()
+            && !rt.state.experience.servers_open
+            && !rt.state.stats.open
+            && !rt.state.research.open
+            && !rt.state.settings.open
+            && !rt.state.inspector.open,
+        "every layer closed, one per press"
+    );
+}
+
+#[test]
+fn escape_never_stops_a_turn_or_dismisses_a_permission() {
+    use moxen_agent_data::model::ThreadSource;
+    let mut rt = app(1440.);
+    // Server thread 2 runs and waits on a permission.
+    let (x, y) = rt.find("thread-limit").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let id = rt.state.open.unwrap();
+    assert_eq!(
+        ThreadSource::list_threads(rt.state.source.server())[id].status,
+        moxen_agent_data::model::Status::Running
+    );
+    assert!(ThreadSource::permission(rt.state.source.server(), id).is_some());
+    press(&mut rt, Key::Escape, Mods::default());
+    rt.frame(1. / 60.);
+    assert_eq!(
+        ThreadSource::list_threads(rt.state.source.server())[id].status,
+        moxen_agent_data::model::Status::Running,
+        "Escape does not stop the running turn"
+    );
+    assert!(
+        ThreadSource::permission(rt.state.source.server(), id).is_some(),
+        "a permission request waits for its explicit answer"
+    );
+}
+
+#[test]
+fn escape_dismisses_a_question_prompt_without_answering_it() {
+    use moxen_agent_data::model::ThreadSource;
+    let mut rt = app(1440.);
+    // Server thread 3 holds a question the agent waits on.
+    let (x, y) = rt.find("thread-openapi").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let id = rt.state.open.unwrap();
+    assert!(ThreadSource::ask(rt.state.source.server(), id).is_some());
+    press(&mut rt, Key::Escape, Mods::default());
+    rt.frame(1. / 60.);
+    assert!(
+        ThreadSource::ask(rt.state.source.server(), id).is_none(),
+        "Escape dismisses the question"
+    );
 }

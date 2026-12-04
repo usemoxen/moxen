@@ -40,50 +40,7 @@ const MOD: &str = if cfg!(target_os = "macos") {
 
 fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
-        // Escape closes the topmost overlay; it never stops a running turn.
-        if s.pickers.open.is_some() {
-            s.pickers.close();
-            return true;
-        }
-        if s.settings.open {
-            s.settings.close();
-            return true;
-        }
-        if s.research.open {
-            s.research.open = false;
-            return true;
-        }
-        if s.stats.open {
-            s.stats.open = false;
-            return true;
-        }
-        if s.queue.open {
-            queue::close(s);
-            return true;
-        }
-        if s.experience.onboarding_open {
-            s.experience.onboarding_open = false;
-            return true;
-        }
-        if s.experience.update_open {
-            s.experience.update_open = false;
-            return true;
-        }
-        if s.experience.changelog_open {
-            s.experience.changelog_open = false;
-            return true;
-        }
-        if s.experience.doctor_open {
-            s.experience.doctor_open = false;
-            return true;
-        }
-        if s.experience.servers_open {
-            s.experience.servers_open = false;
-            return true;
-        }
-        // The transcript has no overlay of its own: Escape never stops a
-        // running turn, and a waiting approval needs an explicit answer.
-        return matches!(s.screen, state::Screen::Thread) && thread::escape(s);
+        return escape(s);
     }
     if !ev.mods.primary() || ev.mods.shift || ev.mods.alt {
         return false;
@@ -109,6 +66,78 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => false,
     }
+}
+
+/// Escape closes the topmost overlay, in the order the layers stack: a
+/// popover first (the palette over everything, then the composer's pickers,
+/// then a sentence chip's menu), then a modal (the queue, then the
+/// experience screens), then the settings window, then the panels (the
+/// inspector).
+///
+/// What Escape never does: stop a running turn — the composer's Stop is the
+/// only way — and dismiss a permission request, which waits for its explicit
+/// answer. A question prompt is the one thing on the thread itself Escape
+/// dismisses, without answering it.
+fn escape(s: &mut State) -> bool {
+    // Popovers.
+    if s.palette.open {
+        s.palette.close();
+        return true;
+    }
+    if s.pickers.open.is_some() {
+        s.pickers.close();
+        return true;
+    }
+    if s.picker.is_some() {
+        s.picker = None;
+        return true;
+    }
+    // Modals.
+    if s.queue.open {
+        queue::close(s);
+        return true;
+    }
+    for open in [
+        &mut s.experience.update_open,
+        &mut s.experience.changelog_open,
+        &mut s.experience.doctor_open,
+        &mut s.experience.servers_open,
+        &mut s.experience.onboarding_open,
+        &mut s.stats.open,
+        &mut s.research.open,
+    ] {
+        if *open {
+            *open = false;
+            return true;
+        }
+    }
+    // The settings window.
+    if s.settings.open {
+        s.settings.close();
+        return true;
+    }
+    // Panels.
+    if s.inspector.open {
+        s.inspector.open = false;
+        return true;
+    }
+    // The open thread: its own overlays (none today) get their say first,
+    // then a permission request needs its answer; a question can be
+    // dismissed; a running turn is never stopped.
+    let Some(id) = s.open else {
+        return false;
+    };
+    if thread::escape(s) {
+        return true;
+    }
+    if s.source.server().permission(id).is_some() {
+        return false;
+    }
+    if let Some(ask) = s.source.server().ask(id) {
+        s.source.server_mut().dismiss(id, &ask.request);
+        return true;
+    }
+    false
 }
 
 /// Runs before each frame: the open thread follows its source, appending
