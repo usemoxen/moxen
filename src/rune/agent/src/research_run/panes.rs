@@ -29,17 +29,23 @@ pub fn status_of(state: ChildState) -> Status {
     }
 }
 
+/// How far a pane's transcript sits in from its edges.
+const PANE_PAD: f32 = 14.;
+
 /// One pane, drawn into the rect the tiling model gave it.
 pub fn pane(s: &State, layout: &Layout, id: &Pane, rect: Rect, theme: Theme) -> El {
     let t = theme.palette();
     let expanded = layout.expanded().is_some_and(|pane| pane == id);
     let focused = s.research_run.focus.as_deref() == Some(id.as_str());
+    // A wrapped line needs its width said out loud: a `w_full` text inside a
+    // padded column wraps to the column's outer width and its tail is clipped.
+    let inner = (rect.w - PANE_PAD * 2.).max(60.);
     let mut body = col()
         .key(format!("run-pane-{id}"))
         .w(rect.w)
         .h(rect.h)
         .radius(10.)
-        .fill(t.surface_panel)
+        .fill(t.surface_canvas)
         // The pane the person last pressed says so, so the keyboard and the
         // eye agree on which one is theirs.
         .border(
@@ -65,10 +71,10 @@ pub fn pane(s: &State, layout: &Layout, id: &Pane, rect: Rect, theme: Theme) -> 
             .child(
                 col()
                     .w_full()
-                    .px(14.)
+                    .px(PANE_PAD)
                     .pt(8.)
                     .pb(12.)
-                    .child(transcript(s, id, theme)),
+                    .child(transcript(s, id, inner, theme)),
             ),
     );
     body
@@ -222,29 +228,32 @@ fn header(s: &State, id: &Pane, expanded: bool, theme: Theme) -> El {
 
 /// The child's own conversation: the orchestrator's brief, what it ran, and
 /// what it has written so far.
-fn transcript(s: &State, id: &Pane, theme: Theme) -> El {
+fn transcript(s: &State, id: &Pane, width: f32, theme: Theme) -> El {
     let t = theme.palette();
     let mut body = col().w_full().gap(10.);
     let Some(child) = s.research_run.run.child(id) else {
         return body;
     };
-    if let Some(child) = (child.state == ChildState::Waiting).then_some(child) {
-        body = body.child(
-            text(child.note.clone())
-                .font(type_::SMALL)
-                .color(t.ink_3)
-                .w_full()
-                .wrap(),
-        );
-    }
     for line in &child.lines {
-        body = body.child(line_of(child, line, theme));
+        body = body.child(line_of(child, line, width, theme));
     }
+    // What the child is doing now closes its transcript, where the last thing a
+    // thread said would be: a waiting child says what it waits for.
+    body = body.child(
+        text(child.note.clone())
+            .font(type_::SMALL)
+            .color(match child.state {
+                ChildState::Failed => t.state_fail,
+                _ => t.ink_3,
+            })
+            .w(width)
+            .wrap(),
+    );
     body
 }
 
 /// One line of a child's transcript, in the register its author speaks in.
-fn line_of(child: &Child, line: &Line, theme: Theme) -> El {
+fn line_of(child: &Child, line: &Line, width: f32, theme: Theme) -> El {
     let t = theme.palette();
     let (author, ink) = match line.who {
         Who::Lead => (desktop("The lead", "El lead"), t.ink_3),
@@ -274,7 +283,7 @@ fn line_of(child: &Child, line: &Line, theme: Theme) -> El {
                     type_::UI
                 })
                 .color(ink)
-                .w_full()
+                .w(width)
                 .wrap(),
         )
 }

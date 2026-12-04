@@ -73,6 +73,21 @@ cargo run --locked -p moxen-agent -- --snap .private/slash.png --theme dark --sc
 `--screen palette` takes `--query`, `--screen picker` takes
 `--kind model|effort|mode|permission`, and `--screen slash` takes `--draft`.
 
+An orchestrated research run is a mode of a parent thread rather than a screen
+of its own, and its stills read mock data (`moxen_agent_data::research_mock`):
+the plan card in the parent's transcript, then the run's tiled panes with the
+orchestrator's dock over them.
+
+```sh
+cargo run --locked -p moxen-agent -- --snap .private/plan.png --theme dark --screen research-plan --mode research
+cargo run --locked -p moxen-agent -- --snap .private/run.png --theme dark --screen research-run --fixture running --children 9 --dock pill --sidebar open
+```
+
+`--screen research-run` takes `--fixture running|reviewing|finished`,
+`--children 3|5|9`, `--dock card|pill|full` and `--sidebar open`;
+`--screen research-plan` takes `--fixture plan|plan-revised`, and `--mode
+research` opens the composer's mode picker on the research modes.
+
 `--scene still` fixes both the greeting and the Opus animation. Rune also offers
 `--tree <file>` for inspecting layout and `--chrome` for a diagnostic overlay of
 native window controls. Keep snapshots in `.private/` and out of Git.

@@ -8,6 +8,7 @@
 //! mock data ([`moxen_agent_data::research_mock`]); nothing here talks to a
 //! server.
 
+mod dock;
 mod panes;
 mod plan;
 #[cfg(test)]
@@ -31,6 +32,21 @@ pub const STRIP: f32 = 44.;
 pub const DROP_BAND: f32 = 0.28;
 /// The strip at the window's edge that brings the floating sidebar back.
 pub const EDGE: f32 = 14.;
+/// How far the panes sit in from the window's edges, so their rounded corners
+/// and their borders have room to read as cards.
+pub const PAD: f32 = 8.;
+
+/// The rect the panes are fitted into: the pane area, inset from the window's
+/// edges. Every place that reads a pane's rect from the model insets the same
+/// way, so what is drawn and what a drop tests against agree.
+fn fitted_area(area: Rect) -> Rect {
+    Rect::new(
+        PAD,
+        PAD,
+        (area.w - PAD * 2.).max(0.),
+        (area.h - PAD * 2.).max(0.),
+    )
+}
 
 /// A pane being dragged by its header, and where it would land.
 pub struct Dragged {
@@ -71,6 +87,8 @@ pub struct Ui {
     pub peek: bool,
     /// The plan card: the orchestrator's proposal, before anything runs.
     pub card: plan::Card,
+    /// The orchestrator's dock: the lead's own thread, over the panes.
+    pub dock: dock::Dock,
 }
 
 impl Default for Ui {
@@ -89,6 +107,7 @@ impl Default for Ui {
             saved: None,
             peek: false,
             card: plan::Card::default(),
+            dock: dock::Dock::default(),
         }
     }
 }
@@ -183,6 +202,13 @@ pub fn open(s: &mut State) {
     ));
     let run = research_mock::run(&fixture, children);
     s.research_run.open(run);
+    // The dock as `--dock` asks for it: folded to its pill, opened over the
+    // view as the parent thread, or the card it starts as.
+    match crate::state::arg_value("--dock").as_deref() {
+        Some("pill") => s.research_run.dock.pill = true,
+        Some("full") => s.research_run.dock.full = true,
+        _ => {}
+    }
 }
 
 /// The run's phase and clock, as the titlebar shows them: researching, with how
@@ -243,6 +269,10 @@ pub(crate) fn card_view(s: &State, theme: Theme, column: f32, height: f32) -> Op
 /// thread, then the card itself. None of those — and nothing else on this
 /// screen — stops the run's turns; only a composer's Stop does.
 pub fn escape(s: &mut State) -> bool {
+    if s.research_run.dock.full {
+        s.research_run.dock.full = false;
+        return true;
+    }
     if s.research_run.card.asking {
         s.research_run.card.asking = false;
         return true;
@@ -296,15 +326,24 @@ pub(crate) fn clear_drop(s: &mut State) {
 /// out over another, and none is drawn below its minimum.
 pub fn view(s: &State, theme: Theme, width: f32, height: f32, leading: f32) -> El {
     let t = theme.palette();
+    // The lead opened over everything: the parent thread itself, with a way
+    // back to the split the panes keep untouched behind it.
+    if s.research_run.dock.full {
+        return parent_thread(s, theme, width, height);
+    }
     let full = Rect::new(0., 0., width, height);
     let layout = s.research_run.layout_for(full);
-    let first = layout.fit(full);
+    let first = layout.fit(fitted_area(full));
     // The strip takes its width off the panes rather than covering them, and
     // only once there is something in it. Fitting again is stable: the strip
     // does not widen as more panes wait in it.
     let strip = if first.overflow.is_empty() { 0. } else { STRIP };
     let area = Rect::new(0., 0., (width - strip).max(0.), height);
-    let fitted = if strip == 0. { first } else { layout.fit(area) };
+    let fitted = if strip == 0. {
+        first
+    } else {
+        layout.fit(fitted_area(area))
+    };
     let mut panes =
         col()
             .key("run-panes")
@@ -336,10 +375,19 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32, leading: f32) -> E
         .key("research-run")
         .w_full()
         .h(height)
-        .fill(t.surface_canvas)
+        // The gutters between the panes are a shade darker than the panes, so
+        // the cards read as separate surfaces in either theme.
+        .fill(t.surface_sunk)
         .child(panes);
     if strip > 0. {
         root = root.child(strip_column(s, &fitted.overflow, theme, strip, height));
+    }
+    // The orchestrator's dock, over the panes: the lead stays within reach
+    // while the run goes. A pane opened full screen has the view to itself.
+    if layout.expanded().is_none()
+        && let Some(dock) = dock::view(s, theme, area.w, height)
+    {
+        root = root.child(dock);
     }
     // The sidebar, over the panes rather than beside them: summoned by the
     // sidebar toggle, by the pointer resting at the window's edge, and hidden
@@ -496,16 +544,179 @@ fn fitted_rect_of_split(
     ))
 }
 
+/// The parent thread, opened over the run's panes: the lead's own conversation
+/// with a bar that puts the split back exactly as it was.
+///
+/// It is drawn from the run's own data rather than the app's thread fixtures:
+/// the question the person asked, what the lead said it would do, the children
+/// it has out working, and whatever they have steered it with since.
+fn parent_thread(s: &State, theme: Theme, width: f32, height: f32) -> El {
+    let t = theme.palette();
+    let run = &s.research_run.run;
+    let plan = &s.research_run.card.plan;
+    let bar = row()
+        .key("run-parent-bar")
+        .w_full()
+        .h(38.)
+        .items_center()
+        .gap(8.)
+        .px(16.)
+        .border_sides([0., 0., 1., 0.], t.line_1)
+        .child(
+            text(desktop("The lead's thread", "El hilo del lead"))
+                .font(type_::UI_MEDIUM)
+                .color(t.ink_1)
+                .grow(1.),
+        )
+        .child(
+            moxen_ui::controls::button(
+                row().h(26.).px(10.).items_center().gap(6.),
+                "run-back",
+                desktop("Back to the run", "Volver a la ejecución"),
+                t,
+            )
+            .radius(6.)
+            .fill(t.overlay_hover)
+            .child(
+                text(desktop("Back to the run", "Volver a la ejecución"))
+                    .font(type_::SMALL)
+                    .color(t.ink_1),
+            )
+            .on_press(|s: &mut State| s.research_run.dock.full = false),
+        );
+    // The transcript's own column: prose at a readable measure, the same as a
+    // thread's, centred in whatever the window has.
+    let inner = (width - 96.).min(720.);
+    // The person's own message, at the app's bubble measure and against the
+    // right edge of the column, as a thread draws it.
+    let asked = (inner * 0.72).min(520.);
+    let mut body = col().w(inner).gap(16.).pt(22.).pb(28.);
+    body = body.child(
+        col().w(inner).items_end().child(
+            col()
+                .w(asked)
+                .radius(14.)
+                .fill(t.surface_raised)
+                .px(14.)
+                .py(10.)
+                .child(
+                    text(run.question.clone())
+                        .font(type_::UI)
+                        .color(t.ink_1)
+                        .w(asked - 28.)
+                        .wrap(),
+                ),
+        ),
+    );
+    body = body.child(
+        row()
+            .w(inner)
+            .items_center()
+            .gap(6.)
+            .child({
+                // The lead speaks in the mark of the model it runs on.
+                let provider = run
+                    .child("finalizer")
+                    .map(|child| child.provider)
+                    .unwrap_or("claudeAgent");
+                rune::icon(
+                    moxen_ui::marks::mark(provider).unwrap_or(&moxen_ui::icons::PROVIDER),
+                    13.,
+                )
+                .color(moxen_ui::marks::color(provider, t))
+            })
+            .child(
+                text(plan.finalizer.clone())
+                    .font(type_::UI_MEDIUM)
+                    .color(t.ink_1),
+            )
+            .child(text("·").font(type_::SMALL).color(t.ink_3))
+            .child(
+                text(desktop("planned this run", "planeó esta ejecución"))
+                    .font(type_::SMALL)
+                    .color(t.ink_3),
+            ),
+    );
+    body = body.child(
+        text(desktop(
+            "I split this into one thread per area and a critic over each, then \
+write the answer myself from what they report. Change any of it below and \
+I will re-plan.",
+            "Lo dividí en un hilo por área y un crítico sobre cada uno, y escribiré \
+la respuesta con lo que informen. Cambia lo que quieras abajo y volveré a \
+planearlo.",
+        ))
+        .font(type_::UI)
+        .color(t.ink_2)
+        .w(inner)
+        .wrap(),
+    );
+    body = body.child(dock::progress(s, theme));
+    for (sent, answer) in &s.research_run.dock.steered {
+        body = body.child(dock::bubble(
+            desktop("You", "Tú"),
+            sent.clone(),
+            t.ink_1,
+            inner,
+            theme,
+        ));
+        body = body.child(dock::bubble(
+            desktop("The lead", "El lead"),
+            answer.clone(),
+            t.ink_2,
+            inner,
+            theme,
+        ));
+    }
+    if let Some(report) = &run.report {
+        body = body.child(dock::bubble(
+            desktop("The lead", "El lead"),
+            report.clone(),
+            t.ink_1,
+            inner,
+            theme,
+        ));
+    }
+    col()
+        .key("run-parent")
+        .w_full()
+        .h(height)
+        .fill(t.surface_canvas)
+        .child(bar)
+        .child(
+            col()
+                .key("run-parent-thread")
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec::default())
+                .child(row().w_full().justify_center().child(body)),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_center()
+                .child(
+                    col()
+                        .w(inner)
+                        .child(dock::composer(s, theme, run.working() > 0)),
+                ),
+        )
+}
+
 /// The panes the window has no room for, as small chips along the area's
 /// trailing edge: the run is still theirs, and one click brings one back.
 fn strip_column(s: &State, overflow: &[Pane], theme: Theme, strip: f32, height: f32) -> El {
     let t = theme.palette();
+    // The strip sits in from the window's edge by the same inset the panes
+    // keep, so its chips are whole rather than cut by the edge.
     let mut column = col()
         .key("run-overflow")
         .w(strip)
         .h(height)
-        .px(7.)
-        .py(10.)
+        .px(6.)
+        .py(PAD + 6.)
+        .pr(PAD)
         .gap(6.)
         .border_sides([1., 0., 0., 0.], t.line_1)
         .scroll(ScrollSpec::default());

@@ -446,3 +446,155 @@ fn choosing_research_multiple_in_the_mode_picker_sets_the_scope() {
     let receipt = rt.state.message.clone().unwrap_or_default();
     assert!(receipt.contains("Research · Single"), "{receipt}");
 }
+
+/// The panes as the model places them, for comparing one arrangement with the
+/// next: the split the dock folds over comes back exactly.
+fn fitted(rt: &Runtime<State>) -> crate::tiling::Fitted {
+    rt.state
+        .research_run
+        .layout
+        .clone()
+        .expect("a layout")
+        .fit(rt.state.research_run.area)
+}
+
+/// A drag from one point to another, with the frames a real pointer takes.
+fn drag(rt: &mut Runtime<State>, from: (f32, f32), to: (f32, f32)) {
+    rt.pointer_down(from.0, from.1);
+    rt.pointer_move(from.0 + 12., from.1 + 8.);
+    rt.frame(1. / 60.);
+    rt.pointer_move(to.0, to.1);
+    rt.frame(1. / 60.);
+    rt.pointer_up(to.0, to.1);
+    settle(rt);
+}
+
+#[test]
+fn the_dock_sits_over_the_panes_inside_the_window() {
+    let rt = app(1440., 900.);
+    let (rect, _) = rt.presented("run-dock").expect("the dock is drawn");
+    assert!(rect[0] >= 0. && rect[1] >= 0., "{rect:?}");
+    assert!(rect[0] + rect[2] <= 1440.01, "{rect:?}");
+    assert!(rect[1] + rect[3] <= 900.01, "{rect:?}");
+    // It starts in the bottom-right corner of the pane area, about 420 × 520.
+    assert!(
+        rect[0] > 1440. / 2. && rect[1] + rect[3] > 900. / 2.,
+        "{rect:?}"
+    );
+    assert!(
+        (rect[2] - 420.).abs() < 1. && (rect[3] - 520.).abs() < 1.,
+        "{rect:?}"
+    );
+}
+
+#[test]
+fn the_docks_header_drags_it_to_another_corner() {
+    let mut rt = app(1440., 900.);
+    let (before, _) = rt.presented("run-dock").unwrap();
+    let (x, y) = rt.find("run-dock-grab").expect("the header is grabbable");
+    drag(&mut rt, (x, y), (180., 140.));
+    assert_eq!(
+        rt.state.research_run.dock.corner,
+        super::dock::Corner::TopLeft,
+        "the pointer left it in the top-left corner"
+    );
+    let (after, _) = rt.presented("run-dock").unwrap();
+    assert!(
+        after[0] < before[0] && after[1] < before[1],
+        "{after:?} from {before:?}"
+    );
+    // A corner of the run's own choosing keeps the whole card inside.
+    assert!(after[0] >= 0. && after[1] >= 0. && after[0] + after[2] <= 1440.01);
+}
+
+#[test]
+fn the_docks_grip_pulls_it_larger_but_never_past_its_limits() {
+    let mut rt = app(1440., 900.);
+    let (x, y) = rt.find("run-dock-grip").expect("the card can be pulled");
+    drag(&mut rt, (x, y), (x - 60., y - 40.));
+    let dock = &rt.state.research_run.dock;
+    assert!(
+        dock.width > 420. + 40. && dock.height > 520. + 20.,
+        "{} × {}",
+        dock.width,
+        dock.height
+    );
+    // Pulled far past the ceiling, it stops at the largest it may be.
+    let (x, y) = rt.find("run-dock-grip").unwrap();
+    drag(&mut rt, (x, y), (x - 900., y - 900.));
+    let dock = &rt.state.research_run.dock;
+    assert_eq!((dock.width, dock.height), (640., 760.));
+    let (rect, _) = rt.presented("run-dock").unwrap();
+    assert!(
+        rect[1] >= 0. && rect[1] + rect[3] <= 900.01,
+        "and still inside the window: {rect:?}"
+    );
+}
+
+#[test]
+fn the_dock_folds_to_a_pill_that_still_says_what_the_run_is_doing_and_opens_again() {
+    let mut rt = app(1440., 900.);
+    click(&mut rt, "run-dock-min");
+    assert!(rt.state.research_run.dock.pill);
+    settle(&mut rt);
+    let (rect, _) = rt.presented("run-dock-pill").expect("the pill shows");
+    assert!(rect[3] <= 44., "one line of a pill: {rect:?}");
+    assert!(rt.presented("run-dock-card").is_none(), "the card folded");
+    // The pill is the way back, and the panes were never disturbed.
+    click(&mut rt, "run-dock-open");
+    assert!(!rt.state.research_run.dock.pill);
+    assert!(rt.presented("run-dock-card").is_some());
+    assert_eq!(shown(&rt).len(), 5);
+}
+
+#[test]
+fn the_dock_opens_the_parent_thread_over_the_run_and_gives_the_split_back() {
+    let mut rt = app(1440., 900.);
+    // A pane moved first: the arrangement is the person's, and it is theirs
+    // again when they come back from the parent thread.
+    let (x, y) = rt.find("run-pane-close-researcher-3").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    // The strip takes its width off the panes, so let the area settle first.
+    settle(&mut rt);
+    let before = fitted(&rt);
+    click(&mut rt, "run-dock-full");
+    assert!(rt.state.research_run.dock.full);
+    assert!(
+        rt.presented("run-parent-bar").is_some(),
+        "the lead's thread"
+    );
+    // The panes leave over a frame or two: the view is built again without them.
+    settle(&mut rt);
+    assert!(rt.presented("run-panes").is_none(), "the panes folded away");
+    click(&mut rt, "run-back");
+    assert!(!rt.state.research_run.dock.full);
+    assert!(rt.presented("run-panes").is_some());
+    assert_eq!(fitted(&rt), before, "the split came back as it was");
+    // Escape on the parent thread goes back the same way.
+    click(&mut rt, "run-dock-full");
+    press(&mut rt, Key::Escape);
+    assert!(
+        !rt.state.research_run.dock.full,
+        "Escape left the lead's thread"
+    );
+    assert!(rt.state.research_run.open, "and stayed on the run");
+    assert_eq!(fitted(&rt), before);
+}
+
+#[test]
+fn steering_the_run_from_the_dock_answers_but_starts_no_turn() {
+    let mut rt = app(1440., 900.);
+    rt.update(|s, _| s.research_run.dock.edit.text = "Weight the replay evidence".into());
+    settle(&mut rt);
+    click(&mut rt, "run-dock-send");
+    let dock = &rt.state.research_run.dock;
+    assert_eq!(dock.steered.len(), 1, "the lead heard it once");
+    assert_eq!(dock.steered[0].0, "Weight the replay evidence");
+    assert!(dock.edit.text.is_empty(), "the field starts again");
+    assert_eq!(
+        rt.state.research_run.run.working(),
+        3,
+        "the researchers the run had are still working: steering is not a restart"
+    );
+}
