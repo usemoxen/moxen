@@ -86,7 +86,6 @@ pub struct State {
     pub stats: crate::stats_view::Ui,
     /// The work queue modal's own state and mock data source.
     pub queue: crate::queue::Ui,
-    /// The research runs view's own state and mock data source.
     /// The orchestrated research run's view over the parent thread: its
     /// tiled panes, its docked orchestrator and its plan card.
     pub research_run: crate::research_run::Ui,
