@@ -1704,8 +1704,8 @@ mod tests {
                     "title": "File docs/contributing.md",
                     "data": {
                         "tool": "Read",
-                        "files": [{"path": "/Users/aaron/repo/docs/contributing.md"}],
-                        "state": {"status": "completed", "input": {"Path": "/Users/aaron/repo/docs/contributing.md"}}
+                        "files": [{"path": "/Users/someone/repo/docs/contributing.md"}],
+                        "state": {"status": "completed", "input": {"Path": "/Users/someone/repo/docs/contributing.md"}}
                     }
                 })),
             ],
@@ -1798,10 +1798,10 @@ mod tests {
                     "toolCallId": "c1",
                     "data": {
                         "tool": "Edit",
-                        "files": [{"path": "/Users/aaron/repo/src/app.ts", "diff": unified}],
+                        "files": [{"path": "/Users/someone/repo/src/app.ts", "diff": unified}],
                         "state": {
                             "status": "completed",
-                            "input": {"TargetFile": "/Users/aaron/repo/src/app.ts"},
+                            "input": {"TargetFile": "/Users/someone/repo/src/app.ts"},
                             "metadata": {"diff": unified}
                         }
                     }
@@ -1815,7 +1815,7 @@ mod tests {
                         "tool": "List",
                         "state": {
                             "status": "completed",
-                            "input": {"DirectoryPath": "/Users/aaron/repo/src/core"},
+                            "input": {"DirectoryPath": "/Users/someone/repo/src/core"},
                             "output": "a.ts\nb.ts\n"
                         }
                     }

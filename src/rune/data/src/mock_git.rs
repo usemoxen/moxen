@@ -43,7 +43,7 @@ diff --git a/src/workspace.rs b/src/workspace.rs
 pub fn fixture() -> Arc<Git> {
     let overview = Overview::from_json(&json!({
         "isRepository": true,
-        "root": "/Users/aaron/work/moxen",
+        "root": "/Users/someone/work/moxen",
         "status": {"branch": "picker-focus", "staged": 0, "unstaged": 10, "untracked": 1, "conflicted": 0},
         "branches": [
             {"name": "picker-focus", "current": true, "remote": false, "ahead": 3, "behind": 0},
@@ -96,7 +96,7 @@ pub fn fixture() -> Arc<Git> {
 
 fn commit(short: &str, subject: &str, date: &str) -> serde_json::Value {
     json!({"sha": format!("{short}0000000000000000000000000000000"), "shortSha": short,
-           "author": "Aaron Mompié", "date": date, "subject": subject, "refs": []})
+           "author": "Sam Rivera", "date": date, "subject": subject, "refs": []})
 }
 
 /// A commit in full: the fixtures have one, whichever sha is opened.
@@ -104,8 +104,8 @@ pub fn detail(sha: &str) -> Option<CommitDetail> {
     CommitDetail::from_json(&json!({"commit": {
         "sha": sha, "subject": "Keep model selection in the keyboard flow",
         "body": "Focus search when the picker opens, return to the trigger on Escape, and preserve the thread’s draft when choosing a model. The selection and focus-return paths have regression tests.",
-        "author": "Aaron Mompié", "date": "2026-11-17T11:48:00Z",
-        "committer": "Aaron Mompié", "committerDate": "2026-11-17T11:48:00Z",
+        "author": "Sam Rivera", "date": "2026-11-17T11:48:00Z",
+        "committer": "Sam Rivera", "committerDate": "2026-11-17T11:48:00Z",
         "parents": ["86553cd0000"], "refs": ["picker-focus"],
         "files": [{"path": "tests/picker.rs", "added": 7, "removed": 0},
                   {"path": "src/model_picker.rs", "added": 2, "removed": 1},
