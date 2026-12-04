@@ -1,3 +1,5 @@
+use moxen_agent_data::language;
+
 use moxen_ui::{
     Palette, Theme,
     controls::{self, Status},
@@ -9,7 +11,9 @@ use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
 use crate::{
     MOD, SIDEBAR,
     fixtures::Thread,
+    glyphs,
     state::{Picker, State, View},
+    words, {research_view, stats_view},
 };
 
 pub fn project_color(index: usize, t: Palette) -> Color {
@@ -42,7 +46,11 @@ fn nav(
     } else {
         Color::TRANSPARENT
     })
-    .help(format!("{title} ({shortcut})"))
+    .help(if shortcut.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title} ({shortcut})")
+    })
     .child(icon(glyph, 16.).color(ink))
     .child(text(title).font(type_::UI_MEDIUM).color(ink).grow(1.))
 }
@@ -474,6 +482,17 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                     )
                     .on_press(|s: &mut State| s.toggle_picker(Picker::Search)),
                 )
+                .child(
+                    nav(
+                        "research",
+                        words::research_runs(),
+                        "",
+                        &glyphs::RESEARCH,
+                        t,
+                        s.research.open,
+                    )
+                    .on_press(research_view::open),
+                )
                 .child(el().h(4.))
                 .child(tabs),
         )
@@ -487,13 +506,16 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                     .gap(3.)
                     .px(10.)
                     .child(settled)
-                    .child(controls::icon_button(
-                        "stats",
-                        "Stats is not connected in this preview",
-                        &icons::CHART,
-                        t,
-                        false,
-                    ))
+                    .child(
+                        controls::icon_button(
+                            "stats",
+                            language::desktop("Stats", "Estadísticas"),
+                            &icons::CHART,
+                            t,
+                            !s.stats.open,
+                        )
+                        .on_press(|s: &mut State| stats_view::open(s, None)),
+                    )
                     .child(
                         controls::icon_button("settings", "Settings", &icons::GEAR, t, true)
                             .on_press_tx(|s: &mut State, tx| {

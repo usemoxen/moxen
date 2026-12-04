@@ -97,6 +97,11 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.new_thread(tx);
             true
         }
+        Key::Text(letter) if letter == "b" => {
+            let open = s.sidebar_open.unwrap_or(s.window_width >= 980.);
+            s.sidebar_open = Some(!open);
+            true
+        }
         Key::Text(letter) if letter == "," => {
             s.settings.toggle();
             tx.focus_when_shown("settings-search", false);
@@ -106,27 +111,33 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// Runs before each frame: the transcript follows its source, appending what
-/// arrived since the last frame.
-///
-/// The panel's preview source is not a source to follow — the stills draw the
-/// fixture thread they were taken from — so this is the one line the
-/// app-integration pass changes: hand `follow` the source the app settles on
-/// (and its thread) and drop the `preview` guard.
+/// Runs before each frame: the open thread follows its source, appending
+/// what arrived since the last frame, and a reply a send started streams
+/// in a word at a time.
 fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     use moxen_agent_data::model::ThreadSource;
-    let source = &s.inspector.source;
-    if source.preview() {
-        return false;
+    let mut streamed = false;
+    if let Some(stream) = s.stream.as_mut() {
+        stream.tick += 1;
+        if stream.tick % 4 == 0 && stream.at < stream.words.len() {
+            stream.at += 1;
+            let last = stream.at == stream.words.len();
+            let (id, message, word) = (
+                stream.id,
+                stream.message,
+                stream.words[stream.at - 1].clone(),
+            );
+            ThreadSource::stream_word(s.source.server_mut(), id, message, &word, last);
+            streamed = true;
+            if last {
+                s.stream = None;
+            }
+        }
     }
-    let Some(id) = s
-        .selected
-        .clone()
-        .and_then(|uuid| source.thread_at_uuid(&uuid))
-    else {
-        return false;
+    let Some(id) = s.open else {
+        return streamed;
     };
-    follow(&mut s.thread, source, id)
+    follow(&mut s.thread, s.source.server(), id) || streamed
 }
 
 /// Points the transcript at a source's thread, and keeps it there: what the
@@ -191,6 +202,17 @@ fn initial() -> State {
     }
     if screen.as_deref() == Some("stats") {
         stats_view::open(&mut s, range.as_deref());
+    }
+    // A first run — the source's own experience says the guide was never
+    // completed — opens it over the app. The stills (`--screen`, `--scene`,
+    // `--snap`) never do; they render what they were asked for.
+    if screen.is_none()
+        && !args.iter().any(|arg| arg == "--snap" || arg == "--scene")
+        && let Some(experience) = s.source.server().experience()
+        && let Ok(value) = experience.as_ref()
+        && !moxen_agent_data::experience::completed(value)
+    {
+        experience_view::open_onboarding(&mut s, None);
     }
     if screen.as_deref() == Some("onboarding") {
         experience_view::open_onboarding(&mut s, step.as_deref());
@@ -342,6 +364,35 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(pill) = thread::pill(s, theme) {
             bar = bar.child(pill);
         }
+        // A turn running with messages waiting behind it names its queue;
+        // the chip opens the queue modal.
+        if s.thread.origin == thread::Origin::Source {
+            let queued = s.source.server().queued(s.thread.source_id).len();
+            if queued > 0 {
+                let label = language::message("queue.title");
+                bar = bar.child(
+                    moxen_ui::controls::button(
+                        row().h(26.).px(10.).items_center().gap(6.),
+                        "queue-chip",
+                        label,
+                        t,
+                    )
+                    .radius(moxen_ui::tokens::radius::FULL)
+                    .fill(t.overlay_hover)
+                    .on_press(queue::open)
+                    .child(
+                        text(queued.to_string())
+                            .font(type_::SMALL.features("'tnum' 1"))
+                            .color(t.ink_2),
+                    )
+                    .child(
+                        text(language::message("queued.queued_7b2f"))
+                            .font(type_::SMALL)
+                            .color(t.ink_2),
+                    ),
+                );
+            }
+        }
     } else {
         bar = bar.child(
             text(bar_title)
@@ -428,6 +479,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     };
     let mut root = row().w_full().h_full().fill(t.surface_canvas);
+    // The window's width, measured where the frame lays it out, so keys
+    // can act on the layout the eye sees (Cmd/Ctrl+B).
+    root = root.on_layout(|s: &mut State, rect| s.window_width = rect[2]);
     if open {
         root = root.child(sidebar::view(s, theme, chrome.leading));
     }

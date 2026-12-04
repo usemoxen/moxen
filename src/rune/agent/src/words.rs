@@ -208,6 +208,18 @@ pub fn help() -> &'static str {
     own("Help", "Ayuda")
 }
 
+pub fn research_runs() -> &'static str {
+    own("Research runs", "Ejecuciones de investigación")
+}
+
+pub fn doctor() -> &'static str {
+    own("Doctor", "Doctor")
+}
+
+pub fn servers() -> &'static str {
+    own("Servers", "Servidores")
+}
+
 pub fn tab_to_switch() -> &'static str {
     own("to switch", "para cambiar")
 }
@@ -327,13 +339,6 @@ pub fn no_reply() -> &'static str {
     own(
         "No assistant message yet",
         "Todavía no hay respuesta del asistente",
-    )
-}
-
-pub fn not_connected() -> &'static str {
-    own(
-        "Not connected in this preview",
-        "No está conectado en esta vista previa",
     )
 }
 

@@ -5,6 +5,11 @@ use crate::{State, tokens, view};
 fn app(width: f32) -> Runtime<State> {
     let mut rt = Runtime::new(State::default(), view, (width, 900.), Env::new(true, 2.));
     rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    // The app's own callbacks, so a test exercises the same path the app
+    // runs: the poll that follows the source, and the keys the focused
+    // control does not take.
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::key);
     rt.frame(0.);
     rt
 }
@@ -100,4 +105,172 @@ fn footer_gear_opens_settings_and_palette_can_switch_theme() {
     press(&mut rt, Key::Enter, Mods::default());
     assert_eq!(rt.state.theme, Some(moxen_ui::Theme::Light));
     assert!(!rt.state.palette.open);
+}
+
+/// A sidebar row opens the thread screen for its source's thread: the
+/// transcript follows the source, Send reaches the source and streams the
+/// reply in, and Stop ends the turn.
+#[test]
+fn a_sidebar_row_opens_the_thread_and_send_reaches_its_source() {
+    let mut rt = app(1440.);
+    let (x, y) = rt.find("thread-restore").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.screen, crate::state::Screen::Thread);
+    assert_eq!(rt.state.thread.origin, crate::thread::Origin::Source);
+    assert!(rt.state.open.is_some());
+    let rows = rt.state.thread.rows.len();
+    // Send: the draft goes to the source, and the reply it hands back
+    // streams in word by word.
+    rt.update(|_, tx| tx.focus("message", false));
+    press(
+        &mut rt,
+        Key::Text("Check the retry policy".into()),
+        Mods::default(),
+    );
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(rt.state.thread.source_id, rt.state.open.unwrap());
+    for _ in 0..400 {
+        rt.frame(1. / 60.);
+    }
+    assert!(
+        rt.state.thread.rows.len() >= rows + 2,
+        "the user message and the reply both arrived: {}",
+        rt.state.thread.rows.len()
+    );
+    let id = rt.state.open.unwrap();
+    assert_eq!(
+        moxen_agent_data::model::ThreadSource::list_threads(rt.state.source.server())[id].status,
+        moxen_agent_data::model::Status::Idle,
+        "the streamed reply finished the turn"
+    );
+    // Stop: a running turn ends, and the composer is the only way.
+    rt.update(|s, _| {
+        s.source.server_mut().send_message(
+            id,
+            moxen_agent_data::attachments::Prompt::from("One more".to_string()),
+            moxen_agent_data::model::Delivery::Steer,
+        );
+    });
+    rt.frame(1. / 60.);
+    rt.update(|_, tx| tx.focus("message", false));
+    press(&mut rt, Key::Text("steer it".into()), Mods::default());
+    press(&mut rt, Key::Enter, Mods::default());
+    let (x, y) = rt.find("stop").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert_eq!(
+        moxen_agent_data::model::ThreadSource::list_threads(rt.state.source.server())[id].status,
+        moxen_agent_data::model::Status::Idle
+    );
+    assert!(rt.state.stream.is_none());
+}
+
+#[test]
+fn the_footer_reaches_stats_and_the_palette_reaches_the_work_screens() {
+    let mut rt = app(1440.);
+    let (x, y) = rt.find("stats").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(rt.state.stats.open);
+    press(&mut rt, Key::Escape, Mods::default());
+    rt.update(|s, _| {
+        s.stats.open = false;
+        s.palette.show(s.source.server_mut());
+        s.palette.typed("work queue", s.source.server_mut());
+    });
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(rt.state.queue.open, "the palette opens the queue modal");
+    rt.update(|s, _| {
+        crate::queue::close(s);
+        s.palette.show(s.source.server_mut());
+        s.palette.typed("research runs", s.source.server_mut());
+    });
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(
+        rt.state.research.open,
+        "the palette opens the research runs"
+    );
+    rt.update(|s, _| {
+        s.research.open = false;
+        s.palette.show(s.source.server_mut());
+        s.palette.typed("doctor", s.source.server_mut());
+    });
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(rt.state.experience.doctor_open, "the palette opens doctor");
+    rt.update(|s, _| {
+        s.experience.doctor_open = false;
+        s.palette.show(s.source.server_mut());
+        s.palette.typed("servers", s.source.server_mut());
+    });
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(
+        rt.state.experience.servers_open,
+        "the palette opens servers"
+    );
+    rt.update(|s, _| {
+        s.experience.servers_open = false;
+        s.palette.show(s.source.server_mut());
+        s.palette.typed("whats new", s.source.server_mut());
+    });
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(
+        rt.state.experience.changelog_open,
+        "the palette opens what's new"
+    );
+}
+
+#[test]
+fn cmd_b_toggles_the_sidebar_against_its_automatic_width() {
+    let mut rt = app(1440.);
+    rt.frame(1. / 60.);
+    assert!(rt.presented("sidebar").is_some());
+    press(
+        &mut rt,
+        Key::Text("b".into()),
+        Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    );
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.presented("sidebar").is_none(), "Cmd+B hides the sidebar");
+    press(
+        &mut rt,
+        Key::Text("b".into()),
+        Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    );
+    rt.frame(1. / 60.);
+    assert!(rt.presented("sidebar").is_some(), "Cmd+B shows it again");
+}
+
+/// The running thread's queue names itself in the title bar, and the chip
+/// opens the queue modal.
+#[test]
+fn a_running_thread_names_its_queue_in_the_title_bar() {
+    let mut rt = app(1440.);
+    let (x, y) = rt.find("thread-retry").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.screen, crate::state::Screen::Thread);
+    assert!(rt.presented("queue-chip").is_some());
+    let (x, y) = rt.find("queue-chip").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(rt.state.queue.open);
 }

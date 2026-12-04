@@ -22,7 +22,7 @@ use moxen_ui::{
 };
 use rune::{El, TextEdit, Tx, el, icon, row, text};
 
-use crate::{glyphs, look, state::State, words};
+use crate::{experience_view, glyphs, inspector, look, queue, research_view, state::State, words};
 
 /// The inspector's tabs, named as the server names them.
 const PANELS: [&str; 5] = ["diff", "git", "context", "agents", "background"];
@@ -89,6 +89,10 @@ enum Action {
     Guide,
     Changelog,
     Update,
+    Doctor,
+    Servers,
+    Queue,
+    Research,
     Theme,
 }
 
@@ -337,8 +341,15 @@ impl Palette {
                 self.close();
             }
             Action::Theme => self.close(),
-            Action::Guide | Action::Changelog | Action::Update => {
-                self.notice = Some(words::not_connected().to_string());
+            // The screens themselves open from the caller, which holds the
+            // app's state; closing here is all this side does.
+            Action::Guide
+            | Action::Changelog
+            | Action::Update
+            | Action::Doctor
+            | Action::Servers
+            | Action::Queue
+            | Action::Research => {
                 self.close();
             }
         }
@@ -713,6 +724,40 @@ impl Palette {
             keywords: "appearance light dark aspecto claro oscuro".into(),
         });
 
+        // The work screens: the queue behind a running turn, and the
+        // research runs.
+        let work = words::own("Work", "Trabajo").to_string();
+        for (key, label, glyph, action, keywords) in [
+            (
+                "queue",
+                words::message("queue.title").to_string(),
+                &glyphs::TERMINAL,
+                Action::Queue,
+                "queue queued work waiting held schedule",
+            ),
+            (
+                "research",
+                words::research_runs().to_string(),
+                &glyphs::RESEARCH,
+                Action::Research,
+                "research runs agents critics proposal",
+            ),
+        ] {
+            push(Entry {
+                key: key.into(),
+                label,
+                group: work.clone(),
+                kind: Kind::Command,
+                lead: Lead::Glyph(glyph),
+                subtitle: None,
+                hint: None,
+                keys: None,
+                confirm: false,
+                action,
+                keywords: keywords.into(),
+            });
+        }
+
         // Help.
         for (key, label, glyph, action) in [
             (
@@ -732,6 +777,18 @@ impl Palette {
                 words::message("palette.update").to_string(),
                 &glyphs::BOLT,
                 Action::Update,
+            ),
+            (
+                "doctor",
+                words::doctor().to_string(),
+                &icons::ALERT,
+                Action::Doctor,
+            ),
+            (
+                "servers",
+                words::servers().to_string(),
+                &icons::SERVER,
+                Action::Servers,
             ),
         ] {
             push(Entry {
@@ -844,6 +901,25 @@ impl Palette {
                     .pick(&key, action.clone(), confirm, state.source.server_mut(), tx);
                 if action == Action::Theme {
                     state.toggle_theme(theme, tx);
+                }
+                // The screens the rows open: the state the palette cannot
+                // reach from its own side.
+                match &action {
+                    Action::Open(_) => {
+                        if let Some(id) = state.palette.selected {
+                            state.open_server_thread(id);
+                        }
+                    }
+                    Action::Panel(tab) => inspector::open(state, tab),
+                    Action::Tasks => inspector::open(state, "background"),
+                    Action::Guide => experience_view::open_onboarding(state, None),
+                    Action::Changelog => experience_view::open_changelog(state),
+                    Action::Update => experience_view::open_update(state, None),
+                    Action::Doctor => experience_view::open_doctor(state),
+                    Action::Servers => experience_view::open_servers(state),
+                    Action::Queue => queue::open(state),
+                    Action::Research => research_view::open(state),
+                    _ => {}
                 }
             });
             menu = menu.item(item);

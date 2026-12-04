@@ -9,6 +9,18 @@ use crate::{
     pickers::Pickers,
 };
 
+use moxen_agent_data::model::ThreadId;
+
+/// A reply the source is streaming into the open thread, one word at a
+/// frame-measured pace: what the server hands back when a message is sent.
+pub struct Stream {
+    pub id: ThreadId,
+    pub message: usize,
+    pub words: Vec<String>,
+    pub at: usize,
+    pub tick: u32,
+}
+
 /// Which screen a run starts on: the app itself, or one of the snapshot-only
 /// screens the render harness asks for with `--screen`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -68,6 +80,15 @@ pub struct State {
     /// The experience screens' own state and mock data sources.
     pub experience: crate::experience_view::Ui,
     pub screen: Screen,
+    /// The thread whose transcript is open, in the source's own numbering.
+    /// `None` until a sidebar row, a search result or the palette opens
+    /// one; the `--screen thread` still never sets it.
+    pub open: Option<ThreadId>,
+    /// The window's last measured width, so keys can act on the layout the
+    /// eye sees (Cmd/Ctrl+B toggles the sidebar against its automatic width).
+    pub window_width: f32,
+    /// The reply a sent message is streaming into the open thread.
+    pub stream: Option<Stream>,
     pub pickers: Pickers,
     pub palette: CommandPalette,
     /// The open thread's transcript, its dock and its composer.
@@ -124,6 +145,9 @@ impl Default for State {
             research: crate::research_view::Ui::default(),
             experience: crate::experience_view::Ui::default(),
             screen,
+            open: None,
+            window_width: 1440.,
+            stream: None,
             thread: crate::thread::Thread::open(
                 &arg_value("--fixture").unwrap_or_else(|| "long".into()),
             ),
@@ -229,12 +253,90 @@ impl State {
     pub fn open_thread(&mut self, id: &str) {
         self.picker = None;
         self.selected = Some(id.into());
+        self.open = self.server_thread(id);
+        self.screen = Screen::Thread;
+        self.stream = None;
+    }
+
+    /// Opens a thread the source itself names: the palette's rows and the
+    /// suggestions carry the source's own ids.
+    pub fn open_server_thread(&mut self, id: ThreadId) {
+        self.picker = None;
+        self.open = Some(id);
+        self.screen = Screen::Thread;
+        self.stream = None;
+        self.selected = self
+            .source
+            .snapshot()
+            .threads
+            .get(id)
+            .map(|thread| thread.id.clone());
+    }
+
+    /// The server's thread a sidebar row pairs with: the row's place in
+    /// the snapshot, in the server's own (shorter) list.
+    fn server_thread(&self, id: &str) -> Option<ThreadId> {
+        let at = self
+            .source
+            .snapshot()
+            .threads
+            .iter()
+            .position(|thread| thread.id == id)?;
+        let len = self.source.server().list_threads().len();
+        (len > 0).then(|| at.min(len - 1))
     }
 
     pub fn new_thread(&mut self, tx: &mut Tx) {
         self.selected = None;
+        self.open = None;
+        self.screen = Screen::Work;
+        self.stream = None;
         self.picker = None;
         tx.focus_when_shown("message", false);
+    }
+
+    /// The transcript composer's Send: the draft goes to the open thread —
+    /// steered into a running turn, queued for the next one — and a reply
+    /// the source hands back streams in word by word.
+    pub fn send_to_thread(&mut self, _: &mut Tx) {
+        if self.thread.origin != crate::thread::Origin::Source {
+            return;
+        }
+        let text = self.pickers.edit.text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let id = self.thread.source_id;
+        let delivery = if self.thread.running() {
+            moxen_agent_data::model::Delivery::Queue
+        } else {
+            moxen_agent_data::model::Delivery::Steer
+        };
+        let reply = self.source.server_mut().send_message(
+            id,
+            moxen_agent_data::attachments::Prompt::from(text),
+            delivery,
+        );
+        self.pickers.edit = TextEdit::default();
+        if let Some(reply) = reply {
+            self.stream = Some(Stream {
+                id,
+                message: reply.message,
+                words: reply.words,
+                at: 0,
+                tick: 0,
+            });
+        }
+    }
+
+    /// The transcript composer's Stop: the turn ends. Escape never does
+    /// this; the button is the only way.
+    pub fn stop_thread(&mut self) {
+        if self.thread.origin != crate::thread::Origin::Source {
+            return;
+        }
+        self.source.server_mut().stop(self.thread.source_id);
+        self.stream = None;
     }
 
     pub fn send(&mut self, _: &mut Tx) {

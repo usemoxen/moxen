@@ -513,7 +513,8 @@ impl Pickers {
             .label(placeholder)
             .placeholder(placeholder, t.ink_3)
             .caret(t.ink_1, t.accent_soft)
-            .on_edit(|state: &mut State| &mut state.pickers.edit);
+            .on_edit(|state: &mut State| &mut state.pickers.edit)
+            .on_submit(|state: &mut State, tx| state.send_to_thread(tx));
         let can_send = !self.edit.text.trim().is_empty();
         let send =
             moxen_ui::controls::button(row().size(30., 30.).center(), "send", words::send(), t)
@@ -530,7 +531,8 @@ impl Pickers {
                     t.ink_inverse
                 } else {
                     t.ink_disabled
-                }));
+                }))
+                .on_press_tx(State::send_to_thread);
         let bar = row()
             .w_full()
             .items_center()
@@ -586,7 +588,8 @@ impl Pickers {
                 )
                 .radius(radius::FULL)
                 .fill(t.state_fail_soft)
-                .hover_fill(t.state_fail_soft),
+                .hover_fill(t.state_fail_soft)
+                .on_press(|state: &mut State| state.stop_thread()),
             )
             .child(send)
         } else {

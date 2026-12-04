@@ -288,7 +288,11 @@ impl Default for Fixtures {
         Self {
             snapshot,
             submitted: Vec::new(),
-            server: moxen_agent_data::mock::MockSource::preview(),
+            // The guide case only marks the onboarding not completed: the
+            // app's source is a first run, so the guide opens over the app
+            // until it is finished.
+            server: moxen_agent_data::mock::MockSource::preview()
+                .with_experience(["--mock-experience".to_string(), "guide".to_string()]),
         }
     }
 }
