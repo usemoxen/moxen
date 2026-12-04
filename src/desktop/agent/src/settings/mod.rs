@@ -238,33 +238,50 @@ impl Ui {
     }
 }
 
-/// The nav rail's groups, in the prototype's order: Moxen, Providers,
-/// Extensions.
-const GROUPS: [&str; 3] = ["Moxen", "Providers", "Extensions"];
+/// The rail's categories, top to bottom, each naming the pages filed under it.
+///
+/// This is the TUI's own grouping and order — `SECTION_CATEGORY` in
+/// `src/tui/features/settings/settingsmodal.tsx`, walked over the server's
+/// section list — mirrored here because it lives in the TUI's view rather than
+/// in the settings table the data layer carries. A page the TUI adds to a
+/// category belongs in the same list here.
+pub const CATEGORIES: [(&str, &[&str]); 5] = [
+    (
+        "Moxen",
+        &[
+            "general",
+            "defaults",
+            "sessions",
+            "long-threads",
+            "agent",
+            "memory",
+            "memory-manager",
+            "interface",
+            "git",
+        ],
+    ),
+    (
+        "Providers",
+        &[
+            "providers",
+            "provider:claude",
+            "provider:codex",
+            "provider:opencode",
+            "provider:antigravity",
+            "provider:vibe",
+            "provider:chatgpt",
+        ],
+    ),
+    ("ACP", &["provider:acp"]),
+    ("Moxen Harness", &["provider:harness"]),
+    ("Integrations", &["mcp", "skills"]),
+];
 
-/// The rail's own name for a section, when the prototype renames it; the
-/// server's own label shows otherwise.
+/// The rail's own name for a page: the server's own label for a section, and
+/// the TUI's own words for the pages the table has no section for.
 pub fn nav_label(section: &str) -> &str {
     match section {
-        "providers" => message("settings.providers.heading"),
-        "general" => "General",
-        "defaults" => "New threads",
-        "sessions" => "Sessions and usage",
-        "long-threads" => "Long threads",
-        "agent" => "Agent",
-        "memory" => "Memory",
-        "interface" => "Appearance",
-        "git" => "Git",
-        "provider:claude" => "Claude",
-        "provider:codex" => "Codex",
-        "provider:opencode" => "OpenCode",
-        "provider:antigravity" => "Antigravity",
-        "provider:vibe" => "Vibe",
-        "provider:chatgpt" => "ChatGPT",
-        "provider:acp" => "ACP agents",
-        "provider:harness" => "Moxen Harness",
-        "mcp" => "MCP servers",
-        "skills" => "Skills",
+        "providers" => message("settings.providers.overview"),
         "memory-manager" => "Memory manager",
         _ => SETTING_SECTIONS
             .iter()
@@ -272,16 +289,6 @@ pub fn nav_label(section: &str) -> &str {
             .map_or(section, |(_, label)| *label),
     }
 }
-
-/// The providers the rail lists first, in the reference's order. A provider
-/// page the table has that this list does not name follows them, in the
-/// table's own order, so a newer server's provider still shows up.
-const PROVIDERS: [&str; 4] = [
-    "provider:claude",
-    "provider:codex",
-    "provider:opencode",
-    "provider:antigravity",
-];
 
 /// The desktop's word for one choice value, where the table's label reads
 /// differently here. The table calls the still backdrop `static`; the window
@@ -294,29 +301,25 @@ pub fn choice_label(value: &str, label: &str) -> String {
     }
 }
 
+/// The category a page is filed under, from [`CATEGORIES`]. A section this
+/// table does not name — a newer server's — follows its kind: a provider page
+/// joins Providers, anything else Moxen.
 fn group_of(section: &str) -> &'static str {
-    match section {
-        "providers" => "Providers",
-        "mcp" | "skills" | "memory-manager" => "Extensions",
-        // The harness and the ACP agents are extensions the server mounts,
-        // even though their settings live under provider: sections.
-        "provider:harness" | "provider:acp" => "Extensions",
-        section if section.starts_with("provider:") => "Providers",
-        _ => "Moxen",
+    for (category, pages) in CATEGORIES {
+        if pages.contains(&section) {
+            return category;
+        }
+    }
+    if section.starts_with("provider:") {
+        "Providers"
+    } else {
+        "Moxen"
     }
 }
 
 /// The pages the rail lists: the snapshot's own sections, plus the providers
-/// overview ahead of the per-provider pages, in the server's own order.
+/// overview, ordered the way [`CATEGORIES`] files them.
 pub fn rail_sections(snapshot: Option<&Snapshot>) -> Vec<String> {
-    let extensions = [
-        "provider:harness",
-        "provider:acp",
-        "mcp",
-        "skills",
-        "memory-manager",
-    ];
-    let mut sections: Vec<String> = vec!["providers".into()];
     let listed: Vec<String> = if let Some(snapshot) = snapshot {
         snapshot
             .sections()
@@ -329,41 +332,45 @@ pub fn rail_sections(snapshot: Option<&Snapshot>) -> Vec<String> {
             .map(|(id, _)| (*id).into())
             .collect()
     };
-    for section in &listed {
-        if !extensions.contains(&section.as_str()) && !sections.contains(section) {
-            sections.push(section.to_string());
+    let mut sections: Vec<String> = vec!["providers".into()];
+    for section in listed {
+        if !sections.contains(&section) {
+            sections.push(section);
         }
     }
-    order_providers(&mut sections);
-    for section in extensions {
-        if listed.iter().any(|known| known == section) || section == "memory-manager" {
-            sections.push(section.into());
-        }
+    // The memory manager is the desktop's own page: the table has no section
+    // for browsing memories, so it is always on the rail.
+    if !sections.iter().any(|section| section == "memory-manager") {
+        sections.push("memory-manager".into());
     }
+    sections.sort_by_key(|section| rank(section));
     sections
 }
 
-/// Put the provider pages in the reference's order, Claude, Codex, OpenCode,
-/// Antigravity, keeping every other page where the table has it. The table
-/// orders providers by its own list, which reads OpenCode before Codex.
-fn order_providers(sections: &mut [String]) {
-    let mut slots: Vec<usize> = Vec::new();
-    let mut wanted: Vec<String> = Vec::new();
-    for (at, section) in sections.iter().enumerate() {
-        if PROVIDERS.contains(&section.as_str()) {
-            slots.push(at);
-            wanted.push(section.clone());
+/// Where a page sits on the rail: its category, then its place in it. A page
+/// no category names trails the rest, in the table's own order, so a newer
+/// server's section still shows up.
+fn rank(section: &str) -> (usize, usize) {
+    for (at, (_, pages)) in CATEGORIES.iter().enumerate() {
+        if let Some(page) = pages.iter().position(|page| *page == section) {
+            return (at, page);
         }
     }
-    wanted.sort_by_key(|section| {
-        PROVIDERS
+    let kind = if section.starts_with("provider:") {
+        CATEGORIES
             .iter()
-            .position(|known| known == section)
-            .unwrap_or(PROVIDERS.len())
-    });
-    for (slot, section) in slots.into_iter().zip(wanted) {
-        sections[slot] = section;
-    }
+            .position(|(category, _)| *category == "Providers")
+    } else {
+        Some(0)
+    };
+    let table = SETTING_SECTIONS
+        .iter()
+        .position(|(id, _)| *id == section)
+        .unwrap_or(SETTING_SECTIONS.len());
+    (
+        kind.unwrap_or(CATEGORIES.len()),
+        SETTING_SECTIONS.len() + table,
+    )
 }
 
 fn nav_icon(section: &str, t: Palette) -> El {
@@ -531,7 +538,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         // of it: a growing column is laid out at the viewport's height, so the
         // groups that run past it have nothing left to scroll.
         let mut nav = col().w_full().gap(16.);
-        for group in GROUPS {
+        for (group, _) in CATEGORIES {
             let sections: Vec<String> = rail_sections(snapshot_ref)
                 .into_iter()
                 .filter(|section| group_of(section) == group)

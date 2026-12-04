@@ -294,7 +294,7 @@ fn the_rail_scrolls_when_its_groups_run_past_the_modal() {
         .expect("rail viewport")
         .0;
     let last = rt
-        .presented("settings-nav-memory-manager")
+        .presented("settings-nav-skills")
         .expect("the rail's last row")
         .0;
     assert!(
@@ -305,7 +305,7 @@ fn the_rail_scrolls_when_its_groups_run_past_the_modal() {
     rt.wheel(x, y, -240.);
     rt.frame(1. / 60.);
     let after = rt
-        .presented("settings-nav-memory-manager")
+        .presented("settings-nav-skills")
         .expect("the rail's last row")
         .0;
     assert!(
@@ -521,4 +521,62 @@ fn a_stepper_keeps_to_the_servers_bounds() {
         click(&mut rt, "setting-usageLimitContinues-stepper-down");
     }
     assert_eq!(setting(&rt, "usageLimitContinues"), "1");
+}
+
+/// The rail's categories, and the pages under each, are the TUI's own: Moxen,
+/// Providers, ACP, Moxen Harness and Integrations, with the server's labels
+/// rather than the desktop's old renames.
+#[test]
+fn the_rail_files_its_pages_the_way_the_tui_does() {
+    let mut rt = sized(1440., 1400.);
+    page_at(&mut rt, "general");
+    let path = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("settings-rail-scroll"))
+        .map(|element| element.path)
+        .expect("the rail's path");
+    let mut rows: Vec<(i32, String)> = rt
+        .elements()
+        .into_iter()
+        // The 16-point icon column carries a provider's monogram for the marks
+        // the window has no logo for; the words are wider than that.
+        .filter(|element| element.path.starts_with(&path) && element.rect[2] > 20.)
+        .filter_map(|element| element.text.map(|text| (element.rect[1] as i32, text)))
+        .collect();
+    rows.sort();
+
+    let listed: Vec<&str> = rows.iter().map(|(_, text)| text.as_str()).collect();
+    let expected = [
+        "Moxen",
+        "General",
+        "Defaults",
+        "Sessions",
+        "Long threads",
+        "Agent context",
+        "Memory",
+        "Memory manager",
+        "Interface",
+        "Git and forges",
+        "Providers",
+        "Overview",
+        "Claude Code",
+        "Codex",
+        "OpenCode",
+        "Antigravity",
+        "Moxen Harness",
+        "Moxen Harness",
+        "Integrations",
+        "MCP servers",
+        "Skills",
+    ];
+    assert_eq!(listed, expected, "the rail's groups, labels and order");
+    for old in [
+        "Extensions",
+        "Appearance",
+        "New threads",
+        "Sessions and usage",
+    ] {
+        assert!(!listed.contains(&old), "{old} is gone from the rail");
+    }
 }
