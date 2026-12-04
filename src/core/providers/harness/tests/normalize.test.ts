@@ -59,6 +59,18 @@ describe("buildWireMessages", () => {
     expect(buildWireMessages(transcript, quirks({ reasoningReplay: "none" }))[0]).toEqual({ role: "assistant", content: "answer" });
   });
 
+  it("replays reasoning as a typed thinking block ahead of the answer, with tool calls and an empty answer too", () => {
+    const thinking = { type: "thinking", thinking: [{ type: "text", text: "thought" }] };
+    const withAnswer: TranscriptMessage[] = [{ role: "assistant", content: "answer", reasoning: " thought " }];
+    expect(buildWireMessages(withAnswer, quirks({ reasoningReplay: "chunks" }))[0]).toEqual({ role: "assistant", content: [thinking, { type: "text", text: "answer" }] });
+    const onlyCalls: TranscriptMessage[] = [{ role: "assistant", content: "", reasoning: "thought", toolCalls: [{ id: "abc123def", name: "read", arguments: "{}" }] }];
+    const wire = buildWireMessages(onlyCalls, quirks({ reasoningReplay: "chunks", emptyAssistantContent: "dot" }))[0]!;
+    expect(wire.content).toEqual([thinking]);
+    expect(wire.tool_calls).toHaveLength(1);
+    // No reasoning, nothing extra: a plain string answer stays a string.
+    expect(buildWireMessages([{ role: "assistant", content: "answer" }], quirks({ reasoningReplay: "chunks" }))[0]).toEqual({ role: "assistant", content: "answer" });
+  });
+
   it("sends the same normalised id on a tool call and on its result", () => {
     const rule = { exactLength: 9, alphanumericOnly: true };
     const wire = buildWireMessages(

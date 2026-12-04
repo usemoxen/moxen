@@ -55,17 +55,20 @@ describe("harness profiles", () => {
     expect(() => resolveHarnessTarget(config, "harness/other", "x")).toThrow(/No harness profile "other"/);
   });
 
-  it("treats every model on Mistral's cloud as Mistral-shaped, so GLM and DeepSeek there do not get reasoning_content or long tool-call ids", () => {
+  it("treats every model on Mistral's cloud as Mistral-shaped, so GLM and DeepSeek there replay reasoning as thinking blocks and use short tool-call ids", () => {
     const config = normalizeHarnessConfig({
       profiles: [{ ...profile, id: "mistral", baseUrl: "https://api.mistral.ai", models: [{ id: "zai-glm-5-4" }] }, { ...profile, id: "eu", baseUrl: "https://eu.api.mistral.ai/v1", models: [{ id: "deepseek-v4-1-flash-1017" }] }],
     });
     for (const [instance, model] of [["harness/mistral", "zai-glm-5-4"], ["harness/eu", "deepseek-v4-1-flash-1017"], ["harness/mistral", "unlisted-model"]] as const) {
-      expect(resolveHarnessTarget(config, instance, model).quirks).toMatchObject({ reasoningReplay: "text", toolCallId: { exactLength: 9, alphanumericOnly: true } });
+      expect(resolveHarnessTarget(config, instance, model).quirks).toMatchObject({ reasoningReplay: "chunks", toolCallId: { exactLength: 9, alphanumericOnly: true } });
     }
     // The same model on another server keeps its own family, and a model that names a family keeps it.
     const elsewhere = normalizeHarnessConfig({ profiles: [{ ...profile, id: "other", baseUrl: "https://glm.example.test", models: [{ id: "zai-glm-5-4" }] }, { ...profile, id: "pinned", baseUrl: "https://api.mistral.ai", models: [{ id: "zai-glm-5-4", family: "glm" }] }] });
     expect(resolveHarnessTarget(elsewhere, "harness/other", "zai-glm-5-4").quirks.reasoningReplay).toBe("field");
     expect(resolveHarnessTarget(elsewhere, "harness/pinned", "zai-glm-5-4").quirks.reasoningReplay).toBe("field");
+    // The profile's own quirks still win over the Mistral default.
+    const own = normalizeHarnessConfig({ profiles: [{ ...profile, id: "own", baseUrl: "https://api.mistral.ai", quirks: { reasoningReplay: "text" }, models: [{ id: "zai-glm-5-4" }] }] });
+    expect(resolveHarnessTarget(own, "harness/own", "zai-glm-5-4").quirks.reasoningReplay).toBe("text");
   });
 
   it("builds the endpoint URL with or without /v1 and reads the key only from the named variable", () => {

@@ -358,8 +358,18 @@ export function quirkInputs(profile: HarnessProfileConfig, model: HarnessModelCo
     vision: model.vision,
     preserveThinking: profile.preserveThinking,
     probed: model.probed && !options.ignoreProbed ? parseQuirkOverrides(model.probed.quirks, `${label}.models(${model.id}).probed.quirks`) : undefined,
-    overrides: profile.quirks ? parseQuirkOverrides(profile.quirks, `${label}.quirks`) : undefined,
+    overrides: mistralCloudOverrides(profile, model, profile.quirks ? parseQuirkOverrides(profile.quirks, `${label}.quirks`) : undefined),
   };
+}
+
+/**
+ * On Mistral's cloud earlier reasoning goes back the way its API returns it: a typed `thinking` block ahead of the answer. There is no
+ * `reasoning_content` field (a 422), pasting it as `<thinking>` text teaches the model to write that tag into its answers, and Mistral's
+ * docs say dropping it degrades the model. The profile's own quirks still win.
+ */
+function mistralCloudOverrides(profile: HarnessProfileConfig, model: HarnessModelConfig, own: Partial<ModelQuirks> | undefined): Partial<ModelQuirks> | undefined {
+  if (serverQuirkFamily(profile, model) !== "mistral") return own;
+  return { reasoningReplay: "chunks", ...own };
 }
 
 /** `<baseUrl>/chat/completions`, tolerating a base with or without `/v1` and trailing slashes. */

@@ -72,8 +72,12 @@ function userWire(message: Extract<TranscriptMessage, { role: "user" }>, quirks:
 function assistantWire(message: Extract<TranscriptMessage, { role: "assistant" }>, quirks: ModelQuirks): WireMessage {
   const calls = message.toolCalls ?? [];
   const reasoning = message.reasoning?.trim() ?? "";
-  let content = message.content;
-  if (reasoning && quirks.reasoningReplay === "text") content = `<thinking>${reasoning}</thinking>\n${content}`;
+  let content: unknown = message.content;
+  if (reasoning && quirks.reasoningReplay === "text") content = `<thinking>${reasoning}</thinking>\n${message.content}`;
+  // Mistral's own form: the thinking is a typed block ahead of the answer, exactly as its API returns it, so the model sees its trace as it wrote it.
+  if (reasoning && quirks.reasoningReplay === "chunks") {
+    content = [{ type: "thinking", thinking: [{ type: "text", text: reasoning }] }, ...(message.content === "" ? [] : [{ type: "text", text: message.content }])];
+  }
   if (content === "" && calls.length > 0 && quirks.emptyAssistantContent === "dot") content = ".";
   const wire: WireMessage = { role: "assistant", content };
   if (reasoning && quirks.reasoningReplay === "field") wire[quirks.reasoningField] = reasoning;

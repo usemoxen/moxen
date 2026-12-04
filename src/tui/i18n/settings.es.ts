@@ -543,6 +543,8 @@ export const settingsEs: Readonly<Record<string, string>> = {
   "Sent in the field below, as the server returned it.": "Se manda en el campo de abajo, tal como lo devolvió el servidor.",
   "As text": "Como texto",
   "Pasted into the message inside <thinking> tags, for servers with no such field.": "Pegado en el mensaje dentro de etiquetas <thinking>, para servidores sin ese campo.",
+  "As thinking blocks": "Como bloques de razonamiento",
+  "Sent as a typed thinking block ahead of the answer, the form Mistral's API returns and expects back.": "Se manda como un bloque de razonamiento con tipo antes de la respuesta, la forma que devuelve y espera la API de Mistral.",
   "Not at all": "Nada",
   "Dropped: the model only sees its earlier answers.": "Se descarta: el modelo solo ve sus respuestas anteriores.",
   "Reasoning field": "Campo de razonamiento",

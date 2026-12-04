@@ -38,8 +38,8 @@ export interface ModelQuirks {
   readonly toolCallId: { readonly maxLength?: number; readonly exactLength?: number; readonly alphanumericOnly?: boolean };
   /** What to send as the content of an assistant message that only made tool calls. */
   readonly emptyAssistantContent: "empty" | "dot";
-  /** How earlier reasoning goes back to the model. `field` is the native reasoning field, `text` wraps it in `<thinking>` tags, `none` drops it. */
-  readonly reasoningReplay: "none" | "field" | "text";
+  /** How earlier reasoning goes back to the model. `field` is the native reasoning field, `text` wraps it in `<thinking>` tags, `chunks` sends it as a typed `thinking` content block (Mistral's own form), `none` drops it. */
+  readonly reasoningReplay: "none" | "field" | "text" | "chunks";
   readonly reasoningField: ReasoningField;
   /** Sent as `chat_template_kwargs` on every request (e.g. Qwen's `preserve_thinking`). */
   readonly chatTemplateKwargs: Readonly<Record<string, unknown>>;
@@ -132,7 +132,7 @@ export function isQuirkFamily(value: unknown): value is QuirkFamily {
 const ENUMS: Record<string, readonly string[]> = {
   systemRole: ["system", "developer", "user"],
   emptyAssistantContent: ["empty", "dot"],
-  reasoningReplay: ["none", "field", "text"],
+  reasoningReplay: ["none", "field", "text", "chunks"],
   reasoningField: ["reasoning_content", "reasoning", "reasoning_text"],
   effortMode: ["param", "kwarg", "none"],
   images: ["native", "none"],

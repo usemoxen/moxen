@@ -153,6 +153,7 @@ const QUIRK_FIELDS: readonly ListField[] = ([
       choices: [
         choice("field", "In its field", "Sent in the field below, as the server returned it."),
         choice("text", "As text", "Pasted into the message inside <thinking> tags, for servers with no such field."),
+        choice("chunks", "As thinking blocks", "Sent as a typed thinking block ahead of the answer, the form Mistral's API returns and expects back."),
         choice("none", "Not at all", "Dropped: the model only sees its earlier answers."),
       ],
     },
