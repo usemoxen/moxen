@@ -535,7 +535,7 @@ impl Pickers {
                 .checked(self.permission == index)
                 .on_pick(move |state: &mut State, _| state.pickers.choose_permission(at));
             if *id == "full-access" {
-                item = item.tone(Tone::Warn).meta(words::no_prompts());
+                item = item.tone(Tone::Warn);
                 if self.approval_pending {
                     item = item.disabled(words::answer_first());
                 }
@@ -809,36 +809,20 @@ impl Pickers {
     pub fn screen(&self, theme: Theme, width: f32, height: f32) -> El {
         let t = theme.palette();
         let column = (width - 96.).clamp(320., 720.);
-        let content =
-            col()
-                .w_full()
-                .h_full()
-                .items_center()
-                .justify_end()
-                .pb(28.)
-                .child(col().w(column).child(self.composer(theme)))
-                .child(
-                    row()
-                        .w(column)
-                        .px(8.)
-                        .pt(6.)
-                        .gap(8.)
-                        .items_center()
-                        .child(
-                            text(self.notice.clone().unwrap_or_else(
-                                || match &self.catalog_error {
-                                    Some(why) => why.clone(),
-                                    None => {
-                                        words::own("Preview data", "Datos de muestra").to_string()
-                                    }
-                                },
-                            ))
-                            .font(type_::SMALL)
-                            .color(t.ink_3),
-                        )
-                        .child(el().grow(1.))
-                        .child(self.usage_text(t)),
-                );
+        // Under the composer: what the screen has to say, when it has
+        // something to say, and the account's own usage reading.
+        let mut note = row().w(column).px(8.).pt(6.).gap(8.).items_center();
+        if let Some(said) = self.notice.clone().or_else(|| self.catalog_error.clone()) {
+            note = note.child(text(said).font(type_::SMALL).color(t.ink_3));
+        }
+        let content = col()
+            .w_full()
+            .h_full()
+            .items_center()
+            .justify_end()
+            .pb(28.)
+            .child(col().w(column).child(self.composer(theme)))
+            .child(note.child(el().grow(1.)).child(self.usage_text(t)));
         // The menu rides at the screen's root: an anchored overlay has to
         // escape its anchor's ancestors to draw above them.
         let mut screen = col()
