@@ -120,8 +120,13 @@ fn content(s: &State, data: &usage::StatsData, theme: Theme, width: f32) -> El {
     // The whole page: totals and the heatmap side by side, the day chart
     // under them, then the two tables.
     let mut top = row().w_full().gap(16.).items_start();
-    top = top.child(col().grow(1.).min_w(0.).gap(16.).child(totals(data, theme)));
-    top = top.child(el().w(340.).child(heatmap_card(s, data, theme)));
+    top = top.child(
+        col()
+            .grow(1.)
+            .min_w(0.)
+            .child(totals(data, theme, width - HEATMAP_W - 16.)),
+    );
+    top = top.child(el().w(HEATMAP_W).child(heatmap_card(s, data, theme)));
     out = out.child(top);
     out = out.child(daily_chart(s, data, theme, width));
     let mut tables = row().w_full().gap(16.).items_start();
@@ -263,114 +268,114 @@ fn answer_missing(error: &str, theme: Theme) -> El {
     ))
 }
 
-/// The headline numbers: total tokens, cost, and the small facts the TUI
-/// lays out in rows — sessions, messages, turns, days, streak, peak, model.
-fn totals(data: &usage::StatsData, theme: Theme) -> El {
+/// The headline card: the two numbers the panel leads with — total tokens
+/// and cost — over the facts that describe them, four to a row with
+/// hairlines between.
+fn totals(data: &usage::StatsData, theme: Theme, width: f32) -> El {
     let t = theme.palette();
-    let pairs: [(String, String); 8] = [
+    let mut headline = row().w_full().items_end().gap(20.);
+    headline = headline.child(fact_figure(
+        message("stats.tokens"),
+        &usage::format_count(data.total_tokens),
+        type_::DISPLAY,
+        t,
+    ));
+    headline = headline.child(el().w(1.).h(34.).fill(t.line_1));
+    headline = headline.child(fact_figure(
+        message("stats.cost"),
+        &headline_cost(data),
+        type_::DISPLAY,
+        t,
+    ));
+    // Tokens a day, over the days that hold any.
+    let per_day = if data.active_days > 0 {
+        usage::format_count(data.total_tokens / data.active_days.max(1))
+    } else {
+        "—".to_string()
+    };
+    let facts: [(&str, String); 8] = [
+        (message("stats.sessions"), grouped(data.sessions)),
+        (message("stats.messages"), grouped(data.messages)),
+        (message("stats.turns"), grouped(data.turns)),
+        (message("stats.activeDays"), grouped(data.active_days)),
         (
-            message("stats.sessions").to_string(),
-            grouped(data.sessions),
-        ),
-        (
-            message("stats.messages").to_string(),
-            grouped(data.messages),
-        ),
-        (message("stats.turns").to_string(), grouped(data.turns)),
-        (
-            message("stats.activeDays").to_string(),
-            grouped(data.active_days),
-        ),
-        (
-            message("stats.bestStreak").to_string(),
+            message("stats.bestStreak"),
             language::plural(
                 "stats.days.one",
                 "stats.days.other",
-                data.best_streak as usize,
+                data.best_streak.max(0) as usize,
             ),
         ),
         (
-            message("stats.peakHour").to_string(),
+            message("stats.peakHour"),
             data.peak_hour
                 .map(usage::format_hour)
                 .unwrap_or_else(|| "—".into()),
         ),
         (
-            message("stats.favoriteModel").to_string(),
+            message("stats.favoriteModel"),
             data.favorite_model.clone().unwrap_or_else(|| "—".into()),
         ),
-        (message("stats.cost").to_string(), headline_cost(data)),
+        (language::desktop("Tokens a day", "Tokens al día"), per_day),
     ];
-    let mut headline = row().w_full().items_end().gap(28.);
-    headline = headline.child(
-        col()
-            .gap(4.)
-            .child(
-                text(message("stats.tokens"))
-                    .font(type_::SMALL)
-                    .color(t.ink_3),
-            )
-            .child(
-                text(usage::format_count(data.total_tokens))
-                    .font(type_::DISPLAY)
-                    .color(t.ink_1),
-            ),
-    );
-    headline = headline.child(
-        col()
-            .gap(4.)
-            .child(
-                text(message("stats.cost"))
-                    .font(type_::SMALL)
-                    .color(t.ink_3),
-            )
-            .child(text(headline_cost(data)).font(type_::TITLE).color(t.ink_1)),
-    );
-    // The facts read as pairs of label and value, two to a row.
-    let mut facts = col().w_full().gap(8.);
-    for pair in pairs.chunks(2) {
-        let mut fact_row = row().w_full().gap(16.);
-        for (label, value) in pair {
-            fact_row = fact_row.child(
-                col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .gap(2.)
-                    .child(
-                        text(label)
-                            .font(type_::SMALL)
-                            .color(t.ink_3)
-                            .w_full()
-                            .wrap(),
-                    )
-                    .child(
-                        text(value)
-                            .font(type_::UI_MEDIUM)
-                            .color(t.ink_1)
-                            .w_full()
-                            .wrap(),
-                    ),
+    let mut grid = col().w_full().gap(10.);
+    // Four equal columns: a grow would size them by their words, and the
+    // hairlines would drift.
+    let cell_w = ((width - 40.) / 4.).max(64.);
+    for (at, line) in facts.chunks(4).enumerate() {
+        if at > 0 {
+            grid = grid.child(el().w_full().h(1.).fill(t.line_1));
+        }
+        let mut cells = row().w_full();
+        for (at, (label, value)) in line.iter().enumerate() {
+            let mut cell = col().min_w(0.).gap(2.).w(cell_w);
+            if at > 0 {
+                cell = cell.border_sides([0., 0., 0., 1.], t.line_1).pl(12.);
+            }
+            cells = cells.child(
+                cell.child(
+                    text(*label)
+                        .font(type_::SMALL)
+                        .color(t.ink_3)
+                        .w_full()
+                        .wrap(),
+                )
+                .child(
+                    text(value)
+                        .font(type_::UI_MEDIUM.features("'tnum' 1"))
+                        .color(t.ink_1)
+                        .w_full()
+                        .wrap(),
+                ),
             );
         }
-        facts = facts.child(fact_row);
+        grid = grid.child(cells);
     }
     col()
         .key("stats-totals")
         .w_full()
-        .radius(12.)
+        .radius(radius::LG)
         .fill(t.surface_raised)
         .px(20.)
         .py(16.)
-        .gap(14.)
+        .gap(16.)
         .child(headline)
-        .child(facts)
+        .child(grid)
+}
+
+/// One headline figure: its quiet label above the number itself.
+fn fact_figure(label: &str, value: &str, font: rune::TextStyle, t: Palette) -> El {
+    col()
+        .gap(2.)
+        .child(text(label).font(type_::SMALL).color(t.ink_3))
+        .child(text(value).font(font.features("'tnum' 1")).color(t.ink_1))
 }
 
 /// The headline cost in words: the figure, a plus where some turns
 /// reported none, or that nobody did.
 fn headline_cost(data: &usage::StatsData) -> String {
     match data.cost_usd {
-        None => message("stats.unpriced").to_string(),
+        None => language::capitalized(message("stats.unpriced")),
         Some(cost) if data.unpriced_turns > 0 => {
             format!("{}+", usage::format_cost(cost))
         }
@@ -378,9 +383,48 @@ fn headline_cost(data: &usage::StatsData) -> String {
     }
 }
 
+/// The cost a table row shows, in the language the app is drawing in:
+/// the figure, a plus where some turns reported none, or the words for
+/// free and never-priced.
+fn cost_text(bucket: &usage::Bucket) -> String {
+    match bucket.cost_usd {
+        None => language::capitalized(message("stats.unpriced")),
+        Some(cost) if cost == 0. && bucket.unpriced_turns == 0 => {
+            language::capitalized(message("stats.free"))
+        }
+        Some(cost) if bucket.unpriced_turns > 0 => format!("{}+", usage::format_cost(cost)),
+        Some(cost) => usage::format_cost(cost),
+    }
+}
+
+/// The usage line under a table row's name, in the language the app is
+/// drawing in: cached, in and out in the TUI's own words.
+fn usage_line(bucket: &usage::Bucket) -> String {
+    language::fill(
+        "stats.usageLine",
+        &[
+            ("{cached}", &usage::format_count(bucket.cache)),
+            ("{input}", &usage::format_count(bucket.input)),
+            ("{output}", &usage::format_count(bucket.output)),
+        ],
+    )
+}
+
+/// The heatmap card's width beside the headline card.
+const HEATMAP_W: f32 = 340.;
+
+/// The heatmap's own geometry: a cell's size and pitch, shared by the
+/// grid, the month labels and the legend. The weekday initials sit in a
+/// gutter this wide at the grid's left, and the month labels carry it so
+/// they land over the week they name.
+const WEEK_LEAD: f32 = CELL + 6.;
+const CELL: f32 = 12.;
+const PITCH: f32 = 15.;
+
 /// One activity square of the heatmap, graded in quarters of the busiest
-/// day of the range, grey for active days outside it.
-fn heat_cell(cell: &usage::HeatCell, t: Palette) -> El {
+/// day of the range, grey for active days outside it. The pointer's rest
+/// reads the day and its tokens.
+fn heat_cell(cell: &usage::HeatCell, tokens: i64, t: Palette) -> El {
     let fill = match (cell.level, cell.muted) {
         (0, _) => t.chart_grid,
         (_, true) => t.ink_disabled,
@@ -392,38 +436,116 @@ fn heat_cell(cell: &usage::HeatCell, t: Palette) -> El {
         }),
     };
     el().key(format!("heat-{}", cell.day))
-        .size(11., 11.)
-        .radius(2.)
+        .size(CELL, CELL)
+        .radius(3.)
         .fill(fill)
+        .help(format!(
+            "{} · {}",
+            short_date(&cell.day),
+            language::fill(
+                "stats.tokensOf",
+                &[("{count}", &usage::format_count(tokens))]
+            ),
+        ))
 }
 
-/// The heatmap card: the last weeks as a grid, Monday first, with the
-/// months labelled where their first week starts.
+/// The heatmap card: the last eighteen weeks as a grid, Monday first, the
+/// months labelled where their first week starts, and a less-to-more
+/// legend under it.
 fn heatmap_card(s: &State, data: &usage::StatsData, theme: Theme) -> El {
     let t = theme.palette();
     let now_ms = jiff::Timestamp::now().as_millisecond();
     let today = usage::today_key(now_ms);
     let weeks = 18;
     let map = usage::heatmap(&data.daily, &today, weeks, s.stats.range);
-    let step = 14.;
-    let mut months = el().key("heat-months").w_full().h(14.);
+    let by_day: std::collections::HashMap<&str, i64> = data
+        .daily
+        .iter()
+        .map(|day| (day.day.as_str(), day.tokens))
+        .collect();
+    let mut months = el().key("heat-months").w_full().h(14.).pl(WEEK_LEAD);
+    let mut last_at: Option<usize> = None;
     for (week, month) in &map.month_starts {
-        let name = month_name(*month);
+        // A label never lands on the one before it: the first weeks of a
+        // short month can start closer than the labels read.
+        if last_at.is_some_and(|at| *week < at + 3) {
+            continue;
+        }
+        last_at = Some(*week);
         months = months.child(
-            el().absolute(*week as f32 * step, 0.)
-                .child(text(name).font(type_::MICRO).color(t.ink_3)),
+            el().absolute(WEEK_LEAD + *week as f32 * PITCH, 0.)
+                .child(text(month_name(*month)).font(type_::MICRO).color(t.ink_3)),
         );
     }
-    let mut grid = col().key("heat-grid").gap(3.);
+    // The weekday initials down the left edge, Monday, Wednesday, Friday.
+    let mut initials: Vec<El> = Vec::new();
+    for (weekday, label) in [(0usize, "M"), (2, "W"), (4, "F")] {
+        while initials.len() < weekday {
+            initials.push(el().size(CELL, CELL));
+        }
+        initials.push(
+            el().size(CELL, CELL).center().child(
+                text(language::desktop(label, WEEKDAYS_ES[weekday]))
+                    .font(type_::MICRO)
+                    .color(t.ink_3),
+            ),
+        );
+    }
+    let weekdays = col()
+        .key("heat-weekdays")
+        .gap(PITCH - CELL)
+        .children(initials);
+    let mut grid = col().key("heat-grid").gap(PITCH - CELL);
     for weekday_row in &map.rows {
-        let mut grid_row = row().gap(3.);
+        let mut grid_row = row().gap(PITCH - CELL);
         for cell in weekday_row {
             grid_row = grid_row.child(match cell {
-                Some(cell) => heat_cell(cell, t),
-                None => el().size(11., 11.).radius(2.).fill(Color::TRANSPARENT),
+                Some(cell) => {
+                    heat_cell(cell, by_day.get(cell.day.as_str()).copied().unwrap_or(0), t)
+                }
+                None => el().size(CELL, CELL).radius(3.).fill(Color::TRANSPARENT),
             });
         }
         grid = grid.child(grid_row);
+    }
+    // The legend: less to more in the accent the grid grades in, and the
+    // grey a day outside the range reads.
+    let mut legend = row().w_full().items_center().gap(5.);
+    legend = legend.child(
+        text(language::desktop("Less", "Menos"))
+            .font(type_::MICRO)
+            .color(t.ink_3),
+    );
+    for level in 0..=4 {
+        legend = legend.child(
+            el().size(10., 10.)
+                .radius(3.)
+                .fill(t.accent.alpha(match level {
+                    0 => 0.06,
+                    1 => 0.3,
+                    2 => 0.55,
+                    3 => 0.8,
+                    _ => 1.0,
+                })),
+        );
+    }
+    legend = legend.child(
+        text(language::desktop("More", "Más"))
+            .font(type_::MICRO)
+            .color(t.ink_3),
+    );
+    if s.stats.range != StatsRange::All {
+        legend = legend
+            .child(el().grow(1.))
+            .child(el().size(10., 10.).radius(3.).fill(t.ink_disabled))
+            .child(
+                text(language::desktop(
+                    "before this range",
+                    "antes de este rango",
+                ))
+                .font(type_::MICRO)
+                .color(t.ink_3),
+            );
     }
     col()
         .key("stats-heatmap")
@@ -438,18 +560,39 @@ fn heatmap_card(s: &State, data: &usage::StatsData, theme: Theme) -> El {
         .child(
             col()
                 .w_full()
-                .radius(12.)
+                .radius(radius::LG)
                 .fill(t.surface_raised)
-                .px(16.)
+                .px(14.)
                 .py(14.)
-                .gap(8.)
+                .gap(10.)
                 .child(months)
-                .child(grid),
+                .child(row().gap(WEEK_LEAD - CELL).child(weekdays).child(grid))
+                .child(legend),
         )
 }
 
+/// The chart's columns for a span of days: one a day up to thirty, then
+/// wider buckets, so a bar never thins below what a pointer can rest on.
+fn chart_columns(span: usize) -> (usize, i64) {
+    let columns = span.clamp(1, 30);
+    let per_column = (span as f64 / columns as f64).ceil() as i64;
+    (columns, per_column)
+}
+
+/// The first and last day a chart column gathers: column `at` of
+/// `columns`, each `per_column` days wide, ending today.
+fn column_days(today: &str, columns: usize, per_column: i64, at: usize) -> (String, String) {
+    let last = (columns - 1 - at) as i64 * per_column;
+    let first = last + per_column - 1;
+    (
+        usage::add_days(today, -first).unwrap_or_else(|| today.to_string()),
+        usage::add_days(today, -last).unwrap_or_else(|| today.to_string()),
+    )
+}
+
 /// Tokens per day as stacked columns, one colour a model, with the axis
-/// and the legend the TUI's chart carries.
+/// ticks, gridlines, a value under the pointer and the legend the chart
+/// carries.
 fn daily_chart(s: &State, data: &usage::StatsData, theme: Theme, width: f32) -> El {
     let t = theme.palette();
     let now_ms = jiff::Timestamp::now().as_millisecond();
@@ -464,9 +607,10 @@ fn daily_chart(s: &State, data: &usage::StatsData, theme: Theme, width: f32) -> 
             .map(|day| usage::all_time_span(&day.day, now_ms))
             .unwrap_or(7),
     };
-    let columns = span.min(21);
-    let per_column = (span as f32 / columns as f32).ceil() as i64;
-    let rows = 12usize;
+    let (columns, per_column) = chart_columns(span);
+    let rows = 16usize;
+    let plot_h = 160.;
+    let unit = plot_h / rows as f32;
     let bars = usage::stacked_bars(&data.daily, &today, columns, rows, per_column);
     let peak = usage::tallest_column(&data.daily, &today, columns, per_column);
     // The legend's buckets name the colours; everything unlisted is grey.
@@ -478,53 +622,100 @@ fn daily_chart(s: &State, data: &usage::StatsData, theme: Theme, width: f32) -> 
             _ => t.ink_disabled,
         }
     };
-    let card_w = width - 48.;
-    let gap = 6.;
-    let column_w = ((card_w - 32. - (columns as f32 - 1.) * gap) / columns as f32).max(8.);
-    let unit = 10.;
-    let mut plot = row()
-        .key("stats-chart-plot")
-        .w_full()
-        .items_end()
-        .gap(gap)
-        .h(rows as f32 * unit);
-    for (at, segments) in bars.iter().enumerate() {
-        let mut column = col().key(format!("chart-column-{at}")).w(column_w).gap(1.);
-        let total: usize = segments.iter().map(|(_, rows)| rows).sum();
-        let _ = total;
-        for (key, rows) in segments.iter().rev() {
-            column = column.child(
-                el().w_full()
-                    .h(*rows as f32 * unit)
-                    .radius(2.)
-                    .fill(color_of(key)),
-            );
-        }
-        plot = plot.child(column);
+    let by_day: std::collections::HashMap<&str, i64> = data
+        .daily
+        .iter()
+        .map(|day| (day.day.as_str(), day.tokens))
+        .collect();
+    let card_inner = width - 72.;
+    let axis_w = 40.;
+    let avail = (card_inner - axis_w - 8.).max(120.);
+    let gap = 8.;
+    let bar_w = ((avail - (columns as f32 - 1.) * gap) / columns as f32).min(40.);
+    // The plot: gridlines behind, the bars on top of them, both laid out
+    // inside one fixed-height area.
+    let mut area = el().key("chart-area").w_full().h(plot_h);
+    for fraction in [0., 0.5, 1.] {
+        let y = (plot_h * (1. - fraction) - 0.5).max(0.);
+        area = area.child(el().absolute(0., y).w_full().h(1.).fill(if fraction == 0. {
+            t.line_1
+        } else {
+            t.chart_grid
+        }));
     }
-    let start = usage::add_days(&today, -((columns as i64 * per_column) - 1))
-        .unwrap_or_else(|| today.clone());
-    let axis = row()
+    let mut columns_row = row()
+        .absolute(0., 0.)
         .w_full()
-        .items_center()
-        .child(
-            text(short_date(&start))
-                .font(type_::SMALL)
-                .color(t.ink_3)
-                .grow(1.)
-                .min_w(0.),
-        )
-        .child(
-            text(message("stats.today"))
-                .font(type_::SMALL)
-                .color(t.ink_3),
-        );
+        .h(plot_h)
+        .items_end()
+        .justify_between();
+    for (at, segments) in bars.iter().enumerate() {
+        let (first, last) = column_days(&today, columns, per_column, at);
+        let tokens: i64 = (0..per_column)
+            .filter_map(|step| {
+                let day = usage::add_days(&last, -step)?;
+                by_day.get(day.as_str()).copied()
+            })
+            .sum();
+        let mut column = col()
+            .key(format!("chart-column-{at}"))
+            .w(bar_w)
+            .h(plot_h)
+            .justify_end()
+            .clip_rounded(2.);
+        for (key, rows) in segments.iter().rev() {
+            column = column.child(el().w_full().h(*rows as f32 * unit).fill(color_of(key)));
+        }
+        columns_row = columns_row.child(column.help(if per_column > 1 {
+            format!(
+                "{} – {} · {}",
+                short_date(&first),
+                short_date(&last),
+                language::fill(
+                    "stats.tokensOf",
+                    &[("{count}", &usage::format_count(tokens))],
+                )
+            )
+        } else {
+            format!(
+                "{} · {}",
+                short_date(&last),
+                language::fill(
+                    "stats.tokensOf",
+                    &[("{count}", &usage::format_count(tokens))],
+                )
+            )
+        }));
+    }
+    area = area.child(columns_row);
+    // The ticks: the peak, its half and zero up the left edge, dates along
+    // the bottom, today at the right end.
+    let tick = |value: String| {
+        text(value)
+            .font(type_::MICRO.features("'tnum' 1"))
+            .color(t.ink_3)
+            .align(rune::Align::End)
+    };
+    let ticks = col()
+        .key("chart-y")
+        .w(axis_w)
+        .h(plot_h)
+        .justify_between()
+        .child(tick(usage::format_count(peak)))
+        .child(tick(usage::format_count(peak / 2)))
+        .child(tick("0".to_string()));
+    let mut axis = row().w_full().justify_between().pt(6.);
+    for at in [0, columns / 3, (columns * 2) / 3] {
+        let (first, _) = column_days(&today, columns, per_column, at);
+        axis = axis.child(text(short_date(&first)).font(type_::MICRO).color(t.ink_3));
+    }
+    axis = axis.child(
+        text(message("stats.today"))
+            .font(type_::MICRO)
+            .color(t.ink_3),
+    );
     let mut legend = row().w_full().gap(12.).flex_wrap();
-    for bucket in &buckets {
-        let at = buckets
-            .iter()
-            .position(|other| other.key == bucket.key)
-            .unwrap_or(0);
+    for (at, bucket) in buckets.iter().enumerate() {
         let color = if bucket.key == usage::OTHER_KEY {
             t.ink_disabled
         } else {
@@ -534,7 +725,7 @@ fn daily_chart(s: &State, data: &usage::StatsData, theme: Theme, width: f32) -> 
             row()
                 .items_center()
                 .gap(5.)
-                .child(el().size(8., 8.).radius(2.).fill(color))
+                .child(el().size(8., 8.).radius(radius::XS).fill(color))
                 .child(
                     text(bucket.model_name(other_count))
                         .font(type_::SMALL)
@@ -551,34 +742,45 @@ fn daily_chart(s: &State, data: &usage::StatsData, theme: Theme, width: f32) -> 
             .min_w(0.)
             .wrap(),
     );
-    head = head.child(
-        text(usage::format_count(peak))
+    if per_column > 1 {
+        head = head.child(
+            text(language::fill(
+                "stats.chartDays",
+                &[("{count}", &per_column.to_string())],
+            ))
             .font(type_::SMALL)
             .color(t.ink_3),
-    );
+        );
+    }
     col().key("stats-chart").w_full().gap(8.).child(head).child(
         col()
             .w_full()
-            .radius(12.)
+            .radius(radius::LG)
             .fill(t.surface_raised)
             .px(16.)
             .py(14.)
-            .gap(10.)
-            .child(plot)
+            .gap(8.)
+            .child(
+                row()
+                    .gap(8.)
+                    .child(ticks)
+                    .child(el().grow(1.).min_w(0.).child(area)),
+            )
             .child(axis)
             .child(legend),
     )
 }
 
-/// The by-provider table: mark, name, sessions, usage and cost a row.
+/// The by-provider table: mark and name, the usage line under it, then
+/// sessions, tokens and cost in columns that line up with their heads.
 fn providers_table(data: &usage::StatsData, theme: Theme) -> El {
     let t = theme.palette();
     let head = table_head(
         "stats-providers-head",
         &[
-            message("stats.byProvider"),
+            "",
             message("stats.sessions"),
-            language::desktop("Usage", "Uso"),
+            language::desktop("Tokens", "Tokens"),
             message("stats.cost"),
         ],
         t,
@@ -594,47 +796,60 @@ fn providers_table(data: &usage::StatsData, theme: Theme) -> El {
                 .py(10.)
                 .child(provider_tile(&bucket.key, t))
                 .child(
-                    text(provider_name(&bucket.key))
-                        .font(type_::UI_MEDIUM)
-                        .color(t.ink_1)
+                    col()
                         .grow(1.)
                         .min_w(0.)
-                        .wrap(),
+                        .gap(2.)
+                        .child(
+                            text(provider_name(&bucket.key))
+                                .font(type_::UI_MEDIUM)
+                                .color(t.ink_1)
+                                .w_full()
+                                .wrap(),
+                        )
+                        .child(
+                            text(usage_line(bucket))
+                                .font(type_::SMALL)
+                                .color(t.ink_3)
+                                .w_full()
+                                .wrap(),
+                        ),
                 )
-                .child(
-                    text(grouped(bucket.sessions))
-                        .font(type_::UI)
-                        .color(t.ink_2)
-                        .w(56.),
-                )
-                .child(
-                    text(bucket.usage_line())
-                        .font(type_::SMALL)
-                        .color(t.ink_3)
-                        .w(190.)
-                        .wrap(),
-                )
-                .child(
-                    row()
-                        .w(64.)
-                        .justify_end()
-                        .child(text(bucket.cost_text()).font(type_::UI).color(t.ink_1)),
-                ),
+                .child(table_value(
+                    &grouped(bucket.sessions),
+                    type_::UI,
+                    t.ink_2,
+                    44.,
+                ))
+                .child(table_value(
+                    &usage::format_count(bucket.tokens),
+                    type_::UI_MEDIUM,
+                    t.ink_1,
+                    52.,
+                ))
+                .child(table_value(&cost_text(bucket), type_::UI, t.ink_1, 60.)),
         );
     }
-    field::group("stats-providers", None, None, rows, theme)
+    field::group(
+        "stats-providers",
+        Some(message("stats.byProvider")),
+        None,
+        rows,
+        theme,
+    )
 }
 
-/// The by-model table: colour, name, share bar, usage and cost a row.
+/// The by-model table: colour dot, name with the usage line and its share
+/// bar under it, then share, tokens and cost in columns.
 fn models_table(data: &usage::StatsData, theme: Theme) -> El {
     let t = theme.palette();
     let (buckets, other_count) = usage::top_models(&data.by_model, 4);
     let head = table_head(
         "stats-models-head",
         &[
-            language::desktop("By model", "Por modelo"),
+            "",
             language::desktop("Share", "Cuota"),
-            language::desktop("Usage", "Uso"),
+            language::desktop("Tokens", "Tokens"),
             message("stats.cost"),
         ],
         t,
@@ -654,7 +869,7 @@ fn models_table(data: &usage::StatsData, theme: Theme) -> El {
                 .items_center()
                 .gap(10.)
                 .py(10.)
-                .child(el().size(8., 8.).radius(2.).fill(color).mt(1.))
+                .child(el().size(8., 8.).radius(radius::XS).fill(color).mt(1.))
                 .child(
                     col()
                         .grow(1.)
@@ -668,36 +883,62 @@ fn models_table(data: &usage::StatsData, theme: Theme) -> El {
                                 .wrap(),
                         )
                         .child(
+                            text(usage_line(bucket))
+                                .font(type_::SMALL)
+                                .color(t.ink_3)
+                                .w_full()
+                                .wrap(),
+                        )
+                        .child(
+                            // The bar grows to its share of the track, so
+                            // a dominant model reads as one.
                             row()
                                 .w_full()
                                 .h(4.)
-                                .radius(2.)
+                                .radius(radius::FULL)
                                 .fill(t.overlay_pressed)
-                                .child(el().h(4.).w((share * 100.) as f32).radius(2.).fill(color)),
+                                .child(
+                                    el().h(4.)
+                                        .grow((share * 1000.).round() as f32)
+                                        .radius(radius::FULL)
+                                        .fill(color),
+                                )
+                                .child(el().h(4.).grow(((1. - share) * 1000.).round() as f32)),
                         ),
                 )
-                .child(
-                    text(format!("{}%", (share * 100.).round()))
-                        .font(type_::UI)
-                        .color(t.ink_2)
-                        .w(44.),
-                )
-                .child(
-                    text(bucket.usage_line())
-                        .font(type_::SMALL)
-                        .color(t.ink_3)
-                        .w(190.)
-                        .wrap(),
-                )
-                .child(
-                    row()
-                        .w(64.)
-                        .justify_end()
-                        .child(text(bucket.cost_text()).font(type_::UI).color(t.ink_1)),
-                ),
+                .child(table_value(
+                    &format!("{}%", (share * 100.).round()),
+                    type_::UI,
+                    t.ink_2,
+                    36.,
+                ))
+                .child(table_value(
+                    &usage::format_count(bucket.tokens),
+                    type_::UI_MEDIUM,
+                    t.ink_1,
+                    52.,
+                ))
+                .child(table_value(&cost_text(bucket), type_::UI, t.ink_1, 60.)),
         );
     }
-    field::group("stats-models", None, None, rows, theme)
+    field::group(
+        "stats-models",
+        Some(language::desktop("By model", "Por modelo")),
+        None,
+        rows,
+        theme,
+    )
+}
+
+/// A table's numeric column: one value, right-aligned in a fixed-width
+/// column so every row lines up with its head.
+fn table_value(value: &str, font: rune::TextStyle, ink: Color, width: f32) -> El {
+    row().w(width).justify_end().child(
+        text(value)
+            .font(font.features("'tnum' 1"))
+            .color(ink)
+            .wrap(),
+    )
 }
 
 /// A table's own head row: the first label grows, the rest keep widths.
@@ -710,16 +951,15 @@ fn table_head(key: &str, labels: &[&str], t: Palette) -> El {
                     .font(type_::SMALL)
                     .color(t.ink_3)
                     .grow(1.)
-                    .min_w(0.)
-                    .wrap(),
+                    .min_w(0.),
             );
         } else {
             head = head.child(
                 row()
                     .w(match at {
-                        1 => 48.,
-                        2 => 190.,
-                        _ => 56.,
+                        1 => 44.,
+                        2 => 52.,
+                        _ => 60.,
                     })
                     .justify_end()
                     .child(text(*label).font(type_::SMALL).color(t.ink_3)),
@@ -754,7 +994,7 @@ fn provider_tile(kind: &str, t: Palette) -> El {
     let mono = marks::monogram(kind).unwrap_or(kind);
     el().size(18., 18.)
         .center()
-        .radius(4.)
+        .radius(radius::XS)
         .fill(t.overlay_hover)
         .child(text(mono).font(type_::MICRO).color(marks::color(kind, t)))
 }
@@ -771,6 +1011,10 @@ fn provider_name(kind: &str) -> String {
         other => language::capitalized(other),
     }
 }
+
+/// The Spanish weekday initials the heatmap's left edge shows, Monday
+/// first.
+const WEEKDAYS_ES: [&str; 7] = ["L", "M", "X", "J", "V", "S", "D"];
 
 /// A month's short name, as the heatmap labels its weeks.
 fn month_name(month: u32) -> &'static str {
@@ -813,13 +1057,79 @@ fn grouped(value: i64) -> String {
 }
 
 #[cfg(test)]
-mod month_tests {
-    use super::month_name;
+mod tests {
+    use super::{chart_columns, column_days, cost_text, month_name, usage::Bucket, usage_line};
 
     #[test]
     fn a_malformed_month_picks_the_nearest_name_instead_of_panicking() {
         assert_eq!(month_name(0), month_name(1));
         assert_eq!(month_name(13), month_name(12));
         assert_eq!(month_name(11), month_name(11));
+    }
+
+    #[test]
+    fn a_week_is_seven_columns_and_ninety_days_bucket_into_thirty() {
+        assert_eq!(chart_columns(7), (7, 1));
+        assert_eq!(chart_columns(30), (30, 1));
+        assert_eq!(chart_columns(90), (30, 3));
+        assert_eq!(chart_columns(45), (30, 2));
+    }
+
+    #[test]
+    fn a_column_names_the_days_it_gathers() {
+        // The last of seven one-day columns is today alone; the oldest of
+        // three two-day columns is the first week of the span.
+        assert_eq!(
+            column_days("2026-12-04", 7, 1, 6),
+            ("2026-12-04".to_string(), "2026-12-04".to_string())
+        );
+        assert_eq!(
+            column_days("2026-12-04", 3, 2, 2),
+            ("2026-12-03".to_string(), "2026-12-04".to_string())
+        );
+        assert_eq!(
+            column_days("2026-12-04", 3, 2, 0),
+            ("2026-11-29".to_string(), "2026-11-30".to_string())
+        );
+    }
+
+    fn bucket(cost: Option<f64>, unpriced: i64) -> Bucket {
+        Bucket {
+            key: "m".into(),
+            tokens: 10,
+            unpriced_turns: unpriced,
+            cost_usd: cost,
+            ..Bucket::default()
+        }
+    }
+
+    #[test]
+    fn a_row_cost_is_the_figure_a_plus_or_the_missing_words() {
+        assert_eq!(cost_text(&bucket(None, 3)), "Unpriced");
+        assert_eq!(cost_text(&bucket(Some(0.), 0)), "Free");
+        assert_eq!(cost_text(&bucket(Some(0.), 1)), "$0.00+");
+        assert_eq!(cost_text(&bucket(Some(2.), 0)), "$2.00");
+        moxen_agent_data::language::apply(Some("es-ES"), None);
+        assert_eq!(cost_text(&bucket(None, 3)), "Sin precio");
+        assert_eq!(cost_text(&bucket(Some(0.), 0)), "Gratis");
+        assert_eq!(
+            usage_line(&Bucket {
+                cache: 2,
+                input: 1,
+                output: 3,
+                ..Bucket::default()
+            }),
+            "2 en caché · 1 entrada · 3 salida"
+        );
+        moxen_agent_data::language::apply(Some("en"), None);
+        assert_eq!(
+            usage_line(&Bucket {
+                cache: 2,
+                input: 1,
+                output: 3,
+                ..Bucket::default()
+            }),
+            "2 cached · 1 in · 3 out"
+        );
     }
 }
