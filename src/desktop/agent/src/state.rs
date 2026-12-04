@@ -412,18 +412,7 @@ impl State {
     /// The draft's files as a turn carries them: an image decoded into what
     /// the provider is sent, every other path named in the text beside it.
     fn prompt(&self, text: &str) -> Result<moxen_agent_data::attachments::Prompt, String> {
-        use moxen_agent_data::attachments::{Asset, MANY_IMAGES, Prompt, limit};
-        let many = self.attachments.len() > MANY_IMAGES;
-        let mut assets = Vec::with_capacity(self.attachments.len());
-        for path in &self.attachments {
-            assets.push(Asset::local(path.clone(), many)?);
-        }
-        limit(&assets)?;
-        Ok(Prompt {
-            text: text.to_string(),
-            assets,
-            ..Prompt::default()
-        })
+        prompt_with_files(text, &self.attachments)
     }
 
     pub fn new_thread(&mut self, tx: &mut Tx) {
@@ -572,4 +561,25 @@ impl State {
             Err(error) => self.message = Some(error),
         }
     }
+}
+
+/// A prompt carrying `paths` as a turn does: an image decoded into what the
+/// provider is sent, every other path named in the text beside it. A new
+/// thread's draft and an open thread's composer build it the same way.
+pub(crate) fn prompt_with_files(
+    text: &str,
+    paths: &[std::path::PathBuf],
+) -> Result<moxen_agent_data::attachments::Prompt, String> {
+    use moxen_agent_data::attachments::{Asset, MANY_IMAGES, Prompt, limit};
+    let many = paths.len() > MANY_IMAGES;
+    let mut assets = Vec::with_capacity(paths.len());
+    for path in paths {
+        assets.push(Asset::local(path.clone(), many)?);
+    }
+    limit(&assets)?;
+    Ok(Prompt {
+        text: text.to_string(),
+        assets,
+        ..Prompt::default()
+    })
 }

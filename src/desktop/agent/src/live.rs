@@ -14,7 +14,6 @@
 use std::collections::HashMap;
 
 use moxen_agent_data::{
-    attachments::Prompt,
     catalog::CatalogState,
     live::ServerSource,
     model::{Connection, NewThread, ThreadId, ThreadSource as Source},
@@ -177,16 +176,16 @@ impl Live {
 /// pickers show. A selection that names no model is left out — the server then
 /// starts the thread on the project's model, rather than being handed an empty
 /// one that resolves to whatever its own default is.
-fn new_thread(draft: Draft, project: Option<String>) -> NewThread {
-    NewThread {
+fn new_thread(draft: Draft, project: Option<String>) -> Result<NewThread, String> {
+    Ok(NewThread {
         project,
-        prompt: Prompt::from(draft.message),
+        prompt: crate::state::prompt_with_files(&draft.message, &draft.attachments)?,
         runtime_mode: Some(draft.runtime_mode),
         interaction_mode: draft.interaction_mode,
         model: draft
             .selection
             .filter(|selection| !selection.instance.is_empty() && !selection.model.is_empty()),
-    }
+    })
 }
 
 /// The sidebar's own four states, from the source's six.
@@ -207,7 +206,7 @@ impl ThreadSource for Live {
 
     fn submit(&mut self, draft: Draft) -> Result<(), String> {
         let project = self.project_id(draft.project);
-        self.server.create_thread(new_thread(draft, project));
+        self.server.create_thread(new_thread(draft, project)?);
         Ok(())
     }
 
@@ -286,7 +285,8 @@ mod tests {
                 options: vec![],
             })),
             Some("project-1".into()),
-        );
+        )
+        .unwrap();
         assert_eq!(
             named.model.as_ref().map(|model| model.instance.as_str()),
             Some("harness/local")
@@ -308,9 +308,34 @@ mod tests {
                 options: vec![],
             }),
         ] {
-            let thread = new_thread(draft(empty), None);
+            let thread = new_thread(draft(empty), None).unwrap();
             assert!(thread.model.is_none(), "no model was named");
             assert!(thread.project.is_none(), "a scratch thread");
         }
+    }
+
+    /// A new thread's draft carries the files attached to it: they were
+    /// dropped on the way to the server before.
+    #[test]
+    fn a_new_thread_carries_the_files_attached_to_its_draft() {
+        let dir = std::env::temp_dir().join(format!("desktop-draft-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "a note").unwrap();
+        let mut with_file = draft(None);
+        with_file.attachments = vec![file.clone()];
+        let thread = new_thread(with_file, None).unwrap();
+        assert!(
+            thread.prompt.text.contains("notes.txt") || !thread.prompt.assets.is_empty(),
+            "the file reaches the prompt: {:?}",
+            thread.prompt.text
+        );
+        let mut missing = draft(None);
+        missing.attachments = vec![dir.join("gone.png")];
+        assert!(
+            new_thread(missing, None).is_err(),
+            "an unreadable file is refused, not dropped"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
