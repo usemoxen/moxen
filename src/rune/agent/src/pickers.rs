@@ -24,6 +24,14 @@ pub const EFFORT_CHIP: &str = "chip-effort";
 pub const MODE_CHIP: &str = "chip-mode";
 pub const PERMISSION_CHIP: &str = "chip-permission";
 
+/// The model picker's search mark: the prototype leads its picker with a grid
+/// of tiles, the catalog it searches rather than a field of text.
+const GRID: rune::Icon = rune::Icon {
+    name: "grid",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3.6" y="3.6" width="6.8" height="6.8" rx="1.8"/><rect x="13.6" y="3.6" width="6.8" height="6.8" rx="1.8"/><rect x="3.6" y="13.6" width="6.8" height="6.8" rx="1.8"/><rect x="13.6" y="13.6" width="6.8" height="6.8" rx="1.8"/></g>"#,
+};
+
 /// Which picker is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -319,6 +327,7 @@ impl Pickers {
                 words::search_models(),
                 |state: &mut State, _| state.pickers.cursor = 0,
             )
+            .search_icon(&GRID)
             .cursor(
                 self.cursor,
                 Nav::new(
@@ -349,7 +358,7 @@ impl Pickers {
             if models.is_empty() {
                 continue;
             }
-            let header = provider_header(provider, self.provider_usage(&provider.instance), t);
+            let header = provider_header(provider, t);
             menu = menu.note(header);
             for model in models {
                 let current = self.selection.instance == provider.instance
@@ -362,10 +371,11 @@ impl Pickers {
                 )
                 .lead(look::provider_tile(&provider.driver, t, 18.))
                 .checked(current);
+                // The right column is the window the model reads, not the
+                // range of efforts it takes: the effort has its own control
+                // at the foot of the list.
                 if let Some(size) = context_size(model, &self.selection) {
                     item = item.meta(size);
-                } else if let Some(range) = model.effort_range() {
-                    item = item.meta(range);
                 }
                 // Only a provider that is not installed blocks its rows; one
                 // that is merely signed out names itself in the header and
@@ -844,10 +854,25 @@ impl Pickers {
     }
 }
 
-/// A provider's name over its models, with the account's plan usage on the
-/// right as the TUI's picker puts it. A provider that cannot start a thread
-/// says why there instead, in the server's own words ("Run codex login").
-fn provider_header(provider: &Provider, usage: Option<(String, &'static str)>, t: Palette) -> El {
+/// The family a provider's models are grouped under, as the prototype labels
+/// the group: `Claude`, not the account's own `Claude Code`. The plan usage
+/// stays out of the header: it is on the composer's bar, and a provider's
+/// group is about its models.
+fn group_label(provider: &Provider) -> String {
+    match provider.driver.as_str() {
+        "claudeAgent" | "claude" => "Claude".into(),
+        "codex" | "chatgpt" => "Codex".into(),
+        "opencode" => "OpenCode".into(),
+        "antigravity" | "agy" => "Antigravity".into(),
+        "vibe" => "Mistral Vibe".into(),
+        _ => provider.name.clone(),
+    }
+}
+
+/// A provider's name over its models. A provider that cannot start a thread
+/// says why where a usage reading would go, in the server's own words ("Run
+/// codex login").
+fn provider_header(provider: &Provider, t: Palette) -> El {
     let mut head = row()
         .w_full()
         .h(28.)
@@ -856,7 +881,7 @@ fn provider_header(provider: &Provider, usage: Option<(String, &'static str)>, t
         .pb(2.)
         .gap(6.)
         .child(
-            text(&provider.name)
+            text(group_label(provider))
                 .font(type_::SMALL.lh(16.))
                 .color(t.ink_3),
         )
@@ -867,12 +892,6 @@ fn provider_header(provider: &Provider, usage: Option<(String, &'static str)>, t
                 .font(type_::SMALL.lh(16.))
                 .color(t.ink_2)
                 .truncate(),
-        );
-    } else if let Some((usage, tone)) = usage {
-        head = head.child(
-            text(usage)
-                .font(type_::MICRO.features("'tnum' 1"))
-                .color(look::token(tone, t)),
         );
     }
     head
