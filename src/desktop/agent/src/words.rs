@@ -228,6 +228,16 @@ pub fn settled() -> &'static str {
     message("search.settled")
 }
 
+/// How many threads a section holds, beside the section's own name: the
+/// sidebar's footer reads "Settled · 1360 threads" rather than a bare number.
+pub fn thread_count(count: usize) -> String {
+    if count == 1 {
+        own("1 thread", "1 hilo").to_string()
+    } else {
+        format!("{count} {}", own("threads", "hilos"))
+    }
+}
+
 pub fn needs_you() -> &'static str {
     own("Needs you", "Te necesita")
 }

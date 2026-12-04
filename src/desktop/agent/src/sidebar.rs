@@ -447,7 +447,7 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
             .grow(1.),
     )
     .child(
-        text(settled_count.to_string())
+        text(format!("· {}", words::thread_count(settled_count)))
             .font(type_::UI.features("'tnum' 1"))
             .color(t.ink_3),
     )
@@ -593,6 +593,27 @@ mod tests {
             .filter(|element| element.path.contains("branch-provider"))
             .filter_map(|element| element.text.clone())
             .collect()
+    }
+
+    /// The footer names what it counts: a settled section read "Settled 23",
+    /// a number with no unit, where the live run found 1360 of them.
+    #[test]
+    fn the_settled_footer_names_what_it_counts() {
+        let rt = runtime(State::default());
+        let texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|element| !element.exiting)
+            .filter_map(|element| element.text)
+            .collect();
+        assert!(
+            texts.iter().any(|text| text == "· 23 threads"),
+            "the count reads with its unit"
+        );
+        assert!(
+            texts.iter().any(|text| text == "Settled"),
+            "and beside the section's own name"
+        );
     }
 
     /// A row's second line is never a mark on its own: a live thread's
