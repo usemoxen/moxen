@@ -27,6 +27,7 @@ pub mod notify;
 pub mod pending;
 pub mod research;
 pub mod research_mock;
+pub mod research_plan;
 pub mod search;
 pub mod settings;
 pub mod stats;
