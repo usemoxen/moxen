@@ -196,6 +196,13 @@ impl Thread {
             return false;
         }
         self.rows = arrived;
+        // A thread the source opened before it had read the conversation
+        // starts on its empty state and leaves it as soon as a row arrives.
+        self.stage = if self.rows.is_empty() {
+            Stage::Empty
+        } else {
+            Stage::Ready
+        };
         // The facts beside the rows move with them: a turn that started makes
         // the reply stream and the status line say how long it has run.
         self.fixture = facts;

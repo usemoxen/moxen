@@ -660,3 +660,23 @@ fn a_request_arriving_mid_stream_redraws_the_dock_and_settles_with_its_source() 
     assert!(thread.sync(&source));
     assert!(thread.asking());
 }
+
+/// A thread the source opened before it had read anything starts on its empty
+/// state, and leaves it as soon as a row arrives: a live window opens a thread
+/// the moment the server lists it, which is almost always before its
+/// conversation is subscribed to.
+#[test]
+fn an_empty_transcript_leaves_its_empty_stage_when_rows_arrive() {
+    let mut source = Stream::new();
+    let rows = source.rows.clone();
+    std::sync::Arc::make_mut(&mut source.rows).clear();
+    let mut thread = Thread::from_source(&source, 0);
+    assert_eq!(thread.stage, Stage::Empty, "nothing read yet");
+    assert!(thread.rows.is_empty());
+
+    // The subscription answers: the same conversation, one prompt.
+    source.rows = rows;
+    assert!(thread.sync(&source), "the arrived rows redraw");
+    assert_eq!(thread.stage, Stage::Ready);
+    assert_eq!(thread.rows.len(), 1);
+}

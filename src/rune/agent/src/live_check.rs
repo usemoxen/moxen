@@ -57,16 +57,21 @@ fn until(rt: &mut Runtime<State>, mut done: impl FnMut(&State) -> bool) -> bool 
 }
 
 fn steps(rt: &mut Runtime<State>) -> Result<(), String> {
-    // 1. The connection.
+    // 1. The connection. A refusal is the answer, not a hang: a build that
+    // does not match the server's will not match on the next frame either, and
+    // its message already names the fix.
+    let mut failure = None;
     let connected = until(rt, |s| match crate::live::trouble(s.source.as_ref()) {
         None => true,
-        Some(connection) => {
-            if let Connection::Failed { .. } = connection {
-                panic!("the source failed: {connection:?}");
-            }
-            false
+        Some(Connection::Failed { code, message }) => {
+            failure = Some(format!("{code}: {message}"));
+            true
         }
+        Some(_) => false,
     });
+    if let Some(failure) = failure {
+        return Err(format!("the server refused the connection — {failure}"));
+    }
     if !connected {
         return Err("no connection to the server".into());
     }

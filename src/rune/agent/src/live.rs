@@ -56,7 +56,8 @@ impl Live {
             threads: HashMap::new(),
             revision: None,
         };
-        live.rebuild();
+        let revision = live.server.revision();
+        live.rebuild(revision);
         live
     }
 
@@ -97,7 +98,11 @@ impl Live {
             .to_string()
     }
 
-    fn rebuild(&mut self) {
+    /// Rebuilds the rows from what the source holds now. `revision` is read
+    /// *before* the data: an update that lands while this reads is then newer
+    /// than the revision recorded here, so the next frame picks it up instead
+    /// of the change being lost.
+    fn rebuild(&mut self, revision: u64) {
         let projects: Vec<Project> = self
             .server
             .projects()
@@ -163,7 +168,24 @@ impl Live {
         };
         self.rows = rows;
         self.threads = back;
-        self.revision = Some(self.server.revision());
+        self.revision = Some(revision);
+    }
+}
+
+/// The thread a draft asks the server for: its message is the thread, and its
+/// model, runtime mode and interaction mode are the ones the composer's
+/// pickers show. A selection that names no model is left out — the server then
+/// starts the thread on the project's model, rather than being handed an empty
+/// one that resolves to whatever its own default is.
+fn new_thread(draft: Draft, project: Option<String>) -> NewThread {
+    NewThread {
+        project,
+        prompt: Prompt::from(draft.message),
+        runtime_mode: Some(draft.runtime_mode),
+        interaction_mode: draft.interaction_mode,
+        model: draft
+            .selection
+            .filter(|selection| !selection.instance.is_empty() && !selection.model.is_empty()),
     }
 }
 
@@ -184,15 +206,8 @@ impl ThreadSource for Live {
     }
 
     fn submit(&mut self, draft: Draft) -> Result<(), String> {
-        // The draft's message is the thread; its model, runtime mode and
-        // interaction mode are the ones the composer's pickers show.
-        self.server.create_thread(NewThread {
-            project: self.project_id(draft.project),
-            prompt: Prompt::from(draft.message),
-            runtime_mode: Some(draft.runtime_mode),
-            interaction_mode: draft.interaction_mode,
-            model: draft.selection,
-        });
+        let project = self.project_id(draft.project);
+        self.server.create_thread(new_thread(draft, project));
         Ok(())
     }
 
@@ -215,10 +230,11 @@ impl ThreadSource for Live {
     fn refresh(&mut self) -> bool {
         // The connection's revision moves on every snapshot, delta and
         // answer, so one comparison per frame is all the following costs.
-        if self.revision == Some(self.server.revision()) {
+        let revision = self.server.revision();
+        if self.revision == Some(revision) {
             return false;
         }
-        self.rebuild();
+        self.rebuild(revision);
         true
     }
 }
@@ -232,5 +248,69 @@ pub fn trouble(source: &dyn ThreadSource) -> Option<Connection> {
     match source.server().connection() {
         Connection::Live => None,
         other => Some(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::new_thread;
+    use crate::fixtures::Draft;
+    use moxen_agent_data::catalog::Selection;
+
+    fn draft(selection: Option<Selection>) -> Draft {
+        Draft {
+            project: 0,
+            machine: "this machine".into(),
+            environment: "a new worktree".into(),
+            mode: "Build".into(),
+            model: "test-model".into(),
+            effort: String::new(),
+            permission: "Auto-accept edits".into(),
+            message: "A thread the composer started.".into(),
+            attachments: vec![],
+            interaction_mode: "default".into(),
+            runtime_mode: "auto-accept-edits".into(),
+            selection,
+        }
+    }
+
+    /// A draft the pickers have not loaded a catalog for yet names no model;
+    /// sending it as one would have the server run the thread on its own
+    /// default. The empty selection is dropped instead.
+    #[test]
+    fn a_new_thread_carries_only_a_model_the_composer_names() {
+        let named = new_thread(
+            draft(Some(Selection {
+                instance: "harness/local".into(),
+                model: "test-model".into(),
+                options: vec![],
+            })),
+            Some("project-1".into()),
+        );
+        assert_eq!(
+            named.model.as_ref().map(|model| model.instance.as_str()),
+            Some("harness/local")
+        );
+        assert_eq!(named.interaction_mode, "default");
+        assert_eq!(named.runtime_mode.as_deref(), Some("auto-accept-edits"));
+        assert_eq!(named.project.as_deref(), Some("project-1"));
+
+        for empty in [
+            None,
+            Some(Selection {
+                instance: String::new(),
+                model: String::new(),
+                options: vec![],
+            }),
+            Some(Selection {
+                instance: "harness/local".into(),
+                model: String::new(),
+                options: vec![],
+            }),
+        ] {
+            let thread = new_thread(draft(empty), None);
+            assert!(thread.model.is_none(), "no model was named");
+            assert!(thread.project.is_none(), "a scratch thread");
+        }
     }
 }

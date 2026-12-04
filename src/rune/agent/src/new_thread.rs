@@ -319,20 +319,26 @@ fn editor(s: &State, theme: Theme) -> El {
                 .cutout_circle([6., 6.], 3.2, 3.6),
         )
         .child(meter_label("31% · 310k/1M"));
-    let mut wrap = col().w_full().gap(7.).child(card).child(
-        row()
-            .key("draft-usage")
-            .w_full()
-            .justify_end()
-            .items_center()
-            .px(8.)
-            .gap(10.)
-            .help("Mock plan usage and context")
-            .child(meter_label("5h 47%"))
-            .child(meter_label("wk 23%"))
-            .child(el().size(1., 12.).fill(t.line_2))
-            .child(context),
-    );
+    let mut wrap = col().w_full().gap(7.).child(card);
+    // The plan usage and context reading is the fixtures' own: a live window
+    // has none to draw here yet, and a made-up percentage beside a real
+    // composer would be a lie.
+    if s.source.server().preview() {
+        wrap = wrap.child(
+            row()
+                .key("draft-usage")
+                .w_full()
+                .justify_end()
+                .items_center()
+                .px(8.)
+                .gap(10.)
+                .help("Mock plan usage and context")
+                .child(meter_label("5h 47%"))
+                .child(meter_label("wk 23%"))
+                .child(el().size(1., 12.).fill(t.line_2))
+                .child(context),
+        );
+    }
     if let Some(message) = &s.message {
         wrap = wrap.child(
             text(message)
