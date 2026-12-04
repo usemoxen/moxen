@@ -1123,18 +1123,3 @@ fn the_runs_chrome_names_things_without_articles() {
         }
     }
 }
-
-#[test]
-fn debug_card() {
-    let rt = plan_app(true);
-    for element in rt.elements() {
-        if let Some(key) = &element.key
-            && key.contains("research-plan")
-        {
-            println!(
-                "{key} {:?} {:?} {:?}",
-                element.rect, element.text, element.path
-            );
-        }
-    }
-}
