@@ -60,8 +60,8 @@ fn the_tab_strip_carries_the_threads_own_counts() {
     );
     assert_eq!(
         tab_count(&s, Tab::Agents, id).as_deref(),
-        Some("2"),
-        "agents counts the thread's subagents"
+        Some("3"),
+        "agents counts the provider's subagents and the thread it delegated to"
     );
     assert_eq!(
         tab_count(&s, Tab::Background, id).as_deref(),
@@ -199,6 +199,47 @@ fn a_live_breakdown_keeps_its_own_numbers_and_categories() {
     // The fixture answers a breakdown (663k of 1M) and a snapshot (663k too);
     // the tab reads the breakdown, and its shares still add up.
     assert_eq!(tab_count(&s, Tab::Context, id).as_deref(), Some("66%"));
+}
+
+/// A delegated task is a thread of its own, and the Agents tab lists them:
+/// a live thread that delegated 26 tasks showed none of them, and its label
+/// carried no count, while the sidebar under it read "26 delegated".
+#[test]
+fn the_agents_tab_lists_the_threads_the_thread_delegated_to() {
+    let mut rt = runtime(crate::State::over(Box::new(
+        crate::fixtures::Fixtures::live(),
+    )));
+    rt.update(|s, _| {
+        s.open_overlay_thread(None);
+        open(s, "agents");
+    });
+    rt.frame(1. / 60.);
+    let drawn = texts(&rt);
+    assert!(
+        !drawn.iter().any(|text| text == "none yet"),
+        "the tab lists the threads instead of standing empty"
+    );
+    assert!(
+        drawn.iter().any(|text| text == "Delegated threads"),
+        "the section names what the rows are"
+    );
+    assert!(
+        drawn
+            .iter()
+            .any(|text| text.contains("Trace the retry path")),
+        "one row per delegated thread"
+    );
+    assert!(
+        drawn.iter().any(|text| text.contains("Opus 5.5")),
+        "each row names the model it runs"
+    );
+    // The strip's own label carries the count, as the sidebar's pill does.
+    let s = &rt.state;
+    assert_eq!(
+        tab_count(s, Tab::Agents, s.inspector.thread).as_deref(),
+        Some("26")
+    );
+    assert!(said(&rt, "Agents 26"), "the strip draws it");
 }
 
 /// The panel's plan section is a section, not a placeholder: a thread with no

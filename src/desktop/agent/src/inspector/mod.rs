@@ -6,7 +6,11 @@
 
 use std::collections::HashSet;
 
-use moxen_agent_data::{git::Patch, language::message, model::ThreadId};
+use moxen_agent_data::{
+    git::Patch,
+    language::message,
+    model::{Status, ThreadId},
+};
 use moxen_ui::{Theme, controls::button, tokens::type_};
 use rune::{El, ScrollSpec, TextEdit, col, el, row, text};
 
@@ -269,9 +273,22 @@ pub(crate) fn tab_count(s: &State, tab: Tab, id: ThreadId) -> Option<String> {
             _ => None,
         },
         Tab::Context => context::share(s, id).map(|share| format!("{share}%")),
+        // The threads the plan delegated to come first, then the provider's
+        // own subagents; while any of them runs, the count is how many run,
+        // as the TUI's strip reads it.
         Tab::Agents => {
-            let count = s.source.server().inspector(id).agents.len();
-            (count > 0).then(|| count.to_string())
+            let agents = s.source.server().inspector(id).agents.len();
+            let delegated = agents::delegated(s, id);
+            let running = delegated
+                .iter()
+                .filter(|row| row.status == Status::Running)
+                .count();
+            let total = agents + delegated.len();
+            match (running, total) {
+                (0, 0) => None,
+                (0, total) => Some(total.to_string()),
+                (running, _) => Some(running.to_string()),
+            }
         }
         Tab::Background => {
             let count = s.source.server().inspector(id).background_count;

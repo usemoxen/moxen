@@ -1,28 +1,85 @@
-//! The Agents tab: the subagents the thread delegated to, one flat row
-//! each with its state dot and elapsed time — the report the row opens is
-//! the transcript the data crate serves for it, never a summary of our
-//! own. A thread waiting on an approval carries its own amber line with
-//! the Review action.
+//! The Agents tab: the threads this one delegated to, then the provider's
+//! own subagents, one flat row each with its state and its age — the report
+//! a subagent's row opens is the transcript the data crate serves for it,
+//! never a summary of our own. A thread waiting on an approval carries its
+//! own amber line with the Review action.
 
 use moxen_agent_data::{
+    language::message,
     model::{Status, ThreadId},
     work::{Read, View},
 };
-use moxen_ui::{Theme, controls::button, tokens::type_};
+use moxen_ui::{
+    Theme,
+    controls::{self, button},
+    tokens::type_,
+};
 use rune::{El, col, el, row, text};
 
 use crate::State;
 
-use super::{status_dot, tasks};
+use super::{heading, status_dot, tasks};
+
+/// One thread the open thread delegated to, as its own row reads it: what it
+/// is called, how it stands, how old it is, and the model it runs.
+pub(crate) struct Delegated {
+    pub title: String,
+    pub status: Status,
+    pub age: String,
+    pub model: Option<String>,
+}
+
+/// The threads the open thread delegated to. A delegated task is a thread of
+/// its own, so the window already lists it: the tab reads the children the
+/// source hands back rather than asking the server for a second list.
+pub(crate) fn delegated(s: &State, id: ThreadId) -> Vec<Delegated> {
+    let server = s.source.server();
+    let threads = server.list_threads();
+    server
+        .children(id)
+        .into_iter()
+        .filter_map(|child| {
+            let thread = threads.get(child)?;
+            Some(Delegated {
+                title: thread.title.clone(),
+                status: thread.status,
+                age: thread.activity.clone(),
+                model: server
+                    .selection(child)
+                    .map(|selection| s.pickers.model_label(&selection.instance, &selection.model)),
+            })
+        })
+        .collect()
+}
 
 pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
     let data = s.source.server().inspector(id);
-    if data.agents.is_empty() {
+    let delegated = delegated(s, id);
+    if delegated.is_empty() && data.agents.is_empty() {
         return tasks::empty(theme);
     }
     let permission = s.source.server().permission(id);
     let mut out = col().key("inspector-agents").w_full().gap(4.);
+    if !delegated.is_empty() {
+        out = out.child(heading(
+            "agents-delegated",
+            message("side.delegated_threads_3be3"),
+            Some(&delegated.len().to_string()),
+            t,
+        ));
+        for (at, row) in delegated.iter().enumerate() {
+            out = out.child(delegated_row(at, row, t));
+        }
+    }
+    if !data.agents.is_empty() {
+        out = out.child(heading(
+            "agents-subagents",
+            message("side.subagents_in_this_thread_7d16"),
+            Some(&data.agents.len().to_string()),
+            t,
+        ));
+    }
     for (at, agent) in data.agents.iter().enumerate() {
         let open = s.inspector.agents_open.contains(&agent.id);
         let (color, filled) = match agent.status {
@@ -106,6 +163,57 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
             }
             out = out.child(body);
         }
+    }
+    out
+}
+
+/// One delegated thread's row: its state, its title and its age, with the
+/// model it runs on faint under them — the row the TUI's own agents tab
+/// draws, and the same one the sidebar's delegated list stands for.
+fn delegated_row(at: usize, delegated: &Delegated, t: moxen_ui::Palette) -> El {
+    let state = match delegated.status {
+        Status::Running | Status::Queued => controls::Status::Running,
+        Status::Idle | Status::Snoozed => controls::Status::Done,
+        Status::Error => controls::Status::Failed,
+        Status::Held => controls::Status::Waiting,
+    };
+    let (meta, ink) = match delegated.status {
+        Status::Held => (crate::words::needs_you(), t.state_wait_ink),
+        Status::Error => (crate::words::stopped(), t.state_fail_ink),
+        _ => (delegated.age.as_str(), t.ink_3),
+    };
+    let mut out = col()
+        .key(format!("agent-delegated-{at}"))
+        .w_full()
+        .gap(2.)
+        .py(4.)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.)
+                .px(8.)
+                .child(el().size(16., 16.).child(state.glyph(12., t)))
+                .child(
+                    text(delegated.title.trim())
+                        .font(type_::UI_MEDIUM)
+                        .color(t.ink_1)
+                        .grow(1.)
+                        .min_w(0.)
+                        .wrap(),
+                )
+                .child(text(meta).font(type_::SMALL).color(ink)),
+        );
+    if let Some(model) = delegated.model.as_deref().filter(|model| !model.is_empty()) {
+        out = out.child(
+            text(model)
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .w_full()
+                .min_w(0.)
+                .wrap()
+                .pl(32.),
+        );
     }
     out
 }
