@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 /// Every scenario `--fixture` accepts.
 pub const NAMES: &[&str] = &[
-    "long", "running", "approval", "failed", "top", "scroll", "empty", "loading",
+    "long", "running", "approval", "question", "failed", "top", "scroll", "empty", "loading",
 ];
 
 /// One usage window as the composer's status bar shows it.
@@ -61,6 +61,7 @@ pub fn get(name: &str) -> Fixture {
     match name {
         "running" => running(),
         "approval" => approval(),
+        "question" => question(),
         "failed" => failed(),
         "top" => top(),
         "scroll" => scroll(),
@@ -75,6 +76,14 @@ pub fn get(name: &str) -> Fixture {
 fn at(base: i64, secs: i64) -> String {
     chrono::DateTime::from_timestamp(base + secs, 0)
         .unwrap_or_default()
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+}
+
+/// An instant `secs` seconds ago, for the things a dock counts in minutes:
+/// "asked 2m ago" reads right at any hour of the day.
+fn past(secs: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::seconds(secs))
         .format("%Y-%m-%dT%H:%M:%SZ")
         .to_string()
 }
@@ -299,12 +308,12 @@ fn created(id: &str, started: i64, path: &str, body: &str) -> Value {
     )
 }
 
-/// An open tool approval.
-fn permission(id: &str, started: i64, tool: &str, detail: &str, why: &str) -> Value {
+/// An open tool approval, asked `asked_secs` seconds ago.
+fn permission(id: &str, asked_secs: i64, tool: &str, detail: &str, why: &str) -> Value {
     activity(
         id,
         "permission.requested",
-        at(BASE, started),
+        past(asked_secs),
         json!({
             "requestId": id,
             "toolName": tool,
@@ -510,7 +519,7 @@ fn long() -> Fixture {
     ));
     activities.push(permission(
         "p1",
-        252,
+        120,
         "Bash",
         "bun run db:migrate --env=staging --only 0042_upload_attempts",
         "Applies one migration, `0042_upload_attempts`, to the `staging` database. It creates a \
@@ -684,7 +693,7 @@ fn approval() -> Fixture {
         bun run scripts/verify.ts --all-shards";
     let request = permission(
         "p1",
-        252,
+        120,
         "Bash",
         long_command,
         "Applies one migration, `0042_upload_attempts`, to the `staging` database. It creates a \
@@ -702,6 +711,69 @@ fn approval() -> Fixture {
     activities.push(request);
     fixture.thread["activities"] = Value::Array(activities);
     fixture.permissions = permissions;
+    fixture
+}
+
+/// The same conversation, with the agent's own question waiting instead of an
+/// approval: two questions in one request, one of them multi-select, both open
+/// to an answer of the person's own.
+fn question() -> Fixture {
+    let mut fixture = long();
+    let ask = activity(
+        "a1",
+        "user-input.requested",
+        past(95),
+        json!({
+            "requestId": "a1",
+            "questions": [
+                {
+                    "id": "q1",
+                    "header": "Staging migration",
+                    "question": "Staging runs the old schema, so the retry test fails there. How \
+                                 should I proceed?",
+                    "options": [
+                        {
+                            "label": "Apply the migration to staging",
+                            "description": "One table, no rows changed",
+                            "value": "apply",
+                            "preview": "create table upload_attempts (\n  id integer primary key,\n  chunk_url text not null,\n  attempt integer not null\n);"
+                        },
+                        {
+                            "label": "Skip staging, run the test locally",
+                            "description": "Leaves staging on the old schema",
+                            "value": "local"
+                        },
+                        {
+                            "label": "Leave the test failing",
+                            "description": "Keeps the change out of staging for now",
+                            "value": "leave"
+                        }
+                    ],
+                    "multiSelect": false,
+                    "allowCustomAnswer": true
+                },
+                {
+                    "id": "q2",
+                    "header": "What to include",
+                    "question": "Which parts should the migration touch?",
+                    "options": [
+                        { "label": "The attempts table", "description": "New table, no backfill", "value": "table" },
+                        { "label": "The dashboard query", "description": "Reads the new table", "value": "query" }
+                    ],
+                    "multiSelect": true,
+                    "allowCustomAnswer": false
+                }
+            ]
+        }),
+    );
+    let mut activities = fixture.thread["activities"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    // A question wins the dock's slot over the approval, as it does in the TUI.
+    activities.push(ask);
+    fixture.thread["activities"] = Value::Array(activities);
+    fixture.asks = crate::pending::asks(&fixture.thread);
     fixture
 }
 
@@ -873,7 +945,56 @@ mod tests {
             if *name == "long" || *name == "top" || *name == "approval" {
                 assert_eq!(opened, 1, "{name} waits on one approval");
             }
+            if *name == "question" {
+                assert_eq!(
+                    fixture.asks.len(),
+                    1,
+                    "the question fixture waits on one ask"
+                );
+            }
         }
+    }
+
+    /// A question's options, its multi-select flag and its custom answer are
+    /// what the dock has to draw, so a fixture without them renders nothing.
+    #[test]
+    fn the_question_fixture_asks_two_questions_with_their_options() {
+        let fixture = question();
+        assert_eq!(fixture.asks.len(), 1);
+        let ask = &fixture.asks[0];
+        assert_eq!(ask.request, "a1");
+        assert_eq!(ask.questions.len(), 2);
+        let first = &ask.questions[0];
+        assert_eq!(first.header, "Staging migration");
+        assert_eq!(first.choices.len(), 3);
+        assert!(!first.multi && first.custom);
+        assert_eq!(first.choices[0].value, "apply");
+        assert!(
+            first.choices[0].preview.is_some(),
+            "the first option previews"
+        );
+        let second = &ask.questions[1];
+        assert!(second.multi && !second.custom);
+        assert_eq!(second.choices.len(), 2);
+        // A question keeps the dock's slot over the approval behind it.
+        assert_eq!(fixture.permissions.len(), 1);
+    }
+
+    /// The dock counts an approval's age, so the request carries an instant
+    /// close enough to now to read in minutes rather than months.
+    #[test]
+    fn a_fixture_approval_was_asked_minutes_ago() {
+        let fixture = approval();
+        let asked = fixture.permissions[0]
+            .asked_at
+            .as_deref()
+            .expect("an instant");
+        let now = chrono::Utc::now().timestamp_millis();
+        assert_eq!(
+            crate::pending::asked(asked, now).as_deref(),
+            Some("2m"),
+            "asked at {asked}"
+        );
     }
 
     #[test]

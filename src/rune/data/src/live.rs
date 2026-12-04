@@ -2114,6 +2114,15 @@ impl ThreadSource for ServerSource {
             queue: None,
         })
     }
+    fn thread_uuid(&self, id: ThreadId) -> Option<String> {
+        self.shared
+            .state
+            .lock()
+            .expect("live state")
+            .slots
+            .get(id)
+            .map(|slot| slot.uuid.clone())
+    }
     fn thread_at_uuid(&self, uuid: &str) -> Option<ThreadId> {
         self.shared
             .state
@@ -7122,6 +7131,7 @@ mod tests {
                         classification: None,
                         detail: None,
                         description: None,
+                        asked_at: None,
                     }],
                     asks: vec![],
                 },
@@ -7175,6 +7185,7 @@ mod tests {
                         classification: Some("command-execution".into()),
                         detail: Some("cargo test".into()),
                         description: None,
+                        asked_at: None,
                     }],
                     asks: vec![],
                 },

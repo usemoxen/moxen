@@ -661,6 +661,8 @@ pub struct Permission {
     pub detail: Option<String>,
     /// The agent's own reason, when the tool carries one.
     pub description: Option<String>,
+    /// When the request was made, ISO-8601, for the dock's "asked 2m ago".
+    pub asked_at: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -708,6 +710,8 @@ pub struct Question {
 pub struct Ask {
     pub request: String,
     pub questions: Vec<Question>,
+    /// When the request was made, ISO-8601, for the dock's "asked 2m ago".
+    pub asked_at: Option<String>,
 }
 
 /// What was answered to one question.
@@ -849,6 +853,11 @@ pub trait ThreadSource {
     /// Takes a waiting message back and returns its text, to edit it.
     fn take_queued(&mut self, id: ThreadId, key: &str) -> Option<Prompt>;
     /// The thread the wire id names, for opening a search result.
+    /// The thread's id on the wire, for the things that leave the app: a
+    /// notification's click, a link, an export's own name.
+    fn thread_uuid(&self, _: ThreadId) -> Option<String> {
+        None
+    }
     fn thread_at_uuid(&self, _uuid: &str) -> Option<ThreadId> {
         None
     }

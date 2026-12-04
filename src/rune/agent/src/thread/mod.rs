@@ -16,6 +16,7 @@ mod approval;
 mod blocks;
 mod composer;
 pub mod markdown;
+mod question;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -24,7 +25,7 @@ pub mod words;
 use std::collections::HashSet;
 
 use moxen_agent_data::{
-    model::{Message, Status, ThreadId, ThreadSource},
+    model::{Answer, Ask, Message, Status, ThreadId, ThreadSource},
     thread_fixtures::{self, Fixture},
     transcript::Row,
 };
@@ -32,7 +33,7 @@ use moxen_ui::{
     Theme, controls,
     tokens::{radius, type_},
 };
-use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, row, text};
 
 use crate::state::State;
 
@@ -73,6 +74,15 @@ pub struct Thread {
     /// The approval answered on this screen, if any. The dock keeps its
     /// answer visible; the fixture's server never settles the request.
     pub decision: Option<Decision>,
+    /// The question answered or dismissed here, by request id, until its
+    /// source stops asking it.
+    pub settled: Option<String>,
+    /// What has been answered so far, by question id.
+    pub answers: Vec<(String, Answer)>,
+    /// Which question of the request is showing.
+    pub picking: usize,
+    /// An answer of the person's own, while they type it.
+    pub custom: TextEdit,
     /// The viewport shows its bottom, so a growing reply is followed.
     pub at_bottom: bool,
     /// The viewport stands more than a screen above its bottom, so the
@@ -116,6 +126,10 @@ impl Thread {
             open,
             full,
             decision: None,
+            settled: None,
+            answers: vec![],
+            picking: 0,
+            custom: TextEdit::default(),
             at_bottom: true,
             far: false,
             stage,
@@ -144,6 +158,10 @@ impl Thread {
             open,
             full,
             decision: None,
+            settled: None,
+            answers: vec![],
+            picking: 0,
+            custom: TextEdit::default(),
             at_bottom: true,
             far: false,
             opened: None,
@@ -161,19 +179,53 @@ impl Thread {
         }
         let messages = source.messages(self.source_id);
         let arrived = sourced(&messages);
-        if arrived.len() == self.rows.len()
+        let facts = fact_fixture(source, self.source_id);
+        let same_rows = arrived.len() == self.rows.len()
             && arrived
                 .iter()
                 .zip(&self.rows)
-                .all(|(new, old)| new.message == old.message)
-        {
+                .all(|(new, old)| new.message == old.message);
+        // A request arriving or settling moves the dock, not the rows.
+        let asked = |fixture: &Fixture| {
+            (
+                fixture.permissions.first().map(|one| one.request.clone()),
+                fixture.asks.first().map(|one| one.request.clone()),
+            )
+        };
+        if same_rows && asked(&facts) == asked(&self.fixture) {
             return false;
         }
         self.rows = arrived;
         // The facts beside the rows move with them: a turn that started makes
         // the reply stream and the status line say how long it has run.
-        self.fixture = fact_fixture(source, self.source_id);
+        self.fixture = facts;
         self.blocks = blocks::project(&self.rows, &self.fixture);
+        // An answer given here lasts until its source stops asking: a request
+        // the server has settled is forgotten, and a new one shows at once.
+        let open = self
+            .fixture
+            .asks
+            .first()
+            .map(|ask| ask.request.clone())
+            .or_else(|| {
+                self.fixture
+                    .permissions
+                    .first()
+                    .map(|permission| permission.request.clone())
+            });
+        if self
+            .settled
+            .as_deref()
+            .is_some_and(|settled| open.as_deref() != Some(settled))
+        {
+            self.settled = None;
+            self.answers.clear();
+            self.picking = 0;
+            self.custom = TextEdit::default();
+        }
+        if self.decision.is_some() && self.fixture.permissions.is_empty() {
+            self.decision = None;
+        }
         true
     }
 
@@ -211,10 +263,156 @@ impl Thread {
         self.decision = Some(decision);
     }
 
+    /// The agent's question waiting, if the dock shows one. A question is
+    /// answered or dismissed here, and stays hidden until its source stops
+    /// asking it, so an answer never blinks back while the server catches up.
+    pub fn ask(&self) -> Option<&Ask> {
+        self.fixture
+            .asks
+            .first()
+            .filter(|ask| self.settled.as_deref() != Some(ask.request.as_str()))
+    }
+
+    /// Whether a question waits. It takes the dock's slot over an approval,
+    /// as it does in the TUI: a question blocks the agent just as hard.
+    pub fn asking(&self) -> bool {
+        self.ask().is_some()
+    }
+
+    /// What has been answered to one question, if anything.
+    pub fn answered(&self, question: &str) -> Option<&Answer> {
+        self.answers
+            .iter()
+            .find(|(id, _)| id == question)
+            .map(|(_, answer)| answer)
+    }
+
+    /// Answers one question: a single-select option answers it and moves on,
+    /// a multi-select option is a toggle the person keeps adding to.
+    pub fn pick(&mut self, source: &mut dyn ThreadSource, at: usize, value: &str) {
+        let Some(ask) = self.ask().cloned() else {
+            return;
+        };
+        let Some(question) = ask.questions.get(at).cloned() else {
+            return;
+        };
+        if question.multi {
+            let mut picked = match self.answered(&question.id) {
+                Some(Answer::Many(values)) => values.clone(),
+                _ => vec![],
+            };
+            if let Some(at) = picked.iter().position(|one| one == value) {
+                picked.remove(at);
+            } else {
+                picked.push(value.to_string());
+            }
+            let answer = if picked.is_empty() {
+                None
+            } else {
+                Some(Answer::Many(picked))
+            };
+            self.record(&question.id, answer);
+            return;
+        }
+        self.record(&question.id, Some(Answer::One(value.to_string())));
+        self.advance(source, &ask);
+    }
+
+    /// Sends an answer of the person's own for the question showing. The field
+    /// empties only when the answer went somewhere.
+    pub fn submit_custom(&mut self, source: &mut dyn ThreadSource) {
+        let Some(ask) = self.ask().cloned() else {
+            return;
+        };
+        let Some(question) = ask.questions.get(self.picking).cloned() else {
+            return;
+        };
+        let text = self.custom.text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.custom = TextEdit::default();
+        self.record(&question.id, Some(Answer::One(text)));
+        self.advance(source, &ask);
+    }
+
+    /// The multi-select question's Continue: on to the next question still
+    /// unanswered, or the whole request sent.
+    pub fn carry_on(&mut self, source: &mut dyn ThreadSource) {
+        if let Some(ask) = self.ask().cloned() {
+            self.advance(source, &ask);
+        }
+    }
+
+    /// Dismisses the agent's question — the one way out Escape has. An
+    /// approval has none: the dock's buttons are its only answer.
+    pub fn dismiss_ask(&mut self, source: &mut dyn ThreadSource) -> bool {
+        let Some(ask) = self.ask().cloned() else {
+            return false;
+        };
+        if let Some(id) = self.told() {
+            source.dismiss(id, &ask.request);
+        }
+        self.settled = Some(ask.request);
+        self.answers.clear();
+        self.picking = 0;
+        self.custom = TextEdit::default();
+        true
+    }
+
+    /// Answers the waiting approval, on the source when the rows came from one.
+    /// This is the dock's only way out: Escape never dismisses a permission.
+    pub fn answer_permission(&mut self, source: &mut dyn ThreadSource, decision: Decision) {
+        let request = self
+            .fixture
+            .permissions
+            .first()
+            .map(|permission| permission.request.clone());
+        self.answer(decision);
+        if let (Some(request), Some(id)) = (request, self.told()) {
+            source.decide(id, &request, decision.wire());
+        }
+    }
+
+    /// The thread's place in its source, when the rows came from one. A
+    /// fixture's dock is answered on screen only.
+    fn told(&self) -> Option<ThreadId> {
+        (self.origin == Origin::Source).then_some(self.source_id)
+    }
+
+    /// Sets or takes back one question's answer.
+    fn record(&mut self, question: &str, answer: Option<Answer>) {
+        self.answers.retain(|(id, _)| id != question);
+        if let Some(answer) = answer {
+            self.answers.push((question.to_string(), answer));
+        }
+    }
+
+    /// Moves to the first question still open, or sends the request once every
+    /// question has its answer.
+    fn advance(&mut self, source: &mut dyn ThreadSource, ask: &Ask) {
+        if let Some(next) = ask
+            .questions
+            .iter()
+            .position(|question| self.answered(&question.id).is_none())
+        {
+            self.picking = next;
+            self.custom = TextEdit::default();
+            return;
+        }
+        if let Some(id) = self.told() {
+            source.answer(id, &ask.request, self.answers.clone());
+        }
+        self.settled = Some(ask.request.clone());
+        self.answers.clear();
+        self.picking = 0;
+        self.custom = TextEdit::default();
+    }
+
     /// Rows the list holds: the conversation, plus the inline marker under it
     /// while an approval waits.
     fn count(&self) -> usize {
-        self.blocks.len() + usize::from(self.waiting())
+        self.blocks.len() + usize::from(self.waiting() || self.asking())
     }
 
     /// The elapsed time of the running turn, as the status line reads it.
@@ -316,10 +514,8 @@ fn fact_fixture(source: &dyn ThreadSource, id: ThreadId) -> Fixture {
             .and_then(|usage| usage.max)
             .unwrap_or_default(),
         thread: serde_json::json!({}),
-        // A source's waiting permissions arrive with its transcript's notices;
-        // the permission itself comes from the events, not the envelope.
-        permissions: vec![],
-        asks: vec![],
+        permissions: source.permission(id).into_iter().collect(),
+        asks: source.ask(id).into_iter().collect(),
     }
 }
 
@@ -478,12 +674,10 @@ fn stage(s: &State, theme: Theme, column: f32) -> El {
         .child(text(words::empty_body()).font(type_::UI).color(t.ink_3))
 }
 
-/// Escape closes overlays and nothing else: it never stops a running turn,
-/// and a permission request waits for an explicit answer. The transcript has
-/// no overlay of its own, so Escape does nothing here.
+/// Escape puts down the agent's question and nothing else: it never stops a
+/// running turn, and a permission request waits for an explicit answer.
 pub fn escape(s: &mut State) -> bool {
-    let _ = s;
-    false
+    s.thread.dismiss_ask(&mut s.inspector.source)
 }
 
 /// The thread's state in the titlebar, as the prototype's pill reads it.

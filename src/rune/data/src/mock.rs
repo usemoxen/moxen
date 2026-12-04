@@ -573,6 +573,7 @@ impl MockSource {
             classification: Some("command-execution".into()),
             detail: Some("cargo test --release capture::pipeline".into()),
             description: Some("Run the capture pipeline tests in release mode".into()),
+            asked_at: Some(past_iso(120)),
         });
         source.threads[2].status = Status::Running;
         source.threads[2].started_at = Some(Instant::now());
@@ -584,6 +585,7 @@ impl MockSource {
         };
         source.asks[3] = Some(Ask {
             request: "ask-1".into(),
+            asked_at: Some(past_iso(95)),
             questions: vec![
                 Question {
                     id: "scope".into(),
@@ -2053,6 +2055,9 @@ impl ThreadSource for MockSource {
     }
     fn search_state(&self) -> SearchState {
         self.search.clone()
+    }
+    fn thread_uuid(&self, id: ThreadId) -> Option<String> {
+        self.threads.get(id).map(|_| format!("mock-{id}"))
     }
     fn thread_at_uuid(&self, uuid: &str) -> Option<ThreadId> {
         uuid.strip_prefix("mock-")?

@@ -31,6 +31,15 @@ pub enum Decision {
 }
 
 impl Decision {
+    /// The value the server's `thread.permission.respond` reads.
+    pub fn wire(self) -> moxen_agent_data::model::Decision {
+        match self {
+            Self::Once => moxen_agent_data::model::Decision::Allow,
+            Self::Session => moxen_agent_data::model::Decision::AllowSession,
+            Self::Deny => moxen_agent_data::model::Decision::Deny,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Once => words::allow_once(),
@@ -524,7 +533,7 @@ pub fn row_at(s: &State, theme: Theme, i: usize, column: f32) -> El {
             },
             column,
         ),
-        None => waiting(theme),
+        None => waiting(s, theme),
     }
 }
 
@@ -1002,35 +1011,31 @@ fn task_card(theme: Theme, list: &[TaskNotice]) -> El {
 
 /// The inline marker under the conversation while an approval waits: the
 /// request itself is pinned above the composer, and this points at it.
-fn waiting(theme: Theme) -> El {
+fn waiting(s: &State, theme: Theme) -> El {
     let t = theme.palette();
-    controls::button(
-        row().h(30.).px(10.).items_center().gap(8.),
-        "paused-approval",
-        words::paused_for_approval(),
-        t,
-    )
-    .self_start()
-    .my(6.)
-    .radius(radius::FULL)
-    .fill(t.state_wait_soft)
-    .hover_fill(t.state_wait_soft)
-    .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
-        s.thread.far = false;
-        tx.scroll_to_bottom(super::TRANSCRIPT);
-    })
-    .child(controls::Status::Waiting.glyph(14., t))
-    .child(
-        text(words::paused_for_approval())
-            .font(type_::UI_MEDIUM)
-            .color(t.state_wait_ink),
-    )
-    .child(el().w(1.).h(14.).fill(t.state_wait_line))
-    .child(
-        row()
-            .items_center()
-            .gap(4.)
-            .child(text(words::review_below()).font(type_::UI).color(t.ink_2))
-            .child(icon(&crate::glyphs::ARROW_DOWN, 13.).color(t.ink_3)),
-    )
+    let (label, key) = if s.thread.asking() {
+        (words::paused_for_answer(), "paused-answer")
+    } else {
+        (words::paused_for_approval(), "paused-approval")
+    };
+    controls::button(row().h(30.).px(10.).items_center().gap(8.), key, label, t)
+        .self_start()
+        .my(6.)
+        .radius(radius::FULL)
+        .fill(t.state_wait_soft)
+        .hover_fill(t.state_wait_soft)
+        .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
+            s.thread.far = false;
+            tx.scroll_to_bottom(super::TRANSCRIPT);
+        })
+        .child(controls::Status::Waiting.glyph(14., t))
+        .child(text(label).font(type_::UI_MEDIUM).color(t.state_wait_ink))
+        .child(el().w(1.).h(14.).fill(t.state_wait_line))
+        .child(
+            row()
+                .items_center()
+                .gap(4.)
+                .child(text(words::review_below()).font(type_::UI).color(t.ink_2))
+                .child(icon(&crate::glyphs::ARROW_DOWN, 13.).color(t.ink_3)),
+        )
 }
