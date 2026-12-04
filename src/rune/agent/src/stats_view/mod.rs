@@ -8,8 +8,11 @@ use moxen_agent_data::{
     model::ThreadSource,
     stats::{self as usage, StatsRange},
 };
-use moxen_ui::{Palette, Theme, controls::button, field, marks, tokens::type_};
-use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
+use moxen_ui::{
+    Palette, Theme, controls, field, icons, marks,
+    tokens::{radius, type_},
+};
+use rune::{Align, Color, El, ScrollSpec, Side, col, el, icon, row, text};
 
 use crate::State;
 
@@ -36,7 +39,7 @@ impl Default for Ui {
     }
 }
 
-/// Open the screen, with the range the snapshot or the caller asked for.
+/// Open the popover, with the range the snapshot or the caller asked for.
 pub fn open(s: &mut State, range: Option<&str>) {
     s.stats.open = true;
     s.stats.range = match range {
@@ -46,21 +49,79 @@ pub fn open(s: &mut State, range: Option<&str>) {
     };
 }
 
-pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
+/// The sidebar footer's chart button: the same button opens and closes.
+pub fn toggle(s: &mut State) {
+    if s.stats.open {
+        s.stats.open = false;
+    } else {
+        open(s, None);
+    }
+}
+
+/// The stats popover: a large panel anchored above the sidebar footer's
+/// chart button, over the app the page behind it keeps. Escape, a click
+/// outside and the same button again all close it.
+pub fn popover(s: &State, theme: Theme, w: f32, h: f32) -> El {
     let t = theme.palette();
-    let Some(state) = s.stats.source.stats(s.stats.range) else {
-        return empty(theme);
+    let width = (w - 48.).clamp(760., 880.);
+    let inner = width - 40.;
+    let mut panel = col()
+        .key("stats-popover")
+        .w(width)
+        .max_h((h * 0.8).max(320.))
+        .radius(radius::LG)
+        .role("dialog")
+        .label(language::desktop("Stats", "Estadísticas"))
+        .fill(t.surface_float)
+        .focusable(true)
+        .no_focus_ring()
+        .modal_tx(true, |s: &mut State, _| s.stats.open = false)
+        .child(header(s, theme));
+    let answer = s.stats.source.stats(s.stats.range);
+    let body = match answer.as_deref().and_then(|state| state.data.as_ref()) {
+        // No data and no error: the read has not answered yet.
+        None if answer
+            .as_deref()
+            .and_then(|state| state.error.as_ref())
+            .is_none() =>
+        {
+            reading(theme)
+        }
+        None => answer_missing(
+            &answer
+                .as_deref()
+                .and_then(|state| state.error.clone())
+                .unwrap_or_default(),
+            theme,
+        ),
+        Some(data) if data.sessions == 0 && data.total_tokens == 0 => nothing_yet(theme),
+        Some(data) => content(s, data, theme, inner),
     };
-    let mut out = col().key("stats").w_full().grow(1.).min_h(0.).gap(16.);
-    out = out.child(header(s, theme));
-    let Some(data) = state.data.as_ref() else {
-        return answer_missing(&state.error, theme, height);
-    };
+    panel = panel.child(
+        col()
+            .key("stats-scroll")
+            .w_full()
+            .min_h(0.)
+            .shrink()
+            .scroll(ScrollSpec::default())
+            .scroll_edge_fade(16.)
+            .child(col().w_full().px(20.).py(16.).child(body)),
+    );
+    moxen_ui::tokens::Elevation::Float
+        .apply(panel, theme)
+        .focus_return("stats")
+        .anchored_fit("stats", Side::Top, Align::Start, 10.)
+}
+
+/// The panel's own content, once an answer holds something to read.
+fn content(s: &State, data: &usage::StatsData, theme: Theme, width: f32) -> El {
+    let t = theme.palette();
+    let mut out = col().key("stats").w_full().gap(16.);
     // The whole page: totals and the heatmap side by side, the day chart
     // under them, then the two tables.
     let mut top = row().w_full().gap(16.).items_start();
     top = top.child(col().grow(1.).min_w(0.).gap(16.).child(totals(data, theme)));
-    top = top.child(el().w(400.).child(heatmap_card(s, data, theme)));
+    top = top.child(el().w(340.).child(heatmap_card(s, data, theme)));
     out = out.child(top);
     out = out.child(daily_chart(s, data, theme, width));
     let mut tables = row().w_full().gap(16.).items_start();
@@ -76,22 +137,18 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         };
         out = out.child(text(note).font(type_::SMALL).color(t.ink_3).pl(4.));
     }
-    col()
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .fill(t.surface_canvas)
-        .child(scroller(out, height))
+    out
 }
 
-/// The title and the range segmented control, the TUI's own ranges.
+/// The title, the range segmented control and the close button — the one
+/// part of the panel that never scrolls.
 fn header(s: &State, theme: Theme) -> El {
     let t = theme.palette();
     let mut modes = row()
         .key("stats-ranges")
         .gap(2.)
         .padding(2.)
-        .radius(8.)
+        .radius(radius::MD)
         .fill(t.surface_sunk)
         .border_sides([1., 1., 1., 1.], t.line_1);
     for (range, key) in [
@@ -101,8 +158,8 @@ fn header(s: &State, theme: Theme) -> El {
     ] {
         let chosen = s.stats.range == range;
         modes = modes.child(
-            button(
-                row().h(24.).px(10.).items_center().radius(6.),
+            controls::button(
+                row().h(24.).px(10.).items_center().radius(radius::SM),
                 &format!("stats-range-{}", range.wire()),
                 message(key),
                 t,
@@ -126,6 +183,10 @@ fn header(s: &State, theme: Theme) -> El {
         .key("stats-header")
         .w_full()
         .items_center()
+        .gap(12.)
+        .px(20.)
+        .py(12.)
+        .border_sides([0., 0., 1., 0.], t.line_1)
         .child(
             text(language::desktop("Stats", "Estadísticas"))
                 .font(type_::TITLE)
@@ -134,17 +195,72 @@ fn header(s: &State, theme: Theme) -> El {
                 .min_w(0.),
         )
         .child(modes)
+        .child(
+            controls::icon_button(
+                "stats-close",
+                language::desktop("Close", "Cerrar"),
+                &icons::CLOSE,
+                t,
+                true,
+            )
+            .on_press(|s: &mut State| s.stats.open = false),
+        )
 }
 
-/// The page's own scroll area: only the content scrolls, never the header.
-fn scroller(content: El, height: f32) -> El {
+/// What the panel says while the read has not answered: the spinner is the
+/// words, until an answer arrives.
+fn reading(theme: Theme) -> El {
+    let t = theme.palette();
     col()
+        .key("stats-loading")
         .w_full()
-        .min_h(0.)
-        .scroll(ScrollSpec::default())
-        .scroll_edge_fade(8.)
-        .max_h(height)
-        .child(col().w_full().px(24.).py(20.).child(content))
+        .items_center()
+        .py(48.)
+        .child(
+            text(message("stats.loading"))
+                .font(type_::UI)
+                .color(t.ink_3),
+        )
+}
+
+/// What the panel says when the answer holds nothing: an account with no
+/// usage in this range yet.
+fn nothing_yet(theme: Theme) -> El {
+    let t = theme.palette();
+    col()
+        .key("stats-empty")
+        .w_full()
+        .items_center()
+        .gap(6.)
+        .py(48.)
+        .child(
+            text(message("stats.empty"))
+                .font(type_::UI_MEDIUM)
+                .color(t.ink_2),
+        )
+        .child(
+            text(language::desktop(
+                "Usage gathers here after the first turn.",
+                "El uso se acumula aquí tras el primer turno.",
+            ))
+            .font(type_::SMALL)
+            .color(t.ink_3),
+        )
+}
+
+/// What the panel says when the read could not answer: the server's own
+/// error, in a notice.
+fn answer_missing(error: &str, theme: Theme) -> El {
+    if error.is_empty() {
+        return reading(theme);
+    }
+    let t = theme.palette();
+    col().w_full().py(16.).child(field::inline_notice(
+        "stats-error",
+        &language::fill("stats.error", &[("{message}", error)]),
+        true,
+        t,
+    ))
 }
 
 /// The headline numbers: total tokens, cost, and the small facts the TUI
@@ -694,38 +810,6 @@ fn grouped(value: i64) -> String {
         out.push(byte as char);
     }
     out
-}
-
-/// What the page says when no answer has come: the error, or that there
-/// is nothing to count yet.
-fn answer_missing(error: &Option<String>, theme: Theme, height: f32) -> El {
-    let t = theme.palette();
-    let body = match error {
-        Some(error) => field::inline_notice(
-            "stats-error",
-            &language::fill("stats.error", &[("{message}", error)]),
-            true,
-            t,
-        ),
-        None => col().w_full().py(8.).child(
-            text(message("stats.empty"))
-                .font(type_::UI)
-                .color(t.ink_3)
-                .w_full()
-                .wrap(),
-        ),
-    };
-    col()
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .fill(t.surface_canvas)
-        .child(scroller(body, height))
-}
-
-/// The page without an answer at all.
-fn empty(theme: Theme) -> El {
-    answer_missing(&None, theme, 0.)
 }
 
 #[cfg(test)]

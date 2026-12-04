@@ -176,7 +176,47 @@ fn the_footer_reaches_stats_and_the_palette_reaches_the_work_screens() {
     rt.pointer_up(x, y);
     rt.frame(1. / 60.);
     assert!(rt.state.stats.open);
+    // The popover opens over the page, above the chart button it anchors
+    // to; the page behind keeps its own interactive state.
+    let panel = rt.presented("stats-popover").unwrap().0;
+    let button = rt.presented("stats").unwrap().0;
+    assert!(
+        panel[1] + panel[3] <= button[1] + 0.5,
+        "the popover sits above the chart button: {panel:?} over {button:?}"
+    );
+    assert!(
+        rt.presented("composer").is_some(),
+        "the page behind the popover stays"
+    );
+    // Escape closes it; the same button opens it again and toggles it shut.
     press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.stats.open, "Escape closes the stats popover");
+    let (x, y) = rt.find("stats").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(rt.state.stats.open);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(!rt.state.stats.open, "the same button toggles it shut");
+    // A click outside closes it too.
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(rt.state.stats.open);
+    rt.pointer_down(1380., 200.);
+    rt.pointer_up(1380., 200.);
+    rt.frame(1. / 60.);
+    assert!(!rt.state.stats.open, "a click outside closes the popover");
+    // The palette reaches the stats popover like the other work screens.
+    rt.update(|s, _| {
+        s.palette.show(s.source.server_mut());
+        s.palette.typed("stats usage", s.source.server_mut());
+    });
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(rt.state.stats.open, "the palette opens the stats popover");
     rt.update(|s, _| {
         s.stats.open = false;
         s.palette.show(s.source.server_mut());
@@ -281,9 +321,10 @@ fn a_running_thread_names_its_queue_in_the_title_bar() {
 /// Escape closes the topmost overlay, one per press. The table walks the
 /// whole stack open at once: the palette (the app's topmost popover),
 /// then the scrim a modal holds focus on closes itself (the servers
-/// screen, the settings window — rune's modal Escape), then the
-/// composer's pickers and the chip's menu, then the stats and research
-/// pages, then the inspector panel. The queue, the other experience
+/// screen, the settings window — rune's modal Escape), then the stats
+/// popover and the composer's pickers and the chip's menu (each its own
+/// modal, in the order the view mounts them), then the research page,
+/// then the inspector panel. The queue, the other experience
 /// screens and the settings window close the same way the servers
 /// screen does here.
 #[test]
@@ -311,11 +352,11 @@ fn escape_closes_the_topmost_overlay_in_the_layer_order() {
             !s.experience.servers_open
         }),
         ("then the settings window", &|s: &State| !s.settings.open),
+        ("then the stats popover", &|s: &State| !s.stats.open),
         ("then the composer's picker", &|s: &State| {
             s.pickers.open.is_none()
         }),
         ("then the chip's menu", &|s: &State| s.picker.is_none()),
-        ("then stats", &|s: &State| !s.stats.open),
         ("then research", &|s: &State| !s.research.open),
         ("then the inspector panel", &|s: &State| !s.inspector.open),
     ] {

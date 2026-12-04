@@ -517,9 +517,9 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                             language::desktop("Stats", "Estadísticas"),
                             &icons::CHART,
                             t,
-                            !s.stats.open,
+                            true,
                         )
-                        .on_press(|s: &mut State| stats_view::open(s, None)),
+                        .on_press(stats_view::toggle),
                     )
                     .child(
                         controls::icon_button("settings", "Settings", &icons::GEAR, t, true)
