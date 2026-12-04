@@ -307,7 +307,7 @@ fn run_contact_sheet(
             [236u8, 237, 240, 255]
         };
         let mut sheet = vec![0u8; (sheet_w * sheet_h * 4) as usize];
-        for chunk in sheet.chunks_exact_mut(4) {
+        for chunk in sheet.as_chunks_mut::<4>().0.iter_mut() {
             chunk.copy_from_slice(&bg);
         }
         for (idx, scene) in SceneId::ALL.into_iter().enumerate() {

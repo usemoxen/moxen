@@ -38,7 +38,7 @@ impl PostUniforms {
             self.opacity,
         ];
         let mut out = [0u8; 48];
-        for (v, chunk) in vals.iter().zip(out.chunks_exact_mut(4)) {
+        for (v, chunk) in vals.iter().zip(out.as_chunks_mut::<4>().0.iter_mut()) {
             chunk.copy_from_slice(&v.to_ne_bytes());
         }
         out

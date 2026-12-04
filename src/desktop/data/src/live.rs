@@ -4651,12 +4651,7 @@ fn read_protection(shared: &Arc<Shared>) {
 
 /// Usage stats for a range, read when the stats screen opens it.
 fn read_stats(shared: &Arc<Shared>, range: StatsRange) {
-    let fresh = shared.update(|state| {
-        if state.wire.is_none() || !state.stats_reads.insert(range) {
-            return false;
-        }
-        true
-    });
+    let fresh = shared.update(|state| state.wire.is_some() && state.stats_reads.insert(range));
     if !fresh {
         return;
     }
