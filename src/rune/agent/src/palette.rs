@@ -25,9 +25,7 @@ use moxen_ui::{
 };
 use rune::{El, TextEdit, TextStyle, Tx, el, icon, row, text};
 
-use crate::{
-    experience_view, glyphs, inspector, look, queue, research_view, state::State, stats_view, words,
-};
+use crate::{experience_view, glyphs, inspector, look, queue, state::State, stats_view, words};
 
 /// The inspector's tabs, named as the server names them.
 const PANELS: [&str; 5] = ["diff", "git", "context", "agents", "background"];
@@ -105,7 +103,6 @@ enum Action {
     Doctor,
     Servers,
     Queue,
-    Research,
     Stats,
     Theme,
 }
@@ -366,7 +363,6 @@ impl Palette {
             | Action::Doctor
             | Action::Servers
             | Action::Queue
-            | Action::Research
             | Action::Stats => {
                 self.close();
             }
@@ -702,39 +698,21 @@ impl Palette {
             keywords: "appearance light dark aspecto claro oscuro".into(),
         });
 
-        // The work screens: the queue behind a running turn, and the
-        // research runs.
+        // The work screens: the queue behind a running turn.
         let work = words::own("Work", "Trabajo").to_string();
-        for (key, label, glyph, action, keywords) in [
-            (
-                "queue",
-                words::message("queue.title").to_string(),
-                &glyphs::TERMINAL,
-                Action::Queue,
-                "queue queued work waiting held schedule",
-            ),
-            (
-                "research",
-                words::research_runs().to_string(),
-                &glyphs::RESEARCH,
-                Action::Research,
-                "research runs agents critics proposal",
-            ),
-        ] {
-            push(Entry {
-                key: key.into(),
-                label,
-                group: work.clone(),
-                kind: Kind::Command,
-                lead: Lead::Glyph(glyph),
-                subtitle: None,
-                hint: None,
-                keys: None,
-                confirm: false,
-                action,
-                keywords: keywords.into(),
-            });
-        }
+        push(Entry {
+            key: "queue".into(),
+            label: words::message("queue.title").to_string(),
+            group: work,
+            kind: Kind::Command,
+            lead: Lead::Glyph(&glyphs::TERMINAL),
+            subtitle: None,
+            hint: None,
+            keys: None,
+            confirm: false,
+            action: Action::Queue,
+            keywords: "queue queued work waiting held schedule".into(),
+        });
 
         // Help.
         for (key, label, glyph, action) in [
@@ -925,7 +903,6 @@ impl Palette {
                     Action::Doctor => experience_view::open_doctor(state),
                     Action::Servers => experience_view::open_servers(state),
                     Action::Queue => queue::open(state),
-                    Action::Research => research_view::open(state),
                     Action::Stats => stats_view::open(state, None),
                     _ => {}
                 }

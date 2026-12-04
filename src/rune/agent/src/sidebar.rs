@@ -11,9 +11,8 @@ use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
 use crate::{
     MOD, SIDEBAR,
     fixtures::Thread,
-    glyphs,
     state::{Picker, State, View},
-    words, {research_view, stats_view},
+    stats_view, words,
 };
 
 pub fn project_color(index: usize, t: Palette) -> Color {
@@ -356,6 +355,12 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         .pt(6.)
         .scroll(ScrollSpec::default())
         .gap(4.);
+    // A research run is one row of the list — its parent thread — with the
+    // roles it has out working indented under it (LOCAL-075). They lead the
+    // list while the run is going, whichever filter is showing.
+    if s.research_run.open {
+        list = list.child(crate::research_run::sidebar_family(s, t));
+    }
     let roots = || {
         snap.threads
             .iter()
@@ -504,17 +509,6 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                         false,
                     )
                     .on_press(|s: &mut State| s.toggle_picker(Picker::Search)),
-                )
-                .child(
-                    nav(
-                        "research",
-                        words::research_runs(),
-                        "",
-                        &glyphs::RESEARCH,
-                        t,
-                        s.research.open,
-                    )
-                    .on_press(research_view::open),
                 )
                 .child(el().h(4.))
                 .child(tabs),

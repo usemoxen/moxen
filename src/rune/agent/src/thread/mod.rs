@@ -549,6 +549,12 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 .child(stage(s, theme, column)),
         );
     }
+    // A research run's plan card rides at the foot of its parent's transcript,
+    // above the approval dock and the composer, until it is approved or
+    // cancelled (`research_run::plan`).
+    if let Some(card) = crate::research_run::card_view(s, theme, column, height) {
+        pane = pane.child(col().w_full().items_center().px(32.).pb(10.).child(card));
+    }
     if let Some(dock) = approval::dock(s, theme, column) {
         pane = pane.child(col().w_full().items_center().px(32.).pb(12.).child(dock));
     }

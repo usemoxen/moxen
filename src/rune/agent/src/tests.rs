@@ -228,17 +228,6 @@ fn the_footer_reaches_stats_and_the_palette_reaches_the_work_screens() {
     rt.update(|s, _| {
         crate::queue::close(s);
         s.palette.show(s.source.server_mut());
-        s.palette.typed("research runs", s.source.server_mut());
-    });
-    rt.frame(1. / 60.);
-    press(&mut rt, Key::Enter, Mods::default());
-    assert!(
-        rt.state.research.open,
-        "the palette opens the research runs"
-    );
-    rt.update(|s, _| {
-        s.research.open = false;
-        s.palette.show(s.source.server_mut());
         s.palette.typed("doctor", s.source.server_mut());
     });
     rt.frame(1. / 60.);
@@ -335,7 +324,6 @@ fn escape_closes_the_topmost_overlay_in_the_layer_order() {
         s.settings.open = true;
         s.stats.open = true;
         s.experience.servers_open = true;
-        s.research.open = true;
         s.picker = Some(crate::state::Picker::Project);
         s.pickers.open(crate::pickers::Kind::Model);
         s.palette.open = true;
@@ -357,7 +345,6 @@ fn escape_closes_the_topmost_overlay_in_the_layer_order() {
             s.pickers.open.is_none()
         }),
         ("then the chip's menu", &|s: &State| s.picker.is_none()),
-        ("then research", &|s: &State| !s.research.open),
         ("then the inspector panel", &|s: &State| !s.inspector.open),
     ] {
         press(&mut rt, Key::Escape, Mods::default());
@@ -369,7 +356,6 @@ fn escape_closes_the_topmost_overlay_in_the_layer_order() {
             && rt.state.picker.is_none()
             && !rt.state.experience.servers_open
             && !rt.state.stats.open
-            && !rt.state.research.open
             && !rt.state.settings.open
             && !rt.state.inspector.open,
         "every layer closed, one per press"

@@ -204,10 +204,6 @@ pub fn help() -> &'static str {
     own("Help", "Ayuda")
 }
 
-pub fn research_runs() -> &'static str {
-    own("Research runs", "Ejecuciones de investigación")
-}
-
 pub fn doctor() -> &'static str {
     own("Doctor", "Doctor")
 }

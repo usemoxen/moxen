@@ -32,6 +32,39 @@ const GRID: rune::Icon = rune::Icon {
     body: r#"<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3.6" y="3.6" width="6.8" height="6.8" rx="1.8"/><rect x="13.6" y="3.6" width="6.8" height="6.8" rx="1.8"/><rect x="3.6" y="13.6" width="6.8" height="6.8" rx="1.8"/><rect x="13.6" y="13.6" width="6.8" height="6.8" rx="1.8"/></g>"#,
 };
 
+/// How far a research turn goes: one researcher, or the orchestrated run whose
+/// plan card and panes this feature is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Single,
+    Multiple,
+}
+
+impl Scope {
+    /// The scope a research mode id and this setting make on the wire.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Single => "research",
+            Self::Multiple => "research-multiple",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => words::own("Single", "Simple"),
+            Self::Multiple => words::own("Multiple", "Múltiple"),
+        }
+    }
+
+    /// What the row says beside its name: whether the thread's view changes.
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::Single => words::own("the view stays", "la vista no cambia"),
+            Self::Multiple => words::own("the view fills up", "la vista se divide"),
+        }
+    }
+}
+
 /// Which picker is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -59,6 +92,9 @@ pub struct Pickers {
     catalog_error: Option<String>,
     pub selection: Selection,
     pub mode: usize,
+    /// Research is the one mode with a size: a single researcher, or the
+    /// orchestrated run. Only the run changes the view.
+    pub research_scope: Scope,
     pub permission: usize,
     pub open: Option<Kind>,
     pub cursor: usize,
@@ -84,6 +120,7 @@ impl Pickers {
             catalog_error,
             selection,
             mode: 0,
+            research_scope: Scope::Multiple,
             permission: 1,
             open: None,
             cursor: 0,
@@ -203,6 +240,16 @@ impl Pickers {
 
     pub fn model_name(&self) -> String {
         self.catalog.model_name(&self.selection)
+    }
+
+    /// The name the catalog gives one model, for a row outside the composer
+    /// (the research plan card's model dropdowns).
+    pub fn model_label(&self, instance: &str, model: &str) -> String {
+        self.catalog.model_name(&Selection {
+            instance: instance.to_string(),
+            model: model.to_string(),
+            options: vec![],
+        })
     }
 
     pub fn effort_label(&self) -> Option<String> {
@@ -384,9 +431,8 @@ impl Pickers {
                 if !provider.installed {
                     item = item.disabled(provider.unavailable().unwrap_or_default());
                 }
-                item = item.on_pick(move |state: &mut State, _| {
-                    state.pickers.choose_model(&instance, &slug)
-                });
+                item =
+                    item.on_pick(move |state: &mut State, _| state.choose_model(&instance, &slug));
                 menu = menu.item(item);
                 shown += 1;
             }
@@ -508,8 +554,38 @@ impl Pickers {
                     .tone(Tone::Muted)
                     .description(words::mode_description(id))
                     .checked(self.mode == index)
-                    .on_pick(move |state: &mut State, _| state.pickers.choose_mode(at)),
+                    .on_pick(move |state: &mut State, _| {
+                        // Research asks a second question, so its pick leaves
+                        // the menu open on how far to go.
+                        if INTERACTION_MODES[at].0 == "research" {
+                            state.pickers.mode = at;
+                            state.pickers.cursor = 0;
+                        } else {
+                            state.pickers.choose_mode(at);
+                        }
+                    }),
             );
+        }
+        // Research is the one mode with a size: picking it asks how far the
+        // turn should go, because only the multiple run changes the view.
+        if self.mode_id() == "research" {
+            menu = menu.group(words::own("How far to go", "Hasta dónde llegar"));
+            for (scope, key) in [
+                (Scope::Single, "research-single"),
+                (Scope::Multiple, "research-multiple"),
+            ] {
+                menu = menu.item(
+                    Item::new(key, scope.label())
+                        .glyph(&glyphs::RESEARCH)
+                        .tone(Tone::Muted)
+                        .meta(scope.note())
+                        .checked(self.research_scope == scope)
+                        .on_pick(move |state: &mut State, _| {
+                            state.pickers.research_scope = scope;
+                            state.pickers.close();
+                        }),
+                );
+            }
         }
         menu.build(theme)
     }
@@ -696,7 +772,15 @@ impl Pickers {
         })
         .hover_fill(t.overlay_hover)
         .expanded(self.open == Some(Kind::Mode))
-        .child(text(words::mode(id)).font(type_::UI_MEDIUM).color(ink))
+        .child(
+            text(if id == "research" {
+                format!("{} · {}", words::mode(id), self.research_scope.label())
+            } else {
+                words::mode(id).to_string()
+            })
+            .font(type_::UI_MEDIUM)
+            .color(ink),
+        )
         .child(icon(&icons::DOWN, 12.).color(t.ink_3))
         .on_press(|state: &mut State| state.pickers.open(Kind::Mode))
     }
