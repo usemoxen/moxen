@@ -4,8 +4,41 @@
 
 use moxen_agent_data::model::Status;
 use moxen_ui::Theme;
+use rune::{Env, Runtime, text::TextSystem};
 
 use super::{Tab, open, tab_count, tasks};
+
+/// The app's own window, headless, rendering the state it is handed.
+fn runtime(state: crate::State) -> Runtime<crate::State> {
+    let mut rt = Runtime::new(state, crate::view, (1440., 900.), Env::new(true, 2.));
+    rt.text = TextSystem::new(moxen_ui::tokens::FONTS, moxen_ui::tokens::FAMILIES);
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::key);
+    rt.frame(0.);
+    rt
+}
+
+/// Every text the frame drew.
+fn texts(rt: &Runtime<crate::State>) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter_map(|element| element.text)
+        .collect()
+}
+
+/// Every text drawn inside the element whose path holds `within`.
+fn texts_under(rt: &Runtime<crate::State>, within: &str) -> Vec<String> {
+    rt.elements()
+        .iter()
+        .filter(|element| element.path.contains(within))
+        .filter_map(|element| element.text.clone())
+        .collect()
+}
+
+/// Whether any text the frame drew holds `needle`.
+fn said(rt: &Runtime<crate::State>, needle: &str) -> bool {
+    texts(rt).iter().any(|text| text.contains(needle))
+}
 
 #[test]
 fn the_tab_strip_carries_the_threads_own_counts() {
@@ -123,4 +156,44 @@ fn the_tasks_chip_reopens_the_plan_the_chevron_collapsed() {
     assert!(s.inspector.open, "the chip opens the panel");
     assert!(s.inspector.tasks_open, "the chip expands the plan");
     assert_eq!(s.inspector.tab, Tab::Git, "the chip leaves the tab alone");
+}
+
+/// The panel's plan section is a section, not a placeholder: a thread with
+/// no plan draws nothing above the strip. A live thread had none, and the
+/// line that stood in for it read as the panel's own title.
+#[test]
+fn a_thread_with_no_plan_draws_nothing_above_the_strip() {
+    let mut rt = runtime(crate::State::default());
+    rt.update(|s, _| {
+        s.open_overlay_thread(None);
+        // Git, so the only thing that could say "none yet" is the section
+        // above the strip: the other tabs have empties of their own.
+        open(s, "git");
+    });
+    rt.frame(1. / 60.);
+    // The fixture's plan still draws its header and one line per step.
+    assert!(said(&rt, "Tasks"), "the plan stands when it exists");
+    assert!(
+        !texts_under(&rt, "inspector-tasks").is_empty(),
+        "the section draws the plan"
+    );
+    // The live-shaped source answers with no plan at all: the panel keeps
+    // the strip's tabs and draws no line above them.
+    let mut rt = runtime(crate::State::over(Box::new(
+        crate::fixtures::Fixtures::live(),
+    )));
+    rt.update(|s, _| {
+        s.open_overlay_thread(None);
+        open(s, "git");
+    });
+    rt.frame(1. / 60.);
+    assert!(
+        !said(&rt, "none yet"),
+        "nothing stands in for a plan the thread never had"
+    );
+    assert_eq!(
+        texts_under(&rt, "inspector-tasks"),
+        Vec::<String>::new(),
+        "the section draws no line of its own"
+    );
 }

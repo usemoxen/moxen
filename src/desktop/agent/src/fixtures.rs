@@ -325,6 +325,23 @@ impl Default for Fixtures {
         if live {
             server = server.with_live();
         }
+        Self::of(snapshot, server)
+    }
+}
+
+impl Fixtures {
+    /// The live-shaped fixture (`--fixture live`), for the stills and the
+    /// tests that pin what live data exposed: a parent with 26 delegated
+    /// children, no plan, no live context breakdown, and a row with no
+    /// branch under a title too long for it.
+    pub fn live() -> Self {
+        Self::of(
+            live_snapshot(),
+            moxen_agent_data::mock::MockSource::preview().with_live(),
+        )
+    }
+
+    fn of(snapshot: Snapshot, server: moxen_agent_data::mock::MockSource) -> Self {
         let listed = moxen_agent_data::model::ThreadSource::list_threads(&server).len();
         let (rows, threads) = pair(&snapshot, listed);
         Self {

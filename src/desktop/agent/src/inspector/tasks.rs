@@ -19,17 +19,14 @@ const SEGMENT: f32 = 33.;
 const SEGMENT_GAP: f32 = 3.5;
 
 /// The section the panel carries above its tab strip. Collapsed it hides
-/// whole, header included; with no plan yet it says so.
+/// whole, header included; a thread with no plan draws nothing at all —
+/// the strip's own tabs are what the panel has to say about the thread then,
+/// and a line saying "none yet" over them reads as the panel's title.
 pub fn section(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
     let data = s.source.server().inspector(id);
     if data.tasks.is_empty() {
-        return col()
-            .key("inspector-tasks")
-            .w_full()
-            .px(12.)
-            .pt(12.)
-            .child(empty(theme));
+        return col().key("inspector-tasks").w_full();
     }
     let mut out = col()
         .key("inspector-tasks")
