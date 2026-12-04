@@ -3,12 +3,13 @@
 //! and the by-provider and by-model tables, over the ranges the TUI offers.
 
 use moxen_agent_data::{
+    catalog::{Catalog, CatalogState},
     language::{self, message},
     stats::{self as usage, StatsRange},
 };
 use moxen_ui::{
     Palette, Theme, controls, field, icons, marks,
-    tokens::{radius, type_},
+    tokens::{self, radius, type_},
 };
 use rune::{Align, Color, El, ScrollSpec, Side, col, el, icon, row, text};
 
@@ -57,6 +58,10 @@ pub fn toggle(s: &mut State) {
 /// chart button, over the app the page behind it keeps. Escape, a click
 /// outside and the same button again all close it.
 pub fn popover(s: &State, theme: Theme, w: f32, h: f32) -> El {
+    // The tables size their columns from what their figures draw, measured in
+    // the fonts this frame lays out with. One scope for the whole panel keeps
+    // the measurements cached across frames.
+    let _fonts = rune::text::with_fonts(tokens::FONTS, tokens::FAMILIES);
     let t = theme.palette();
     let width = (w - 48.).clamp(760., 880.);
     let inner = width - 40.;
@@ -73,6 +78,11 @@ pub fn popover(s: &State, theme: Theme, w: f32, h: f32) -> El {
         .modal_tx(true, |s: &mut State, _| s.stats.open = false)
         .child(header(s, theme));
     let answer = s.source.server().stats(s.stats.range);
+    // The catalog names the providers and models the server only keys.
+    let catalog = match s.source.server().catalog() {
+        CatalogState::Ready(catalog) => Some(catalog),
+        _ => None,
+    };
     let body = match answer.as_deref().and_then(|state| state.data.as_ref()) {
         // No data and no error: the read has not answered yet.
         None if answer
@@ -90,7 +100,7 @@ pub fn popover(s: &State, theme: Theme, w: f32, h: f32) -> El {
             theme,
         ),
         Some(data) if data.sessions == 0 && data.total_tokens == 0 => nothing_yet(theme),
-        Some(data) => content(s, data, theme, inner),
+        Some(data) => content(s, data, theme, inner, catalog.as_deref()),
     };
     panel = panel.child(
         col()
@@ -100,8 +110,13 @@ pub fn popover(s: &State, theme: Theme, w: f32, h: f32) -> El {
             .shrink()
             .scroll(ScrollSpec::default())
             .scroll_edge_fade(16.)
+            .scroll_margin(16.)
             .child(col().w_full().px(20.).py(16.).child(body)),
     );
+    // The card keeps its own padding under the scrolling page, so a row
+    // halfway down is cut inside the card rather than against its bottom
+    // edge: the panel always ends whole.
+    panel = panel.child(el().w_full().h(16.));
     moxen_ui::tokens::Elevation::Float
         .apply(panel, theme)
         .focus_return("stats")
@@ -109,25 +124,41 @@ pub fn popover(s: &State, theme: Theme, w: f32, h: f32) -> El {
 }
 
 /// The panel's own content, once an answer holds something to read.
-fn content(s: &State, data: &usage::StatsData, theme: Theme, width: f32) -> El {
+fn content(
+    s: &State,
+    data: &usage::StatsData,
+    theme: Theme,
+    width: f32,
+    catalog: Option<&Catalog>,
+) -> El {
     let t = theme.palette();
-    let mut out = col().key("stats").w_full().gap(16.);
+    let mut out = col().key("stats-body").w_full().gap(16.);
     // The whole page: totals and the heatmap side by side, the day chart
     // under them, then the two tables.
     let mut top = row().w_full().gap(16.).items_start();
-    top = top.child(
-        col()
-            .grow(1.)
-            .min_w(0.)
-            .child(totals(data, theme, width - HEATMAP_W - 16.)),
-    );
+    top = top.child(col().grow(1.).min_w(0.).child(totals(
+        data,
+        theme,
+        width - HEATMAP_W - 16.,
+        catalog,
+    )));
     top = top.child(el().w(HEATMAP_W).child(heatmap_card(s, data, theme)));
     out = out.child(top);
-    out = out.child(daily_chart(s, data, theme, width));
+    out = out.child(daily_chart(s, data, theme, width, catalog));
     let mut tables = row().w_full().gap(16.).items_start();
     tables = tables
-        .child(col().grow(1.).min_w(0.).child(providers_table(data, theme)))
-        .child(col().grow(1.).min_w(0.).child(models_table(data, theme)));
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .child(providers_table(data, theme, catalog)),
+        )
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .child(models_table(data, theme, catalog)),
+        );
     out = out.child(tables);
     if data.cost_usd.is_some() {
         let note = if data.unpriced_turns > 0 {
@@ -266,7 +297,7 @@ fn answer_missing(error: &str, theme: Theme) -> El {
 /// The headline card: the two numbers the panel leads with — total tokens
 /// and cost — over the facts that describe them, four to a row with
 /// hairlines between.
-fn totals(data: &usage::StatsData, theme: Theme, width: f32) -> El {
+fn totals(data: &usage::StatsData, theme: Theme, width: f32, catalog: Option<&Catalog>) -> El {
     let t = theme.palette();
     let mut headline = row().w_full().items_end().gap(20.);
     headline = headline.child(fact_figure(
@@ -309,7 +340,10 @@ fn totals(data: &usage::StatsData, theme: Theme, width: f32) -> El {
         ),
         (
             message("stats.favoriteModel"),
-            data.favorite_model.clone().unwrap_or_else(|| "—".into()),
+            data.favorite_model
+                .as_deref()
+                .map(|key| model_label(key, catalog))
+                .unwrap_or_else(|| "—".into()),
         ),
         (language::desktop("Tokens a day", "Tokens al día"), per_day),
     ];
@@ -336,11 +370,14 @@ fn totals(data: &usage::StatsData, theme: Theme, width: f32) -> El {
                         .wrap(),
                 )
                 .child(
-                    text(value)
+                    // A model id or a number reads on one line: cut with an
+                    // ellipsis rather than broken at one of its hyphens.
+                    text(value.as_str())
                         .font(type_::UI_MEDIUM.features("'tnum' 1"))
                         .color(t.ink_1)
                         .w_full()
-                        .wrap(),
+                        .truncate()
+                        .help_when_truncated(value.as_str()),
                 ),
             );
         }
@@ -588,7 +625,13 @@ fn column_days(today: &str, columns: usize, per_column: i64, at: usize) -> (Stri
 /// Tokens per day as stacked columns, one colour a model, with the axis
 /// ticks, gridlines, a value under the pointer and the legend the chart
 /// carries.
-fn daily_chart(s: &State, data: &usage::StatsData, theme: Theme, width: f32) -> El {
+fn daily_chart(
+    s: &State,
+    data: &usage::StatsData,
+    theme: Theme,
+    width: f32,
+    catalog: Option<&Catalog>,
+) -> El {
     let t = theme.palette();
     let now_ms = jiff::Timestamp::now().as_millisecond();
     let today = usage::today_key(now_ms);
@@ -722,7 +765,7 @@ fn daily_chart(s: &State, data: &usage::StatsData, theme: Theme, width: f32) -> 
                 .gap(5.)
                 .child(el().size(8., 8.).radius(radius::XS).fill(color))
                 .child(
-                    text(bucket.model_name(other_count))
+                    text(bucket_label(bucket, other_count, catalog))
                         .font(type_::SMALL)
                         .color(t.ink_2),
                 ),
@@ -768,8 +811,34 @@ fn daily_chart(s: &State, data: &usage::StatsData, theme: Theme, width: f32) -> 
 
 /// The by-provider table: mark and name, the usage line under it, then
 /// sessions, tokens and cost in columns that line up with their heads.
-fn providers_table(data: &usage::StatsData, theme: Theme) -> El {
+fn providers_table(data: &usage::StatsData, theme: Theme, catalog: Option<&Catalog>) -> El {
     let t = theme.palette();
+    let buckets: Vec<&usage::Bucket> = data
+        .by_provider
+        .iter()
+        .filter(|bucket| bucket.tokens > 0)
+        .collect();
+    let sessions: Vec<String> = buckets
+        .iter()
+        .map(|bucket| grouped(bucket.sessions))
+        .collect();
+    let tokens: Vec<String> = buckets
+        .iter()
+        .map(|bucket| usage::format_count(bucket.tokens))
+        .collect();
+    let costs: Vec<String> = buckets.iter().map(|bucket| cost_text(bucket)).collect();
+    let widths = numeric_columns(
+        [
+            message("stats.sessions"),
+            language::desktop("Tokens", "Tokens"),
+            message("stats.cost"),
+        ],
+        [
+            (&sessions, type_::UI),
+            (&tokens, type_::UI_MEDIUM),
+            (&costs, type_::UI),
+        ],
+    );
     let head = table_head(
         "stats-providers-head",
         &[
@@ -778,51 +847,50 @@ fn providers_table(data: &usage::StatsData, theme: Theme) -> El {
             language::desktop("Tokens", "Tokens"),
             message("stats.cost"),
         ],
+        widths,
         t,
     );
     let mut rows = vec![head];
-    for bucket in data.by_provider.iter().filter(|b| b.tokens > 0) {
+    for (at, bucket) in buckets.iter().enumerate() {
+        let label = provider_label(&bucket.key, catalog);
+        let detail = usage_line(bucket);
         rows.push(
             row()
                 .key(format!("stats-provider-{}", bucket.key))
                 .w_full()
                 .items_center()
                 .gap(10.)
+                .px(16.)
                 .py(10.)
-                .child(provider_tile(&bucket.key, t))
+                .child(provider_tile(&bucket.key, &label, t))
                 .child(
                     col()
                         .grow(1.)
                         .min_w(0.)
                         .gap(2.)
                         .child(
-                            text(provider_name(&bucket.key))
+                            text(label.as_str())
                                 .font(type_::UI_MEDIUM)
                                 .color(t.ink_1)
-                                .w_full()
-                                .wrap(),
+                                .truncate()
+                                .help_when_truncated(label.as_str()),
                         )
                         .child(
-                            text(usage_line(bucket))
+                            text(detail.as_str())
                                 .font(type_::SMALL)
                                 .color(t.ink_3)
-                                .w_full()
-                                .wrap(),
+                                .truncate()
+                                .help_when_truncated(detail.as_str()),
                         ),
                 )
+                .child(table_value(&sessions[at], type_::UI, t.ink_2, widths[0]))
                 .child(table_value(
-                    &grouped(bucket.sessions),
-                    type_::UI,
-                    t.ink_2,
-                    44.,
-                ))
-                .child(table_value(
-                    &usage::format_count(bucket.tokens),
+                    &tokens[at],
                     type_::UI_MEDIUM,
                     t.ink_1,
-                    52.,
+                    widths[1],
                 ))
-                .child(table_value(&cost_text(bucket), type_::UI, t.ink_1, 60.)),
+                .child(table_value(&costs[at], type_::UI, t.ink_1, widths[2])),
         );
     }
     field::group(
@@ -836,9 +904,30 @@ fn providers_table(data: &usage::StatsData, theme: Theme) -> El {
 
 /// The by-model table: colour dot, name with the usage line and its share
 /// bar under it, then share, tokens and cost in columns.
-fn models_table(data: &usage::StatsData, theme: Theme) -> El {
+fn models_table(data: &usage::StatsData, theme: Theme, catalog: Option<&Catalog>) -> El {
     let t = theme.palette();
     let (buckets, other_count) = usage::top_models(&data.by_model, 4);
+    let shares: Vec<String> = buckets
+        .iter()
+        .map(|bucket| format!("{}%", (bucket.share.clamp(0., 1.) * 100.).round()))
+        .collect();
+    let tokens: Vec<String> = buckets
+        .iter()
+        .map(|bucket| usage::format_count(bucket.tokens))
+        .collect();
+    let costs: Vec<String> = buckets.iter().map(cost_text).collect();
+    let widths = numeric_columns(
+        [
+            language::desktop("Share", "Cuota"),
+            language::desktop("Tokens", "Tokens"),
+            message("stats.cost"),
+        ],
+        [
+            (&shares, type_::UI),
+            (&tokens, type_::UI_MEDIUM),
+            (&costs, type_::UI),
+        ],
+    );
     let head = table_head(
         "stats-models-head",
         &[
@@ -847,6 +936,7 @@ fn models_table(data: &usage::StatsData, theme: Theme) -> El {
             language::desktop("Tokens", "Tokens"),
             message("stats.cost"),
         ],
+        widths,
         t,
     );
     let mut rows = vec![head];
@@ -857,12 +947,15 @@ fn models_table(data: &usage::StatsData, theme: Theme) -> El {
             series_color(at, t)
         };
         let share = bucket.share.clamp(0., 1.);
+        let label = bucket_label(bucket, other_count, catalog);
+        let detail = usage_line(bucket);
         rows.push(
             row()
                 .key(format!("stats-model-{}", bucket.key))
                 .w_full()
                 .items_center()
                 .gap(10.)
+                .px(16.)
                 .py(10.)
                 .child(el().size(8., 8.).radius(radius::XS).fill(color).mt(1.))
                 .child(
@@ -871,18 +964,18 @@ fn models_table(data: &usage::StatsData, theme: Theme) -> El {
                         .min_w(0.)
                         .gap(4.)
                         .child(
-                            text(bucket.model_name(other_count))
+                            text(label.as_str())
                                 .font(type_::UI_MEDIUM)
                                 .color(t.ink_1)
-                                .w_full()
-                                .wrap(),
+                                .truncate()
+                                .help_when_truncated(label.as_str()),
                         )
                         .child(
-                            text(usage_line(bucket))
+                            text(detail.as_str())
                                 .font(type_::SMALL)
                                 .color(t.ink_3)
-                                .w_full()
-                                .wrap(),
+                                .truncate()
+                                .help_when_truncated(detail.as_str()),
                         )
                         .child(
                             // The bar grows to its share of the track, so
@@ -901,19 +994,14 @@ fn models_table(data: &usage::StatsData, theme: Theme) -> El {
                                 .child(el().h(4.).grow(((1. - share) * 1000.).round() as f32)),
                         ),
                 )
+                .child(table_value(&shares[at], type_::UI, t.ink_2, widths[0]))
                 .child(table_value(
-                    &format!("{}%", (share * 100.).round()),
-                    type_::UI,
-                    t.ink_2,
-                    36.,
-                ))
-                .child(table_value(
-                    &usage::format_count(bucket.tokens),
+                    &tokens[at],
                     type_::UI_MEDIUM,
                     t.ink_1,
-                    52.,
+                    widths[1],
                 ))
-                .child(table_value(&cost_text(bucket), type_::UI, t.ink_1, 60.)),
+                .child(table_value(&costs[at], type_::UI, t.ink_1, widths[2])),
         );
     }
     field::group(
@@ -925,20 +1013,28 @@ fn models_table(data: &usage::StatsData, theme: Theme) -> El {
     )
 }
 
-/// A table's numeric column: one value, right-aligned in a fixed-width
-/// column so every row lines up with its head.
+/// A table's numeric column: one value, right-aligned in a column wide
+/// enough for it, so every row lines up with its head and no figure reaches
+/// into the column beside it.
 fn table_value(value: &str, font: rune::TextStyle, ink: Color, width: f32) -> El {
     row().w(width).justify_end().child(
         text(value)
             .font(font.features("'tnum' 1"))
             .color(ink)
-            .wrap(),
+            .nowrap(),
     )
 }
 
-/// A table's own head row: the first label grows, the rest keep widths.
-fn table_head(key: &str, labels: &[&str], t: Palette) -> El {
-    let mut head = row().key(key).w_full().items_center().gap(10.).py(8.);
+/// A table's own head row: the first label grows, the rest keep the widths
+/// their column's values measured.
+fn table_head(key: &str, labels: &[&str], widths: [f32; 3], t: Palette) -> El {
+    let mut head = row()
+        .key(key)
+        .w_full()
+        .items_center()
+        .gap(10.)
+        .px(16.)
+        .py(8.);
     for (at, label) in labels.iter().enumerate() {
         if at == 0 {
             head = head.child(
@@ -951,17 +1047,54 @@ fn table_head(key: &str, labels: &[&str], t: Palette) -> El {
         } else {
             head = head.child(
                 row()
-                    .w(match at {
-                        1 => 44.,
-                        2 => 52.,
-                        _ => 60.,
-                    })
+                    .w(widths[at - 1])
                     .justify_end()
-                    .child(text(*label).font(type_::SMALL).color(t.ink_3)),
+                    .child(text(*label).font(type_::SMALL).color(t.ink_3).nowrap()),
             );
         }
     }
     head
+}
+
+/// The air a numeric column keeps past its widest head or figure.
+const COLUMN_PAD: f32 = 2.;
+
+/// How wide `value` draws in `font`, measured with the fonts the window lays
+/// out with, so a column sized from it is the width the row really draws.
+/// Callers of the table builders hold [`rune::text::with_fonts`] open on the
+/// app's own fonts.
+fn text_width(value: &str, font: rune::TextStyle) -> f32 {
+    rune::text::measure(value, &[], font, None).0
+}
+
+/// A numeric column's width: whichever of its head and its widest figure
+/// needs the most room, plus a little, so figures never touch.
+fn column_width(
+    head: &str,
+    head_font: rune::TextStyle,
+    values: &[String],
+    font: rune::TextStyle,
+) -> f32 {
+    let mut width = text_width(head, head_font);
+    for value in values {
+        width = width.max(text_width(value, font));
+    }
+    (width + COLUMN_PAD).ceil()
+}
+
+/// A table's three numeric columns, each measured from the values it holds:
+/// the heads draw in the small face, the figures in their own.
+fn numeric_columns(heads: [&str; 3], columns: [(&[String], rune::TextStyle); 3]) -> [f32; 3] {
+    let [
+        (first, first_font),
+        (second, second_font),
+        (third, third_font),
+    ] = columns;
+    [
+        column_width(heads[0], type_::SMALL, first, first_font),
+        column_width(heads[1], type_::SMALL, second, second_font),
+        column_width(heads[2], type_::SMALL, third, third_font),
+    ]
 }
 
 /// One of the palette's category colours, for a model's series.
@@ -978,32 +1111,149 @@ fn series_color(at: usize, t: Palette) -> Color {
     ][at % 8]
 }
 
-/// The provider's mark, or its monogram, as the settings pages draw it.
-fn provider_tile(kind: &str, t: Palette) -> El {
-    if let Some(mark) = marks::mark(kind) {
+/// The provider's mark, or its monogram, as the settings pages draw it. The
+/// kind that carries the mark is the provider a profile id belongs to, so
+/// `opencode/opencode-go` draws OpenCode's mark rather than its own id in an
+/// 18-point box.
+fn provider_tile(kind: &str, label: &str, t: Palette) -> El {
+    let family = provider_family_of(kind);
+    if let Some(mark) = marks::mark(family) {
         return el()
             .size(18., 18.)
             .center()
-            .child(icon(mark, 17.).color(marks::color(kind, t)));
+            .child(icon(mark, 17.).color(marks::color(family, t)));
     }
-    let mono = marks::monogram(kind).unwrap_or(kind);
+    let mono = match marks::monogram(family) {
+        Some(mono) => mono.to_string(),
+        None => initials(label),
+    };
     el().size(18., 18.)
         .center()
         .radius(radius::XS)
         .fill(t.overlay_hover)
-        .child(text(mono).font(type_::MICRO).color(marks::color(kind, t)))
+        .child(
+            text(mono)
+                .font(type_::MICRO)
+                .color(marks::color(family, t))
+                .truncate(),
+        )
 }
 
-/// The provider's own name, as the TUI's stats modal writes it.
-fn provider_name(kind: &str) -> String {
-    match kind {
-        "claude" => "Claude".into(),
+/// Two letters at most, the size an 18-point tile holds: the initials of a
+/// name's words, or its first letter alone.
+fn initials(label: &str) -> String {
+    let mut out = String::new();
+    for word in label.split(|c: char| !c.is_alphanumeric()) {
+        let Some(first) = word.chars().next() else {
+            continue;
+        };
+        out.extend(first.to_uppercase());
+        if out.chars().count() == 2 {
+            break;
+        }
+    }
+    if out.is_empty() {
+        "—".to_string()
+    } else {
+        out
+    }
+}
+
+/// The provider id a bucket key belongs to: `harness/modelstudio` is a
+/// Harness profile, `opencode` is itself.
+fn provider_family_of(kind: &str) -> &str {
+    kind.split('/').next().unwrap_or(kind)
+}
+
+/// A provider's short name, as the app's pickers and settings write it: the
+/// family's own name, spelled the way a person reads it.
+fn provider_family(head: &str) -> String {
+    match head {
+        "claude" | "claudeAgent" => "Claude".into(),
         "codex" => "Codex".into(),
         "chatgpt" => "ChatGPT".into(),
         "antigravity" | "agy" => "Antigravity".into(),
         "vibe" => "Mistral Vibe".into(),
-        "opencode" | "opencode/opencode" => "OpenCode".into(),
+        "opencode" => "OpenCode".into(),
+        "harness" => "Harness".into(),
+        "acp" => "ACP".into(),
         other => language::capitalized(other),
+    }
+}
+
+/// A provider bucket key as a person reads it: the app's short name for a
+/// provider it knows, the server's own display name for a profile it names,
+/// and otherwise the provider with its profile beside it, as `Harness ·
+/// modelstudio`. The catalog is the source of the display name, the same one
+/// the settings pages and the TUI's stats modal read.
+fn provider_label(kind: &str, catalog: Option<&Catalog>) -> String {
+    match kind {
+        "claude" | "claudeAgent" | "codex" | "chatgpt" | "antigravity" | "agy" | "vibe"
+        | "opencode" | "opencode/opencode" => return provider_family(provider_family_of(kind)),
+        "opencode/opencode-go" => return "OpenCode Go".into(),
+        _ => {}
+    }
+    let named = catalog.and_then(|catalog| {
+        catalog
+            .providers
+            .iter()
+            .find(|provider| provider.instance == kind)
+            .map(|provider| provider.name.trim())
+            .filter(|name| !name.is_empty())
+    });
+    if let Some(name) = named {
+        return name.to_string();
+    }
+    match kind.split_once('/') {
+        Some((head, tail)) if !tail.is_empty() => format!("{} · {}", provider_family(head), tail),
+        _ => provider_family(kind),
+    }
+}
+
+/// A model's own name: the name the catalog gives it when it has one.
+///
+/// A stats bucket keeps the model id a turn reported, which can carry the
+/// provider's own prefix (`claude-sonnet-5-5`) or a route the catalog slugs
+/// (`anthropic/claude-sonnet-5-5`), so an id matches a slug exactly, the
+/// slug's last segment, or the end of a slug at a `-`. An id no model claims
+/// is its own name.
+fn model_label(key: &str, catalog: Option<&Catalog>) -> String {
+    let Some(catalog) = catalog else {
+        return key.to_string();
+    };
+    let named: Vec<(&str, &str)> = catalog
+        .providers
+        .iter()
+        .flat_map(|provider| provider.models.iter())
+        .map(|model| (model.slug.as_str(), model.name.trim()))
+        .filter(|(_, name)| !name.is_empty())
+        .collect();
+    fn tail(slug: &str) -> &str {
+        slug.rsplit('/').next().unwrap_or(slug)
+    }
+    if let Some((_, name)) = named.iter().find(|(slug, _)| *slug == key) {
+        return (*name).to_string();
+    }
+    if let Some((_, name)) = named.iter().find(|(slug, _)| tail(slug) == key) {
+        return (*name).to_string();
+    }
+    if let Some((_, name)) = named.iter().find(|(slug, _)| {
+        let tail = tail(slug);
+        tail.len() >= 4
+            && key.ends_with(tail)
+            && key.as_bytes().get(key.len() - tail.len() - 1) == Some(&b'-')
+    }) {
+        return (*name).to_string();
+    }
+    key.to_string()
+}
+
+/// The words a table row shows for its bucket: the catalog's name for a
+/// model, the gathered rows' own words, or the id itself.
+fn bucket_label(bucket: &usage::Bucket, other_count: usize, catalog: Option<&Catalog>) -> String {
+    match bucket.key.as_str() {
+        usage::OTHER_KEY | "unknown" => bucket.model_name(other_count),
+        key => model_label(key, catalog),
     }
 }
 
@@ -1053,7 +1303,271 @@ fn grouped(value: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{chart_columns, column_days, cost_text, month_name, usage::Bucket, usage_line};
+    use moxen_ui::{marks, tokens::type_};
+
+    use super::{
+        bucket_label, chart_columns, column_days, column_width, cost_text, initials, model_label,
+        month_name, numeric_columns, provider_family_of, provider_label, text_width, usage::Bucket,
+        usage_line,
+    };
+
+    /// A catalog as the server answers `getConfig`, for the names the tables
+    /// read off it.
+    fn catalog(config: serde_json::Value) -> moxen_agent_data::catalog::Catalog {
+        moxen_agent_data::catalog::Catalog::from_config(&config).expect("a catalog")
+    }
+
+    /// The figures the live run reported: costs in the thousands, counts past
+    /// a billion, and a provider nobody priced.
+    fn crowded_costs() -> Vec<String> {
+        ["$2442.71+", "$1900.79+", "$1320.94+", "Unpriced"]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The old fixed cost column was 60 points, and "$2442.71+" draws wider
+    /// than that at the body size: the two figures ran together as
+    /// "11.5B$2442.71+".
+    #[test]
+    fn a_figure_wider_than_a_fixed_column_gets_its_own_room() {
+        let costs = crowded_costs();
+        let width = column_width("Cost", type_::SMALL, &costs, type_::UI);
+        assert!(
+            width > 60.,
+            "the cost column needs {width} points, not the 60 a fixed column kept"
+        );
+        for cost in &costs {
+            assert!(
+                width >= text_width(cost, type_::UI),
+                "{cost} would draw past its {width}-point column"
+            );
+        }
+    }
+
+    /// Every numeric column is as wide as the widest of its head and its
+    /// figures, which is what keeps two columns from ever sharing a point.
+    #[test]
+    fn a_numeric_column_fits_its_head_and_its_widest_figure() {
+        let heads = ["Sessions", "Tokens", "Cost"];
+        let sessions = vec!["1,443".to_string(), "185".to_string()];
+        let tokens = vec!["11.5B".to_string(), "588k".to_string()];
+        let costs = crowded_costs();
+        let widths = numeric_columns(
+            heads,
+            [
+                (&sessions, type_::UI),
+                (&tokens, type_::UI_MEDIUM),
+                (&costs, type_::UI),
+            ],
+        );
+        for (at, values) in [&sessions, &tokens, &costs].iter().enumerate() {
+            assert!(
+                widths[at] >= text_width(heads[at], type_::SMALL),
+                "{} needs room for its head",
+                heads[at]
+            );
+            for value in values.iter() {
+                assert!(
+                    widths[at] >= text_width(value, type_::UI),
+                    "{value} would draw past its {}-point column",
+                    widths[at]
+                );
+            }
+        }
+    }
+
+    /// Three measured columns and their gaps still leave a half-width table
+    /// a name column to draw in.
+    #[test]
+    fn measured_columns_still_leave_a_name_its_room() {
+        let costs = crowded_costs();
+        let sessions = vec!["1,443".to_string()];
+        let tokens = vec!["11.5B".to_string()];
+        let widths = numeric_columns(
+            ["Sessions", "Tokens", "Cost"],
+            [
+                (&sessions, type_::UI),
+                (&tokens, type_::UI_MEDIUM),
+                (&costs, type_::UI),
+            ],
+        );
+        // An 880-point popover: 20 points of padding each side, a 16-point
+        // gap between the two tables, 16 points of card padding each side,
+        // then the marker and its gap ahead of the name.
+        let table = (880. - 40. - 16.) / 2. - 32.;
+        let taken = widths[0] + widths[1] + widths[2] + 3. * 10. + 18. + 10.;
+        assert!(
+            table - taken > 80.,
+            "a name column keeps {} points of a {table}-point table",
+            table - taken
+        );
+    }
+
+    #[test]
+    fn a_provider_reads_by_its_short_name_or_by_its_own_profile() {
+        assert_eq!(provider_label("claude", None), "Claude");
+        assert_eq!(provider_label("claudeAgent", None), "Claude");
+        assert_eq!(provider_label("vibe", None), "Mistral Vibe");
+        assert_eq!(provider_label("opencode/opencode", None), "OpenCode");
+        assert_eq!(provider_label("opencode/opencode-go", None), "OpenCode Go");
+        assert_eq!(
+            provider_label("harness/modelstudio", None),
+            "Harness · modelstudio"
+        );
+        assert_eq!(provider_label("acp/local-agent", None), "ACP · local-agent");
+        assert_eq!(provider_label("harness", None), "Harness");
+        assert_eq!(provider_label("zai", None), "Zai");
+    }
+
+    #[test]
+    fn a_display_name_the_server_sends_names_its_profile() {
+        let catalog = catalog(serde_json::json!({"providers": [
+            {"instanceId": "harness/modelstudio", "driver": "harness",
+             "displayName": "Model Studio", "models": []},
+            {"instanceId": "zai", "driver": "harness", "displayName": "Z.ai", "models": []},
+            {"instanceId": "claudeAgent", "driver": "claudeAgent",
+             "displayName": "Claude Code", "models": []},
+        ]}));
+        assert_eq!(
+            provider_label("harness/modelstudio", Some(&catalog)),
+            "Model Studio"
+        );
+        assert_eq!(provider_label("zai", Some(&catalog)), "Z.ai");
+        // A provider the app already names keeps the short name its pickers
+        // and settings draw.
+        assert_eq!(provider_label("claude", Some(&catalog)), "Claude");
+        // A profile the catalog does not list still reads as one.
+        assert_eq!(
+            provider_label("harness/colab", Some(&catalog)),
+            "Harness · colab"
+        );
+    }
+
+    #[test]
+    fn the_tile_draws_the_providers_own_glyph_and_two_letters_at_most() {
+        // A profile draws its provider's mark, not its whole id in an
+        // 18-point box.
+        assert_eq!(provider_family_of("opencode/opencode-go"), "opencode");
+        assert!(marks::mark(provider_family_of("opencode/opencode-go")).is_some());
+        assert_eq!(provider_family_of("harness/modelstudio"), "harness");
+        assert!(marks::monogram(provider_family_of("harness/modelstudio")).is_some());
+        assert_eq!(initials("Harness · modelstudio"), "HM");
+        assert_eq!(initials("ACP · local-agent"), "AL");
+        assert_eq!(initials("Zai"), "Z");
+        assert_eq!(initials(""), "—");
+        for label in ["Harness · modelstudio", "a-very-long-profile-name"] {
+            assert!(
+                initials(label).chars().count() <= 2,
+                "{label} initials overflow the tile"
+            );
+        }
+    }
+
+    #[test]
+    fn a_model_reads_by_the_name_the_catalog_gives_it() {
+        let catalog = catalog(serde_json::json!({"providers": [
+            {"instanceId": "opencode", "driver": "opencode", "displayName": "OpenCode",
+             "models": [{"slug": "anthropic/claude-sonnet-5-5", "name": "Claude Sonnet 5.5"}]},
+            {"instanceId": "claudeAgent", "driver": "claudeAgent", "displayName": "Claude Code",
+             "models": [{"slug": "sonnet-5-5", "name": "Sonnet 5.5"}]},
+        ]}));
+        // The route OpenCode slugs, the id Claude Code reports, and the slug
+        // itself all find their model's name.
+        assert_eq!(
+            model_label("claude-sonnet-5-5", Some(&catalog)),
+            "Claude Sonnet 5.5"
+        );
+        assert_eq!(model_label("sonnet-5-5", Some(&catalog)), "Sonnet 5.5");
+        // A model no catalog lists keeps its id.
+        assert_eq!(model_label("zai-glm-5-3", Some(&catalog)), "zai-glm-5-3");
+        assert_eq!(model_label("claude-sonnet-5-5", None), "claude-sonnet-5-5");
+        // The gathered rows keep the app's own words for them.
+        assert_eq!(
+            bucket_label(
+                &Bucket {
+                    key: "unknown".into(),
+                    ..Bucket::default()
+                },
+                0,
+                Some(&catalog)
+            ),
+            "unknown model"
+        );
+        assert_eq!(
+            bucket_label(
+                &Bucket {
+                    key: "*other".into(),
+                    ..Bucket::default()
+                },
+                35,
+                Some(&catalog)
+            ),
+            "35 other models"
+        );
+    }
+
+    /// The app over the fixtures, drawn headless the way the window draws
+    /// it: the same view, poll and keys.
+    fn app(width: f32, height: f32) -> rune::Runtime<crate::State> {
+        let mut rt = rune::Runtime::new(
+            crate::State::default(),
+            crate::view,
+            (width, height),
+            rune::Env::new(true, 2.),
+        );
+        rt.text = rune::text::TextSystem::new(moxen_ui::tokens::FONTS, moxen_ui::tokens::FAMILIES);
+        rt.poll = Some(crate::poll);
+        rt.on_key = Some(crate::key);
+        rt.frame(0.);
+        rt
+    }
+
+    /// The popover's page scrolls: on a short window the tables sit past its
+    /// bottom, the wheel moves them into view, and the card ends with its own
+    /// padding rather than a row cut off against the edge.
+    #[test]
+    fn the_wheel_over_the_popover_reaches_its_last_rows() {
+        let mut rt = app(1200., 700.);
+        rt.update(|s, _| super::open(s, None));
+        // Long enough for the panel's entrance to settle.
+        for _ in 0..90 {
+            rt.frame(1. / 60.);
+        }
+        let (viewport, _) = rt.presented("stats-scroll").expect("the scroll area");
+        let (body, _) = rt.presented("stats-body").expect("the page");
+        assert!(
+            body[3] > viewport[3] + 100.,
+            "the page is taller than the popover: {} in {}",
+            body[3],
+            viewport[3]
+        );
+        let x = viewport[0] + viewport[2] / 2.;
+        let y = viewport[1] + viewport[3] / 2.;
+        let before = rt.presented("stats-provider-claude").expect("a row").0[1];
+        rt.wheel(x, y, -400.);
+        for _ in 0..40 {
+            rt.frame(1. / 60.);
+        }
+        let after = rt.presented("stats-provider-claude").expect("a row").0[1];
+        assert!(
+            after < before - 100.,
+            "the wheel scrolls the popover: row y {before} -> {after}"
+        );
+        // Past the end, the last of the page stops clear of the card's edge.
+        for _ in 0..8 {
+            rt.wheel(x, y, -400.);
+            for _ in 0..30 {
+                rt.frame(1. / 60.);
+            }
+        }
+        let (body, _) = rt.presented("stats-body").expect("the page");
+        let gap = (viewport[1] + viewport[3]) - (body[1] + body[3]);
+        assert!(
+            (16. ..=24.).contains(&gap),
+            "the card leaves {gap} points under the page's end"
+        );
+    }
 
     #[test]
     fn a_malformed_month_picks_the_nearest_name_instead_of_panicking() {
