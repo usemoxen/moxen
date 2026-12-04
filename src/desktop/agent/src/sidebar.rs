@@ -213,8 +213,8 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette) -> El {
             .color(marks::color(&thread.provider, t)),
         );
     } else {
-        // No checkout to name: the provider's mark alone, at the start of the
-        // line, rather than a lone glyph at the far edge.
+        // No checkout to name: the provider's mark and the thread's own
+        // summary line, never a mark standing alone on a line of its own.
         branch = branch
             .child(
                 icon(
@@ -223,7 +223,14 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette) -> El {
                 )
                 .color(marks::color(&thread.provider, t)),
             )
-            .child(el().grow(1.));
+            .child(
+                text(&thread.detail)
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+                    .grow(1.)
+                    .shrink()
+                    .truncate(),
+            );
     }
     let key = format!("thread-{}", thread.id);
     let id = thread.id.clone();
@@ -560,4 +567,45 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                     ),
             ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime, text::TextSystem};
+
+    use crate::State;
+
+    /// The app's own window, headless, at the width the sidebar fits.
+    fn runtime(state: State) -> Runtime<State> {
+        let mut rt = Runtime::new(state, crate::view, (1440., 900.), Env::new(true, 2.));
+        rt.text = TextSystem::new(moxen_ui::tokens::FONTS, moxen_ui::tokens::FAMILIES);
+        rt.poll = Some(crate::poll);
+        rt.on_key = Some(crate::key);
+        rt.frame(0.);
+        rt
+    }
+
+    /// Every text one row's branch line draws.
+    fn line(rt: &Runtime<State>, row: &str) -> Vec<String> {
+        rt.elements()
+            .iter()
+            .filter(|element| element.path.contains(row))
+            .filter(|element| element.path.contains("branch-provider"))
+            .filter_map(|element| element.text.clone())
+            .collect()
+    }
+
+    /// A row's second line is never a mark on its own: a live thread's
+    /// checkout is read on request, so the live row had no branch name and
+    /// drew the provider's glyph alone under its title.
+    #[test]
+    fn a_row_with_no_branch_names_its_provider_and_summary() {
+        // The fixture's rows all name their branch.
+        let rt = runtime(State::default());
+        assert_eq!(line(&rt, "thread-retry"), ["retry-backoff"]);
+        // A thread with no branch read carries the provider's mark and the
+        // thread's own summary line instead.
+        let rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::live())));
+        assert_eq!(line(&rt, "thread-live-parent"), ["Done"]);
+    }
 }
