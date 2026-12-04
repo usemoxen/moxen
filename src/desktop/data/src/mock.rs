@@ -15,6 +15,48 @@ use std::time::Instant;
 /// How many threads the fixtures hold.
 const FIXTURES: usize = 10;
 
+/// The live-shaped fixture's parent: a title long enough that the sidebar has
+/// to truncate it, as the thread of a long-running task does.
+const LIVE_TITLE: &str = "Retry every failed upload and keep the request log in step";
+
+/// The 26 tasks the live-shaped parent delegated: the Agents tab's rows.
+const LIVE_CHILDREN: [&str; 26] = [
+    "Trace the retry path",
+    "Read the upload queue",
+    "Check the backoff table",
+    "Find the duplicate sends",
+    "Measure the retry delay",
+    "Compare the log sinks",
+    "Write the retry test",
+    "Fix the chunk boundary",
+    "Audit the timeout maths",
+    "Review the flush order",
+    "Check the header parse",
+    "Count the dropped rows",
+    "Reproduce the double send",
+    "Narrow the request scope",
+    "Test a slow endpoint",
+    "Check the cancel path",
+    "Trace the log rotation",
+    "Verify the batch size",
+    "Read the sender tests",
+    "Fix the ordering bug",
+    "Measure the payload size",
+    "Check the retry ceiling",
+    "Document the retry rule",
+    "Run the upload suite",
+    "Compare the two runs",
+    "Summarise the change",
+];
+
+/// The threads the live fixture has long since settled, for the sidebar's
+/// footer count.
+const LIVE_SETTLED_TITLES: [&str; 3] = [
+    "Paginate the uploads index",
+    "Cover the disconnected reader",
+    "Trim the sidebar titles",
+];
+
 pub struct MockSource {
     threads: Vec<Thread>,
     messages: Vec<Vec<Message>>,
@@ -45,6 +87,9 @@ pub struct MockSource {
     card: Option<std::sync::Arc<CardState>>,
     /// Which stats answer the mock gives (`--fixture rich|sparse|empty|loading`).
     stats: StatsFixture,
+    /// The live-shaped fixture (`--fixture live`): no plan, no provider
+    /// subagents, no live breakdown, and a parent with delegated children.
+    live: bool,
     /// Project ids without their title override (rename keeps the id).
     renamed_projects: HashMap<String, String>,
     /// Project ids the person removed: listed nowhere, their threads stay.
@@ -586,6 +631,91 @@ impl MockSource {
         self
     }
 
+    /// The live-shaped fixture (`--fixture live`): one long-running parent
+    /// whose 26 delegated children are threads of their own, no plan and no
+    /// provider subagents, and the context reading its own snapshot carries
+    /// with no live breakdown behind it. These are the gaps the old fixtures
+    /// hid, because every one of them had a plan, a breakdown and subagents.
+    pub fn with_live(mut self) -> Self {
+        const CHILDREN: usize = 26;
+        let parent = Thread {
+            id: 0,
+            title: LIVE_TITLE.into(),
+            project: "harbor-api".into(),
+            status: Status::Idle,
+            activity: "1m".into(),
+            depth: 0,
+            settled: false,
+            model: "opus-5-5".into(),
+            started_at: None,
+            runtime_mode: "auto-accept-edits".into(),
+            interaction_mode: "default".into(),
+        };
+        let children: Vec<Thread> = LIVE_CHILDREN
+            .iter()
+            .enumerate()
+            .map(|(at, title)| Thread {
+                id: at + 1,
+                title: (*title).into(),
+                project: "harbor-api".into(),
+                status: Status::Idle,
+                activity: format!("{}m", 2 + at),
+                depth: 1,
+                settled: false,
+                model: "opus-5-5".into(),
+                started_at: None,
+                runtime_mode: "auto-accept-edits".into(),
+                interaction_mode: "default".into(),
+            })
+            .collect();
+        // A few threads long since settled, so the sidebar's footer counts
+        // something on the same screen the live thread stands on.
+        let settled: Vec<Thread> = LIVE_SETTLED_TITLES
+            .iter()
+            .enumerate()
+            .map(|(at, title)| Thread {
+                id: 1 + LIVE_CHILDREN.len() + at,
+                title: (*title).into(),
+                project: "harbor-api".into(),
+                status: Status::Idle,
+                activity: format!("{}d", 2 + at),
+                depth: 0,
+                settled: true,
+                model: "opus-5-5".into(),
+                started_at: None,
+                runtime_mode: "auto-accept-edits".into(),
+                interaction_mode: "default".into(),
+            })
+            .collect();
+        let count = 1 + children.len() + settled.len();
+        self.messages = (0..count)
+            .map(|id| {
+                let title = if id == 0 {
+                    LIVE_TITLE.to_string()
+                } else if id <= LIVE_CHILDREN.len() {
+                    LIVE_CHILDREN[id - 1].to_string()
+                } else {
+                    LIVE_SETTLED_TITLES[id - 1 - LIVE_CHILDREN.len()].to_string()
+                };
+                vec![Message::User {
+                    text: title,
+                    images: vec![],
+                }]
+            })
+            .collect();
+        self.threads = std::iter::once(parent)
+            .chain(children)
+            .chain(settled)
+            .collect();
+        self.running = vec![None; count];
+        self.queues = vec![vec![]; count];
+        self.selections = vec![opus(); count];
+        self.permissions = vec![None; count];
+        self.asks = vec![None; count];
+        self.live = true;
+        self
+    }
+
     pub fn new() -> Self {
         let fixtures = [
             (
@@ -732,6 +862,7 @@ impl MockSource {
             protection: std::sync::Arc::new(fixture_protection()),
             card: None,
             stats: StatsFixture::Default,
+            live: false,
             renamed_projects: HashMap::new(),
             removed_projects: HashSet::new(),
             search: SearchState::Idle,
@@ -1347,6 +1478,11 @@ impl ThreadSource for MockSource {
         self.threads[id].interaction_mode = interaction.into();
     }
     fn inspector(&self, _: ThreadId) -> Arc<InspectorData> {
+        // The live shape answered with no plan, no provider subagents and no
+        // background work: the panel has its own sections to fill.
+        if self.live {
+            return Arc::new(InspectorData::default());
+        }
         // One fixture panel answers for every thread: the preview shows the
         // same plan, subagents and background work whichever thread is open.
         Arc::new(InspectorData {
@@ -1365,12 +1501,34 @@ impl ThreadSource for MockSource {
         })
     }
     fn children(&self, id: ThreadId) -> Vec<ThreadId> {
+        if self.live {
+            // The parent's delegated tasks, each a thread of its own.
+            return if id == 0 {
+                (1..=LIVE_CHILDREN.len()).collect()
+            } else {
+                vec![]
+            };
+        }
         if id == 0 { vec![1] } else { vec![] }
     }
     fn context(&self, _: ThreadId) -> Option<Arc<ContextData>> {
+        // The live shape had no live breakdown read behind it: the Context
+        // tab must fall back to the snapshot the status line reads.
+        if self.live {
+            return None;
+        }
         Some(self.context.clone())
     }
     fn snapshot_usage(&self, _: ThreadId) -> Option<SnapshotUsage> {
+        if self.live {
+            return Some(SnapshotUsage {
+                used: 121_000,
+                max: Some(400_000),
+                threshold: Some(340_000),
+                cost: Some(0.42),
+                ..SnapshotUsage::default()
+            });
+        }
         Some(SnapshotUsage {
             used: 663_000,
             max: Some(1_000_000),

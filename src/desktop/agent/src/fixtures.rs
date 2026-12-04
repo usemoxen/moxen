@@ -312,14 +312,19 @@ impl Default for Fixtures {
             threads,
             machines: vec!["this machine".into(), "studio-mac".into()],
         };
+        let live = crate::state::arg_value("--fixture").as_deref() == Some("live");
+        let snapshot = if live { live_snapshot() } else { snapshot };
         // The guide case only marks the onboarding not completed: the
         // app's source is a first run, so the guide opens over the app
         // until it is finished.
-        let server = moxen_agent_data::mock::MockSource::preview()
+        let mut server = moxen_agent_data::mock::MockSource::preview()
             .with_experience(["--mock-experience".to_string(), "guide".to_string()])
             .with_stats(moxen_agent_data::mock::StatsFixture::from_flag(
                 crate::state::arg_value("--fixture").as_deref(),
             ));
+        if live {
+            server = server.with_live();
+        }
         let listed = moxen_agent_data::model::ThreadSource::list_threads(&server).len();
         let (rows, threads) = pair(&snapshot, listed);
         Self {
@@ -329,6 +334,75 @@ impl Default for Fixtures {
             rows,
             threads,
         }
+    }
+}
+
+/// The sidebar the live run showed (`--fixture live`): one long-running
+/// parent with 26 delegated children under it, and a few threads long since
+/// settled. Its row has no branch — a live window reads the checkout on
+/// request — and a title the sidebar has to truncate, which is exactly the
+/// pair of facts the older fixtures, every one with a branch and a short
+/// title, never held.
+fn live_snapshot() -> Snapshot {
+    let parent = Thread {
+        id: "live-parent".into(),
+        project: 0,
+        title: "Retry every failed upload and keep the request log in step".into(),
+        detail: "Done".into(),
+        age: "1m".into(),
+        status: Status::Done,
+        branch: String::new(),
+        worktree: false,
+        provider: "claude".into(),
+        parent: None,
+        settled: false,
+    };
+    let children: Vec<Thread> = (1..=26)
+        .map(|at| Thread {
+            id: format!("live-child-{at}"),
+            project: 0,
+            title: format!("Delegated task {at}"),
+            detail: "Done".into(),
+            age: format!("{}m", at),
+            status: Status::Done,
+            branch: "main".into(),
+            worktree: false,
+            provider: "claude".into(),
+            parent: Some("live-parent".into()),
+            settled: false,
+        })
+        .collect();
+    let settled: Vec<Thread> = [
+        "Paginate the uploads index",
+        "Cover the disconnected reader",
+        "Trim the sidebar titles",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(at, title)| Thread {
+        id: format!("live-settled-{at}"),
+        project: 0,
+        title: title.into(),
+        detail: "Done".into(),
+        age: format!("{}d", 2 + at),
+        status: Status::Done,
+        branch: "main".into(),
+        worktree: false,
+        provider: "claude".into(),
+        parent: None,
+        settled: true,
+    })
+    .collect();
+    Snapshot {
+        projects: vec![Project {
+            name: "harbor-api".into(),
+            branch: "main".into(),
+        }],
+        threads: std::iter::once(parent)
+            .chain(children)
+            .chain(settled)
+            .collect(),
+        machines: vec!["this machine".into()],
     }
 }
 

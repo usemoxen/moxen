@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 /// Every scenario `--fixture` accepts.
 pub const NAMES: &[&str] = &[
     "long", "running", "approval", "question", "failed", "top", "scroll", "empty", "loading",
+    "live",
 ];
 
 /// One usage window as the composer's status bar shows it.
@@ -68,6 +69,7 @@ pub fn get(name: &str) -> Fixture {
         "scroll" => scroll(),
         "empty" => empty(),
         "loading" => loading(),
+        "live" => live(),
         _ => long(),
     }
 }
@@ -1154,6 +1156,46 @@ fn loading() -> Fixture {
     let mut fixture = empty();
     fixture.title = "Restore drafts after reconnecting".into();
     fixture
+}
+
+/// The thread the live run showed, as a still: a long-running parent whose
+/// title overflows the sidebar row, a checkout with no branch read, no plan
+/// windows, and the context the status line and the Context tab share. The
+/// fixtures never had this shape — every one of them named a branch, a meter
+/// and a plan — so the gaps it shows stayed hidden.
+fn live() -> Fixture {
+    let messages = vec![
+        user(
+            "m1",
+            "Work through the issues in the review: the linear list, the rune\nthreads and the design prototypes. Say which.",
+            at(BASE, 0),
+        ),
+        assistant(
+            "m2",
+            "The linear list holds three issues and the rune threads two. I'll take them in\nthe order they were filed and check each one against the app.",
+            at(BASE, 180),
+        ),
+    ];
+    let thread = envelope(messages, vec![], vec![]);
+    Fixture {
+        project: "harbor-api".into(),
+        title: "Retry every failed upload and keep the request log in step".into(),
+        // No checkout was read: the row and the status line have no branch.
+        branch: String::new(),
+        model: "Opus 5.5".into(),
+        driver: "claude".into(),
+        status: Status::Idle,
+        uncommitted: 0,
+        elapsed: None,
+        // A live window has no plan usage to draw.
+        meters: vec![],
+        context_percent: 30,
+        context_used: 121_000,
+        context_size: 400_000,
+        permissions: vec![],
+        asks: vec![],
+        thread,
+    }
 }
 
 #[cfg(test)]
