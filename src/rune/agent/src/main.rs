@@ -379,7 +379,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if s.research.open {
         language::message("run.title").to_string()
     } else {
-        title.map_or("New thread".to_string(), |t| t.title.clone())
+        title.map_or_else(
+            || language::message("palette.newThread").to_string(),
+            |t| t.title.clone(),
+        )
     };
     if s.screen == state::Screen::Thread {
         bar = bar
@@ -501,9 +504,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .gap(12.)
                         .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
                         .child(
-                            text("Mock thread · transcript not connected")
-                                .font(type_::UI)
-                                .color(t.ink_3),
+                            text(language::desktop(
+                                "Mock thread · transcript not connected",
+                                "Hilo de muestra · transcripción sin conectar",
+                            ))
+                            .font(type_::UI)
+                            .color(t.ink_3),
                         ),
                 );
                 if s.inspector.open {

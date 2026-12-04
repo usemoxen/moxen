@@ -11,7 +11,7 @@ use rune::{
 use crate::{
     MOD, TITLEBAR, look, pickers,
     sidebar::project_color,
-    state::{ENVIRONMENTS, Picker, State},
+    state::{Picker, State},
     words,
 };
 
@@ -108,13 +108,13 @@ fn headline(s: &State, theme: Theme, width: f32) -> El {
             s,
             theme,
             Picker::Environment,
-            ENVIRONMENTS[s.environment],
+            &crate::state::environments()[s.environment],
             "in",
             ".",
             icon(&icons::WORKTREE, 22.).color(t.ink_2),
         ),
     ];
-    let mut wording = format!("{}. Let's start a thread\n", s.greeting);
+    let mut wording = format!("{}{}\n", s.greeting, words::lets_start_a_thread());
     let mut used = 0.;
     let mut offsets = [0; 3];
     // Rune's inline boxes do not form break opportunities on a whitespace-only line.
@@ -347,7 +347,7 @@ fn editor(s: &State, theme: Theme) -> El {
 
 fn recent(s: &State, t: Palette, narrow: bool) -> El {
     let snap = s.source.snapshot();
-    let head = format!("Recent in {}", snap.projects[s.project].name);
+    let head = words::recent_in(&snap.projects[s.project].name);
     let mut list = col().key("recent").w_full().child(
         row()
             .h(32.)
@@ -462,7 +462,7 @@ fn search(s: &State, theme: Theme, sidebar_open: bool) -> El {
         .padding(8.)
         .gap(3.)
         .role("dialog")
-        .label("Search threads")
+        .label(words::search_threads())
         .radius(radius::LG)
         .fill(t.surface_float)
         .modal(true, |s: &mut State| s.picker = None);
@@ -485,8 +485,8 @@ fn search(s: &State, theme: Theme, sidebar_open: bool) -> El {
                     .key("search-query")
                     .single_line()
                     .w_full()
-                    .label("Search threads")
-                    .placeholder("Search mock threads…", t.ink_3)
+                    .label(words::search_threads())
+                    .placeholder(words::search_threads_hint(), t.ink_3)
                     .caret(t.ink_1, t.accent_soft)
                     .autofocus()
                     .on_edit(|s: &mut State| &mut s.query)
@@ -498,7 +498,11 @@ fn search(s: &State, theme: Theme, sidebar_open: bool) -> El {
             ),
     );
     if results.peek().is_none() {
-        panel = panel.child(text("No matches").font(type_::SMALL).color(t.ink_3));
+        panel = panel.child(
+            text(words::no_thread_matches())
+                .font(type_::SMALL)
+                .color(t.ink_3),
+        );
     }
     for thread in results {
         let id = thread.id.clone();
@@ -545,7 +549,7 @@ pub fn popup(s: &State, theme: Theme, picker: Picker, sidebar_open: bool) -> El 
         ),
         Picker::Environment => (
             words::own("Environment", "Entorno"),
-            vec![ENVIRONMENTS[0].into(), checkout],
+            vec![crate::state::environments()[0].clone(), checkout],
             s.environment,
             292.,
         ),

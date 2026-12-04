@@ -36,7 +36,14 @@ pub enum Screen {
     Thread,
 }
 
-pub const ENVIRONMENTS: &[&str] = &["a new worktree", "the checkout"];
+/// The environments in the language the app resolved, for the chips and
+/// the menu both.
+pub fn environments() -> [String; 2] {
+    [
+        crate::words::new_worktree().to_string(),
+        crate::words::the_checkout().to_string(),
+    ]
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Picker {
@@ -172,10 +179,10 @@ impl Default for State {
             environment: 0,
             backdrop: None,
             greeting: match jiff::Zoned::now().hour() {
-                0..=4 => "Still up",
-                5..=11 => "Good morning",
-                12..=17 => "Good afternoon",
-                _ => "Good evening",
+                0..=4 => crate::words::still_up(),
+                5..=11 => crate::words::good_morning(),
+                12..=17 => crate::words::good_afternoon(),
+                _ => crate::words::good_evening(),
             },
         }
     }
@@ -348,7 +355,7 @@ impl State {
         let draft = Draft {
             project: self.project,
             machine: snap.machines[self.machine].clone(),
-            environment: ENVIRONMENTS[self.environment].into(),
+            environment: environments()[self.environment].clone(),
             mode: crate::words::mode(self.pickers.mode_id()),
             model: self.pickers.model_name(),
             effort: self.pickers.effort_label().unwrap_or_default(),

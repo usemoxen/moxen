@@ -220,6 +220,94 @@ pub fn servers() -> &'static str {
     own("Servers", "Servidores")
 }
 
+pub fn search() -> &'static str {
+    own("Search", "Buscar")
+}
+
+pub fn projects() -> &'static str {
+    own("Projects", "Proyectos")
+}
+
+pub fn this_project() -> &'static str {
+    own("This project", "Este proyecto")
+}
+
+pub fn settled() -> &'static str {
+    message("search.settled")
+}
+
+pub fn needs_you() -> &'static str {
+    own("Needs you", "Te necesita")
+}
+
+pub fn stopped() -> &'static str {
+    own("Stopped", "Detenido")
+}
+
+pub fn delegated(count: usize) -> String {
+    if count == 1 {
+        own("1 delegated", "1 delegada").to_string()
+    } else {
+        format!("{count} {}", own("delegated", "delegadas"))
+    }
+}
+
+pub fn waiting_count(count: usize) -> String {
+    format!("{count} {}", own("needs you", "necesitan respuesta"))
+}
+
+pub fn running_count(count: usize) -> String {
+    format!("{count} {}", own("running", "en curso"))
+}
+
+pub fn done_count(count: usize) -> String {
+    format!("{count} {}", own("done", "terminadas"))
+}
+
+pub fn lets_start_a_thread() -> &'static str {
+    own(". Let's start a thread", ". Empecemos un hilo")
+}
+
+pub fn recent_in(project: &str) -> String {
+    format!("{} {}", own("Recent in", "Recientes en"), project)
+}
+
+pub fn no_thread_matches() -> &'static str {
+    own("No matches", "Sin coincidencias")
+}
+
+pub fn search_threads() -> &'static str {
+    own("Search threads", "Buscar hilos")
+}
+
+pub fn search_threads_hint() -> &'static str {
+    own("Search mock threads…", "Buscar hilos de muestra…")
+}
+
+pub fn still_up() -> &'static str {
+    own("Still up", "Aún despierto")
+}
+
+pub fn good_morning() -> &'static str {
+    own("Good morning", "Buenos días")
+}
+
+pub fn good_afternoon() -> &'static str {
+    own("Good afternoon", "Buenas tardes")
+}
+
+pub fn good_evening() -> &'static str {
+    own("Good evening", "Buenas noches")
+}
+
+pub fn new_worktree() -> &'static str {
+    own("a new worktree", "un worktree nuevo")
+}
+
+pub fn the_checkout() -> &'static str {
+    own("the checkout", "el checkout")
+}
+
 pub fn tab_to_switch() -> &'static str {
     own("to switch", "para cambiar")
 }
