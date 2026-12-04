@@ -9,7 +9,7 @@ import { CliError } from "../../errors.js";
 import { parseAccountInstanceId, type HarnessModelConfig, type HarnessProbedConfig, type HarnessProfileConfig, type HarnessProviderConfig } from "../../types.js";
 import { parseLine } from "../../threads/lines.js";
 import { autoCompactThreshold, DEFAULT_COMPACTION, type CompactionSettings } from "./compactsettings.js";
-import { detectQuirkFamily, parseQuirkOverrides, resolveQuirks, type ModelQuirks, type ResolveQuirksInput } from "./quirks.js";
+import { detectQuirkFamily, parseQuirkOverrides, resolveQuirks, type ModelQuirks, type QuirkFamily, type ResolveQuirksInput } from "./quirks.js";
 
 const PROFILE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -326,13 +326,35 @@ export function resolveProfileQuirks(profile: HarnessProfileConfig, model: Harne
   return resolveQuirks(quirkInputs(profile, model, options));
 }
 
+/** Whether a profile's server is Mistral's own cloud (`api.mistral.ai`, or an EU or regional host under `mistral.ai`). */
+function isMistralCloud(baseUrl: string | undefined): boolean {
+  if (!baseUrl) return false;
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === "mistral.ai" || host.endsWith(".mistral.ai");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The quirk family a profile's server forces for a model, or undefined when the model's own name decides.
+ * Anthropic's API serves Claude models whatever the id is called (a proxy may rename them), unless the id names another known family.
+ * Mistral's cloud serves other vendors' models (GLM, DeepSeek) behind its own request schema: it demands nine-character tool-call ids
+ * and rejects fields such as `reasoning_content` on earlier assistant turns, whatever the model is called.
+ */
+export function serverQuirkFamily(profile: HarnessProfileConfig, model: HarnessModelConfig): QuirkFamily | undefined {
+  if (model.family !== undefined) return undefined;
+  if (profile.apiFormat === "anthropic" && detectQuirkFamily(model.id) === "generic") return "claude";
+  if (isMistralCloud(profile.baseUrl)) return "mistral";
+  return undefined;
+}
+
 export function quirkInputs(profile: HarnessProfileConfig, model: HarnessModelConfig, options: { readonly ignoreProbed?: boolean } = {}): ResolveQuirksInput {
   const label = `providers.harness.profiles(${profile.id})`;
-  const detected = detectQuirkFamily(model.id);
   return {
     modelId: model.id,
-    // Anthropic's API serves Claude models whatever the id is called (a proxy may rename them), unless the id names another known family.
-    family: model.family ?? (profile.apiFormat === "anthropic" && detected === "generic" ? "claude" : undefined),
+    family: model.family ?? serverQuirkFamily(profile, model),
     vision: model.vision,
     preserveThinking: profile.preserveThinking,
     probed: model.probed && !options.ignoreProbed ? parseQuirkOverrides(model.probed.quirks, `${label}.models(${model.id}).probed.quirks`) : undefined,

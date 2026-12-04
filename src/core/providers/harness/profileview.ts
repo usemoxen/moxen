@@ -9,7 +9,7 @@ import type { ListEffective, ListFieldView, ListItemView, ListResolvedRow } from
 import { formatWords } from "../../mcpview.js";
 import type { CliConfig, HarnessModelConfig, HarnessProfileConfig, HarnessProviderConfig } from "../../types.js";
 import { compactLineFor, compactionModeFor, driverProviders } from "../../threads/longthreads.js";
-import { resolveCompactionSettings, quirkInputs } from "./profiles.js";
+import { resolveCompactionSettings, quirkInputs, serverQuirkFamily } from "./profiles.js";
 import { HARNESS_PROFILE_FIELDS } from "./profileschema.js";
 import { detectQuirkFamily, isQuirkFamily, quirkOrigins, resolveQuirks, type ModelQuirks, type QuirkOrigin } from "./quirks.js";
 
@@ -72,7 +72,8 @@ function modelEffective(profile: HarnessProfileConfig, model: HarnessModelConfig
     effective.contextWindow = { value: model.probed.contextWindow, origin: "the server, from a probe" };
   }
   if (!isQuirkFamily(model.family)) {
-    effective.family = { value: detectQuirkFamily(model.id), origin: "the model's name" };
+    const fromServer = serverQuirkFamily(profile, model);
+    effective.family = { value: fromServer ?? detectQuirkFamily(model.id), origin: fromServer === undefined ? "the model's name" : "the server's address" };
   }
   return effective;
 }
@@ -113,7 +114,7 @@ function modelView(profile: HarnessProfileConfig, model: HarnessModelConfig): Li
   const parts = [
     window !== undefined ? `${window.toLocaleString("en-US")} tokens${model.contextWindow === undefined ? " (probed)" : ""}` : "no context window",
     ...(model.vision === true ? ["images"] : []),
-    isQuirkFamily(model.family) ? model.family : detectQuirkFamily(model.id),
+    isQuirkFamily(model.family) ? model.family : (serverQuirkFamily(profile, model) ?? detectQuirkFamily(model.id)),
   ];
   const modelFields = (HARNESS_PROFILE_FIELDS.find((field) => field.path === "models")!.kind as { fields: typeof HARNESS_PROFILE_FIELDS }).fields;
   return {
