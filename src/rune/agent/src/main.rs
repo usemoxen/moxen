@@ -5,6 +5,7 @@ mod fixtures;
 mod glyphs;
 mod inspector;
 mod live;
+mod live_check;
 mod look;
 mod new_thread;
 mod notify;
@@ -162,6 +163,21 @@ fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     // A connection that is down comes back on its own: the server restarts,
     // or the window opened before it did.
     streamed |= reconnect(s, std::time::Instant::now());
+    // A still of a thread with none named: the source's first, as the server
+    // lists it. The fixtures keep their own `--fixture` transcript.
+    if s.screen == state::Screen::Thread
+        && s.open.is_none()
+        && !s.source.server().preview()
+        && let Some(row) = s
+            .source
+            .snapshot()
+            .threads
+            .first()
+            .map(|row| row.id.clone())
+    {
+        s.open_thread(&row);
+        streamed = true;
+    }
     // A thread the person started: the server names it in its own time, and
     // the window opens it once it is listed.
     if s.awaiting_thread
@@ -194,6 +210,11 @@ fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     let Some(id) = s.open else {
         return streamed;
     };
+    // Tell the source which thread the window is showing: a live one follows
+    // that thread's conversation (*subscribes* to it) and drops the previous
+    // one, and it is idempotent, so a frame that changes nothing costs one
+    // lock.
+    s.source.server_mut().focus(id);
     follow(&mut s.thread, s.source.server(), id) || streamed
 }
 
@@ -702,7 +723,30 @@ fn connection(s: &State, theme: moxen_ui::Theme, width: f32, height: f32) -> Opt
     Some(body)
 }
 
+/// Whether a still would be complete. A live window waits for its connection
+/// first — a capture a frame earlier would show the connecting sentence
+/// instead of the server's threads — and for the thread a `--screen thread`
+/// capture opens. A failed connection counts as ready: the still is of the
+/// failure, which is the honest picture.
+fn ready(s: &State) -> bool {
+    use moxen_agent_data::model::Connection;
+    if s.source.server().preview() {
+        return true;
+    }
+    match live::trouble(s.source.as_ref()) {
+        Some(Connection::Failed { .. }) => true,
+        Some(_) => false,
+        None if s.screen == state::Screen::Thread => s.open.is_some() && !s.thread.rows.is_empty(),
+        None => true,
+    }
+}
+
 fn main() {
+    // The headless end-to-end check drives the same state and the same view
+    // the window does, without a window (`agent/src/live_check.rs`).
+    if std::env::args().any(|arg| arg == "--check-live") {
+        std::process::exit(live_check::run());
+    }
     rune::App::new(AppSpec {
         fonts: tokens::FONTS,
         families: tokens::FAMILIES,
@@ -733,5 +777,6 @@ fn main() {
         ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), initial, view)
     })
     .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18., 19.))
+    .settle_ready(std::time::Duration::from_secs(20), ready)
     .run();
 }
