@@ -216,7 +216,7 @@ impl State {
 }
 
 /// One Rune argument's value (`--screen picker` → `picker`).
-fn arg_value(name: &str) -> Option<String> {
+pub(crate) fn arg_value(name: &str) -> Option<String> {
     let args = rune::extra_args();
     let at = args.iter().position(|arg| arg == name)?;
     args.get(at + 1).cloned()

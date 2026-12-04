@@ -77,9 +77,9 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Escape closes the topmost overlay, in the order the layers stack: a
 /// popover first (the palette over everything, then the composer's pickers,
-/// then a sentence chip's menu), then a modal (the queue, then the
-/// experience screens), then the settings window, then the panels (the
-/// inspector).
+/// then a sentence chip's menu, then the stats popover), then a modal (the
+/// queue, then the experience screens), then the settings window, then the
+/// panels (the inspector).
 ///
 /// What Escape never does: stop a running turn — the composer's Stop is the
 /// only way — and dismiss a permission request, which waits for its explicit
@@ -99,6 +99,10 @@ fn escape(s: &mut State) -> bool {
         s.picker = None;
         return true;
     }
+    if s.stats.open {
+        s.stats.open = false;
+        return true;
+    }
     // Modals.
     if s.queue.open {
         queue::close(s);
@@ -110,7 +114,6 @@ fn escape(s: &mut State) -> bool {
         &mut s.experience.doctor_open,
         &mut s.experience.servers_open,
         &mut s.experience.onboarding_open,
-        &mut s.stats.open,
         &mut s.research.open,
     ] {
         if *open {
@@ -327,6 +330,10 @@ fn initial() -> State {
     }
     if screen.as_deref() == Some("stats") {
         stats_view::open(&mut s, range.as_deref());
+        // The popover anchors to the sidebar footer's chart button, which a
+        // narrow window hides: the stills keep the sidebar up so the anchor
+        // is there to open over.
+        s.sidebar_open = Some(true);
     }
     // A first run — the source's own experience says the guide was never
     // completed — opens it over the app. The stills never do: they render
@@ -473,9 +480,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             )
             .child(icon(&icons::MARK, 18.).color(t.ink_1));
     }
-    let bar_title = if s.stats.open {
-        language::desktop("Stats", "Estadísticas").to_string()
-    } else if s.research.open {
+    let bar_title = if s.research.open {
         language::message("run.title").to_string()
     } else {
         title.map_or_else(
@@ -561,8 +566,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
     } else if s.research.open {
         research_view::view(s, theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
-    } else if s.stats.open {
-        stats_view::view(s, theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
     } else if matches!(s.screen, state::Screen::Picker(_) | state::Screen::Slash) {
         s.pickers
             .screen(theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
@@ -641,6 +644,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else if let Some(menu) = s.pickers.slash.menu(&s.edit, theme, w) {
             root = root.child(menu);
         }
+    }
+    if s.stats.open {
+        root = root.child(stats_view::popover(s, theme, w, h));
     }
     if s.settings.open {
         root = root.child(settings::view(s, theme, w, h));

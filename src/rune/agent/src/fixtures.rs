@@ -316,7 +316,10 @@ impl Default for Fixtures {
         // app's source is a first run, so the guide opens over the app
         // until it is finished.
         let server = moxen_agent_data::mock::MockSource::preview()
-            .with_experience(["--mock-experience".to_string(), "guide".to_string()]);
+            .with_experience(["--mock-experience".to_string(), "guide".to_string()])
+            .with_stats(moxen_agent_data::mock::StatsFixture::from_flag(
+                crate::state::arg_value("--fixture").as_deref(),
+            ));
         let listed = moxen_agent_data::model::ThreadSource::list_threads(&server).len();
         let (rows, threads) = pair(&snapshot, listed);
         Self {

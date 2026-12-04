@@ -22,7 +22,9 @@ use moxen_ui::{
 };
 use rune::{El, TextEdit, Tx, el, icon, row, text};
 
-use crate::{experience_view, glyphs, inspector, look, queue, research_view, state::State, words};
+use crate::{
+    experience_view, glyphs, inspector, look, queue, research_view, state::State, stats_view, words,
+};
 
 /// The inspector's tabs, named as the server names them.
 const PANELS: [&str; 5] = ["diff", "git", "context", "agents", "background"];
@@ -93,6 +95,7 @@ enum Action {
     Servers,
     Queue,
     Research,
+    Stats,
     Theme,
 }
 
@@ -349,7 +352,8 @@ impl Palette {
             | Action::Doctor
             | Action::Servers
             | Action::Queue
-            | Action::Research => {
+            | Action::Research
+            | Action::Stats => {
                 self.close();
             }
         }
@@ -742,6 +746,13 @@ impl Palette {
                 Action::Research,
                 "research runs agents critics proposal",
             ),
+            (
+                "stats",
+                moxen_agent_data::language::desktop("Stats", "Estadísticas").to_string(),
+                &icons::CHART,
+                Action::Stats,
+                "stats usage tokens cost activity heatmap",
+            ),
         ] {
             push(Entry {
                 key: key.into(),
@@ -919,6 +930,7 @@ impl Palette {
                     Action::Servers => experience_view::open_servers(state),
                     Action::Queue => queue::open(state),
                     Action::Research => research_view::open(state),
+                    Action::Stats => stats_view::open(state, None),
                     _ => {}
                 }
             });
