@@ -89,6 +89,16 @@ cargo run --locked -p moxen-agent -- --snap .private/run.png --theme dark --scre
 `--screen research-plan` takes `--fixture plan|plan-revised`, and `--mode
 research` opens the composer's mode picker on the research modes.
 
+A thread shaped the way a live window's data is — no plan, no live context
+breakdown behind the Context tab, no branch read for its row or the status
+line, a title that overflows the sidebar row, and 26 delegated threads under
+it — is `--fixture live`, which the thread screen, the inspector and the
+sidebar all read:
+
+```sh
+cargo run --locked -p moxen-agent -- --snap .private/live-panel.png --theme dark --fixture live --screen inspector --tab agents
+```
+
 `--scene still` fixes both the greeting and the Opus animation. Rune also offers
 `--tree <file>` for inspecting layout and `--chrome` for a diagnostic overlay of
 native window controls. Keep snapshots in `.private/` and out of Git.
