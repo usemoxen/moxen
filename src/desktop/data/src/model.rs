@@ -938,6 +938,12 @@ pub trait ThreadSource {
     }
     /// Reads the account's plan usage.
     fn read_limits(&mut self) {}
+    /// Asks each provider that can report it cheaply to re-read its plan
+    /// windows (`usage.refresh`), then keeps the answer. The TUI asks on
+    /// opening the settings page: a provider that never ran a turn has no
+    /// recorded windows until this probe, so a page that only read
+    /// `usage.limits` would show its account with no usage at all.
+    fn refresh_limits(&mut self) {}
     /// Usage protection (`usage.protection`): the forecasts and the recovery
     /// queue, once read with `read_protection`.
     fn protection(&self) -> Option<Arc<ProtectionData>> {

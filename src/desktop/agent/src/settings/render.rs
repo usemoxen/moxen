@@ -492,7 +492,7 @@ fn catalog_control(
         CatalogState::Ready(catalog) => Some(catalog),
         _ => None,
     };
-    let options: Vec<(String, String)> = match source {
+    let mut options: Vec<(String, String)> = match source {
         CatalogSource::Provider => {
             let mut out = vec![];
             out.push((
@@ -514,6 +514,9 @@ fn catalog_control(
         }
         CatalogSource::Model => {
             let mut out = vec![];
+            if view.default == SettingValue::Unset {
+                out.push(catalog_default(view));
+            }
             let scoped = scoped_providers(snapshot, &catalog, provider_kind, provider_key);
             if scoped.len() > 1 {
                 for provider in scoped {
@@ -534,6 +537,9 @@ fn catalog_control(
         CatalogSource::Effort => {
             let scoped = scoped_providers(snapshot, &catalog, provider_kind, provider_key);
             let mut out = vec![];
+            if view.default == SettingValue::Unset {
+                out.push(catalog_default(view));
+            }
             if let Some(provider) = scoped.first() {
                 for model in provider.models.iter().filter(|model| !model.hidden) {
                     for knob in &model.knobs {
@@ -548,7 +554,60 @@ fn catalog_control(
             out
         }
     };
+    // The value the table holds may be one the catalog no longer offers: a
+    // model the picker hides, a level the model in force does not take. The
+    // page names it in the picker's own words all the same, never as a raw
+    // slug, and keeps it selectable so nothing is silently changed.
+    let current = view.value.wire();
+    if !current.is_empty() && !options.iter().any(|(value, _)| *value == current) {
+        let shown = catalog
+            .as_ref()
+            .and_then(|catalog| catalog_label(catalog, source, &current))
+            .unwrap_or_else(|| current.clone());
+        options.insert(0, (current, shown));
+    }
     select_control(ui, view, options, theme, popups)
+}
+
+/// The words the picker uses for one value the catalog knows, whether or not
+/// it still offers it: a model's name rather than its slug, a level's label
+/// rather than its id.
+fn catalog_label(
+    catalog: &moxen_agent_data::catalog::Catalog,
+    source: CatalogSource,
+    id: &str,
+) -> Option<String> {
+    let models = || {
+        catalog
+            .providers
+            .iter()
+            .flat_map(|provider| provider.models.iter())
+    };
+    match source {
+        CatalogSource::Provider => catalog
+            .providers
+            .iter()
+            .find(|provider| provider.instance == id)
+            .map(|provider| provider.name.clone()),
+        CatalogSource::Model => models()
+            .find(|model| model.slug == id)
+            .map(|model| model.name.clone()),
+        CatalogSource::Effort => models()
+            .flat_map(|model| model.knobs.iter())
+            .flat_map(|knob| knob.choices.iter())
+            .find(|choice| choice.id == id)
+            .map(|choice| choice.label.clone()),
+    }
+}
+
+/// The entry that gives a model or effort setting back to what the provider
+/// would pick on its own, in the TUI's words.
+fn catalog_default(view: &SettingView) -> (String, String) {
+    let label = match view.effective.as_ref() {
+        Some(_) => labels::default_label(view.effective.as_ref()),
+        None => message("settings.providerDefault").to_string(),
+    };
+    (String::new(), label)
 }
 
 fn scoped_providers<'a>(

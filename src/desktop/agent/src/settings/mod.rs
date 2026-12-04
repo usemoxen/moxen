@@ -202,6 +202,10 @@ impl Ui {
         if page == "providers" || page.starts_with("provider:") {
             source.read_provider_accounts();
             source.read_limits();
+            // A provider that has not run a turn since the server started has
+            // recorded no windows, so the page asks for a probe: the same
+            // request the TUI makes when its settings open.
+            source.refresh_limits();
             source.read_updates();
         }
         match page {
@@ -265,8 +269,8 @@ pub const CATEGORIES: [(&str, &[&str]); 5] = [
         &[
             "providers",
             "provider:claude",
-            "provider:codex",
             "provider:opencode",
+            "provider:codex",
             "provider:antigravity",
             "provider:vibe",
             "provider:chatgpt",

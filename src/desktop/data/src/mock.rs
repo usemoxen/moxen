@@ -175,10 +175,28 @@ fn fixture_config() -> Value {
                 "instanceId": "codex", "driver": "codex", "displayName": "Codex",
                 "enabled": true, "installed": true, "status": "Run codex login",
                 "auth": { "status": "unauthenticated" },
-                "models": [ model("gpt-6-1", "GPT-6.1", &effort, true) ]
+                "models": [
+                    model("gpt-6-1", "GPT-6.1", &effort, true),
+                    model("gpt-6-sol", "GPT-6-Sol", &effort, false)
+                ]
+            },
+            {
+                "instanceId": "opencode/opencode-go", "driver": "opencode", "displayName": "OpenCode Go",
+                "enabled": true, "installed": true, "status": "Ready",
+                "auth": { "status": "authenticated" },
+                "models": [ model("go-1", "Go 1", &none, true) ]
+            },
+            {
+                "instanceId": "vibe", "driver": "vibe", "displayName": "Mistral Vibe",
+                "enabled": true, "installed": true, "status": "Ready",
+                "auth": { "status": "authenticated" },
+                "models": [ model("vibe-1", "Vibe 1", &effort, true) ]
             }
         ],
-        "settings": { "providerModelPreferences": { "claudeAgent": { "hiddenModels": ["opus-4"] } } }
+        "settings": { "providerModelPreferences": {
+            "claudeAgent": { "hiddenModels": ["opus-4"] },
+            "codex": { "hiddenModels": ["gpt-6-sol"] }
+        } }
     })
 }
 fn opus() -> Selection {
@@ -238,11 +256,27 @@ fn fixture_limits() -> LimitsData {
         {"id": "session", "kind": "session", "label": "Session", "usedPercent": 36.0, "resetsAt": future_iso(3)},
         {"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 43.0, "resetsAt": future_iso(96)},
     ], "unavailable": null},
-    "chatgpt/work": {"checkedAt": past_iso(30), "windows": [
-        {"id": "five-hour", "kind": "session", "label": "5-hour blocks", "usedPercent": 61.0, "resetsAt": future_iso(2)},
-        {"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 22.0, "resetsAt": future_iso(120)},
+    "opencode/opencode-go": {"checkedAt": past_iso(60), "windows": [
+        {"id": "session", "kind": "session", "label": "Session", "usedPercent": 12.0, "resetsAt": future_iso(4)},
+        {"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 34.0, "resetsAt": future_iso(70)},
+        {"id": "monthly", "kind": "monthly", "label": "Monthly", "usedPercent": 56.0, "resetsAt": future_iso(300)},
     ], "unavailable": null},
     }}))
+}
+
+/// What `usage.refresh` answers: the same providers, with the windows a probe
+/// has just read. Codex reports only after one, so its account has nothing to
+/// show until the settings page asks.
+fn refreshed_limits() -> LimitsData {
+    let mut limits = fixture_limits();
+    limits.providers.insert(
+        "chatgpt/work".into(),
+        crate::usage::ProviderLimits::from_json(&json!({"checkedAt": past_iso(5), "windows": [
+            {"id": "five-hour", "kind": "session", "label": "5-hour blocks", "usedPercent": 61.0, "resetsAt": future_iso(2)},
+            {"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 22.0, "resetsAt": future_iso(120)},
+        ], "unavailable": null})),
+    );
+    limits
 }
 
 /// A reset a screenshot can read: an ISO instant `hours` from now, in UTC.
@@ -1752,6 +1786,11 @@ impl ThreadSource for MockSource {
     }
     fn limits(&self) -> Option<Arc<LimitsData>> {
         Some(self.limits.clone())
+    }
+    fn refresh_limits(&mut self) {
+        // The probe's answer, which is what a provider that has not run a turn
+        // yet has to show.
+        self.limits = Arc::new(refreshed_limits());
     }
     fn protection(&self) -> Option<Arc<ProtectionData>> {
         Some(self.protection.clone())

@@ -36,14 +36,26 @@ pub struct AccountsUi {
     pub open: Option<String>,
 }
 
+/// The providers an account does not stand for: one sign-in for the whole
+/// client, so the overview lists them by name while they are on, as the TUI's
+/// own overview does. `(page, usage instance, mark kind)`.
+const SINGLE_PROVIDERS: [(&str, &str, &str); 2] = [
+    ("provider:opencode", "opencode/opencode-go", "opencode"),
+    ("provider:vibe", "vibe", "vibe"),
+];
+
 /// The providers overview: every account across providers, with plan usage,
-/// plus the update lines.
+/// the providers that have no accounts, plus the update lines.
 pub fn overview(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<El> {
-    let _ = snapshot;
     let accounts = account_list(s.source.server());
     let mut rows: Vec<El> = Vec::new();
     for account in &accounts {
         rows.push(account_block(s, theme, account, width));
+    }
+    for (page, instance, mark) in SINGLE_PROVIDERS {
+        if provider_enabled(snapshot, page) {
+            rows.push(single_provider_block(s, theme, page, instance, mark));
+        }
     }
     rows.push(add_link(s, theme, None));
     rows.extend(add_form(s, theme));
@@ -374,6 +386,78 @@ fn account_block(s: &State, theme: Theme, account: &ProviderAccountSummary, widt
         block = block.child(el().w_full().fill(t.surface_sunk).py(1.).child(inset));
     }
     block
+}
+
+/// Whether the table says a provider is on: the switch that adds it to Moxen
+/// (`providers.opencode.enabled`, `providers.vibe.enabled`), which the TUI's
+/// own overview reads the same way.
+fn provider_enabled(snapshot: &Snapshot, page: &str) -> bool {
+    let kind = page.strip_prefix("provider:").unwrap_or(page);
+    snapshot
+        .find(&format!("providers.{kind}.enabled"))
+        .is_some_and(|view| view.value == moxen_agent_data::settings::SettingValue::Flag(true))
+}
+
+/// One provider that runs as a single sign-in rather than an account: its
+/// name, what it is, its plan usage, and the way to its page.
+fn single_provider_block(s: &State, theme: Theme, page: &str, instance: &str, mark: &str) -> El {
+    let t = theme.palette();
+    let key = format!("provider-row-{}", mark);
+    let left = row()
+        .items_center()
+        .gap(10.)
+        .child(provider_tile(mark, t))
+        .child(
+            col()
+                .gap(2.)
+                .child(
+                    text(super::nav_label(page))
+                        .font(type_::UI_MEDIUM)
+                        .color(t.ink_1),
+                )
+                .child(
+                    text(language::desktop(
+                        "One sign-in for the whole client, not an account.",
+                        "Una sesión para todo el cliente, no una cuenta.",
+                    ))
+                    .font(type_::SMALL)
+                    .color(t.ink_3),
+                ),
+        );
+    let page_key = page.to_string();
+    let open = button(
+        row()
+            .h(28.)
+            .px(10.)
+            .items_center()
+            .gap(6.)
+            .radius(radius::SM),
+        &format!("{key}-open"),
+        &format!("Settings of {}", super::nav_label(page)),
+        t,
+    )
+    .on_press(move |s: &mut State| {
+        s.settings
+            .open_page(s.source.server_mut(), page_key.as_str())
+    })
+    .child(icon(&icons::SLIDERS, 13.).color(t.ink_2))
+    .child(
+        text(message("skills.edit"))
+            .font(type_::UI_MEDIUM)
+            .color(t.ink_1),
+    );
+    col().key(&key).w_full().child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(12.)
+            .px(16.)
+            .py(8.)
+            .min_h(44.)
+            .child(left)
+            .child(usage_meter(s.source.server(), theme, instance))
+            .child(open),
+    )
 }
 
 /// The sign-in flows one account offers, expanded under its block.

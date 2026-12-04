@@ -256,8 +256,8 @@ fn the_appearance_page_keeps_the_rows_the_table_carries() {
     }
 }
 
-/// The rail lists the providers as the reference does: Claude, Codex,
-/// OpenCode, Antigravity.
+/// The rail lists the providers in the table's own order: Claude, OpenCode,
+/// Codex, Antigravity, Mistral Vibe.
 #[test]
 fn the_rail_lists_the_providers_in_the_reference_order() {
     let mut rt = app(1440.);
@@ -269,9 +269,10 @@ fn the_rail_lists_the_providers_in_the_reference_order() {
     };
     let order = [
         ("Claude", at("settings-nav-provider:claude")),
-        ("Codex", at("settings-nav-provider:codex")),
         ("OpenCode", at("settings-nav-provider:opencode")),
+        ("Codex", at("settings-nav-provider:codex")),
         ("Antigravity", at("settings-nav-provider:antigravity")),
+        ("Mistral Vibe", at("settings-nav-provider:vibe")),
     ];
     for pair in order.windows(2) {
         assert!(
@@ -369,8 +370,9 @@ fn every_select_kind_opens_and_writes_its_pick() {
         ("general", "projectPolicy", 1, "existing"),
         ("sessions", "sessionTtl", 1, "5m"),
         ("long-threads", "longThreads.handoffAt", 1, "40%"),
-        ("defaults", "model", 0, "fable-5-1"),
-        ("defaults", "thinkingEffort", 0, "low"),
+        // A model and an effort offer the provider's own default first.
+        ("defaults", "model", 1, "fable-5-1"),
+        ("defaults", "thinkingEffort", 1, "low"),
     ] {
         let mut rt = app(1440.);
         page_at(&mut rt, page);
@@ -561,9 +563,10 @@ fn the_rail_files_its_pages_the_way_the_tui_does() {
         "Providers",
         "Overview",
         "Claude Code",
-        "Codex",
         "OpenCode",
+        "Codex",
         "Antigravity",
+        "Mistral Vibe",
         "Moxen Harness",
         "Moxen Harness",
         "Integrations",
@@ -613,4 +616,63 @@ fn the_providers_overview_carries_no_one_providers_mark() {
         rt.presented("settings-nav-providers-mark").is_some(),
         "the overview has its neutral mark"
     );
+}
+
+/// The providers overview shows every provider and account the server reports,
+/// with the usage windows it has: the accounts, and the providers that run as
+/// one sign-in rather than an account.
+#[test]
+fn the_providers_overview_lists_every_provider_the_server_reports() {
+    let mut rt = app(1440.);
+    // Before the page opens, the server has recorded nothing for the Codex
+    // account: a provider that has not run a turn has no windows yet.
+    let before = rt
+        .state
+        .source
+        .server()
+        .limits()
+        .expect("the fixture's limits");
+    assert!(before.for_instance("chatgpt/work").is_none());
+    page_at(&mut rt, "providers");
+    let after = rt
+        .state
+        .source
+        .server()
+        .limits()
+        .expect("the fixture's limits");
+    assert!(
+        after.for_instance("chatgpt/work").is_some(),
+        "the page never asked for the usage probe"
+    );
+    for key in [
+        "account-claude-personal",
+        "account-chatgpt-work",
+        "provider-row-opencode",
+        "provider-row-vibe",
+    ] {
+        assert!(rt.presented(key).is_some(), "{key} is missing");
+    }
+    assert!(said(&rt, "61%"), "the ChatGPT account shows its usage");
+    assert!(said(&rt, "12%"), "OpenCode Go shows its usage");
+}
+
+/// A provider page names the model and the effort its settings hold in the
+/// picker's own words, even for a model the picker hides: never a raw slug.
+#[test]
+fn a_provider_page_names_its_model_and_effort_as_the_picker_does() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "provider:codex");
+    assert!(said(&rt, "GPT-6-Sol"), "the model reads by its name");
+    assert!(said(&rt, "Medium"), "the effort reads by its label");
+    assert!(rt.state.settings.select.is_none());
+    // The listbox offers the same words, with the value it holds kept.
+    click(&mut rt, "setting-providers-codex-model-trigger");
+    rt.frame(1. / 60.);
+    assert!(said(&rt, "GPT-6-Sol"));
+    // A provider that runs as one sign-in has its page too, and names its
+    // values the same way.
+    let mut rt = app(1440.);
+    page_at(&mut rt, "provider:vibe");
+    assert!(said(&rt, "Vibe 1"), "the Mistral Vibe model reads by name");
+    assert!(said(&rt, "Medium"), "its effort reads by its label");
 }

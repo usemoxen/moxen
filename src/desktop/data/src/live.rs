@@ -2384,6 +2384,9 @@ impl ThreadSource for ServerSource {
     fn read_limits(&mut self) {
         read_limits(&self.shared);
     }
+    fn refresh_limits(&mut self) {
+        refresh_limits(&self.shared);
+    }
     fn protection(&self) -> Option<Arc<ProtectionData>> {
         let state = self.shared.state.lock().expect("live state");
         state.protection.clone()
@@ -4535,6 +4538,23 @@ fn read_context(shared: &Arc<Shared>, id: ThreadId) {
             state.context_reads.remove(&id);
         });
     }
+}
+
+/// Asks the providers that can read their plan cheaply to do so
+/// (`usage.refresh`), then keeps the windows it answers with: the TUI asks
+/// when the settings page opens, because a provider that has not run a turn
+/// since the server started has recorded no windows yet.
+fn refresh_limits(shared: &Arc<Shared>) {
+    let target = shared.clone();
+    with_wire(shared, move |wire| {
+        let answer = wire.query("usage.refresh", json!({}));
+        target.update(|state| {
+            if let Ok(value) = answer {
+                state.limits = Some(Arc::new(LimitsData::from_json(&value)));
+                state.limits_at = Some(Instant::now());
+            }
+        });
+    });
 }
 
 /// The account's plan windows, re-read on the TUI's slow timer: live events
