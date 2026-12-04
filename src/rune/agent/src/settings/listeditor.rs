@@ -4,7 +4,6 @@
 
 use moxen_agent_data::{
     language::{self, message},
-    model::ThreadSource,
     settings::{HarnessRun, ListSchema, SettingKind, SettingValue, SettingView, Snapshot},
 };
 use moxen_ui::{
@@ -62,12 +61,11 @@ pub fn mcp_page(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec
     let Some(view) = snapshot.find("mcpServers").cloned() else {
         return vec![];
     };
-    let ui = &s.settings;
     // The servers are their own raised cards, so they sit in one padded
     // row of the group card with 8 px between them, not as the group's own
     // rows with hairlines between raised surfaces.
     let mut cards = col().gap(8.);
-    if let Some(run) = ui.source.harness_run()
+    if let Some(run) = s.source.server().harness_run()
         && let Some(line) = harness_run_line(Some(&run), theme.palette())
     {
         cards = cards.child(line);
@@ -93,7 +91,7 @@ pub fn mcp_page(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec
 pub fn view(s: &State, theme: Theme, list: &ListUi, width: f32) -> El {
     let ui = &s.settings;
     let t = theme.palette();
-    let Some(arc) = ui.snapshot() else {
+    let Some(arc) = ui.snapshot(s.source.server()) else {
         return col();
     };
     let Ok(snapshot) = arc.as_ref() else {
@@ -114,7 +112,7 @@ pub fn view(s: &State, theme: Theme, list: &ListUi, width: f32) -> El {
                     .color(t.ink_3),
             ),
     );
-    if let Some(run) = ui.source.harness_run()
+    if let Some(run) = s.source.server().harness_run()
         && let Some(line) = harness_run_line(Some(&run), t)
     {
         out = out.child(line);
@@ -311,7 +309,14 @@ fn entry_body(
             continue;
         };
         let entry = render::entry_view(view, &item.id, field_schema, field);
-        body = body.children(render::setting_row(ui, snapshot, &entry, theme, width));
+        body = body.children(render::setting_row(
+            s.source.server(),
+            ui,
+            snapshot,
+            &entry,
+            theme,
+            width,
+        ));
     }
     for resolved in &item.resolved {
         body = body.child(
@@ -358,7 +363,7 @@ fn actions_row(
             t,
             t.ink_2,
             move |s: &mut State| {
-                s.settings.source.test_mcp(&id);
+                s.source.server_mut().test_mcp(&id);
             },
         ));
     }
@@ -370,7 +375,7 @@ fn actions_row(
             t,
             t.ink_2,
             move |s: &mut State| {
-                s.settings.source.probe_harness(&id, None);
+                s.source.server_mut().probe_harness(&id, None);
                 let _ = &key;
             },
         ));
@@ -384,7 +389,7 @@ fn actions_row(
             t,
             t.ink_2,
             move |s: &mut State| {
-                s.settings.source.duplicate_setting(&key, &id, &new_id);
+                s.source.server_mut().duplicate_setting(&key, &id, &new_id);
             },
         ));
     }
@@ -396,9 +401,9 @@ fn actions_row(
             t,
             t.ink_2,
             move |s: &mut State| {
-                s.settings.source.export_profile(&id);
+                s.source.server_mut().export_profile(&id);
                 let _ = &key;
-                s.settings.collect();
+                s.settings.collect(s.source.server_mut());
             },
         ));
     }
@@ -410,7 +415,8 @@ fn actions_row(
         t,
         t.state_fail,
         move |s: &mut State| {
-            s.settings.set(&format!("{key}[{id}]"), "");
+            s.settings
+                .set(s.source.server_mut(), &format!("{key}[{id}]"), "");
         },
     ));
     row_el
@@ -538,9 +544,13 @@ fn add_body(s: &State, theme: Theme, snapshot: &Snapshot, view: &SettingView) ->
                             match document {
                                 Ok(document) => {
                                     let id = slug(edit.text.trim());
-                                    s.settings.set(&format!("{key}[{id}]"), &document);
+                                    s.settings.set(
+                                        s.source.server_mut(),
+                                        &format!("{key}[{id}]"),
+                                        &document,
+                                    );
                                     s.settings.add = None;
-                                    s.settings.collect();
+                                    s.settings.collect(s.source.server_mut());
                                 }
                                 Err(error) => {
                                     s.settings.errors.insert("list-add".into(), error);
@@ -710,10 +720,10 @@ fn profile_wizard(
                         .get(URL_DRAFT)
                         .map(|edit| edit.text.trim().to_string())
                         .unwrap_or_default();
-                    s.settings.source.discover_models(&url, "chat", None);
+                    s.source.server_mut().discover_models(&url, "chat", None);
                     // The mock answers synchronously: pick the discovery up
                     // into the wizard's model list.
-                    if let Some(discovery) = s.settings.source.take_discovered()
+                    if let Some(discovery) = s.source.server_mut().take_discovered()
                         && let Some(Add::Profile(wizard)) = s.settings.add.as_mut()
                     {
                         wizard.models = discovery
@@ -763,9 +773,13 @@ fn profile_wizard(
                     ) {
                         Ok(document) => {
                             let id = slug(&url);
-                            s.settings.set(&format!("{key}[{id}]"), &document);
+                            s.settings.set(
+                                s.source.server_mut(),
+                                &format!("{key}[{id}]"),
+                                &document,
+                            );
                             s.settings.add = None;
-                            s.settings.collect();
+                            s.settings.collect(s.source.server_mut());
                         }
                         Err(error) => {
                             s.settings.errors.insert("list-add".into(), error);
@@ -790,14 +804,17 @@ fn profile_wizard(
 
 /// The ACP registry: the presets the server knows, one click to add.
 fn acp_registry(s: &State, theme: Theme, view: &SettingView) -> Vec<El> {
-    let ui = &s.settings;
     let t = theme.palette();
     let key = view.key.clone();
     let mut body = col().key("list-add").gap(8.).w_full().px(12.).pb(12.);
-    let registry = ui.source.acp_registry().and_then(|arc| match arc.as_ref() {
-        Ok(registry) => Some(registry.clone()),
-        Err(_) => None,
-    });
+    let registry = s
+        .source
+        .server()
+        .acp_registry()
+        .and_then(|arc| match arc.as_ref() {
+            Ok(registry) => Some(registry.clone()),
+            Err(_) => None,
+        });
     match &registry {
         None => {
             body = body.child(
@@ -849,9 +866,10 @@ fn acp_registry(s: &State, theme: Theme, view: &SettingView) -> Vec<El> {
                         return;
                     };
                     let id = slug(&id);
-                    s.settings.set(&format!("{key}[{id}]"), &document);
+                    s.settings
+                        .set(s.source.server_mut(), &format!("{key}[{id}]"), &document);
                     s.settings.add = None;
-                    s.settings.collect();
+                    s.settings.collect(s.source.server_mut());
                 });
                 body = body.child(row_el);
             }

@@ -38,8 +38,9 @@ pub fn skills(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
     let _ = snapshot;
     let ui = &s.settings;
     let t = theme.palette();
-    let list = ui
+    let list = s
         .source
+        .server()
         .managed_skills()
         .and_then(|arc| match arc.as_ref() {
             Ok(list) => Some(list.clone()),
@@ -112,10 +113,12 @@ pub fn skills(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
                         )
                         .disabled(!skill.editable)
                         .on_press(move |s: &mut State| {
-                            s.settings.source.read_skill_text(None, &source, &folder);
+                            s.source
+                                .server_mut()
+                                .read_skill_text(None, &source, &folder);
                             let text = s
-                                .settings
                                 .source
+                                .server()
                                 .skill_text(&source, &folder)
                                 .and_then(|arc| match arc.as_ref() {
                                     Ok(text) => Some(text.clone()),
@@ -143,8 +146,8 @@ pub fn skills(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
                 {
                     let (source, folder) = (skill.source.clone(), skill.folder.clone());
                     switch = switch.on_toggle(move |s: &mut State| {
-                        s.settings
-                            .source
+                        s.source
+                            .server_mut()
                             .set_skill_enabled(None, &source, &folder, !enabled);
                     });
                 }
@@ -164,8 +167,9 @@ pub fn skills(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
     if let Some((source, folder)) = ui.manager.skill_edit.clone() {
         let save_source = source.clone();
         let save_folder = folder.clone();
-        let previous = ui
+        let previous = s
             .source
+            .server()
             .skill_text(&source, &folder)
             .and_then(|arc| match arc.as_ref() {
                 Ok(text) => Some(text.clone()),
@@ -197,7 +201,7 @@ pub fn skills(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
                     field::primary_button("skill-save", language::desktop("Save", "Guardar"), t)
                         .on_press(move |s: &mut State| {
                             let draft = s.settings.manager.skill_draft.text.clone();
-                            s.settings.source.save_skill(
+                            s.source.server_mut().save_skill(
                                 None,
                                 &save_source,
                                 &save_folder,
@@ -205,7 +209,7 @@ pub fn skills(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
                                 &previous,
                             );
                             s.settings.manager.skill_edit = None;
-                            s.settings.collect();
+                            s.settings.collect(s.source.server_mut());
                         }),
                 )
                 .child(
@@ -237,18 +241,26 @@ pub fn memory(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
     let _ = snapshot;
     let mut out = Vec::new();
     // The embeddings engine, as the server sees it.
-    let embeddings = ui.source.embeddings().and_then(|arc| match arc.as_ref() {
-        Ok(value) => Some(value.clone()),
-        Err(_) => None,
-    });
+    let embeddings = s
+        .source
+        .server()
+        .embeddings()
+        .and_then(|arc| match arc.as_ref() {
+            Ok(value) => Some(value.clone()),
+            Err(_) => None,
+        });
     if let Some(embeddings) = embeddings {
         out.push(embeddings_group(s, theme, &embeddings));
     }
     // The memory list.
-    let memories = ui.source.memories().and_then(|arc| match arc.as_ref() {
-        Ok(value) => Some(value.clone()),
-        Err(_) => None,
-    });
+    let memories = s
+        .source
+        .server()
+        .memories()
+        .and_then(|arc| match arc.as_ref() {
+            Ok(value) => Some(value.clone()),
+            Err(_) => None,
+        });
     let mut rows: Vec<El> = Vec::new();
     rows.push(row().px(16.).py(10.).child(field::search_field(
         "memory-filter",
@@ -277,7 +289,7 @@ pub fn memory(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
                 );
             }
             for memory in filtered {
-                rows.push(memory_row(ui, theme, memory));
+                rows.push(memory_row(s.source.server(), ui, theme, memory));
             }
         }
     }
@@ -310,6 +322,7 @@ fn filter_memories<'a>(
 }
 
 fn memory_row(
+    source: &dyn ThreadSource,
     ui: &super::Ui,
     theme: Theme,
     memory: &moxen_agent_data::settings::MemoryEntry,
@@ -361,9 +374,8 @@ fn memory_row(
         .on_press(move |s: &mut State| {
             let next = s.settings.manager.memory_open.as_deref() != Some(name.as_str());
             if next {
-                s.settings
-                    .source
-                    .read_memory(None, &name, &memory_scope(s, &name));
+                let scope = memory_scope(s, &name);
+                s.source.server_mut().read_memory(None, &name, &scope);
             }
             s.settings.manager.memory_open = next.then_some(name.clone());
         })
@@ -379,8 +391,7 @@ fn memory_row(
     );
     let mut block = col().key(&key).w_full().child(row_el);
     if open {
-        let body = ui
-            .source
+        let body = source
             .memory_detail(&memory.name, &memory.scope)
             .and_then(|arc| match arc.as_ref() {
                 Ok(entry) => entry.body.clone(),
@@ -398,8 +409,8 @@ fn memory_row(
 }
 
 fn memory_scope(s: &State, name: &str) -> String {
-    s.settings
-        .source
+    s.source
+        .server()
         .memories()
         .and_then(|arc| match arc.as_ref() {
             Ok(value) => Some(value.clone()),
@@ -442,11 +453,11 @@ fn embeddings_group(s: &State, theme: Theme, embeddings: &Embeddings) -> El {
         ));
     if on {
         switch = switch.on_toggle(|s: &mut State| {
-            s.settings.source.unload_embeddings();
+            s.source.server_mut().unload_embeddings();
         });
     } else {
         switch = switch.on_toggle(|s: &mut State| {
-            s.settings.source.setup_embeddings(false);
+            s.source.server_mut().setup_embeddings(false);
         });
     }
     row_el = row_el.child(switch.build(&moxen_ui::kit::kit(theme)));

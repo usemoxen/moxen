@@ -304,6 +304,32 @@ pub fn new_worktree() -> &'static str {
     own("a new worktree", "un worktree nuevo")
 }
 
+/// The machine a live source's threads run on: the one this window is open
+/// on, since it talks to this machine's server.
+pub fn this_machine() -> &'static str {
+    own("this machine", "esta máquina")
+}
+
+/// What the window says while it is opening the connection.
+pub fn connecting() -> &'static str {
+    own(
+        "Connecting to the Moxen server",
+        "Conectando con el servidor de Moxen",
+    )
+}
+
+/// What it says when the connection cannot be made, with the fix beside it.
+pub fn unreachable() -> &'static str {
+    own(
+        "Can't reach the Moxen server",
+        "No se puede llegar al servidor de Moxen",
+    )
+}
+
+pub fn retry() -> &'static str {
+    own("Retry", "Reintentar")
+}
+
 pub fn the_checkout() -> &'static str {
     own("the checkout", "el checkout")
 }

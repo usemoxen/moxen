@@ -40,8 +40,7 @@ pub struct AccountsUi {
 /// plus the update lines.
 pub fn overview(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<El> {
     let _ = snapshot;
-    let ui = &s.settings;
-    let accounts = account_list(ui);
+    let accounts = account_list(s.source.server());
     let mut rows: Vec<El> = Vec::new();
     for account in &accounts {
         rows.push(account_block(s, theme, account, width));
@@ -72,7 +71,7 @@ pub fn page(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<El>
         .strip_prefix("provider:")
         .unwrap_or_default()
         .to_string();
-    let accounts: Vec<ProviderAccountSummary> = account_list(ui)
+    let accounts: Vec<ProviderAccountSummary> = account_list(s.source.server())
         .into_iter()
         .filter(|account| account.kind == kind)
         .collect();
@@ -106,8 +105,8 @@ pub fn page(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<El>
     )]
 }
 
-fn account_list(ui: &super::Ui) -> Vec<ProviderAccountSummary> {
-    ui.source
+fn account_list(source: &dyn ThreadSource) -> Vec<ProviderAccountSummary> {
+    source
         .provider_accounts()
         .and_then(|arc| match arc.as_ref() {
             Ok(accounts) => Some(accounts.clone()),
@@ -186,9 +185,9 @@ fn add_form(s: &State, theme: Theme) -> Vec<El> {
                             "id": id.text.trim(),
                             "label": label.text.trim(),
                         });
-                        s.settings.source.save_provider_account(payload);
+                        s.source.server_mut().save_provider_account(payload);
                         s.settings.accounts.add = None;
-                        s.settings.collect();
+                        s.settings.collect(s.source.server_mut());
                     }),
                 )
                 .child(
@@ -295,7 +294,7 @@ fn account_block(s: &State, theme: Theme, account: &ProviderAccountSummary, widt
         left = left.child(name_col);
     }
     // The centre: the plan's meter and how long until it resets.
-    let centre = usage_meter(ui, theme, &account.instance_id);
+    let centre = usage_meter(s.source.server(), theme, &account.instance_id);
     // The actions: in-use mark or switch, and the settings disclosure.
     let mut actions = row().items_center().gap(8.);
     if account.enabled && account.disabled_reason.is_none() {
@@ -319,7 +318,9 @@ fn account_block(s: &State, theme: Theme, account: &ProviderAccountSummary, widt
                 theme,
             )
             .on_press(move |s: &mut State| {
-                s.settings.source.toggle_provider_account(&kind, &id, true);
+                s.source
+                    .server_mut()
+                    .toggle_provider_account(&kind, &id, true);
             }),
         );
     }
@@ -362,7 +363,12 @@ fn account_block(s: &State, theme: Theme, account: &ProviderAccountSummary, widt
         // Everything the disclosure holds sits in a padded inset under the
         // row: the full usage breakdown, the sign-in flow, the actions.
         let mut inset = col().gap(10.).px(16.).py(12.);
-        inset = inset.child(usage_bars(ui, theme, &account.instance_id, width));
+        inset = inset.child(usage_bars(
+            s.source.server(),
+            theme,
+            &account.instance_id,
+            width,
+        ));
         inset = inset.child(login_flow(s, theme, account));
         inset = inset.child(account_actions(s, theme, account));
         block = block.child(el().w_full().fill(t.surface_sunk).py(1.).child(inset));
@@ -424,8 +430,8 @@ fn login_flow(s: &State, theme: Theme, account: &ProviderAccountSummary) -> El {
                     if code.is_empty() {
                         return;
                     }
-                    if let Some(pending) = s.settings.source.pending_account_login() {
-                        s.settings.source.submit_account_login_code(
+                    if let Some(pending) = s.source.server_mut().pending_account_login() {
+                        s.source.server_mut().submit_account_login_code(
                             &pending.session_id,
                             &pending.kind,
                             &pending.id,
@@ -435,7 +441,7 @@ fn login_flow(s: &State, theme: Theme, account: &ProviderAccountSummary) -> El {
                     if s.settings.accounts.login.as_deref() == Some(instance.as_str()) {
                         s.settings.accounts.login = None;
                     }
-                    s.settings.collect();
+                    s.settings.collect(s.source.server_mut());
                 }),
         );
         flow = flow.child(quiet_action(
@@ -444,8 +450,10 @@ fn login_flow(s: &State, theme: Theme, account: &ProviderAccountSummary) -> El {
             t,
             t.ink_2,
             move |s: &mut State| {
-                if let Some(pending) = s.settings.source.pending_account_login() {
-                    s.settings.source.cancel_account_login(&pending.session_id);
+                if let Some(pending) = s.source.server_mut().pending_account_login() {
+                    s.source
+                        .server_mut()
+                        .cancel_account_login(&pending.session_id);
                 }
                 if s.settings.accounts.login.as_deref() == Some(instance_flow.as_str()) {
                     s.settings.accounts.login = None;
@@ -468,16 +476,16 @@ fn login_flow(s: &State, theme: Theme, account: &ProviderAccountSummary) -> El {
         t.ink_2,
         move |s: &mut State| {
             if sign_in.1 {
-                s.settings.source.start_chatgpt_login(&id_signin, None);
+                s.source.server_mut().start_chatgpt_login(&id_signin, None);
             } else {
-                s.settings
-                    .source
+                s.source
+                    .server_mut()
                     .start_provider_account_login(&kind_flow, &id_signin);
             }
-            if let Some(pending) = s.settings.source.pending_account_login() {
+            if let Some(pending) = s.source.server_mut().pending_account_login() {
                 s.settings.accounts.login = Some(pending.session_id);
             }
-            s.settings.collect();
+            s.settings.collect(s.source.server_mut());
         },
     ));
     if kind == "chatgpt" && account.signed_in.unwrap_or(false) {
@@ -488,8 +496,8 @@ fn login_flow(s: &State, theme: Theme, account: &ProviderAccountSummary) -> El {
             t,
             t.ink_2,
             move |s: &mut State| {
-                s.settings.source.logout_chatgpt(&id_out);
-                s.settings.collect();
+                s.source.server_mut().logout_chatgpt(&id_out);
+                s.settings.collect(s.source.server_mut());
             },
         ));
         if !account.codex_verified {
@@ -500,8 +508,8 @@ fn login_flow(s: &State, theme: Theme, account: &ProviderAccountSummary) -> El {
                 t,
                 t.ink_2,
                 move |s: &mut State| {
-                    s.settings.source.pair_chatgpt_codex(&id_pair, false);
-                    s.settings.collect();
+                    s.source.server_mut().pair_chatgpt_codex(&id_pair, false);
+                    s.settings.collect(s.source.server_mut());
                 },
             ));
         } else {
@@ -529,8 +537,8 @@ fn account_actions(s: &State, theme: Theme, account: &ProviderAccountSummary) ->
             t,
             t.ink_2,
             move |s: &mut State| {
-                s.settings
-                    .source
+                s.source
+                    .server_mut()
                     .toggle_provider_account(&kind_off, &id_off, false);
             },
         ));
@@ -542,8 +550,8 @@ fn account_actions(s: &State, theme: Theme, account: &ProviderAccountSummary) ->
             t,
             t.ink_2,
             move |s: &mut State| {
-                s.settings
-                    .source
+                s.source
+                    .server_mut()
                     .toggle_provider_account(&kind_on, &id_on, true);
             },
         ));
@@ -554,8 +562,8 @@ fn account_actions(s: &State, theme: Theme, account: &ProviderAccountSummary) ->
         t,
         t.state_fail,
         move |s: &mut State| {
-            s.settings.source.remove_provider_account(&kind, &id);
-            s.settings.collect();
+            s.source.server_mut().remove_provider_account(&kind, &id);
+            s.settings.collect(s.source.server_mut());
         },
     ));
     let _ = s;
@@ -609,10 +617,10 @@ fn plan_tag(plan: &str, t: moxen_ui::Palette) -> El {
 
 /// The one-line meter an account row carries in its centre: the plan's
 /// primary window, how full it is, and when it resets.
-fn usage_meter(ui: &super::Ui, theme: Theme, instance: &str) -> El {
+fn usage_meter(source: &dyn ThreadSource, theme: Theme, instance: &str) -> El {
     let t = theme.palette();
-    let limits: Option<std::sync::Arc<moxen_agent_data::usage::LimitsData>> = ui.source.limits();
-    let catalog = match ui.source.catalog() {
+    let limits: Option<std::sync::Arc<moxen_agent_data::usage::LimitsData>> = source.limits();
+    let catalog = match source.catalog() {
         moxen_agent_data::catalog::CatalogState::Ready(catalog) => Some(catalog),
         _ => None,
     };
@@ -660,10 +668,10 @@ fn usage_meter(ui: &super::Ui, theme: Theme, instance: &str) -> El {
         }))
 }
 
-fn usage_bars(ui: &super::Ui, theme: Theme, instance: &str, width: f32) -> El {
+fn usage_bars(source: &dyn ThreadSource, theme: Theme, instance: &str, width: f32) -> El {
     let t = theme.palette();
-    let limits: Option<std::sync::Arc<moxen_agent_data::usage::LimitsData>> = ui.source.limits();
-    let catalog = match ui.source.catalog() {
+    let limits: Option<std::sync::Arc<moxen_agent_data::usage::LimitsData>> = source.limits();
+    let catalog = match source.catalog() {
         moxen_agent_data::catalog::CatalogState::Ready(catalog) => Some(catalog),
         _ => None,
     };
@@ -748,11 +756,14 @@ fn remaining(iso: &str) -> String {
 /// button each, and update-all.
 fn updates_group(s: &State, theme: Theme) -> El {
     let t = theme.palette();
-    let ui = &s.settings;
-    let updates = ui.source.updates().and_then(|arc| match arc.as_ref() {
-        Ok(state) => Some(state.clone()),
-        Err(_) => None,
-    });
+    let updates = s
+        .source
+        .server()
+        .updates()
+        .and_then(|arc| match arc.as_ref() {
+            Ok(state) => Some(state.clone()),
+            Err(_) => None,
+        });
     let mut rows: Vec<El> = Vec::new();
     if let Some(state) = &updates {
         for provider in &state.providers {
@@ -800,8 +811,8 @@ fn updates_group(s: &State, theme: Theme) -> El {
                             theme,
                         )
                         .on_press(move |s: &mut State| {
-                            s.settings.source.update_provider(&id);
-                            s.settings.collect();
+                            s.source.server_mut().update_provider(&id);
+                            s.settings.collect(s.source.server_mut());
                         }),
                     ),
             );
@@ -842,8 +853,8 @@ fn updates_group(s: &State, theme: Theme) -> El {
                             t,
                         )
                         .on_press(|s: &mut State| {
-                            s.settings.source.update_all_providers();
-                            s.settings.collect();
+                            s.source.server_mut().update_all_providers();
+                            s.settings.collect(s.source.server_mut());
                         })
                     }),
             ),

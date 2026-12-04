@@ -178,7 +178,7 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette) -> El {
             .color(t.ink_3),
         )
         .child(
-            text(thread.branch)
+            text(&thread.branch)
                 .font(type_::CODE_UI)
                 .color(t.ink_3)
                 .grow(1.)
@@ -187,10 +187,10 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette) -> El {
         )
         .child(
             icon(
-                marks::mark(thread.provider).unwrap_or(&icons::PROVIDER),
+                marks::mark(&thread.provider).unwrap_or(&icons::PROVIDER),
                 12.,
             )
-            .color(marks::color(thread.provider, t)),
+            .color(marks::color(&thread.provider, t)),
         );
     let key = format!("thread-{}", thread.id);
     let id = thread.id.clone();
@@ -524,7 +524,7 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                     .child(
                         controls::icon_button("settings", "Settings", &icons::GEAR, t, true)
                             .on_press_tx(|s: &mut State, tx| {
-                                s.settings.toggle();
+                                s.settings.toggle(s.source.server_mut());
                                 tx.focus_when_shown("settings-search", false);
                             }),
                     ),

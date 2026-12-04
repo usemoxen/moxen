@@ -4,6 +4,7 @@ mod experience_view;
 mod fixtures;
 mod glyphs;
 mod inspector;
+mod live;
 mod look;
 mod new_thread;
 mod notify;
@@ -14,6 +15,7 @@ mod research_view;
 mod settings;
 mod sidebar;
 mod slash;
+mod source;
 mod state;
 mod stats_view;
 #[cfg(test)]
@@ -64,7 +66,7 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Text(letter) if letter == "," => {
-            s.settings.toggle();
+            s.settings.toggle(s.source.server_mut());
             tx.focus_when_shown("settings-search", false);
             true
         }
@@ -147,9 +149,25 @@ fn escape(s: &mut State) -> bool {
 /// Runs before each frame: the open thread follows its source, appending
 /// what arrived since the last frame, and a reply a send started streams
 /// in a word at a time.
+///
+/// Nothing here waits on the network. A live connection answers on its own
+/// thread, and this only copies what that thread has already put in place:
+/// one mutex lock per question, never a round trip.
 fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     use moxen_agent_data::model::ThreadSource;
-    let mut streamed = false;
+    // What the source holds now: a live connection re-lays the sidebar, the
+    // titlebar and the composer's catalog as its snapshots arrive.
+    let mut streamed = s.source.refresh();
+    streamed |= s.pickers.refresh(s.source.server());
+    // A thread the person started: the server names it in its own time, and
+    // the window opens it once it is listed.
+    if s.awaiting_thread
+        && let Some(id) = s.source.server_mut().take_opened()
+    {
+        s.awaiting_thread = false;
+        s.open_server_thread(id);
+        streamed = true;
+    }
     if let Some(stream) = s.stream.as_mut() {
         stream.tick += 1;
         if stream.tick % 4 == 0 && stream.at < stream.words.len() {
@@ -191,7 +209,7 @@ fn follow(thread: &mut thread::Thread, source: &dyn Source, id: ThreadId) -> boo
 /// The state the app starts from, with the snapshot flags applied
 /// (`--screen settings --page <id>` renders that page headlessly).
 fn initial() -> State {
-    let mut s = State::default();
+    let mut s = State::app();
     let args = rune::extra_args().to_vec();
     let mut screen = None;
     let mut page = None;
@@ -353,6 +371,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.web_focus();
     let chrome = cx.chrome_insets();
     let (w, h) = cx.window_size();
+    // A live window draws its connection before anything else: rows it has
+    // not been sent, and a composer that cannot send, are worse than a
+    // sentence saying where the window is.
+    if let Some(waiting) = connection(s, theme, w, h) {
+        return waiting;
+    }
     let open = s.sidebar_open.unwrap_or(w >= SIDEBAR_MIN);
     let title = s
         .source
@@ -569,6 +593,63 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(s.palette.view(s.source.server(), theme, w, h));
     }
     root
+}
+
+/// The window while its connection is not there: what it is doing, or what
+/// went wrong and the one thing that puts it right. Nothing else is drawn —
+/// a sidebar of rows the server has not sent would be invented — and the
+/// fixtures, whose connection is not a connection, answer `None` and never
+/// see this screen.
+fn connection(s: &State, theme: moxen_ui::Theme, width: f32, height: f32) -> Option<El> {
+    use moxen_agent_data::model::Connection;
+    let t = theme.palette();
+    let (title, detail, retry) = match live::trouble(s.source.as_ref())? {
+        Connection::Failed(why) => (words::unreachable(), why, true),
+        Connection::Connecting | Connection::Starting => {
+            (words::connecting(), String::new(), false)
+        }
+        Connection::Live => return None,
+    };
+    let mut body = col()
+        .key("connection")
+        .w(width)
+        .h(height)
+        .items_center()
+        .justify_center()
+        .gap(10.)
+        .fill(t.surface_canvas)
+        .child(
+            row()
+                .gap(8.)
+                .items_center()
+                .child(icon(&icons::MARK, 18.).color(t.ink_2))
+                .child(text(title).font(type_::UI_MEDIUM).color(t.ink_1)),
+        );
+    if !detail.is_empty() {
+        body = body.child(
+            text(&detail)
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .wrap()
+                .w(420.)
+                .role("status"),
+        );
+    }
+    if retry {
+        body = body.child(
+            moxen_ui::controls::button(
+                row().h(30.).px(14.).items_center().gap(6.),
+                "retry-connection",
+                words::retry(),
+                t,
+            )
+            .radius(moxen_ui::tokens::radius::FULL)
+            .fill(t.overlay_hover)
+            .on_press(|s: &mut State| s.source.server_mut().retry())
+            .child(text(words::retry()).font(type_::UI_MEDIUM).color(t.ink_1)),
+        );
+    }
+    Some(body)
 }
 
 fn main() {

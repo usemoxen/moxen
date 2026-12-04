@@ -1,5 +1,6 @@
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
+use moxen_agent_data::model::ThreadId;
 use moxen_ui::controls::Status;
 
 pub struct Project {
@@ -8,15 +9,17 @@ pub struct Project {
 }
 
 pub struct Thread {
+    /// The row's own id: the source's thread id on the wire for a live
+    /// source, the fixture's name for the stills.
     pub id: String,
     pub project: usize,
     pub title: String,
     pub detail: String,
     pub age: String,
     pub status: Status,
-    pub branch: &'static str,
+    pub branch: String,
     pub worktree: bool,
-    pub provider: &'static str,
+    pub provider: String,
     pub parent: Option<String>,
     pub settled: bool,
 }
@@ -31,6 +34,11 @@ pub struct Draft {
     pub permission: String,
     pub message: String,
     pub attachments: Vec<PathBuf>,
+    /// The ids the server reads, beside the labels the receipt spells out:
+    /// the interaction mode, the permission mode and the model picked.
+    pub interaction_mode: String,
+    pub runtime_mode: String,
+    pub selection: Option<moxen_agent_data::catalog::Selection>,
 }
 
 pub struct Snapshot {
@@ -49,12 +57,30 @@ pub trait ThreadSource {
     /// The same door for the calls that change the server: a search, a
     /// decision, a queued message.
     fn server_mut(&mut self) -> &mut dyn moxen_agent_data::model::ThreadSource;
+    /// The source's own thread for a sidebar row. The row carries the
+    /// source's id, so this is a lookup, never the row's place in the list:
+    /// a list that grows must not re-point the rows already on screen.
+    fn thread_of(&self, row: &str) -> Option<ThreadId>;
+    /// The sidebar row for one of the source's thread ids, for the thread a
+    /// palette result or a notification names.
+    fn row_of(&self, id: ThreadId) -> Option<String>;
+    /// Picks up whatever changed on the source, before a frame reads it, and
+    /// says whether the window has to redraw. The fixtures never change; a
+    /// connection does.
+    fn refresh(&mut self) -> bool {
+        false
+    }
 }
 
 pub struct Fixtures {
     snapshot: Snapshot,
     pub submitted: Vec<Draft>,
     server: moxen_agent_data::mock::MockSource,
+    /// Row id → the mock's thread, and back. The rows and the mock's threads
+    /// are two fixture universes with no ids in common, so the pairing is
+    /// made once, here, instead of from the two lists' lengths at open time.
+    rows: HashMap<String, ThreadId>,
+    threads: HashMap<ThreadId, String>,
 }
 
 impl Default for Fixtures {
@@ -233,9 +259,10 @@ impl Default for Fixtures {
                     "events" => "sse-logs/use-logs",
                     "tests" => "sse-logs/bench",
                     _ => "main",
-                },
+                }
+                .to_string(),
                 worktree: !settled && !matches!(id, "openapi" | "contrast"),
-                provider: if id == "events" { "codex" } else { "claude" },
+                provider: if id == "events" { "codex" } else { "claude" }.to_string(),
                 parent: parent.map(str::to_owned),
                 settled,
             },
@@ -273,9 +300,9 @@ impl Default for Fixtures {
                 detail: "Done".into(),
                 age: format!("{}d", 1 + i / 2),
                 status: Done,
-                branch: "main",
+                branch: "main".to_string(),
                 worktree: false,
-                provider: "claude",
+                provider: "claude".to_string(),
                 parent: None,
                 settled: true,
             }),
@@ -285,16 +312,41 @@ impl Default for Fixtures {
             threads,
             machines: vec!["this machine".into(), "studio-mac".into()],
         };
+        // The guide case only marks the onboarding not completed: the
+        // app's source is a first run, so the guide opens over the app
+        // until it is finished.
+        let server = moxen_agent_data::mock::MockSource::preview()
+            .with_experience(["--mock-experience".to_string(), "guide".to_string()]);
+        let listed = moxen_agent_data::model::ThreadSource::list_threads(&server).len();
+        let (rows, threads) = pair(&snapshot, listed);
         Self {
             snapshot,
             submitted: Vec::new(),
-            // The guide case only marks the onboarding not completed: the
-            // app's source is a first run, so the guide opens over the app
-            // until it is finished.
-            server: moxen_agent_data::mock::MockSource::preview()
-                .with_experience(["--mock-experience".to_string(), "guide".to_string()]),
+            server,
+            rows,
+            threads,
         }
     }
+}
+
+/// Pairs the stills' rows with the mock's threads once, in list order: the
+/// two fixture universes share no ids, and a list that grows must not move a
+/// row already on screen. Nothing is paired when the mock lists no thread.
+fn pair(
+    snapshot: &Snapshot,
+    listed: usize,
+) -> (HashMap<String, ThreadId>, HashMap<ThreadId, String>) {
+    let mut rows = HashMap::new();
+    let mut threads = HashMap::new();
+    if listed == 0 {
+        return (rows, threads);
+    }
+    for (at, thread) in snapshot.threads.iter().enumerate() {
+        let id = at.min(listed - 1);
+        rows.insert(thread.id.clone(), id);
+        threads.entry(id).or_insert_with(|| thread.id.clone());
+    }
+    (rows, threads)
 }
 
 impl ThreadSource for Fixtures {
@@ -313,5 +365,13 @@ impl ThreadSource for Fixtures {
 
     fn server_mut(&mut self) -> &mut dyn moxen_agent_data::model::ThreadSource {
         &mut self.server
+    }
+
+    fn thread_of(&self, row: &str) -> Option<ThreadId> {
+        self.rows.get(row).copied()
+    }
+
+    fn row_of(&self, id: ThreadId) -> Option<String> {
+        self.threads.get(&id).cloned()
     }
 }

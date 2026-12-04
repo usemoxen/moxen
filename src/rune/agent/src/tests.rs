@@ -381,3 +381,87 @@ fn escape_dismisses_a_question_prompt_without_answering_it() {
         "Escape dismisses the question"
     );
 }
+
+/// The sidebar pairs a row with the source's own thread by id, and the two
+/// stay paired when the source's list grows: a new thread never re-points a
+/// row already on screen.
+#[test]
+fn every_row_opens_the_source_thread_it_names() {
+    use moxen_agent_data::attachments::Prompt;
+    use moxen_agent_data::model::{NewThread, ThreadSource};
+    let mut s = State::default();
+    let rows: Vec<String> = s
+        .source
+        .snapshot()
+        .threads
+        .iter()
+        .map(|thread| thread.id.clone())
+        .collect();
+    let before: Vec<(String, usize)> = rows
+        .iter()
+        .map(|row| {
+            let id = s.source.thread_of(row).unwrap_or_else(|| panic!("{row}"));
+            (row.clone(), id)
+        })
+        .collect();
+    let listed = ThreadSource::list_threads(s.source.server()).len();
+    assert!(
+        before.iter().all(|(_, id)| *id < listed),
+        "every row names a thread the source lists"
+    );
+    // The source lists one more thread: the rows on screen keep their
+    // threads, where pairing by place would have moved them.
+    s.source.server_mut().create_thread(NewThread {
+        project: None,
+        prompt: Prompt::from("A new thread"),
+        runtime_mode: None,
+        interaction_mode: "default".into(),
+        model: None,
+    });
+    assert!(ThreadSource::list_threads(s.source.server()).len() > listed);
+    for (row, id) in &before {
+        assert_eq!(s.source.thread_of(row), Some(*id), "{row} moved");
+    }
+    // And a row opens the thread it names, in both directions.
+    let row = rows[1].clone();
+    s.open_thread(&row);
+    assert_eq!(s.open, Some(before[1].1));
+    assert_eq!(s.selected.as_deref(), Some(row.as_str()));
+    assert_eq!(s.source.row_of(before[1].1).as_deref(), Some(row.as_str()));
+}
+
+/// A server that cannot be reached says so, with a Retry, instead of drawing
+/// a sidebar of threads that were never sent. Nothing is started: the
+/// launcher's own refusal is the failure the window shows.
+#[test]
+fn an_unreachable_server_shows_the_connection_screen_and_a_retry() {
+    let failed = moxen_agent_data::wire::WireError {
+        code: "BRIDGE_LAUNCH_FAILED".into(),
+        message: "Could not run moxen: no such file or directory".into(),
+    };
+    let mut wire = Runtime::new(
+        State::over(Box::new(crate::live::Live::desktop(Err(failed)))),
+        view,
+        (1440., 900.),
+        Env::new(true, 2.),
+    );
+    wire.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    wire.poll = Some(crate::poll);
+    wire.on_key = Some(crate::key);
+    wire.frame(0.);
+    assert!(
+        wire.presented("connection").is_some(),
+        "the connection screen is the window while nothing is connected"
+    );
+    assert!(
+        wire.presented("sidebar").is_none(),
+        "no sidebar over threads the server never sent"
+    );
+    let (x, y) = wire.find("retry-connection").expect("a retry to press");
+    wire.pointer_down(x, y);
+    wire.pointer_up(x, y);
+    wire.frame(1. / 60.);
+    // The retry runs again and fails again: the screen stays, the window
+    // does not crash.
+    assert!(wire.presented("connection").is_some());
+}

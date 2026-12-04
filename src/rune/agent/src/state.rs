@@ -74,11 +74,11 @@ pub enum View {
 
 pub struct State {
     pub source: Box<dyn ThreadSource>,
-    /// The settings window's own state and mock data source.
+    /// The settings window's own state.
     pub settings: crate::settings::Ui,
     /// The thread inspector's own state.
     pub inspector: crate::inspector::Ui,
-    /// The Stats screen's own state and mock data source.
+    /// The Stats screen's own state.
     pub stats: crate::stats_view::Ui,
     /// The work queue modal's own state and mock data source.
     pub queue: crate::queue::Ui,
@@ -91,6 +91,9 @@ pub struct State {
     /// `None` until a sidebar row, a search result or the palette opens
     /// one; the `--screen thread` still never sets it.
     pub open: Option<ThreadId>,
+    /// A new thread a source is starting: its own id arrives with the next
+    /// snapshot, and the window opens it then.
+    pub awaiting_thread: bool,
     /// The window's last measured width, so keys can act on the layout the
     /// eye sees (Cmd/Ctrl+B toggles the sidebar against its automatic width).
     pub window_width: f32,
@@ -125,11 +128,23 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
+        State::over(Box::new(Fixtures::default()))
+    }
+}
+
+impl State {
+    /// The window someone is looking at: the Moxen server when this machine
+    /// runs one, else — and for every still and test — the fixtures.
+    pub fn app() -> Self {
+        State::over(crate::source::choose())
+    }
+
+    pub(crate) fn over(source: Box<dyn ThreadSource>) -> Self {
         // The TUI's own catalogs decide the words, from the system's locale
         // until a settings table says otherwise.
         moxen_agent_data::language::apply(None, None);
         let screen = Screen::from_args();
-        let mut source = Fixtures::default();
+        let mut source = source;
         let mut pickers = Pickers::new(source.server());
         let mut palette = CommandPalette::new(source.server());
         match screen {
@@ -144,7 +159,7 @@ impl Default for State {
             Screen::Work | Screen::Thread => {}
         }
         Self {
-            source: Box::new(source),
+            source,
             settings: crate::settings::Ui::default(),
             inspector: crate::inspector::Ui::fixture(),
             stats: crate::stats_view::Ui::default(),
@@ -153,6 +168,7 @@ impl Default for State {
             experience: crate::experience_view::Ui::default(),
             screen,
             open: None,
+            awaiting_thread: false,
             window_width: 1440.,
             stream: None,
             thread: crate::thread::Thread::open(
@@ -257,10 +273,12 @@ impl State {
         }
     }
 
+    /// Opens the thread a sidebar row, a search result or the new thread's
+    /// recent list names: the row carries the source's own id.
     pub fn open_thread(&mut self, id: &str) {
         self.picker = None;
         self.selected = Some(id.into());
-        self.open = self.server_thread(id);
+        self.open = self.source.thread_of(id);
         self.screen = Screen::Thread;
         self.stream = None;
     }
@@ -272,25 +290,7 @@ impl State {
         self.open = Some(id);
         self.screen = Screen::Thread;
         self.stream = None;
-        self.selected = self
-            .source
-            .snapshot()
-            .threads
-            .get(id)
-            .map(|thread| thread.id.clone());
-    }
-
-    /// The server's thread a sidebar row pairs with: the row's place in
-    /// the snapshot, in the server's own (shorter) list.
-    fn server_thread(&self, id: &str) -> Option<ThreadId> {
-        let at = self
-            .source
-            .snapshot()
-            .threads
-            .iter()
-            .position(|thread| thread.id == id)?;
-        let len = self.source.server().list_threads().len();
-        (len > 0).then(|| at.min(len - 1))
+        self.selected = self.source.row_of(id);
     }
 
     pub fn new_thread(&mut self, tx: &mut Tx) {
@@ -352,9 +352,13 @@ impl State {
             return;
         }
         let snap = self.source.snapshot();
+        let project = snap
+            .projects
+            .get(self.project)
+            .map(|project| project.name.clone());
         let draft = Draft {
             project: self.project,
-            machine: snap.machines[self.machine].clone(),
+            machine: snap.machines.get(self.machine).cloned().unwrap_or_default(),
             environment: environments()[self.environment].clone(),
             mode: crate::words::mode(self.pickers.mode_id()),
             model: self.pickers.model_name(),
@@ -362,26 +366,36 @@ impl State {
             permission: crate::words::runtime_name(self.pickers.permission_id()),
             message: message.into(),
             attachments: self.attachments.clone(),
+            interaction_mode: self.pickers.mode_id().to_string(),
+            runtime_mode: self.pickers.permission_id().to_string(),
+            selection: Some(self.pickers.selection.clone()),
         };
-        let receipt = format!(
-            "Mock draft sent to {} on {} in {} · {} · {} / {} · {} · {} characters · {} files",
-            snap.projects[draft.project].name,
-            draft.machine,
-            draft.environment,
-            draft.mode,
-            draft.model,
-            draft.effort,
-            draft.permission,
-            draft.message.chars().count(),
-            draft.attachments.len()
-        );
-        self.message = Some(match self.source.submit(draft) {
+        // What the stills show: a receipt of the draft the fixture kept.
+        // A live source starts a real thread instead, and the window opens
+        // it once the server lists it (`awaiting_thread`).
+        let live = !self.source.server().preview();
+        let receipt = (!live).then(|| {
+            format!(
+                "Mock draft sent to {} on {} in {} · {} · {} / {} · {} · {} characters · {} files",
+                project.as_deref().unwrap_or_default(),
+                draft.machine,
+                draft.environment,
+                draft.mode,
+                draft.model,
+                draft.effort,
+                draft.permission,
+                draft.message.chars().count(),
+                draft.attachments.len()
+            )
+        });
+        match self.source.submit(draft) {
             Ok(()) => {
                 self.edit = TextEdit::default();
                 self.attachments.clear();
-                receipt
+                self.message = receipt;
+                self.awaiting_thread = live;
             }
-            Err(error) => error,
-        });
+            Err(error) => self.message = Some(error),
+        }
     }
 }
