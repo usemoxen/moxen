@@ -36,13 +36,15 @@ pub static PANEL: rune::Icon = rune::Icon {
     ),
 };
 
-/// The panel's own tabs, in the prototype's order.
+/// The panel's own tabs, in the prototype's order. Every tab is one of the
+/// strip's, so the panel always has one to show; the thread's plan is the
+/// section above the strip and never a tab.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Tab {
-    #[default]
-    Tasks,
     Diff,
     Git,
+    /// The window's own share, the tab the thread references open on.
+    #[default]
     Context,
     Agents,
     Background,
@@ -52,7 +54,6 @@ impl Tab {
     /// The TUI catalog's own name for the tab.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Tasks => message("tasks.tasks_ef61"),
             Self::Diff => message("tab.diff"),
             Self::Git => message("tab.git"),
             Self::Context => message("tab.context"),
@@ -61,9 +62,7 @@ impl Tab {
         }
     }
 
-    /// The tabs the strip offers. Tasks is the section above the strip, so
-    /// it has no tab of its own; `Tab::Tasks` still names the section's
-    /// own state for the snapshot run.
+    /// The tabs the strip offers, in the order it draws them.
     pub const STRIP: [Self; 5] = [
         Self::Diff,
         Self::Git,
@@ -76,10 +75,9 @@ impl Tab {
         match name {
             "diff" => Self::Diff,
             "git" => Self::Git,
-            "context" => Self::Context,
             "agents" => Self::Agents,
             "background" => Self::Background,
-            _ => Self::Tasks,
+            _ => Self::Context,
         }
     }
 }
@@ -110,7 +108,7 @@ impl Default for Ui {
     fn default() -> Self {
         Self {
             open: false,
-            tab: Tab::Tasks,
+            tab: Tab::default(),
             thread: ThreadId::default(),
             diff: rune_kit::diff::DiffState::default(),
             tasks_open: true,
@@ -135,12 +133,19 @@ impl Ui {
     }
 }
 
-/// Open the panel on a tab (the title bar's button, the snapshot run),
-/// reading what the tab needs from the thread.
+/// Open the panel on a tab (the palette's panel commands, the snapshot
+/// run), reading what the tab needs from the thread. `"tasks"` names no
+/// tab: the title bar's Tasks chip asks for the plan, so it opens the
+/// panel with the section above the strip expanded and leaves the tab the
+/// panel already stands on.
 pub fn open(s: &mut State, tab: &str) {
     s.inspector.open = true;
-    s.inspector.tab = Tab::from_arg(tab);
     s.inspector.diff = diff::state(s, s.inspector.thread);
+    if tab == "tasks" {
+        s.inspector.tasks_open = true;
+        return;
+    }
+    s.inspector.tab = Tab::from_arg(tab);
 }
 
 /// The thread the panel reads.
@@ -155,9 +160,6 @@ pub fn view(s: &State, theme: Theme, height: f32) -> El {
     let t = theme.palette();
     let id = s.inspector.thread;
     let content = match s.inspector.tab {
-        // Tasks has no tab of its own: the section above the strip is
-        // its content, so the area under the strip stays empty.
-        Tab::Tasks => col().key("inspector-tasks-content").w_full(),
         Tab::Diff => diff::view(s, theme, id),
         Tab::Git => git::view(s, theme, id),
         Tab::Context => context::view(s, theme, id),
@@ -258,10 +260,10 @@ fn strip(s: &State, theme: Theme, id: ThreadId) -> El {
 
 /// The count a tab's own label carries: the patch's files under Diff,
 /// the window's share under Context, the counts the inspector reads for
-/// Agents and Background. Git and the Tasks section carry none.
+/// Agents and Background. Git carries none.
 pub(crate) fn tab_count(s: &State, tab: Tab, id: ThreadId) -> Option<String> {
     match tab {
-        Tab::Tasks | Tab::Git => None,
+        Tab::Git => None,
         Tab::Diff => match s.source.server().tree_patch(id) {
             Some(Patch::Ready(files)) if !files.is_empty() => Some(files.len().to_string()),
             _ => None,
@@ -295,7 +297,6 @@ pub(crate) fn tab_count(s: &State, tab: Tab, id: ThreadId) -> Option<String> {
 
 fn tab_label_key(tab: Tab) -> &'static str {
     match tab {
-        Tab::Tasks => "tasks",
         Tab::Diff => "diff",
         Tab::Git => "git",
         Tab::Context => "context",
