@@ -232,6 +232,7 @@ fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     // lists it. The fixtures keep their own `--fixture` transcript.
     if s.screen == state::Screen::Thread
         && s.open.is_none()
+        && !s.research_run.plan_open
         && !s.source.server().preview()
         && let Some(row) = s
             .source
@@ -441,6 +442,9 @@ fn initial() -> State {
     // The plan card in the parent thread's transcript, waiting for approval.
     if screen.as_deref() == Some("research-plan") {
         research_run::open_plan(&mut s);
+        // The sidebar selects the run's parent row; the transcript stays the
+        // parent thread the plan rides in, rather than a thread the source
+        // happens to list first.
         if let Some(id) = s
             .source
             .snapshot()
@@ -448,7 +452,7 @@ fn initial() -> State {
             .first()
             .map(|row| row.id.clone())
         {
-            s.open_thread(&id);
+            s.selected = Some(id);
         }
     }
     if screen.as_deref() == Some("queue") {
@@ -591,7 +595,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_w(0.)
                 .truncate(),
         );
-        if let Some(pill) = thread::pill(s, theme) {
+        // A run says where it is, beside its name: its phase and its clock,
+        // where a thread says what its turn is doing.
+        if s.research_run.open {
+            bar = bar.child(research_run::phase_pill(s, theme));
+        } else if let Some(pill) = thread::pill(s, theme) {
             bar = bar.child(pill);
         }
         if let Some(chip) = tasks_chip(s, theme) {
@@ -635,10 +643,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .grow(1.)
                 .min_w(0.),
         );
-        // A run says where it is, beside its name: its phase and its clock.
-        if s.research_run.open {
-            bar = bar.child(research_run::phase_pill(s, theme));
-        }
     }
     // The inspector toggle: only an open thread has one to inspect. The
     // title row above already grows, so the toggle sits at the right edge.

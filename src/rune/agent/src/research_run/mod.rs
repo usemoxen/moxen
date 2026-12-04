@@ -31,7 +31,9 @@ use crate::{
 };
 
 /// The strip the panes that do not fit wait in, along the pane area's edge.
-pub const STRIP: f32 = 44.;
+/// Wide enough for a chip to name the child it holds rather than abbreviating
+/// it past reading.
+pub const STRIP: f32 = 76.;
 /// How far in from a pane's edge a drop means "beside it" rather than "swap".
 pub const DROP_BAND: f32 = 0.28;
 /// The strip at the window's edge that brings the floating sidebar back.
@@ -94,6 +96,10 @@ pub struct Ui {
     pub peek: bool,
     /// The plan card: the orchestrator's proposal, before anything runs.
     pub card: plan::Card,
+    /// The parent thread whose reply carries a plan is the thread on screen:
+    /// the window leaves its transcript alone rather than following whatever
+    /// thread its source lists first (`--screen research-plan`).
+    pub plan_open: bool,
     /// The orchestrator's dock: the lead's own thread, over the panes.
     pub dock: dock::Dock,
 }
@@ -115,6 +121,7 @@ impl Default for Ui {
             saved: None,
             peek: false,
             card: plan::Card::default(),
+            plan_open: false,
             dock: dock::Dock::default(),
         }
     }
@@ -245,6 +252,29 @@ pub(crate) fn start(s: &mut State, run: Run) {
     // The run's roles are its children: the group is open while the run is
     // what the person is looking at.
     s.delegated_open.insert(run.parent.clone());
+    // The thread is in research mode: its reply's plan is a plan this thread
+    // made, so the block reads as the run's own history rather than as a block
+    // that wandered in from somewhere else.
+    if let Some(at) = moxen_agent_data::model::INTERACTION_MODES
+        .iter()
+        .position(|(id, _)| *id == "research")
+    {
+        s.pickers.mode = at;
+    }
+    // A run that is going was approved: its parent's reply keeps the plan and
+    // says what became of it.
+    if !s
+        .research_run
+        .card
+        .answered
+        .iter()
+        .any(|(id, _)| id == &run.plan.id)
+    {
+        s.research_run
+            .card
+            .answered
+            .push((run.plan.id.clone(), plan::Answered::Approved));
+    }
     // The parent's own conversation, with the plan it was approved with in the
     // lead's reply, as history.
     s.thread = crate::thread::Thread::of(moxen_agent_data::thread_fixtures::research_parent(
@@ -275,6 +305,7 @@ pub fn open_plan(s: &mut State) -> bool {
     }
     s.research_run.run = run;
     s.research_run.card.asking = None;
+    s.research_run.plan_open = true;
     s.screen = crate::state::Screen::Thread;
     true
 }
@@ -349,6 +380,12 @@ pub fn phase_pill(s: &State, theme: Theme) -> El {
 /// The run's roles, for the sidebar to list under the parent thread.
 pub(crate) fn sidebar_family(s: &State, t: moxen_ui::Palette) -> El {
     roles::family(s, t)
+}
+
+/// The parent thread on its own, for the plan still: the thread whose reply
+/// carries the plan is a row of the list before the run exists.
+pub(crate) fn sidebar_parent(s: &State, t: moxen_ui::Palette) -> El {
+    roles::parent_only(s, t)
 }
 
 /// A child's row dragged by the pointer: moves a pane, or brings a parked child
@@ -488,9 +525,17 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 s.research_run
                     .measured(Rect::new(0., 0., rect[2], rect[3]), (rect[0], rect[1]));
             });
+    // The pane the person is in: theirs once they press one, and the first
+    // pane the arrangement holds until then, so the first frame is right.
+    let focused = s
+        .research_run
+        .focus
+        .clone()
+        .or_else(|| fitted.panes.first().map(|(pane, _)| pane.clone()));
     for (pane, rect) in &fitted.panes {
+        let mine = focused.as_ref() == Some(pane);
         panes = panes.child(
-            panes::pane(s, &layout, pane, *rect, theme)
+            panes::pane(s, &layout, pane, *rect, mine, theme)
                 .absolute(rect.x, rect.y)
                 .size(rect.w, rect.h),
         );
@@ -767,10 +812,10 @@ fn strip_column(s: &State, overflow: &[Pane], theme: Theme, strip: f32, height: 
             row()
                 .key(format!("overflow-{pane}"))
                 .w_full()
-                .h(28.)
+                .h(30.)
                 .items_center()
-                .justify_center()
-                .gap(3.)
+                .gap(4.)
+                .px(6.)
                 .radius(6.)
                 .fill(t.overlay_hover)
                 .help(format!(
@@ -782,7 +827,26 @@ fn strip_column(s: &State, overflow: &[Pane], theme: Theme, strip: f32, height: 
                     Some(state) => panes::status_of(state).glyph(9., t),
                     None => el().size(9., 9.),
                 })
-                .child(text(initials(pane)).font(type_::MICRO).color(t.ink_2))
+                .child(
+                    // The first word of what the child is doing, which is what
+                    // a strip 68 points wide can hold; the tooltip has the rest.
+                    text(child.map_or_else(
+                        || initials(pane),
+                        |child| {
+                            child
+                                .title
+                                .split_whitespace()
+                                .next()
+                                .unwrap_or_default()
+                                .to_string()
+                        },
+                    ))
+                    .font(type_::MICRO)
+                    .color(t.ink_2)
+                    .truncate()
+                    .grow(1.)
+                    .min_w(0.),
+                )
                 // A chip opens that child over the run: it is the only way to
                 // see one that the area has no room to hold.
                 .on_press(move |s: &mut State| {
@@ -797,10 +861,11 @@ fn strip_column(s: &State, overflow: &[Pane], theme: Theme, strip: f32, height: 
 
 /// A chip's two letters: the pane's own words, shortened.
 fn initials(pane: &str) -> String {
-    let letters: String = pane
-        .split(['-', ' '])
-        .filter(|word| !word.is_empty())
-        .filter_map(|word| word.chars().next())
-        .collect();
-    letters.chars().take(2).collect()
+    let mut words = pane.split(['-', ' ']).filter(|word| !word.is_empty());
+    let first = words.next().unwrap_or_default();
+    let mut letters: String = first.chars().take(4).collect();
+    if let Some(word) = words.next().and_then(|word| word.chars().next()) {
+        letters.push_str(&format!(" {word}"));
+    }
+    letters
 }

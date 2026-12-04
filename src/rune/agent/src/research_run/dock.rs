@@ -238,7 +238,7 @@ fn card(s: &State, theme: Theme, w: f32, h: f32) -> El {
                 .pb(6.)
                 .border_sides([1., 0., 0., 0.], t.line_1)
                 .pt(6.)
-                .child(crate::thread::composer_of(s, theme, column)),
+                .child(crate::thread::composer_of(s, theme, column, true)),
         )
 }
 

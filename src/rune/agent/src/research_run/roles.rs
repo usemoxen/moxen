@@ -65,6 +65,22 @@ pub fn family(s: &State, t: Palette) -> El {
     block
 }
 
+/// The parent thread alone, for the still that opens its plan before any run
+/// exists: the thread whose reply carries the plan is a thread in the list too.
+pub fn parent_only(s: &State, t: Palette) -> El {
+    col()
+        .key("run-side-family")
+        .w_full()
+        .gap(2.)
+        .child(sidebar::thread_row_with(
+            s,
+            &parent_row_thread(s),
+            t,
+            false,
+            |_: &mut State| {},
+        ))
+}
+
 /// The parent thread's own row: the run is one row in the list.
 fn parent_row_thread(s: &State) -> Thread {
     let run = &s.research_run.run;

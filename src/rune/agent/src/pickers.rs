@@ -623,18 +623,27 @@ impl Pickers {
 
     /// The composer: its chips, its field and its bar.
     pub fn composer(&self, theme: Theme) -> El {
-        self.composer_with(theme, false, false)
+        self.composer_with(theme, false, false, false)
     }
 
     /// The same composer inside an open thread: while a turn runs the field
     /// steers it and Stop stands beside Send, which queues the message.
     pub fn thread_composer(&self, theme: Theme, running: bool) -> El {
-        self.composer_with(theme, running, true)
+        self.composer_with(theme, running, true, false)
+    }
+
+    /// The same composer in a place that is not the window — a research run's
+    /// pane, the docked lead — where the header's chips do not all fit: the
+    /// narrow header keeps the mode, the model and the effort, and the
+    /// permission chip waits for the thread screen (`LOCAL-075`).
+    pub fn narrow_thread_composer(&self, theme: Theme, running: bool) -> El {
+        self.composer_with(theme, running, true, true)
     }
 
     /// `compact` leaves the plan usage out of the bar, for a thread whose own
-    /// status line carries it.
-    fn composer_with(&self, theme: Theme, running: bool, compact: bool) -> El {
+    /// status line carries it; `narrow` leaves the permission chip out of the
+    /// header, for a composer narrower than the window's.
+    fn composer_with(&self, theme: Theme, running: bool, compact: bool, narrow: bool) -> El {
         let t = theme.palette();
         let placeholder = if running {
             crate::thread::words::steer()
@@ -735,15 +744,15 @@ impl Pickers {
             .radius(radius::XL)
             .fill(t.surface_raised)
             .border(1., t.line_1)
-            .child(self.header(theme))
+            .child(self.header(theme, narrow))
             .child(col().px(4.).py(8.).min_h(46.).child(auto_grow(field, 1, 8)))
             .child(bar)
     }
 
-    fn header(&self, theme: Theme) -> El {
+    fn header(&self, theme: Theme, narrow: bool) -> El {
         let t = theme.palette();
         let sep = || text("·").font(type_::UI).color(t.ink_3);
-        row()
+        let mut head = row()
             .w_full()
             .items_center()
             .gap(2.)
@@ -752,8 +761,11 @@ impl Pickers {
             .child(self.mode_chip(t))
             .child(sep())
             .child(self.model_chip(t))
-            .child(el().grow(1.))
-            .child(self.permission_chip(t))
+            .child(el().grow(1.));
+        if !narrow {
+            head = head.child(self.permission_chip(t));
+        }
+        head
     }
 
     fn mode_chip(&self, t: Palette) -> El {

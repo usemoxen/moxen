@@ -19,9 +19,11 @@ use crate::{
 /// How far a pane's transcript sits in from its edges.
 pub const PANE_PAD: f32 = 16.;
 /// The smallest a pane shows the composer in: below this the transcript keeps
-/// the room and the person steers from the dock.
+/// the room and the person steers from the dock. Tall enough that the pane the
+/// person is in still shows what the child is saying above its composer, which
+/// is where the height goes first.
 pub const COMPOSER_W: f32 = 340.;
-pub const COMPOSER_H: f32 = 240.;
+pub const COMPOSER_H: f32 = 360.;
 
 /// A child's state as the pane's dot draws it.
 pub fn status_of(state: ChildState) -> controls::Status {
@@ -33,11 +35,12 @@ pub fn status_of(state: ChildState) -> controls::Status {
     }
 }
 
-/// One pane, drawn into the rect the tiling model gave it.
-pub fn pane(s: &State, layout: &Layout, id: &Pane, rect: Rect, theme: Theme) -> El {
+/// One pane, drawn into the rect the tiling model gave it. `focused` is the
+/// pane the person's attention is in — the run view works it out from the
+/// arrangement, so the first frame draws it rather than the second.
+pub fn pane(s: &State, layout: &Layout, id: &Pane, rect: Rect, focused: bool, theme: Theme) -> El {
     let t = theme.palette();
     let expanded = layout.expanded().is_some_and(|pane| pane == id);
-    let focused = s.research_run.focus.as_deref() == Some(id.as_str());
     let column = (rect.w - PANE_PAD * 2.).max(120.);
     let mut body = col()
         .key(format!("run-pane-{id}"))
@@ -88,7 +91,7 @@ pub fn pane(s: &State, layout: &Layout, id: &Pane, rect: Rect, theme: Theme) -> 
                     .w_full()
                     .px(PANE_PAD - 8.)
                     .pb(6.)
-                    .child(crate::thread::composer_of(s, theme, column + 8.)),
+                    .child(crate::thread::composer_of(s, theme, column + 8., true)),
             );
         }
     } else {

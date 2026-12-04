@@ -617,7 +617,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
             .w_full()
             .items_center()
             .px(32.)
-            .child(composer::composer(s, theme, column)),
+            .child(composer::composer(s, theme, column, false)),
     )
     .child(composer::status(s, theme, column))
 }
@@ -817,9 +817,11 @@ pub fn transcript_of(s: &State, thread: &Thread, theme: Theme, column: f32, key:
     rows
 }
 
-/// The thread's composer, for a pane or the dock that holds one.
-pub fn composer_of(s: &State, theme: Theme, column: f32) -> El {
-    composer::composer(s, theme, column)
+/// The thread's composer, for a pane or the dock that holds one. `narrow` is
+/// the same composer with the header's permission chip left out, for a column
+/// the window's composer would not fit in (`LOCAL-075`).
+pub fn composer_of(s: &State, theme: Theme, column: f32, narrow: bool) -> El {
+    composer::composer(s, theme, column, narrow)
 }
 
 /// The transcript viewport's key, for scrolling and revealing rows.

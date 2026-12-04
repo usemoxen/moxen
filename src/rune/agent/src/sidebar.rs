@@ -376,6 +376,8 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
     // list while the run is going, whichever filter is showing.
     if s.research_run.open {
         list = list.child(crate::research_run::sidebar_family(s, t));
+    } else if s.research_run.plan_open {
+        list = list.child(crate::research_run::sidebar_parent(s, t));
     }
     let roots = || {
         snap.threads
