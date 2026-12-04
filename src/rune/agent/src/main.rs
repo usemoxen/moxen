@@ -82,8 +82,9 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.experience.servers_open = false;
             return true;
         }
-        // The transcript has no overlay of its own: Escape never stops a
-        // running turn, and a waiting approval needs an explicit answer.
+        // On the transcript Escape puts down the agent's question and nothing
+        // else: it never stops a running turn, and a waiting approval needs an
+        // explicit answer.
         return matches!(s.screen, state::Screen::Thread) && thread::escape(s);
     }
     if !ev.mods.primary() || ev.mods.shift || ev.mods.alt {
