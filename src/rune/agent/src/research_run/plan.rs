@@ -201,7 +201,7 @@ pub fn block(s: &State, theme: Theme, plan: &PlanBlock, column: f32) -> El {
         .px(16.)
         .py(14.)
         .gap(10.);
-    body = body.child(head(plan, live, theme));
+    body = body.child(head(plan, live, answered.is_some(), theme));
     let mut roster = col().w_full().gap(2.).pt(2.);
     for at in 0..plan.areas.len() {
         roster = roster.child(area_row(s, plan, at, live, theme));
@@ -258,7 +258,7 @@ pub fn block(s: &State, theme: Theme, plan: &PlanBlock, column: f32) -> El {
 }
 
 /// What the card is, and the question it plans for.
-fn head(plan: &PlanBlock, live: bool, theme: Theme) -> El {
+fn head(plan: &PlanBlock, live: bool, answered: bool, theme: Theme) -> El {
     let t = theme.palette();
     col()
         .key("plan-head")
@@ -275,11 +275,15 @@ fn head(plan: &PlanBlock, live: bool, theme: Theme) -> El {
                         .color(t.ink_3)
                         .grow(1.),
                 )
+                // A card the person has answered says what they answered at
+                // its foot; the head says nothing more.
                 .child(
                     text(if live {
-                        desktop("waiting for you", "esperando por ti")
+                        desktop("waiting for you", "esperando por ti").to_string()
+                    } else if answered {
+                        String::new()
                     } else {
-                        desktop("proposed by the lead", "propuesto por el lead")
+                        desktop("proposed by the lead", "propuesto por el lead").to_string()
                     })
                     .font(type_::MICRO)
                     .color(t.ink_3),
