@@ -791,3 +791,31 @@ fn a_prompts_bubble_leaves_out_the_image_marker() {
     // The older marker without the `#` goes too.
     assert_eq!(without_image_markers("[Image 1] ?"), "?");
 }
+
+/// A tool that is not one of the harness's own reads its name as its verb
+/// and its argument as its target, in the same two columns as `Ran  cmd`,
+/// instead of one long code line with an empty verb before it.
+#[test]
+fn a_moxen_tool_reads_its_name_as_the_verb() {
+    let step = |kind, summary: &str| Step {
+        key: "k".into(),
+        kind,
+        summary: summary.into(),
+        output: String::new(),
+        meta: String::new(),
+        failed: false,
+        running: false,
+    };
+    assert_eq!(
+        step(Kind::Tool, "Moxen · Memory read  orchestra-run").verb_and_target(),
+        ("Moxen · Memory read", "orchestra-run")
+    );
+    assert_eq!(
+        step(Kind::Tool, "Moxen · Context usage").verb_and_target(),
+        ("Moxen · Context usage", "")
+    );
+    assert_eq!(
+        step(Kind::Command, "cargo build").verb_and_target().1,
+        "cargo build"
+    );
+}

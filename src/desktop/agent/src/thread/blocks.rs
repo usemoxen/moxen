@@ -100,9 +100,19 @@ pub struct Step {
 }
 
 impl Step {
-    /// The one line a step shows beside its verb.
-    pub fn target(&self) -> &str {
-        &self.summary
+    /// What the row reads as its verb, and what it acts on. A harness step's
+    /// verb is its kind's ("Ran"); any other tool names itself, as its
+    /// summary spells it before the two spaces (`Moxen · Memory read  main`),
+    /// so it reads in the same two columns instead of one long code line.
+    pub fn verb_and_target(&self) -> (&str, &str) {
+        if self.kind != Kind::Tool {
+            return (self.kind.verb(), &self.summary);
+        }
+        self.summary
+            .split_once("  ")
+            .map_or((self.summary.as_str(), ""), |(name, rest)| {
+                (name, rest.trim())
+            })
     }
 
     /// The diff lines the detail draws, when the output is a diff.
@@ -720,22 +730,35 @@ fn assistant(
     let mut block = col().key("assistant").w_full().gap(6.);
     if head {
         let live = s.thread.elapsed();
+        // The model by its name and its provider's own mark and colour, as
+        // the composer's chip shows it, never the raw slug in grey.
+        let (name, provider) = s.pickers.model_of_slug(&s.thread.fixture.model);
+        let (mark, ink) = match provider {
+            Some(provider) => (
+                crate::look::provider_tile(&provider.driver, t, 14.),
+                crate::look::provider_ink(&provider.driver, &provider.instance, t),
+            ),
+            None => (
+                super::markdown::provider_mark(theme, s.thread.fixture.driver.as_str(), 13.),
+                marks::color(&s.thread.fixture.driver, t),
+            ),
+        };
         let mut header = row()
             .w_full()
             .h(20.)
             .items_center()
-            .gap(8.)
-            .child(super::markdown::provider_mark(
-                theme,
-                s.thread.fixture.driver.as_str(),
-                13.,
-            ))
+            .gap(7.)
+            .child(mark)
             .child(
-                text(&s.thread.fixture.model)
-                    .font(type_::SMALL.features("'tnum' 1").tracking(0.))
-                    .color(marks::color(&s.thread.fixture.driver, t)),
+                text(name)
+                    .font(TextStyle::new(12., 500.).lh(16.))
+                    .color(ink),
             )
-            .child(text(at).font(type_::SMALL).color(t.ink_3))
+            .child(
+                text(at)
+                    .font(type_::SMALL.features("'tnum' 1"))
+                    .color(t.ink_3),
+            )
             .child(el().grow(1.));
         if streaming && let Some(elapsed) = live {
             header = header.child(
@@ -1060,45 +1083,62 @@ fn compacted(s: &State, theme: Theme, key: &str, card: &Compaction<'_>, column: 
     body
 }
 
-/// The delegated tasks that settled, as one card of rows.
+/// The delegated tasks that settled: a heading in the transcript's own
+/// step style, then one row per task with its state, title, what it changed
+/// (only when it changed something), its branch and, when it did not
+/// complete, how it ended.
 fn task_card(theme: Theme, list: &[TaskNotice]) -> El {
     let t = theme.palette();
     let mut card = col()
         .key("tasks")
         .w_full()
-        .my(8.)
-        .padding(12.)
-        .gap(8.)
+        .my(6.)
+        .px(12.)
+        .py(10.)
+        .gap(4.)
         .radius(radius::LG)
         .fill(t.surface_raised)
-        .border(1., t.line_1)
         .child(
             row()
+                .h(22.)
                 .items_center()
                 .gap(8.)
-                .child(icon(&crate::glyphs::ORCHESTRATE, 14.).color(t.ink_3))
+                .child(icon(&crate::glyphs::ORCHESTRATE, 14.).color(t.mode_orchestrate))
                 .child(
                     text(words::tasks_settled(list.len()))
-                        .font(type_::UI_MEDIUM)
-                        .color(t.ink_1),
+                        .font(type_::SMALL)
+                        .color(t.ink_2),
                 ),
         );
     for task in list {
-        let done = task.status == "completed";
+        let state = match task.status.as_str() {
+            "completed" => controls::Status::Done,
+            "running" => controls::Status::Running,
+            _ => controls::Status::Failed,
+        };
         let mut line = row()
             .w_full()
+            .h(26.)
             .items_center()
             .gap(8.)
-            .child(controls::Status::Done.glyph(14., t))
-            .child(text(&task.title).font(type_::UI).color(t.ink_1).truncate())
-            .child(el().grow(1.));
-        if let Some((files, added, deleted)) = task.files {
-            line = line.child(
-                text(words::files_changed(files))
-                    .font(type_::SMALL)
-                    .color(t.ink_3),
-            );
+            .child(el().w(14.).center().child(state.glyph(13., t)))
+            .child(
+                text(&task.title)
+                    .font(type_::UI)
+                    .color(t.ink_1)
+                    .shrink()
+                    .truncate(),
+            )
+            .child(el().grow(1.).min_w(12.));
+        if let Some((files, added, deleted)) = task.files
+            && files > 0
+        {
             line = line
+                .child(
+                    text(words::files_changed(files))
+                        .font(type_::SMALL)
+                        .color(t.ink_3),
+                )
                 .child(
                     text(format!("+{added}"))
                         .font(type_::SMALL.features("'tnum' 1"))
@@ -1111,13 +1151,34 @@ fn task_card(theme: Theme, list: &[TaskNotice]) -> El {
                 );
         }
         if let Some(branch) = &task.branch {
-            line = line.child(text(branch).font(type_::CODE_UI).color(t.ink_3));
-        }
-        if !done {
             line = line.child(
-                text(&task.status)
-                    .font(type_::SMALL)
-                    .color(t.state_fail_ink),
+                row()
+                    .items_center()
+                    .gap(4.)
+                    .max_w(220.)
+                    .child(icon(&moxen_ui::icons::GITBRANCH, 12.).color(t.ink_3))
+                    .child(
+                        text(branch)
+                            .font(type_::CODE_UI)
+                            .color(t.ink_3)
+                            .shrink()
+                            .truncate(),
+                    ),
+            );
+        }
+        if state == controls::Status::Failed {
+            line = line.child(
+                row()
+                    .h(18.)
+                    .px(6.)
+                    .center()
+                    .radius(radius::FULL)
+                    .fill(t.state_fail_soft)
+                    .child(
+                        text(&task.status)
+                            .font(type_::MICRO)
+                            .color(t.state_fail_ink),
+                    ),
             );
         }
         card = card.child(line);

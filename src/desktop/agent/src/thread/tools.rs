@@ -12,10 +12,10 @@ use crate::state::State;
 use super::blocks::{DiffLine, Kind, Step};
 use super::words;
 
-/// How many lines of an output an opened step shows before "Show all".
-const SNIPPET: usize = 12;
-/// The most a step shows even when the reader asked for everything.
-const WHOLE: usize = 240;
+/// The most lines an output keeps; its box scrolls through them.
+const WHOLE: usize = 2000;
+/// The tallest an output box grows before it scrolls inside itself.
+const OUTPUT_MAX_H: f32 = 280.;
 
 /// A run of tool calls: a summary row, and its steps once opened.
 pub fn group(s: &State, theme: Theme, key: &str, steps: &[Step], column: f32) -> El {
@@ -30,7 +30,7 @@ pub fn group(s: &State, theme: Theme, key: &str, steps: &[Step], column: f32) ->
             // so opening it shows the output under that row.
             [step] => {
                 if !step.output.is_empty() {
-                    block = block.child(detail(s, theme, step, column));
+                    block = block.child(detail(theme, step, column));
                 }
             }
             _ => {
@@ -58,11 +58,12 @@ fn head(theme: Theme, key: &str, steps: &[Step], open: bool, running: bool, fail
         .gap(8.)
         .child(icon(chevron, 14.).color(t.ink_3));
     if let [step] = steps {
+        let (verb, target) = step.verb_and_target();
         line = line
             .child(glyph(theme, step.kind, step.running, step.failed, 15.))
-            .child(text(step.kind.verb()).font(type_::UI).color(t.ink_2))
+            .child(text(verb).font(type_::UI).color(t.ink_2))
             .child(
-                text(step.target())
+                text(target)
                     .font(if step.kind == Kind::Thought {
                         type_::UI.italic()
                     } else {
@@ -130,9 +131,15 @@ fn step_row(s: &State, theme: Theme, step: &Step, column: f32) -> El {
     let t = theme.palette();
     let open = s.thread.is_open(&step.key);
     let has_detail = !step.output.is_empty();
-    let verb = row()
-        .w(64.)
-        .child(text(step.kind.verb()).font(type_::UI).color(t.ink_2));
+    let (verb_text, target) = step.verb_and_target();
+    // The harness's verbs share one column; a tool's own name is as wide as
+    // it is.
+    let verb = if step.kind == Kind::Tool {
+        row()
+    } else {
+        row().w(64.)
+    }
+    .child(text(verb_text).font(type_::UI).color(t.ink_2));
     let mut line = row()
         .key(&step.key)
         .w_full()
@@ -149,7 +156,7 @@ fn step_row(s: &State, theme: Theme, step: &Step, column: f32) -> El {
         )))
         .child(verb)
         .child(
-            text(step.target())
+            text(target)
                 .font(if step.kind == Kind::Thought {
                     type_::UI.italic()
                 } else {
@@ -199,15 +206,14 @@ fn step_row(s: &State, theme: Theme, step: &Step, column: f32) -> El {
             }),
     );
     if open && has_detail {
-        block = block.child(detail(s, theme, step, column));
+        block = block.child(detail(theme, step, column));
     }
     block
 }
 
 /// What a step produced: a diff, a thought, or plain output.
-fn detail(s: &State, theme: Theme, step: &Step, column: f32) -> El {
+fn detail(theme: Theme, step: &Step, column: f32) -> El {
     let t = theme.palette();
-    let full = s.thread.is_full(&step.key);
     // A read's output opens with the `42 lines · path` header its row already
     // shows, so the detail starts at the file itself.
     let body = match step.kind {
@@ -224,12 +230,9 @@ fn detail(s: &State, theme: Theme, step: &Step, column: f32) -> El {
         }
         _ => step.output.as_str(),
     };
-    let lines: Vec<&str> = body.lines().collect();
-    let shown = if full {
-        lines.len().min(WHOLE)
-    } else {
-        lines.len().min(SNIPPET)
-    };
+    // Blank lines at either end are padding the box already has.
+    let lines: Vec<&str> = body.trim_matches('\n').lines().collect();
+    let shown = lines.len().min(WHOLE);
     let mut body = col().w_full().gap(0.);
     if let Some(diff) = step.diff() {
         let mut list = col().w_full().py(4.);
@@ -246,62 +249,48 @@ fn detail(s: &State, theme: Theme, step: &Step, column: f32) -> El {
                 .child(list),
         );
     } else if step.kind == Kind::Thought {
+        // A thought wraps in the column, with a rail at its left.
         body = body.child(
             col()
                 .w_full()
                 .pl(12.)
-                .border_sides([0., 2., 0., 0.], t.line_2)
+                .border_sides([0., 0., 0., 2.], t.line_2)
                 .child(
                     text(lines[..shown].join("\n"))
                         .font(type_::UI.italic())
                         .color(t.ink_2)
+                        .w_full()
+                        .wrap()
                         .selectable(true),
                 ),
         );
     } else {
-        let mut boxed = col()
+        // The whole output in a box of fixed height that scrolls, as a
+        // desktop reads it: no "Show all", nothing cut short.
+        let boxed = col()
+            .key(format!("output-{}", step.key))
             .w_full()
+            .max_h(OUTPUT_MAX_H)
             .radius(radius::MD)
             .fill(t.surface_sunk)
             .border(1., t.line_1)
-            .padding(10.)
-            .gap(6.)
             .clip_rounded(radius::MD)
+            .scroll(rune::ScrollSpec::default())
             .child(
                 text(lines[..shown].join("\n"))
                     .font(type_::CODE_UI)
                     .color(t.ink_2)
+                    .w_full()
+                    .wrap_anywhere()
+                    .padding(10.)
                     .selectable(true),
             );
-        if lines.len() > shown {
-            boxed = boxed.child(
-                controls::button(
-                    row().h(22.).px(6.).items_center(),
-                    "show-all",
-                    words::collapse(),
-                    t,
-                )
-                .radius(radius::XS)
-                .hover_fill(t.overlay_hover)
-                .on_press({
-                    let key = step.key.clone();
-                    move |s: &mut State| s.thread.show_all(&key)
-                })
-                .child(
-                    text(words::show_all(lines.len()))
-                        .font(type_::SMALL)
-                        .color(t.accent_ink),
-                ),
-            );
-        }
         body = body.child(boxed);
     }
     let _ = column;
-    row()
-        .w_full()
-        .pl(26.)
-        .border_sides([2., 0., 0., 0.], t.line_1)
-        .child(body.pl(10.).w_full())
+    // Indented to the step's verb, with no divider: the row above is its
+    // heading.
+    row().w_full().pl(28.).pr(2.).pb(4.).child(body.w_full())
 }
 /// One line of a diff: its gutter number, its sign, and the text.
 fn diff_line(theme: Theme, line: &DiffLine) -> El {

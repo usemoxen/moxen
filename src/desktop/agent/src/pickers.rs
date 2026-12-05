@@ -342,6 +342,19 @@ impl Pickers {
         self.catalog.effort_label(&self.selection)
     }
 
+    /// A bare model slug as a reply's header names it: the catalog's name
+    /// ("Claude Sonnet 5.5") and the provider that serves it, for its mark
+    /// and colour. The provider is `None` while the catalog does not know
+    /// the slug.
+    pub fn model_of_slug(&self, slug: &str) -> (String, Option<&Provider>) {
+        let provider = self
+            .catalog
+            .providers
+            .iter()
+            .find(|provider| provider.models.iter().any(|model| model.slug == slug));
+        (self.catalog.display_name(slug), provider)
+    }
+
     pub fn mode_id(&self) -> &'static str {
         INTERACTION_MODES[self.mode.min(INTERACTION_MODES.len() - 1)].0
     }
