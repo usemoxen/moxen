@@ -106,6 +106,13 @@ pub struct Ui {
     pub commit: TextEdit,
     /// The line the last action left.
     pub notice: Option<String>,
+    /// The thread and tab whose reads were last asked for: the panel asks
+    /// again when either changes, never on every frame.
+    pub asked: Option<(ThreadId, Tab)>,
+    /// Whether the Diff tab's state was built from a patch that had arrived;
+    /// the patch comes after the tab opens, so the state is built when it
+    /// lands rather than once, empty, on open.
+    pub diff_built: bool,
 }
 
 impl Default for Ui {
@@ -120,6 +127,8 @@ impl Default for Ui {
             outputs_open: HashSet::new(),
             commit: TextEdit::default(),
             notice: None,
+            asked: None,
+            diff_built: false,
         }
     }
 }
@@ -144,6 +153,7 @@ impl Ui {
 /// panel already stands on.
 pub fn open(s: &mut State, tab: &str) {
     s.inspector.open = true;
+    s.inspector.thread = thread_id(s);
     s.inspector.diff = diff::state(s, s.inspector.thread);
     if tab == "tasks" {
         s.inspector.tasks_open = true;
@@ -152,9 +162,61 @@ pub fn open(s: &mut State, tab: &str) {
     s.inspector.tab = Tab::from_arg(tab);
 }
 
-/// The thread the panel reads.
-pub fn thread_id(_: &State) -> ThreadId {
-    0
+/// The thread the panel reads: the open one.
+pub fn thread_id(s: &State) -> ThreadId {
+    s.open.unwrap_or(s.inspector.thread)
+}
+
+/// Once a frame: follow the open thread, and ask the server for what the
+/// shown tab reads — the panel only draws what the source holds, and a live
+/// source holds nothing it was not asked for. The tab's git, patch and
+/// context reads went unasked, so a live thread's Diff and Git tabs said
+/// "none yet" and stayed that way.
+pub fn poll(s: &mut State) {
+    use moxen_agent_data::work::Read;
+    if !s.inspector.open {
+        return;
+    }
+    let Some(id) = s.open else {
+        return;
+    };
+    if s.inspector.thread != id {
+        s.inspector.thread = id;
+        s.inspector.asked = None;
+        s.inspector.diff_built = false;
+    }
+    let tab = s.inspector.tab;
+    let source = s.source.server_mut();
+    if s.inspector.asked != Some((id, tab)) {
+        s.inspector.asked = Some((id, tab));
+        match tab {
+            Tab::Diff | Tab::Git => source.read_git(id, None),
+            Tab::Context => source.read_context(id),
+            Tab::Agents => source.read_work(id, Read::Delegation),
+            Tab::Background => source.read_work(id, Read::Background),
+        }
+    }
+    match tab {
+        // The source sets its own `Loading` mark, and drops it again when the
+        // connection fails, so this asks once and again only after a drop.
+        Tab::Diff if source.tree_patch(id).is_none() => {
+            source.read_tree_patch(id);
+            s.inspector.diff_built = false;
+        }
+        // The source keeps the breakdown fresh for five seconds per read.
+        Tab::Context => source.read_context(id),
+        _ => {}
+    }
+    if tab == Tab::Diff
+        && !s.inspector.diff_built
+        && matches!(
+            s.source.server().tree_patch(id),
+            Some(Patch::Ready(_) | Patch::Failed(_) | Patch::Missing)
+        )
+    {
+        s.inspector.diff = diff::state(s, id);
+        s.inspector.diff_built = true;
+    }
 }
 
 /// The whole panel: the collapsible tasks section over the tab strip, and
@@ -162,7 +224,7 @@ pub fn thread_id(_: &State) -> ThreadId {
 /// way the reference flows them.
 pub fn view(s: &State, theme: Theme, height: f32) -> El {
     let t = theme.palette();
-    let id = s.inspector.thread;
+    let id = thread_id(s);
     let content = match s.inspector.tab {
         Tab::Diff => diff::view(s, theme, id),
         Tab::Git => git::view(s, theme, id),
@@ -224,28 +286,37 @@ fn strip(s: &State, theme: Theme, id: ThreadId) -> El {
             None => tab.label().to_string(),
         };
         let key = format!("inspector-tab-{}", tab_label_key(tab));
+        let count = tab_count(s, tab, id);
+        let mut face = row()
+            .key(format!("{}-label", key))
+            .h(38.)
+            .px(4.)
+            .gap(5.)
+            .items_center()
+            .child(
+                text(tab.label())
+                    .font(if active { type_::UI_MEDIUM } else { type_::UI })
+                    .color(if active { t.ink_1 } else { t.ink_3 })
+                    .group_color(t.ink_1),
+            );
+        if let Some(count) = count {
+            face = face.child(
+                text(count)
+                    .font(type_::SMALL.features("'tnum' 1"))
+                    .color(t.ink_3),
+            );
+        }
+        // The strip is text and an underline: hover brightens the label
+        // rather than laying a grey block over the label and its underline.
         tabs = tabs.child(
             button(col().key(&key).h(40.), &key, &label, t)
                 .role("tab")
                 .checked(active)
-                .on_press(move |s: &mut State| {
-                    s.inspector.tab = tab;
-                    if tab == Tab::Diff {
-                        s.inspector.diff = diff::state(s, thread_id(s));
-                    }
-                })
-                .child(
-                    row()
-                        .key(format!("{}-label", key))
-                        .h(38.)
-                        .px(4.)
-                        .items_center()
-                        .child(
-                            text(label)
-                                .font(if active { type_::UI_MEDIUM } else { type_::UI })
-                                .color(if active { t.ink_1 } else { t.ink_3 }),
-                        ),
-                )
+                .hover_fill(rune::Color::TRANSPARENT)
+                .press_fill(rune::Color::TRANSPARENT)
+                .hover_group()
+                .on_press(move |s: &mut State| s.inspector.tab = tab)
+                .child(face)
                 .child(
                     el().key(format!("{}-underline", key))
                         .h(2.)

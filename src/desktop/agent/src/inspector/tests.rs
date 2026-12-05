@@ -239,7 +239,11 @@ fn the_agents_tab_lists_the_threads_the_thread_delegated_to() {
         tab_count(s, Tab::Agents, s.inspector.thread).as_deref(),
         Some("26")
     );
-    assert!(said(&rt, "Agents 26"), "the strip draws it");
+    // The strip draws the count as its own muted text beside the label.
+    assert!(
+        drawn.iter().any(|text| text == "26") && drawn.iter().any(|text| text == "Agents"),
+        "the strip draws it"
+    );
 }
 
 /// The panel's plan section is a section, not a placeholder: a thread with no
@@ -279,4 +283,19 @@ fn a_thread_with_no_plan_draws_nothing_above_the_strip() {
         Vec::<String>::new(),
         "the section draws no line of its own"
     );
+}
+
+/// The panel reads the open thread, not thread 0: a live window's inspector
+/// showed another thread's data, or none, whatever thread was open.
+#[test]
+fn the_panel_follows_the_open_thread() {
+    let mut s = crate::State {
+        open: Some(3),
+        ..Default::default()
+    };
+    super::open(&mut s, "git");
+    super::poll(&mut s);
+    assert_eq!(s.inspector.thread, 3);
+    assert_eq!(super::thread_id(&s), 3);
+    assert_eq!(s.inspector.asked, Some((3, Tab::Git)));
 }

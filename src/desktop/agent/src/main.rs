@@ -292,6 +292,7 @@ fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     // A thread that needs the person is worth a banner while another one has
     // their attention, and a banner's click opens the thread it named.
     notify::poll(s);
+    inspector::poll(s);
     let Some(id) = s.open else {
         return streamed;
     };
