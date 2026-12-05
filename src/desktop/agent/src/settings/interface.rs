@@ -56,6 +56,38 @@ const REFRESH: Rows = &[
         "Lee las ventanas de cuota de cada proveedor",
     ),
 ];
+const KEYS: Rows = &[
+    (
+        "ui.keyPalette",
+        "Opens the command palette",
+        "Abre la paleta de comandos",
+    ),
+    (
+        "ui.keyNewThread",
+        "Starts a new thread",
+        "Empieza un hilo nuevo",
+    ),
+    (
+        "ui.keySidebar",
+        "Shows or hides the thread list",
+        "Muestra u oculta la lista de hilos",
+    ),
+    (
+        "ui.keySettings",
+        "Opens or closes Settings",
+        "Abre o cierra Ajustes",
+    ),
+    (
+        "ui.keyTasks",
+        "Shows or hides the open thread's tasks",
+        "Muestra u oculta las tareas del hilo",
+    ),
+    (
+        "ui.keyExternalEditor",
+        "Opens the draft in your editor; terminal only",
+        "Abre el borrador en tu editor; solo en la terminal",
+    ),
+];
 const BACKDROP: &str = "ui.backdrop";
 
 pub fn view(
@@ -114,8 +146,20 @@ pub fn view(
             theme,
         ));
     }
+    let keys = rows(s, snapshot, KEYS, theme, width, popups);
+    if !keys.is_empty() {
+        out.push(titled(
+            language::desktop("Keys", "Teclas"),
+            Some(language::desktop(
+                "mod is Cmd here and Ctrl in the terminal: mod+p, ctrl+shift+k",
+                "mod es Cmd aquí y Ctrl en la terminal: mod+p, ctrl+shift+k",
+            )),
+            field::group("interface-keys", None, None, keys, theme),
+            theme,
+        ));
+    }
     // A newer server's interface setting still gets its row.
-    let known: Vec<&str> = [APPEARANCE, SCENE, TEXT, REFRESH]
+    let known: Vec<&str> = [APPEARANCE, SCENE, TEXT, REFRESH, KEYS]
         .iter()
         .flat_map(|rows| rows.iter().map(|(key, ..)| *key))
         .chain([BACKDROP])

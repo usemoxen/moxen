@@ -17,6 +17,7 @@ pub mod editor;
 pub mod experience;
 pub mod export;
 pub mod git;
+pub mod keys;
 pub mod language;
 pub mod live;
 pub mod mock;

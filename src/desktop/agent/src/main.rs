@@ -134,31 +134,64 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return true;
     }
-    if !ev.mods.primary() || ev.mods.shift || ev.mods.alt {
-        return false;
+    // The rebindable shortcuts (`ui.key*`, shared with the TUI): what the
+    // settings table holds, else the defaults. Cmd+K always opens the
+    // palette too.
+    use moxen_agent_data::keys;
+    let name = match &ev.key {
+        Key::Text(text) => text.to_lowercase(),
+        Key::Enter => "enter".into(),
+        Key::Tab => "tab".into(),
+        _ => return false,
+    };
+    let mac = cfg!(target_os = "macos");
+    let pressed = |(setting, default): (&str, &str)| {
+        let snapshot = s.settings.snapshot(s.source.server());
+        let held = snapshot
+            .as_deref()
+            .and_then(|read| read.as_ref().ok())
+            .and_then(|table| table.find(setting))
+            .map(|view| view.value.wire())
+            .filter(|value| !value.trim().is_empty());
+        keys::chord(held.as_deref(), default).matches(
+            &name,
+            ev.mods.cmd,
+            ev.mods.ctrl,
+            ev.mods.alt,
+            ev.mods.shift,
+            mac,
+        )
+    };
+    let cmd_k = ev.mods.primary() && !ev.mods.shift && !ev.mods.alt && name == "k";
+    if cmd_k || pressed(keys::PALETTE) {
+        s.palette.toggle(s.source.server_mut());
+        return true;
     }
-    match &ev.key {
-        // Cmd+K, and Cmd+P as the TUI's Ctrl+P: both open the palette.
-        Key::Text(letter) if letter == "k" || letter == "p" => {
-            s.palette.toggle(s.source.server_mut());
-            true
-        }
-        Key::Text(letter) if letter == "n" => {
-            s.new_thread(tx);
-            true
-        }
-        Key::Text(letter) if letter == "b" => {
-            let open = s.sidebar_open.unwrap_or(s.window_width >= SIDEBAR_MIN);
-            s.sidebar_open = Some(!open);
-            true
-        }
-        Key::Text(letter) if letter == "," => {
-            s.settings.toggle(s.source.server_mut());
-            tx.focus_when_shown("settings-search", false);
-            true
-        }
-        _ => false,
+    if pressed(keys::NEW_THREAD) {
+        s.new_thread(tx);
+        return true;
     }
+    if pressed(keys::SIDEBAR) {
+        let open = s.sidebar_open.unwrap_or(s.window_width >= SIDEBAR_MIN);
+        s.sidebar_open = Some(!open);
+        return true;
+    }
+    if pressed(keys::SETTINGS) {
+        s.settings.toggle(s.source.server_mut());
+        tx.focus_when_shown("settings-search", false);
+        return true;
+    }
+    if pressed(keys::TASKS) {
+        // The Tasks chip's own toggle: open the panel on the tasks, or fold
+        // them away when they already show.
+        if s.inspector.open && s.inspector.tasks_open {
+            s.inspector.tasks_open = false;
+        } else {
+            inspector::open(s, "tasks");
+        }
+        return true;
+    }
+    false
 }
 
 /// Escape closes the topmost overlay, in the order the layers stack: a
@@ -256,6 +289,11 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // What the source holds now: a live connection re-lays the sidebar, the
     // titlebar and the composer's catalog as its snapshots arrive.
     let mut streamed = s.source.refresh();
+    // The settings table is read once up front, not only when Settings
+    // opens: the shortcuts and the language follow it from the start.
+    if s.source.server().settings().is_none() {
+        s.source.server_mut().read_settings();
+    }
     streamed |= settings::search::expire(&mut s.settings);
     streamed |= s.settings.advance_reset(s.source.server_mut());
     streamed |= s.pickers.refresh(s.source.server());

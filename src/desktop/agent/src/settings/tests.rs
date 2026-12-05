@@ -896,3 +896,39 @@ fn harness_servers_are_cards_with_their_models() {
     let list = rt.state.settings.list.as_ref().expect("the list editor");
     assert_eq!(list.open.as_deref(), Some("office"));
 }
+
+/// The palette's shortcut is the setting's chord: rebinding it moves the
+/// palette off the old keys and onto the new ones.
+#[test]
+fn the_palette_follows_its_rebindable_chord() {
+    let mut rt = app(1440.);
+    let mac = cfg!(target_os = "macos");
+    let press = |rt: &mut Runtime<State>, letter: &str, cmd: bool, ctrl: bool| {
+        rt.update(|s, tx| {
+            let ev = rune::KeyEvent {
+                key: rune::Key::Text(letter.into()),
+                mods: rune::Mods {
+                    cmd,
+                    ctrl,
+                    ..Default::default()
+                },
+            };
+            crate::key(s, &ev, tx);
+        });
+        rt.frame(1. / 60.);
+    };
+    press(&mut rt, "p", true, !mac);
+    assert!(rt.state.palette.open, "mod+p did not open the palette");
+    press(&mut rt, "p", true, !mac);
+    assert!(!rt.state.palette.open);
+    rt.update(|s, _| {
+        s.settings
+            .set(s.source.server_mut(), "ui.keyPalette", "ctrl+j")
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(setting(&rt, "ui.keyPalette"), "ctrl+j");
+    press(&mut rt, "p", true, !mac);
+    assert!(!rt.state.palette.open, "the old chord still opened it");
+    press(&mut rt, "j", !mac, true);
+    assert!(rt.state.palette.open, "the new chord did not open it");
+}
