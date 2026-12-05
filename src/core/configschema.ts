@@ -48,6 +48,7 @@ import { describeMcpServers } from "./mcpview.js";
 import { ACP_AGENTS_SETTING } from "./providers/acp/agentschema.js";
 import { describeAcpAgents } from "./providers/acp/agentview.js";
 import { HARNESS_PROFILES_SETTING } from "./providers/harness/profileschema.js";
+import { KEY_DEFAULTS, parseChord } from "./keychords.js";
 import { describeHarnessProfiles } from "./providers/harness/profileview.js";
 import { moxenToolsOf } from "./mcp.js";
 import { driverKindOfInstance, type CliConfig } from "./types.js";
@@ -128,6 +129,8 @@ export type SettingKind =
       readonly type: "string";
       readonly placeholder?: string;
       readonly multiline?: boolean;
+      /** The value is a key chord (`mod+p`), checked against `core/keychords.ts` when set. */
+      readonly chord?: boolean;
       /**
        * The value names something in the provider catalog (a provider
        * instance, a model slug, an effort level). A client offers what the
@@ -1149,6 +1152,60 @@ const SETTINGS_IN_WRITTEN_ORDER: readonly SettingDescriptor[] = [
     section: "interface",
     kind: { type: "integer", min: 5, max: 3600, unit: "s", presets: [5, 10, 20, 30, 60, 120, 300, 600, 900], ends: { low: "More often", high: "Less often" } },
     defaultValue: 20,
+  },
+  {
+    key: "ui.keyPalette",
+    label: "Command palette",
+    description: "Opens the command palette from anywhere. `mod` is Cmd in the macOS desktop app and Ctrl in the terminal; write chords like mod+p or ctrl+shift+k.",
+    section: "interface",
+    group: "Keys",
+    kind: { type: "string", placeholder: KEY_DEFAULTS["ui.keyPalette"], chord: true },
+    defaultValue: KEY_DEFAULTS["ui.keyPalette"],
+  },
+  {
+    key: "ui.keyNewThread",
+    label: "New thread",
+    description: "Starts a new thread. Desktop app only. `mod` is Cmd in the macOS desktop app and Ctrl in the terminal; write chords like mod+p or ctrl+shift+k.",
+    section: "interface",
+    group: "Keys",
+    kind: { type: "string", placeholder: KEY_DEFAULTS["ui.keyNewThread"], chord: true },
+    defaultValue: KEY_DEFAULTS["ui.keyNewThread"],
+  },
+  {
+    key: "ui.keySidebar",
+    label: "Thread list",
+    description: "Shows or hides the thread list. Desktop app only. `mod` is Cmd in the macOS desktop app and Ctrl in the terminal; write chords like mod+p or ctrl+shift+k.",
+    section: "interface",
+    group: "Keys",
+    kind: { type: "string", placeholder: KEY_DEFAULTS["ui.keySidebar"], chord: true },
+    defaultValue: KEY_DEFAULTS["ui.keySidebar"],
+  },
+  {
+    key: "ui.keySettings",
+    label: "Settings",
+    description: "Opens or closes Settings. Desktop app only. `mod` is Cmd in the macOS desktop app and Ctrl in the terminal; write chords like mod+p or ctrl+shift+k.",
+    section: "interface",
+    group: "Keys",
+    kind: { type: "string", placeholder: KEY_DEFAULTS["ui.keySettings"], chord: true },
+    defaultValue: KEY_DEFAULTS["ui.keySettings"],
+  },
+  {
+    key: "ui.keyTasks",
+    label: "Tasks",
+    description: "Shows or hides the open thread's tasks. `mod` is Cmd in the macOS desktop app and Ctrl in the terminal; write chords like mod+p or ctrl+shift+k.",
+    section: "interface",
+    group: "Keys",
+    kind: { type: "string", placeholder: KEY_DEFAULTS["ui.keyTasks"], chord: true },
+    defaultValue: KEY_DEFAULTS["ui.keyTasks"],
+  },
+  {
+    key: "ui.keyExternalEditor",
+    label: "Edit in your editor",
+    description: "Opens the draft in your $EDITOR. Terminal only. `mod` is Cmd in the macOS desktop app and Ctrl in the terminal; write chords like mod+p or ctrl+shift+k.",
+    section: "interface",
+    group: "Keys",
+    kind: { type: "string", placeholder: KEY_DEFAULTS["ui.keyExternalEditor"], chord: true },
+    defaultValue: KEY_DEFAULTS["ui.keyExternalEditor"],
   },
   {
     key: "longThreads.handoff",
@@ -2350,6 +2407,12 @@ export function parseSettingValue(descriptor: SettingDescriptor, raw: string): S
       return text;
     }
     case "string":
+      if (descriptor.kind.chord === true && text !== "" && parseChord(text) === null) {
+        throw new CliError(
+          "INVALID_CONFIG",
+          `${descriptor.key} must be a key chord: modifiers (mod, ctrl, cmd, alt, shift) and one key joined by +, such as mod+p or ctrl+shift+k.`,
+        );
+      }
       return text;
     case "secret":
       return secretValue(descriptor.key, text);

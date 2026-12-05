@@ -281,7 +281,13 @@ export function uiFromSnapshot(snapshot: SettingsSnapshot | null): UiConfig | nu
   const side = value("ui.defaultSidePanel");
   const context = value("ui.contextRefreshSeconds");
   const usage = value("ui.usageRefreshSeconds");
+  const keys: Partial<Record<"keyPalette" | "keyNewThread" | "keySidebar" | "keySettings" | "keyTasks" | "keyExternalEditor", string>> = {};
+  for (const name of ["keyPalette", "keyNewThread", "keySidebar", "keySettings", "keyTasks", "keyExternalEditor"] as const) {
+    const chord = value(`ui.${name}`);
+    if (typeof chord === "string" && chord.trim() !== "") keys[name] = chord;
+  }
   return {
+    ...keys,
     ...(backdrop === "animated" || backdrop === "static" || backdrop === "off" ? { backdrop } : {}),
     ...(typeof theme === "string" ? { theme } : {}),
     ...(language === "auto" || language === "en" || language === "es-ES" ? { language } : {}),

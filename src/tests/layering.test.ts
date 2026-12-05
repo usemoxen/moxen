@@ -82,6 +82,8 @@ const KERNEL_PREFIXES = [
   "src/core/threads/longthreads",
   // The `moxen-ui` block a reply carries and how it is told from code: a pure parser both clients read the same way.
   "src/core/threads/uiblock",
+  // Rebindable shortcuts: the chord grammar and its defaults, a pure parser both clients match keys with.
+  "src/core/keychords",
   // How stats are worded and how the heatmap is laid out: pure rules over a `usage.stats` result, shared with the image card the server draws.
   "src/core/usage/present",
   "src/core/attachments",

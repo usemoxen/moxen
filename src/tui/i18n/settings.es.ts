@@ -212,6 +212,18 @@ export const settingsEs: Readonly<Record<string, string>> = {
   "How often an open Context panel re-reads the live breakdown.": "Cada cuánto relee el desglose en vivo un panel Contexto abierto.",
   "Usage refresh": "Actualización del uso",
   "How often plan usage windows are re-read.": "Cada cuánto se vuelven a leer las ventanas de uso del plan.",
+  "Command palette": "Paleta de comandos",
+  "Opens the command palette from anywhere. `mod` is Cmd in the macOS desktop app and Ctrl in the terminal; write chords like mod+p or ctrl+shift+k.": "Abre la paleta de comandos desde cualquier sitio. `mod` es Cmd en la app de escritorio de macOS y Ctrl en la terminal; escribe combinaciones como mod+p o ctrl+shift+k.",
+  "Starts a new thread. Desktop app only. `mod` is Cmd in the macOS desktop app and Ctrl in the terminal; write chords like mod+p or ctrl+shift+k.": "Empieza un hilo nuevo. Solo en la app de escritorio. `mod` es Cmd en la app de escritorio de macOS y Ctrl en la terminal; escribe combinaciones como mod+p o ctrl+shift+k.",
+  "Thread list": "Lista de hilos",
+  "Shows or hides the thread list. Desktop app only. `mod` is Cmd in the macOS desktop app and Ctrl in the terminal; write chords like mod+p or ctrl+shift+k.": "Muestra u oculta la lista de hilos. Solo en la app de escritorio. `mod` es Cmd en la app de escritorio de macOS y Ctrl en la terminal; escribe combinaciones como mod+p o ctrl+shift+k.",
+  "Settings": "Ajustes",
+  "Opens or closes Settings. Desktop app only. `mod` is Cmd in the macOS desktop app and Ctrl in the terminal; write chords like mod+p or ctrl+shift+k.": "Abre o cierra Ajustes. Solo en la app de escritorio. `mod` es Cmd en la app de escritorio de macOS y Ctrl en la terminal; escribe combinaciones como mod+p o ctrl+shift+k.",
+  "Tasks": "Tareas",
+  "Shows or hides the open thread's tasks. `mod` is Cmd in the macOS desktop app and Ctrl in the terminal; write chords like mod+p or ctrl+shift+k.": "Muestra u oculta las tareas del hilo abierto. `mod` es Cmd en la app de escritorio de macOS y Ctrl en la terminal; escribe combinaciones como mod+p o ctrl+shift+k.",
+  "Edit in your editor": "Editar en tu editor",
+  "Opens the draft in your $EDITOR. Terminal only. `mod` is Cmd in the macOS desktop app and Ctrl in the terminal; write chords like mod+p or ctrl+shift+k.": "Abre el borrador en tu $EDITOR. Solo en la terminal. `mod` es Cmd en la app de escritorio de macOS y Ctrl en la terminal; escribe combinaciones como mod+p o ctrl+shift+k.",
+  "Keys": "Teclas",
 
   // long threads
   "Hand off": "Pasar a otro hilo",

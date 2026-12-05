@@ -136,6 +136,13 @@ export interface UiConfig {
   defaultSidePanel?: "context" | "git" | "agents" | "background";
   contextRefreshSeconds?: number;
   usageRefreshSeconds?: number;
+  /** Rebindable shortcuts, as key chords (`core/keychords.ts`): `mod+p`, `ctrl+t`. Unset: the defaults there. */
+  keyPalette?: string;
+  keyNewThread?: string;
+  keySidebar?: string;
+  keySettings?: string;
+  keyTasks?: string;
+  keyExternalEditor?: string;
   /** What to do when a thread passes `autoHandoffPercent` of its window: ask with a card, hand off on its own, or nothing. Unset: ask. */
   autoHandoff?: "off" | "ask" | "auto";
   autoHandoffPercent?: number;

@@ -166,6 +166,7 @@ import { useStatsCard } from "./hooks/useStatsCard.js";
 import { useThreadOps, type RevertKind } from "./hooks/useThreadOps.js";
 import type { PickerName } from "../features/pickers/pickerTypes.js";
 import type { ClientApi } from "../../server/api.js";
+import { KEY_DEFAULTS, matchesTerminal, parseChord, type KeySetting } from "../../core/keychords.js";
 
 
 /** A path as the user would type it: their home directory as `~`. */
@@ -1105,6 +1106,16 @@ export function App({
       closePicker,
     });
 
+  // The rebindable shortcuts (`ui.key*`), with the defaults when unset or unreadable.
+  const chords = useMemo(() => {
+    const chord = (setting: KeySetting, value: string | undefined) => parseChord(value ?? "") ?? parseChord(KEY_DEFAULTS[setting]);
+    return {
+      palette: chord("ui.keyPalette", ui?.keyPalette),
+      tasks: chord("ui.keyTasks", ui?.keyTasks),
+      externalEditor: chord("ui.keyExternalEditor", ui?.keyExternalEditor),
+    };
+  }, [ui?.keyPalette, ui?.keyTasks, ui?.keyExternalEditor]);
+
   useKeyLayer((key) => {
     // Esc closes the full-screen image from any pane (the composer's own Esc goes through `escapeComposer`).
     if (key.name === "escape" && focus !== "composer" && !quitConfirmOpen && picker === null && closeImageViewer()) return;
@@ -1159,14 +1170,16 @@ export function App({
     // don't send Option-as-Meta by default (Option+E types ´ instead), while
     // Ctrl+O arrives everywhere and is free in the textarea's own bindings,
     // so this fires from the composer too with no extra wiring.
-    if ((key.name === "o" || key.name === "O") && key.ctrl === true && key.meta !== true) {
+    // (The chord is a setting, `ui.keyExternalEditor`; Ctrl+O by default.)
+    if (matchesTerminal(chords.externalEditor, key)) {
       editDraftExternally();
       return;
     }
-    // Ctrl+P / Alt+P opens the command palette from any pane. `p` is free
-    // in the textarea's own bindings, so this fires even with the composer
-    // focused; plain `p` (no modifier) must never trigger it.
-    if ((key.name === "p" || key.name === "P") && (key.ctrl || key.meta)) {
+    // Ctrl+P / Alt+P opens the command palette from any pane (`ui.keyPalette`,
+    // `mod+p` by default, where `mod` is Ctrl or Alt here). `p` is free in the
+    // textarea's own bindings, so this fires even with the composer focused;
+    // plain `p` (no modifier) must never trigger it.
+    if (matchesTerminal(chords.palette, key)) {
       openCommandPalette();
       return;
     }
@@ -1194,7 +1207,7 @@ export function App({
       pasteImage();
       return;
     }
-    if (key.name === "t" && key.ctrl) {
+    if (matchesTerminal(chords.tasks, key)) {
       toggleTasksVisible();
       return;
     }

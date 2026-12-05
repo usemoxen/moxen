@@ -386,7 +386,7 @@ export function normalizeFileConfig(raw: unknown, skipped?: SkippedConfigEntry[]
     if (longThreads) result.longThreads = longThreads;
   });
   if (input.ui !== undefined) guarded(skipped, "ui", input.ui, () => {
-    const ui = normalizeSection<UiConfig>(input.ui, "ui", ["backdrop", "theme", "language", "modelScenes", "hideBinaryDiffs", "defaultSidePanel", "contextRefreshSeconds", "usageRefreshSeconds", "autoHandoff", "autoHandoffPercent", "autoHandoffTokens"], skipped);
+    const ui = normalizeSection<UiConfig>(input.ui, "ui", ["backdrop", "theme", "language", "modelScenes", "hideBinaryDiffs", "defaultSidePanel", "contextRefreshSeconds", "usageRefreshSeconds", "keyPalette", "keyNewThread", "keySidebar", "keySettings", "keyTasks", "keyExternalEditor", "autoHandoff", "autoHandoffPercent", "autoHandoffTokens"], skipped);
     if (ui) result.ui = ui;
   });
   if (input.git !== undefined) guarded(skipped, "git", input.git, () => {
