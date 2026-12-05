@@ -111,7 +111,8 @@ pub fn popover(s: &State, theme: Theme, w: f32, h: f32) -> El {
         Some(data) if data.sessions == 0 && data.total_tokens == 0 => nothing_yet(theme),
         Some(data) => content(s, data, theme, inner, catalog.as_deref()),
     };
-    // The body lands at once when the range changes: no fade, no growth.
+    // The frame keeps its height whatever the range holds, so the body may
+    // move: its figures and bars spring to the new range's values.
     panel = panel.child(
         col()
             .key("stats-scroll")
@@ -121,7 +122,6 @@ pub fn popover(s: &State, theme: Theme, w: f32, h: f32) -> El {
             .scroll(ScrollSpec::default())
             .scroll_edge_fade(16.)
             .scroll_margin(16.)
-            .instant_changes()
             .child(col().w_full().px(20.).py(16.).child(body)),
     );
     let modal = moxen_ui::tokens::Elevation::Modal
@@ -194,38 +194,55 @@ fn content(
 /// part of the panel that never scrolls.
 fn header(s: &State, theme: Theme) -> El {
     let t = theme.palette();
-    let mut modes = row()
-        .key("stats-ranges")
-        .gap(2.)
-        .padding(2.)
-        .radius(radius::MD)
-        .fill(t.surface_sunk)
-        .border_sides([1., 1., 1., 1.], t.line_1);
-    for (range, key) in [
+    // A segmented control: three equal segments on a sunken track and one
+    // raised thumb that slides to the range chosen, so the change reads as
+    // a move rather than a swap of fills.
+    const SEGMENT: f32 = 56.;
+    const INSET: f32 = 3.;
+    let ranges = [
         (StatsRange::All, "stats.range.all"),
         (StatsRange::Month30, "stats.range.30d"),
         (StatsRange::Day7, "stats.range.7d"),
-    ] {
+    ];
+    let at = ranges
+        .iter()
+        .position(|(range, _)| *range == s.stats.range)
+        .unwrap_or(0);
+    let thumb = el()
+        .key("stats-range-thumb")
+        .absolute(INSET + at as f32 * SEGMENT, INSET)
+        .w(SEGMENT)
+        .h(26.)
+        .radius(radius::FULL)
+        .fill(t.surface_float)
+        .border(1., t.line_2)
+        .motion(rune::Spring::new(0.22, 0.0));
+    let mut modes = row()
+        .key("stats-ranges")
+        .role("tablist")
+        .padding(INSET)
+        .radius(radius::FULL)
+        .fill(t.surface_sunk)
+        .border(1., t.line_1)
+        .child(thumb);
+    for (range, key) in ranges {
         let chosen = s.stats.range == range;
         modes = modes.child(
             controls::button(
-                row().h(24.).px(10.).items_center().radius(radius::SM),
+                row().w(SEGMENT).h(26.).center().radius(radius::FULL),
                 &format!("stats-range-{}", range.wire()),
                 message(key),
                 t,
             )
             .role("tab")
             .checked(chosen)
-            .fill(if chosen {
-                t.surface_float
-            } else {
-                Color::TRANSPARENT
-            })
+            .fill(Color::TRANSPARENT)
+            .hover_fill(Color::TRANSPARENT)
             .on_press(move |s: &mut State| choose(s, range))
             .child(
                 text(message(key))
-                    .font(if chosen { type_::UI_MEDIUM } else { type_::UI })
-                    .color(if chosen { t.ink_1 } else { t.ink_2 }),
+                    .font(type_::UI_MEDIUM.features("'tnum' 1"))
+                    .color(if chosen { t.ink_1 } else { t.ink_3 }),
             ),
         );
     }
