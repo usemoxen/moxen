@@ -20,10 +20,16 @@ pub const CONTROL: f32 = 240.;
 pub const SELECT_WIDTH: f32 = 190.;
 pub const CONTROL_HEIGHT: f32 = 28.;
 
+/// A settings select: the kit's bordered field trigger, as a desktop
+/// settings window draws a pop-up button, wide enough for its longest
+/// choice (within limits) so a row's value is never cut short.
 pub fn select(key: &str, labels: &[String]) -> rune_kit::Select {
+    let longest = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let width = (longest as f32 * 7. + 44.).clamp(140., 300.);
     rune_kit::Select::new(key, labels)
-        .width(SELECT_WIDTH)
-        .menu_width(CONTROL)
+        .appearance(rune_kit::SelectAppearance::Field)
+        .width(width)
+        .menu_width(width.max(CONTROL))
 }
 
 pub fn page_header(
@@ -224,7 +230,7 @@ impl SettingRow<'_> {
             .children(self.description.map(|desc| {
                 text(desc)
                     .w_full()
-                    .truncate()
+                    .wrap()
                     .font(type_::SMALL)
                     .color(t.ink_3)
                     .label(desc)
@@ -365,6 +371,8 @@ pub fn one_line_field(
         .key(key)
         .w(width)
         .h(28.)
+        .px(8.)
+        .py(5.)
         .single_line()
         .label(label)
         .placeholder(placeholder, t.ink_3)

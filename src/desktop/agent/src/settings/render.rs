@@ -847,7 +847,7 @@ fn text_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32, multiline
         .radius(radius::SM)
         .border_sides([1., 1., 1., 1.], t.line_2)
         .px(8.)
-        .py(if multiline { 8. } else { 0. })
+        .py(if multiline { 8. } else { 5. })
         .on_edit(move |s: &mut State| {
             s.settings
                 .drafts
@@ -945,6 +945,7 @@ fn secret_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32) -> El {
         .key(format!("{row_id}-field"))
         .w(220.)
         .h(28.)
+        .py(5.)
         .single_line()
         .label(view.label.clone())
         .placeholder(
@@ -1034,33 +1035,41 @@ fn open_editor_control(ui: &Ui, view: &SettingView, theme: Theme, summary: &str)
         SettingKind::ModelPrices { .. } => Editor::ModelPrices(view.key.clone()),
         _ => return field::value_pill(&row_id, summary, t),
     };
-    let open = {
-        let editor = editor.clone();
-        moxen_ui::controls::button(
-            row()
-                .h(28.)
-                .px(10.)
-                .items_center()
-                .gap(6.)
-                .radius(radius::SM),
-            &format!("{row_id}-open"),
-            &format!("Edit {}", view.label),
-            t,
-        )
-        .on_press(move |s: &mut State| s.settings.editor = Some(editor.clone()))
-    }
-    .child(icon(&icons::EDIT, 13.).color(t.ink_2))
-    .child(
-        text(message("skills.edit"))
-            .font(type_::UI_MEDIUM)
-            .color(t.ink_1),
-    );
     let _ = ui;
-    row()
-        .items_center()
-        .gap(10.)
-        .child(field::value_pill(&row_id, summary, t))
-        .child(open)
+    let label = format!("Edit {}", view.label);
+    disclosure(&row_id, &label, summary, t)
+        .on_press(move |s: &mut State| s.settings.editor = Some(editor.clone()))
+}
+
+/// The button a row shows for a setting edited on its own page: what it
+/// holds now, in the window's own type, and a chevron, as a desktop
+/// settings row opens a sheet. One target, not a code chip beside an Edit
+/// button.
+fn disclosure(row_id: &str, label: &str, summary: &str, t: moxen_ui::Palette) -> El {
+    moxen_ui::controls::button(
+        row()
+            .h(28.)
+            .pl(10.)
+            .pr(6.)
+            .items_center()
+            .gap(6.)
+            .max_w(320.)
+            .radius(radius::SM)
+            .fill(t.surface_raised_2)
+            .border_sides([1., 1., 1., 1.], t.line_1),
+        &format!("{row_id}-open"),
+        label,
+        t,
+    )
+    .child(
+        text(summary.to_string())
+            .key(row_id)
+            .font(type_::UI)
+            .color(t.ink_2)
+            .min_w(0.)
+            .truncate(),
+    )
+    .child(icon(&icons::RIGHT, 12.).color(t.ink_3))
 }
 
 /// The row that opens a list setting's editor.
@@ -1084,32 +1093,12 @@ fn list_control(ui: &Ui, view: &SettingView, schema: &ListSchema, theme: Theme) 
         }
         _ => String::new(),
     };
-    let open = moxen_ui::controls::button(
-        row()
-            .h(28.)
-            .px(10.)
-            .items_center()
-            .gap(6.)
-            .radius(radius::SM),
-        &format!("{row_id}-open"),
-        &format!("Edit {}", view.label),
-        t,
-    )
-    .on_press(move |s: &mut State| {
-        s.settings.list = Some(listeditor::ListUi::new(key.clone()));
-    })
-    .child(icon(&icons::EDIT, 13.).color(t.ink_2))
-    .child(
-        text(message("skills.edit"))
-            .font(type_::UI_MEDIUM)
-            .color(t.ink_1),
-    );
     let _ = ui;
-    row()
-        .items_center()
-        .gap(10.)
-        .child(field::value_pill(&row_id, &label, t))
-        .child(open)
+    disclosure(&row_id, &format!("Edit {}", view.label), &label, t).on_press(
+        move |s: &mut State| {
+            s.settings.list = Some(listeditor::ListUi::new(key.clone()));
+        },
+    )
 }
 
 /// One entry field as a `SettingView`, so the generic renderer draws it with
