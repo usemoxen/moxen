@@ -189,6 +189,10 @@ fn escape(s: &mut State) -> bool {
         s.stats.open = false;
         return true;
     }
+    if s.filter_open {
+        s.filter_open = false;
+        return true;
+    }
     // The run view's own layers, and a plan's change request wherever its card
     // sits: the field closes, then a pane opened full screen folds back, then
     // the view returns to the parent thread. None of them stops a turn.
@@ -915,6 +919,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 root = root.child(menu);
             }
         }
+    }
+    if let Some(filters) = sidebar::filter_popover(s, theme) {
+        root = root.child(filters);
     }
     if s.stats.open {
         root = root.child(stats_view::popover(s, theme, w, h));

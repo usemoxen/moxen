@@ -592,93 +592,261 @@ fn settled_families(snap: &Snapshot, rows: &[usize]) -> usize {
 
 /// The funnel's menu: grouping, then one project, one state and one provider
 /// to keep. Each pick replaces that filter; picking the "any" item clears it.
-fn filter_menu(s: &mut State, tx: &mut rune::Tx) {
+/// A provider's name as the filter lists it.
+fn provider_name(kind: &str) -> String {
+    match kind {
+        "claude" => "Claude".into(),
+        "codex" => "Codex".into(),
+        "opencode" => "OpenCode".into(),
+        "antigravity" => "Antigravity".into(),
+        "vibe" => "Mistral Vibe".into(),
+        "chatgpt" => "ChatGPT".into(),
+        "harness" => "Harness".into(),
+        "acp" => "ACP".into(),
+        other => {
+            let mut chars = other.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+                .unwrap_or_default()
+        }
+    }
+}
+
+/// A section's small heading inside the filter popover.
+fn filter_heading(label: &str, t: Palette) -> El {
+    text(label)
+        .font(type_::MICRO)
+        .color(t.ink_3)
+        .px(10.)
+        .pt(10.)
+        .pb(4.)
+}
+
+/// One pickable row of the filter popover: a leading mark, the name, and a
+/// check when it is the one chosen.
+fn filter_row(key: &str, label: &str, lead: El, chosen: bool, t: Palette) -> El {
+    controls::button(
+        row()
+            .w_full()
+            .h(30.)
+            .px(10.)
+            .gap(8.)
+            .items_center()
+            .radius(radius::SM),
+        key,
+        label,
+        t,
+    )
+    .checked(chosen)
+    .fill(Color::TRANSPARENT)
+    .hover_fill(t.overlay_hover)
+    .child(lead)
+    .child(
+        text(label)
+            .font(if chosen { type_::UI_MEDIUM } else { type_::UI })
+            .color(if chosen { t.ink_1 } else { t.ink_2 })
+            .grow(1.)
+            .shrink()
+            .truncate(),
+    )
+    .child(if chosen {
+        icon(&icons::CHECK, 14.).color(t.accent_ink)
+    } else {
+        el().size(14., 14.)
+    })
+}
+
+/// The funnel's popover: group by project, then filter by state, project
+/// and provider, each a list to pick one from, and a way to clear them all.
+/// It hangs under the funnel and closes on a click outside or Escape.
+pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
     use crate::state::StatusFilter;
-    use rune::{PopupItem, PopupMenu};
+    if !s.filter_open {
+        return None;
+    }
+    let t = theme.palette();
     let snap = s.source.snapshot();
-    let mut projects = PopupMenu::new().item(
-        PopupItem::new("project-any", words::any_project()).checked(s.filter_project.is_none()),
-    );
+    const WIDTH: f32 = 248.;
+    let [fx, fy, fw, fh] = s.filter_anchor;
+    let x = (fx + fw - WIDTH).max(8.);
+    let y = fy + fh + 6.;
+    let group = s.filter == View::Projects;
+    let mut panel = col()
+        .key("filter-popover")
+        .absolute(x, y)
+        .w(WIDTH)
+        .max_h(560.)
+        .padding(4.)
+        .radius(radius::MD)
+        .fill(t.surface_float)
+        .border(1., t.line_2)
+        .role("dialog")
+        .label(words::filter_threads())
+        .scroll(ScrollSpec::default())
+        .child(
+            row()
+                .w_full()
+                .h(34.)
+                .px(10.)
+                .items_center()
+                .child(
+                    text(words::group_by_project())
+                        .font(type_::UI)
+                        .color(t.ink_1)
+                        .grow(1.),
+                )
+                .child(
+                    rune_kit::Switch::new(group)
+                        .hide_label()
+                        .label(words::group_by_project())
+                        .on_toggle(move |s: &mut State| {
+                            s.filter = if group { View::All } else { View::Projects };
+                        })
+                        .build(&moxen_ui::kit::kit(theme)),
+                ),
+        )
+        .child(el().w_full().h(1.).my(4.).fill(t.line_1))
+        .child(filter_heading(words::status_label(), t));
+    for (filter, key, label) in [
+        (None, "status-any", words::any_status()),
+        (
+            Some(StatusFilter::Running),
+            "status-running",
+            words::running_label(),
+        ),
+        (
+            Some(StatusFilter::Waiting),
+            "status-waiting",
+            words::needs_you_label(),
+        ),
+        (Some(StatusFilter::Done), "status-done", words::done_label()),
+    ] {
+        let lead = match filter {
+            Some(StatusFilter::Running) => Status::Running.glyph(13., t),
+            Some(StatusFilter::Waiting) => Status::Waiting.glyph(13., t),
+            Some(StatusFilter::Done) => Status::Done.glyph(13., t),
+            None => icon(&icons::FILTER, 13.).color(t.ink_3),
+        };
+        panel = panel.child(
+            filter_row(
+                &format!("filter-{key}"),
+                label,
+                lead,
+                s.filter_status == filter,
+                t,
+            )
+            .on_press(move |s: &mut State| s.filter_status = filter),
+        );
+    }
+    panel = panel
+        .child(el().w_full().h(1.).my(4.).fill(t.line_1))
+        .child(filter_heading(words::projects(), t))
+        .child(
+            filter_row(
+                "filter-project-any",
+                words::any_project(),
+                icon(&icons::LAYERS, 13.).color(t.ink_3),
+                s.filter_project.is_none(),
+                t,
+            )
+            .on_press(|s: &mut State| s.filter_project = None),
+        );
     let live = |i: usize| {
         snap.threads
             .iter()
             .any(|th| th.project == i && th.parent.is_none() && !th.settled)
     };
     for (i, project) in snap.projects.iter().enumerate().filter(|(i, _)| live(*i)) {
-        projects = projects.item(
-            PopupItem::new(format!("project-{i}"), project.name.clone())
-                .checked(s.filter_project == Some(i)),
+        panel = panel.child(
+            filter_row(
+                &format!("filter-project-{i}"),
+                &project.name,
+                controls::project_badge(&project.name, 14., project_color(i, t)),
+                s.filter_project == Some(i),
+                t,
+            )
+            .on_press(move |s: &mut State| s.filter_project = Some(i)),
         );
     }
-    let statuses = PopupMenu::new()
-        .item(PopupItem::new("status-any", words::any_status()).checked(s.filter_status.is_none()))
-        .separator()
-        .items(
-            [
-                (
-                    StatusFilter::Running,
-                    "status-running",
-                    words::running_label(),
-                ),
-                (
-                    StatusFilter::Waiting,
-                    "status-waiting",
-                    words::needs_you_label(),
-                ),
-                (StatusFilter::Done, "status-done", words::done_label()),
-            ]
-            .map(|(f, id, title)| PopupItem::new(id, title).checked(s.filter_status == Some(f))),
-        );
-    let mut names: Vec<&str> = snap
+    let mut names: Vec<String> = snap
         .threads
         .iter()
         .filter(|th| !th.settled && !th.provider.is_empty())
-        .map(|th| th.provider.as_str())
+        .map(|th| th.provider.clone())
         .collect();
     names.sort_unstable();
     names.dedup();
-    let mut providers = PopupMenu::new().item(
-        PopupItem::new("provider-any", words::any_provider()).checked(s.filter_provider.is_none()),
-    );
-    for name in &names {
-        providers = providers.item(
-            PopupItem::new(format!("provider:{name}"), (*name).to_string())
-                .checked(s.filter_provider.as_deref() == Some(*name)),
+    panel = panel
+        .child(el().w_full().h(1.).my(4.).fill(t.line_1))
+        .child(filter_heading(words::provider_label(), t))
+        .child(
+            filter_row(
+                "filter-provider-any",
+                words::any_provider(),
+                icon(&icons::PROVIDER, 13.).color(t.ink_3),
+                s.filter_provider.is_none(),
+                t,
+            )
+            .on_press(|s: &mut State| s.filter_provider = None),
+        );
+    for name in names {
+        let chosen = s.filter_provider.as_deref() == Some(name.as_str());
+        let lead = match marks::mark(&name) {
+            Some(mark) => icon(mark, 13.).color(marks::color(&name, t)),
+            None => text(marks::monogram(&name).unwrap_or("·"))
+                .font(type_::MICRO)
+                .color(t.ink_2),
+        };
+        let label = provider_name(&name);
+        panel = panel.child(
+            filter_row(&format!("filter-provider-{name}"), &label, lead, chosen, t)
+                .on_press(move |s: &mut State| s.filter_provider = Some(name.clone())),
         );
     }
-    let menu = PopupMenu::new()
-        .item(
-            PopupItem::new("group", words::group_by_project()).checked(s.filter == View::Projects),
-        )
-        .separator()
-        .submenu(words::projects(), projects)
-        .submenu(words::status_label(), statuses)
-        .submenu(words::provider_label(), providers);
-    tx.popup_menu(menu, "filter", |s: &mut State, picked, _| {
-        let Some(picked) = picked else { return };
-        match picked {
-            "group" => {
-                s.filter = if s.filter == View::Projects {
-                    View::All
-                } else {
-                    View::Projects
-                }
-            }
-            "project-any" => s.filter_project = None,
-            "status-any" => s.filter_status = None,
-            "status-running" => s.filter_status = Some(StatusFilter::Running),
-            "status-waiting" => s.filter_status = Some(StatusFilter::Waiting),
-            "status-done" => s.filter_status = Some(StatusFilter::Done),
-            "provider-any" => s.filter_provider = None,
-            other => {
-                if let Some(at) = other.strip_prefix("project-") {
-                    s.filter_project = at.parse().ok();
-                } else if let Some(name) = other.strip_prefix("provider:") {
-                    s.filter_provider = Some(name.to_string());
-                }
-            }
-        }
-    });
+    if s.filter_project.is_some() || s.filter_status.is_some() || s.filter_provider.is_some() {
+        panel = panel
+            .child(el().w_full().h(1.).my(4.).fill(t.line_1))
+            .child(
+                controls::button(
+                    row()
+                        .w_full()
+                        .h(30.)
+                        .px(10.)
+                        .items_center()
+                        .radius(radius::SM),
+                    "filter-clear",
+                    words::clear_filters(),
+                    t,
+                )
+                .fill(Color::TRANSPARENT)
+                .hover_fill(t.overlay_hover)
+                .child(
+                    text(words::clear_filters())
+                        .font(type_::UI)
+                        .color(t.accent_ink),
+                )
+                .on_press(|s: &mut State| {
+                    s.filter_project = None;
+                    s.filter_status = None;
+                    s.filter_provider = None;
+                }),
+            );
+    }
+    let scrim = el()
+        .key("filter-scrim")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .on_press(|s: &mut State| s.filter_open = false);
+    Some(
+        el().key("filter-overlay")
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .child(scrim)
+            .child(moxen_ui::tokens::Elevation::Float.apply(panel, theme)),
+    )
 }
 
 pub fn view(s: &State, theme: Theme) -> El {
@@ -737,8 +905,10 @@ pub fn view(s: &State, theme: Theme) -> El {
         } else {
             Color::TRANSPARENT
         })
+        .expanded(s.filter_open)
         .child(icon(&icons::FILTER, 14.).color(if filtering { t.accent_ink } else { t.ink_2 }))
-        .on_press_tx(filter_menu),
+        .on_layout(|s: &mut State, rect| s.filter_anchor = rect)
+        .on_press(|s: &mut State| s.filter_open = !s.filter_open),
     );
     let mut list = col()
         .key("sidebar-scroll")
@@ -1300,6 +1470,31 @@ mod tests {
         rt.frame(1. / 60.);
         assert!(rt.state.settle_armed.is_none(), "the second press settles");
         assert!(rt.state.notice.is_none());
+    }
+
+    /// The funnel opens its popover under itself; a row there sets that
+    /// filter, and a click outside closes it.
+    #[test]
+    fn the_funnel_popover_sets_a_filter_and_closes_outside() {
+        let mut rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::live())));
+        let press = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1. / 60.);
+        };
+        press(&mut rt, "filter");
+        assert!(rt.state.filter_open);
+        assert_eq!(count(&rt, "filter-popover"), 1);
+        press(&mut rt, "filter-status-running");
+        assert_eq!(
+            rt.state.filter_status,
+            Some(crate::state::StatusFilter::Running)
+        );
+        rt.pointer_down(1200., 800.);
+        rt.pointer_up(1200., 800.);
+        rt.frame(1. / 60.);
+        assert!(!rt.state.filter_open);
     }
 
     /// The funnel's state filter keeps the threads in that state and no

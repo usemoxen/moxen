@@ -159,6 +159,9 @@ pub struct State {
     pub filter_project: Option<usize>,
     pub filter_status: Option<StatusFilter>,
     pub filter_provider: Option<String>,
+    /// The funnel's popover is open, hanging under the funnel's rect.
+    pub filter_open: bool,
+    pub filter_anchor: [f32; 4],
     pub selected: Option<String>,
     pub picker: Option<Picker>,
     /// The row the open sentence chip's menu has its cursor on.
@@ -284,6 +287,8 @@ impl State {
             environment: 0,
             backdrop: None,
             notice: None,
+            filter_open: false,
+            filter_anchor: [0.; 4],
             settle_armed: None,
             greeting: match jiff::Zoned::now().hour() {
                 0..=4 => crate::words::still_up(),
