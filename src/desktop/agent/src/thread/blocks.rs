@@ -729,7 +729,8 @@ fn assistant(
     let t = theme.palette();
     let mut block = col().key("assistant").w_full().gap(6.);
     if head {
-        let live = s.thread.elapsed();
+        // The running turn's clock is the title bar's Working pill; the
+        // header only names who is writing and when.
         // The model by its name and its provider's own mark and colour, as
         // the composer's chip shows it, never the raw slug in grey.
         let (name, provider) = s.pickers.model_of_slug(&s.thread.fixture.model);
@@ -743,7 +744,7 @@ fn assistant(
                 marks::color(&s.thread.fixture.driver, t),
             ),
         };
-        let mut header = row()
+        let header = row()
             .w_full()
             .h(20.)
             .items_center()
@@ -760,22 +761,6 @@ fn assistant(
                     .color(t.ink_3),
             )
             .child(el().grow(1.));
-        if streaming && let Some(elapsed) = live {
-            header = header.child(
-                row()
-                    .key("working")
-                    .items_center()
-                    .gap(6.)
-                    .role("status")
-                    .label(words::working())
-                    .child(controls::Status::Running.glyph(12., t))
-                    .child(
-                        text(words::working_line(&elapsed))
-                            .font(type_::SMALL.features("'tnum' 1"))
-                            .color(t.accent_ink),
-                    ),
-            );
-        }
         block = block.child(header);
     }
     block = block.child(super::markdown::prose(body, theme, column, streaming));

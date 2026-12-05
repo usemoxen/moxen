@@ -32,10 +32,6 @@ pub fn working() -> &'static str {
     own("Working", "Trabajando")
 }
 
-pub fn working_line(elapsed: &str) -> String {
-    format!("{} · {elapsed}", own("working", "trabajando"))
-}
-
 pub fn stopped() -> &'static str {
     own("Stopped", "Detenido")
 }

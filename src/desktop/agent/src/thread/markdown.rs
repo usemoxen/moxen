@@ -15,13 +15,17 @@ use super::words;
 
 /// The prose of one assistant reply.
 pub fn prose(body: &str, theme: Theme, width: f32, streaming: bool) -> El {
+    let body = if streaming {
+        with_caret(body)
+    } else {
+        body.to_string()
+    };
     Markdown::new(body)
         .style(style(theme, width))
         .streaming(streaming)
         .selectable(true)
         .scroll_wide(true)
         .code_frame(move |code, frame| block(code, frame, theme))
-        .trailing_on_last_line(3., caret(theme, streaming))
         .build(&kit::kit(theme))
         .key("prose")
         .on_link(|s: &mut State, url: &str, _: &mut rune::Tx| {
@@ -62,14 +66,17 @@ pub fn inline_quiet(body: &str, theme: Theme, width: f32) -> El {
         .w_full()
 }
 
-/// The block that ends a reply still being written, as the prototype draws it.
-fn caret(theme: Theme, streaming: bool) -> El {
-    let t = theme.palette();
-    if streaming {
-        el().size(7., 15.).radius(1.5).fill(t.accent)
-    } else {
-        el().size(0., 0.)
+/// The caret that ends a reply still being written, right after its last
+/// word as the TUI draws it. The markdown view only pins a trailing element
+/// to the line's far edge (a chat timestamp's place), so the caret is the
+/// text's own last character instead; a reply that stops inside an open
+/// code fence goes without one rather than drawing it as code.
+pub(crate) fn with_caret(body: &str) -> String {
+    let body = body.trim_end();
+    if body.is_empty() || body.matches("```").count() % 2 == 1 {
+        return body.to_string();
     }
+    format!("{body}\u{2009}\u{258D}")
 }
 
 /// A fenced block: its language, a copy button, and the code under them.

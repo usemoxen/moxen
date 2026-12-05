@@ -819,3 +819,17 @@ fn a_moxen_tool_reads_its_name_as_the_verb() {
         "cargo build"
     );
 }
+
+/// A streaming reply's caret follows its last word instead of sitting at
+/// the column's far edge, and a reply that stops inside an open code fence
+/// draws none rather than drawing it as code.
+#[test]
+fn the_streaming_caret_follows_the_last_word() {
+    let with = super::markdown::with_caret("Writing the filter.\n\n");
+    assert!(with.starts_with("Writing the filter."));
+    assert!(with.ends_with('\u{258D}'), "{with:?}");
+    let open = super::markdown::with_caret("Here:\n\n```rust\nfn main() {");
+    assert!(!open.contains('\u{258D}'), "{open:?}");
+    let closed = super::markdown::with_caret("```rust\nfn main() {}\n```\nDone");
+    assert!(closed.ends_with('\u{258D}'));
+}
