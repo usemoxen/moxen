@@ -58,7 +58,7 @@ pub fn composer(s: &State, theme: Theme, column: f32, narrow: bool) -> El {
 }
 
 /// The account's usage and the context's share, at the foot of the pane.
-pub fn status(s: &State, theme: Theme, _column: f32) -> El {
+pub fn status(s: &State, theme: Theme, column: f32) -> El {
     let t = theme.palette();
     let fixture = &s.thread.fixture;
     let mut meters = row().items_center().gap(10.);
@@ -111,12 +111,12 @@ pub fn status(s: &State, theme: Theme, _column: f32) -> El {
     let checkout = !s.thread.fixture.branch.is_empty() || uncommitted > 0 || running;
     row()
         .key("thread-status")
-        .w_full()
-        .h(30.)
-        .px(24.)
+        .w(column)
+        .h(28.)
+        .pt(6.)
+        .px(4.)
         .items_center()
         .gap(12.)
-        .border_sides([1., 0., 0., 0.], t.line_1)
         .children(checkout.then_some(branch))
         .child(el().grow(1.))
         .child(meters)

@@ -156,7 +156,7 @@ fn editor(s: &State, theme: Theme) -> El {
         look::provider_ink(&provider.driver, &provider.instance, t)
     });
     let model = controls::button(
-        row().h(26.).items_center().gap(6.).pl(6.),
+        row().h(26.).items_center().gap(6.).px(6.),
         pickers::MODEL_CHIP,
         &format!("{} · {}", words::model_title(), pickers.model_name()),
         t,
@@ -234,23 +234,24 @@ fn editor(s: &State, theme: Theme) -> El {
             t.ink_disabled
         }))
         .on_press_tx(State::send);
-    let attach = controls::icon_button("attach", words::attach(), &icons::ATTACH, t, true)
+    let bar_icon = crate::pickers::Pickers::bar_icon;
+    let attach = bar_icon("attach", words::attach(), &icons::ATTACH, t, true)
         .on_press_tx(State::attach_files);
     let actions = row()
         .w_full()
         .h(30.)
         .items_center()
-        .gap(4.)
+        .gap(2.)
         .child(attach)
         .child(el().grow(1.))
         // Neither of these is connected: a press says so where it is drawn,
         // and the tooltip names the action it would be.
         .child(
-            controls::icon_button("improve", words::improve(), &icons::SPARK, t, false)
+            bar_icon("improve", words::improve(), &icons::SPARK, t, false)
                 .help(words::improve_note()),
         )
         .child(
-            controls::icon_button(
+            bar_icon(
                 "copy",
                 words::copy_draft(),
                 &icons::COPY,
@@ -260,7 +261,7 @@ fn editor(s: &State, theme: Theme) -> El {
             .on_press_tx(|s: &mut State, tx| tx.copy(s.edit.text.clone())),
         )
         .child(
-            controls::icon_button(
+            bar_icon(
                 "external",
                 words::external_editor(),
                 &icons::EXTERNAL,
@@ -269,7 +270,7 @@ fn editor(s: &State, theme: Theme) -> El {
             )
             .help(words::external_editor_note()),
         )
-        .child(el().size(1., 14.).fill(t.line_2))
+        .child(el().size(1., 14.).mx(4.).fill(t.line_2))
         .child(send);
     let footer = if s.attachments.is_empty() {
         actions

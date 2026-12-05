@@ -612,14 +612,17 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     if let Some(dock) = approval::dock(s, theme, column) {
         pane = pane.child(col().w_full().items_center().px(32.).pb(12.).child(dock));
     }
+    // The status line rides under the composer at its width, as the
+    // prototype draws it, not along the window's foot.
     pane.child(
         col()
             .w_full()
             .items_center()
             .px(32.)
-            .child(composer::composer(s, theme, column, false)),
+            .pb(10.)
+            .child(composer::composer(s, theme, column, false))
+            .child(composer::status(s, theme, column)),
     )
-    .child(composer::status(s, theme, column))
 }
 
 /// The scrolling conversation, with the jump-to-latest pill over its foot.

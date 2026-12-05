@@ -720,6 +720,26 @@ impl Pickers {
         menu.build(theme)
     }
 
+    /// One of the bar's quiet actions, as the prototype's `.bar-icon`: a
+    /// 30 pt square with no fill at rest, the overlay and full ink on hover.
+    pub(crate) fn bar_icon(
+        key: &str,
+        label: &str,
+        glyph: &'static rune::Icon,
+        t: Palette,
+        active: bool,
+    ) -> El {
+        moxen_ui::controls::button(row().size(30., 30.).center(), key, label, t)
+            .help(label)
+            .disabled(!active)
+            .child(if active {
+                icon(glyph, 15.).color(t.ink_2).group_color(t.ink_1)
+            } else {
+                icon(glyph, 15.).color(t.ink_disabled)
+            })
+            .hover_group()
+    }
+
     /// The composer: its chips, its field and its bar.
     pub fn composer(&self, theme: Theme) -> El {
         self.composer_with(theme, false, false, false, None)
@@ -791,12 +811,13 @@ impl Pickers {
         let bar = row()
             .w_full()
             .items_center()
-            .gap(4.)
-            .px(8.)
+            .gap(2.)
+            .pl(6.)
+            .pr(8.)
             .pb(8.)
-            .pt(6.)
+            .pt(4.)
             .child(
-                moxen_ui::controls::icon_button("attach", words::attach(), &icons::ATTACH, t, true)
+                Self::bar_icon("attach", words::attach(), &icons::ATTACH, t, true)
                     .on_press_tx(State::attach_files),
             )
             .child(el().w(6.));
@@ -810,17 +831,11 @@ impl Pickers {
             // Neither of these is connected: a press says so where it is
             // drawn, and the tooltip names the action it would be.
             .child(
-                moxen_ui::controls::icon_button(
-                    "improve",
-                    words::improve(),
-                    &icons::SPARK,
-                    t,
-                    false,
-                )
-                .help(words::improve_note()),
+                Self::bar_icon("improve", words::improve(), &icons::SPARK, t, false)
+                    .help(words::improve_note()),
             )
             .child(
-                moxen_ui::controls::icon_button(
+                Self::bar_icon(
                     "copy",
                     words::copy_draft(),
                     &icons::COPY,
@@ -830,7 +845,7 @@ impl Pickers {
                 .on_press_tx(|state: &mut State, tx| tx.copy(state.pickers.edit.text.clone())),
             )
             .child(
-                moxen_ui::controls::icon_button(
+                Self::bar_icon(
                     "external",
                     words::external_editor(),
                     &icons::EXTERNAL,
@@ -839,7 +854,7 @@ impl Pickers {
                 )
                 .help(words::external_editor_note()),
             )
-            .child(el().size(1., 14.).fill(t.line_2));
+            .child(el().size(1., 14.).mx(4.).fill(t.line_2));
         let bar = if running {
             bar.child(
                 moxen_ui::controls::icon_button(
@@ -858,14 +873,24 @@ impl Pickers {
         } else {
             bar.child(send)
         };
-        let mut card = col()
-            .key("composer")
-            .w_full()
-            .radius(radius::XL)
-            .fill(t.surface_raised)
-            .border(1., t.line_1)
-            .child(self.header(theme, narrow))
-            .child(col().px(4.).py(8.).min_h(46.).child(auto_grow(field, 1, 8)));
+        // The field's text starts where the chips' labels do, 14 pt in.
+        let mut card = moxen_ui::tokens::Elevation::Raised.apply(
+            col()
+                .key("composer")
+                .w_full()
+                .radius(radius::XL)
+                .fill(t.surface_raised)
+                .child(self.header(theme, narrow))
+                .child(
+                    col()
+                        .px(14.)
+                        .pt(10.)
+                        .pb(4.)
+                        .min_h(46.)
+                        .child(auto_grow(field, 1, 8)),
+                ),
+            theme,
+        );
         if let Some(attachments) = attachments {
             card = card.child(col().px(10.).pb(2.).child(attachments));
         }
