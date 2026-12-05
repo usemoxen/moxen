@@ -807,3 +807,56 @@ fn version_control_shows_the_machines_tools_and_folds_the_paths() {
     click(&mut rt, "setting-forge-enabled");
     assert_eq!(setting(&rt, "forge.enabled"), "false");
 }
+
+/// A provider with several accounts folds them under a chevron on its rail
+/// row; opening one of its pages unfolds it.
+#[test]
+fn a_providers_accounts_fold_under_its_rail_row() {
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.source
+            .server_mut()
+            .save_provider_account(serde_json::json!({
+                "kind": "claude", "id": "work", "label": "Work"
+            }));
+    });
+    page_at(&mut rt, "general");
+    assert!(
+        rt.find("settings-fold-provider:claude").is_some(),
+        "no fold chevron"
+    );
+    assert!(
+        rt.find("settings-nav-account:claude/work").is_none(),
+        "accounts start folded away from their provider"
+    );
+    click(&mut rt, "settings-fold-provider:claude");
+    assert!(
+        rt.find("settings-nav-account:claude/work").is_some(),
+        "did not unfold"
+    );
+    click(&mut rt, "settings-fold-provider:claude");
+    assert!(
+        rt.find("settings-nav-account:claude/work").is_none(),
+        "did not fold"
+    );
+    page_at(&mut rt, "provider:claude");
+    assert!(
+        rt.find("settings-nav-account:claude/work").is_some(),
+        "its page keeps it open"
+    );
+}
+
+/// Search results say how many there are, show each setting's value in
+/// words, and clear with the field's own button.
+#[test]
+fn search_results_count_show_values_and_clear() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "general");
+    rt.update(|s, _| s.settings.search = rune::TextEdit::new("compact"));
+    rt.frame(1. / 60.);
+    assert!(said(&rt, "results in"));
+    assert!(said(&rt, "80% of the window"));
+    assert!(said(&rt, "set for Moxen Harness"));
+    click(&mut rt, "settings-search-clear");
+    assert!(rt.state.settings.search.text.is_empty());
+}

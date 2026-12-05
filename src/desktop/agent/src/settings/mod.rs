@@ -426,7 +426,7 @@ fn rank(section: &str) -> (usize, usize) {
     )
 }
 
-fn nav_icon(section: &str, t: Palette) -> El {
+pub(super) fn nav_icon(section: &str, t: Palette) -> El {
     // The overview is every provider at once, so it carries no one provider's
     // mark: four tiles, one for each family the page lists, in the rail's own
     // grey. (`icons::PROVIDER` is a twelve-ray starburst, which is Claude's
@@ -504,17 +504,33 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 .color(t.ink_1)
                 .pl(8.),
         )
-        .child(field::search_field(
-            "settings-search",
-            "Search settings",
-            &ui.search,
-            "Search settings",
-            t,
-            |s: &mut State| {
-                s.settings.selected_result = 0;
-                &mut s.settings.search
-            },
-        ));
+        .child(
+            field::search_field(
+                "settings-search",
+                "Search settings",
+                &ui.search,
+                "Search settings",
+                t,
+                |s: &mut State| {
+                    s.settings.selected_result = 0;
+                    &mut s.settings.search
+                },
+            )
+            // A query clears with one click, as Esc does.
+            .children(has_query.then(|| {
+                button(
+                    row().size(18., 18.).center().radius(radius::FULL),
+                    "settings-search-clear",
+                    "Clear search",
+                    t,
+                )
+                .on_press(|s: &mut State| {
+                    s.settings.search = TextEdit::default();
+                    s.settings.selected_result = 0;
+                })
+                .child(icon(&icons::CLOSE, 11.).color(t.ink_3))
+            })),
+        );
     rail = if has_query {
         search::results(rail, ui, snapshot_ref, t)
     } else {
@@ -581,6 +597,50 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 let label = nav_label(&section).to_string();
                 let key = format!("settings-nav-{section}");
                 let page = section.clone();
+                // A provider with several accounts folds them under a
+                // chevron: open while one of its pages is showing, or when
+                // the person opened it.
+                let own: Vec<_> = accounts
+                    .iter()
+                    .filter(|a| section.strip_prefix("provider:") == Some(&a.kind))
+                    .collect();
+                let foldable = own.len() > 1;
+                let fold_key = format!("rail:{section}");
+                let unfolded = foldable
+                    && (ui.expanded.contains(&fold_key)
+                        || selected
+                        || own
+                            .iter()
+                            .any(|a| ui.page == format!("account:{}", a.instance_id)));
+                let toggle = foldable.then(|| {
+                    let fold = fold_key.clone();
+                    button(
+                        row().size(20., 20.).center().radius(radius::XS),
+                        &format!("settings-fold-{section}"),
+                        if unfolded {
+                            "Hide accounts"
+                        } else {
+                            "Show accounts"
+                        },
+                        t,
+                    )
+                    .on_press(move |s: &mut State| {
+                        if !s.settings.expanded.remove(&fold) {
+                            s.settings.expanded.insert(fold.clone());
+                        }
+                    })
+                    .child(
+                        icon(
+                            if unfolded {
+                                &icons::DOWN
+                            } else {
+                                &icons::RIGHT
+                            },
+                            10.,
+                        )
+                        .color(t.ink_3),
+                    )
+                });
                 group_el = group_el.child(
                     button(
                         row()
@@ -612,24 +672,28 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                                 type_::UI
                             })
                             .color(if selected { t.ink_1 } else { t.ink_2 }),
-                    ),
+                    )
+                    .child(el().grow(1.))
+                    .children(toggle),
                 );
                 // A provider's accounts nest under it only when there is a
                 // choice to make: a lone account is the provider itself, and
                 // a "Default" child under it only asked what it was for.
-                let own: Vec<_> = accounts
-                    .iter()
-                    .filter(|a| section.strip_prefix("provider:") == Some(&a.kind))
-                    .collect();
-                for account in own.iter().filter(|_| own.len() > 1) {
+                // They hang off one tree line, as the mockup draws them.
+                let mut tree = col()
+                    .ml(15.)
+                    .pl(6.)
+                    .gap(1.)
+                    .border_sides([0., 0., 0., 1.], t.line_2);
+                for account in own.iter().filter(|_| unfolded) {
                     let page = format!("account:{}", account.instance_id);
                     let chosen = ui.page == page;
-                    group_el = group_el.child(
+                    tree = tree.child(
                         button(
                             row()
-                                .h(24.)
+                                .h(26.)
                                 .w_full()
-                                .pl(24.)
+                                .pl(8.)
                                 .pr(8.)
                                 .gap(8.)
                                 .items_center()
@@ -647,13 +711,12 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                         .on_press(move |s: &mut State| {
                             s.settings.open_page(s.source.server_mut(), &page)
                         })
-                        .child(el().size(8., 12.).border_sides([0., 0., 1., 1.], t.line_2))
                         .child(
                             text(&account.label)
                                 .grow(1.)
                                 .truncate()
-                                .font(type_::SMALL)
-                                .color(t.ink_2),
+                                .font(if chosen { type_::UI_MEDIUM } else { type_::UI })
+                                .color(if chosen { t.ink_1 } else { t.ink_2 }),
                         )
                         .children(
                             (account.signed_in == Some(false) || account.disabled_reason.is_some())
@@ -665,6 +728,9 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                                 }),
                         ),
                     );
+                }
+                if unfolded {
+                    group_el = group_el.child(tree);
                 }
             }
             nav = nav.child(group_el);

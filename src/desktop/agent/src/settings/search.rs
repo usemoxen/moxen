@@ -2,7 +2,10 @@ use std::time::{Duration, Instant};
 
 use super::{Ui, nav_label, pages, rail_sections, render};
 use crate::State;
-use moxen_agent_data::{language, settings::Snapshot};
+use moxen_agent_data::{
+    language,
+    settings::{SettingKind, SettingValue, SettingView, Snapshot, display_value},
+};
 use moxen_ui::{
     Palette,
     controls::button,
@@ -16,6 +19,57 @@ struct Hit {
     key: Option<String>,
     label: String,
     description: String,
+    /// What the setting holds now, in words ("80% of the window",
+    /// "Moxen asks · set for Claude Code"), shown in place of the
+    /// description when there is one.
+    value: Option<String>,
+}
+
+/// A setting's current value as a result line reads it, or None for the
+/// kinds whose value is a list or an editor of its own.
+fn value_words(view: &SettingView, page: &str) -> Option<String> {
+    let raw = match &view.value {
+        SettingValue::Unset => {
+            return view
+                .effective
+                .as_ref()
+                .map(|e| e.label.clone())
+                .filter(|l| !l.is_empty());
+        }
+        value => value.wire(),
+    };
+    let words = match &view.kind {
+        SettingKind::Enum(choices) => choices
+            .iter()
+            .find(|c| c.value == raw)
+            .map_or(raw.clone(), |c| super::choice_label(&c.value, &c.label)),
+        SettingKind::Boolean => {
+            if raw == "true" {
+                "On".into()
+            } else {
+                "Off".into()
+            }
+        }
+        SettingKind::Line(_) => super::labels::line(&raw),
+        SettingKind::Duration(_) => super::labels::duration(&raw),
+        SettingKind::Integer { .. }
+        | SettingKind::Catalog { .. }
+        | SettingKind::Text { multiline: false } => display_value(view),
+        _ => return None,
+    };
+    if words.is_empty() {
+        return None;
+    }
+    // A provider's own value says whose it is: the global one is followed
+    // everywhere else.
+    Some(match page.strip_prefix("provider:") {
+        Some(_) if view.explicit => format!(
+            "{words} · {} {}",
+            language::tr(language::desktop("set for", "fijado para")),
+            nav_label(page)
+        ),
+        _ => words,
+    })
 }
 
 fn hits(ui: &Ui, snapshot: Option<&Snapshot>) -> Vec<Hit> {
@@ -45,6 +99,7 @@ fn hits(ui: &Ui, snapshot: Option<&Snapshot>) -> Vec<Hit> {
                 key: None,
                 label: title.to_string(),
                 description: String::new(),
+                value: None,
             });
         }
         for view in pages::page_rows(snapshot, &page) {
@@ -55,6 +110,7 @@ fn hits(ui: &Ui, snapshot: Option<&Snapshot>) -> Vec<Hit> {
                     key: Some(view.key.clone()),
                     label: view.label.clone(),
                     description: view.description.clone(),
+                    value: value_words(view, &page),
                 });
             }
         }
@@ -148,15 +204,47 @@ pub(super) fn results(rail: El, ui: &Ui, snapshot: Option<&Snapshot>, t: Palette
                 .font(type_::SMALL)
                 .color(t.ink_3),
         );
+    } else {
+        let mut pages: Vec<&str> = rows.iter().map(|hit| hit.page.as_str()).collect();
+        pages.dedup();
+        let (n, m) = (rows.len(), pages.len());
+        let words = if language::spanish() {
+            format!(
+                "{n} {} en {m} {}",
+                if n == 1 { "resultado" } else { "resultados" },
+                if m == 1 { "página" } else { "páginas" }
+            )
+        } else {
+            format!(
+                "{n} {} in {m} {}",
+                if n == 1 { "result" } else { "results" },
+                if m == 1 { "page" } else { "pages" }
+            )
+        };
+        list = list.child(
+            text(words)
+                .key("settings-results-count")
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .pl(8.)
+                .pb(2.),
+        );
     }
     for (at, hit) in rows.iter().enumerate() {
         if last != Some(&hit.page) {
             list = list.child(
-                text(nav_label(&hit.page))
-                    .font(type_::MICRO)
-                    .color(t.ink_3)
+                rune::row()
+                    .items_center()
+                    .gap(6.)
                     .pt(10.)
-                    .pl(8.),
+                    .pb(2.)
+                    .pl(8.)
+                    .child(super::nav_icon(&hit.page, t))
+                    .child(
+                        text(page_crumb(&hit.page))
+                            .font(type_::SMALL)
+                            .color(t.ink_3),
+                    ),
             );
             last = Some(&hit.page);
         }
@@ -181,11 +269,14 @@ pub(super) fn results(rail: El, ui: &Ui, snapshot: Option<&Snapshot>, t: Palette
                     .font(type_::UI_MEDIUM)
                     .color(t.ink_1),
             )
-            .children((!hit.description.is_empty()).then(|| {
-                marked(&hit.description, query, t)
-                    .font(type_::SMALL)
-                    .color(t.ink_3)
-            })),
+            .children(match &hit.value {
+                Some(value) => Some(marked(value, query, t).font(type_::SMALL).color(t.ink_3)),
+                None => (!hit.description.is_empty()).then(|| {
+                    marked(&hit.description, query, t)
+                        .font(type_::SMALL)
+                        .color(t.ink_3)
+                }),
+            }),
         );
     }
     rail.child(
@@ -198,14 +289,43 @@ pub(super) fn results(rail: El, ui: &Ui, snapshot: Option<&Snapshot>, t: Palette
             .child(list),
     )
     .child(
-        text(language::desktop(
-            "↑↓ Move     ↵ Open     Esc Clear",
-            "↑↓ Mover     ↵ Abrir     Esc Borrar",
-        ))
-        .font(type_::MICRO)
-        .color(t.ink_3)
-        .pl(4.),
+        rune::row()
+            .w_full()
+            .gap(14.)
+            .pt(8.)
+            .pl(4.)
+            .border_sides([1., 0., 0., 0.], t.line_1)
+            .child(keyhint("↑↓", language::desktop("move", "mover"), t))
+            .child(keyhint("↵", language::desktop("open", "abrir"), t))
+            .child(keyhint("esc", language::desktop("clear", "borrar"), t)),
     )
+}
+
+/// One key and what it does, for the results' foot.
+fn keyhint(key: &str, what: &str, t: Palette) -> El {
+    rune::row()
+        .items_center()
+        .gap(5.)
+        .child(moxen_ui::controls::keycap(key, t))
+        .child(text(language::tr(what)).font(type_::SMALL).color(t.ink_3))
+}
+
+/// A results group's heading: the page, under its parent where it has one
+/// ("Providers › Claude Code").
+fn page_crumb(page: &str) -> String {
+    let name = nav_label(page);
+    match page.split_once(':') {
+        Some(("account", id)) => {
+            let _ = name;
+            let (kind, account) = id.split_once('/').unwrap_or((id, id));
+            format!(
+                "{} › {}",
+                nav_label(&format!("provider:{kind}")),
+                language::capitalized(account)
+            )
+        }
+        _ => name.to_string(),
+    }
 }
 
 pub(crate) fn expire(ui: &mut Ui) -> bool {
