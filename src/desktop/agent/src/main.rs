@@ -769,7 +769,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .h_full()
                 .justify_end()
                 .clip_rounded(0.)
-                .motion(rune::Spring::new(0.22, 0.0))
+                .motion(rune::Spring::new(0.14, 0.0))
                 .child(sidebar::view(s, theme, chrome.leading).min_w(SIDEBAR)),
         );
     }

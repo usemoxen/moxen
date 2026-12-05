@@ -20,6 +20,34 @@ use crate::{
     stats_view, words,
 };
 
+/// One of the footer's two labelled buttons: its icon and its name, half
+/// the row each.
+fn footer_button(key: &str, label: &str, glyph: &'static rune::Icon, t: Palette) -> El {
+    controls::button(
+        row()
+            .h(30.)
+            .px(8.)
+            .gap(8.)
+            .items_center()
+            .w(1.)
+            .grow(1.)
+            .min_w(0.),
+        key,
+        label,
+        t,
+    )
+    .radius(radius::SM)
+    .hover_fill(t.overlay_hover)
+    .hover_group()
+    .child(icon(glyph, 15.).color(t.ink_3).group_color(t.ink_1))
+    .child(
+        text(label)
+            .font(type_::UI)
+            .color(t.ink_2)
+            .group_color(t.ink_1),
+    )
+}
+
 /// The settled section's height, and the height of one of its rows. The
 /// section's own height follows its rows until it reaches the cap, so it never
 /// measures them: a store with 1,360 of them would lay all of them out to find
@@ -834,25 +862,27 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         .motion(Spring::NONE)
         .child(settled)
         .child(
+            // Settings and Stats share the row with their names, rather than
+            // two bare icons with the row's width empty beside them.
             row()
                 .w_full()
                 .h(32.)
                 .items_center()
-                .gap(2.)
+                .gap(4.)
                 .child(
-                    controls::icon_button("settings", "Settings", &icons::GEAR, t, true)
-                        .on_press_tx(|s: &mut State, tx| {
+                    footer_button("settings", "Settings", &icons::GEAR, t).on_press_tx(
+                        |s: &mut State, tx| {
                             s.settings.toggle(s.source.server_mut());
                             tx.focus_when_shown("settings-search", false);
-                        }),
+                        },
+                    ),
                 )
                 .child(
-                    controls::icon_button(
+                    footer_button(
                         "stats",
                         language::desktop("Stats", "Estadísticas"),
                         &icons::CHART,
                         t,
-                        true,
                     )
                     .on_press(stats_view::toggle),
                 ),
