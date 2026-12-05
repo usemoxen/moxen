@@ -782,3 +782,28 @@ fn account_rows_show_windows_and_drop_the_lone_in_use_mark() {
     assert!(said(&rt, "Managed by OpenCode"));
     assert!(!said(&rt, "One sign-in for the whole client"));
 }
+
+/// Version control reads like the v3 page: Git's version and state, each
+/// forge CLI with its sign-ins or what fixes it, the forge switch in the
+/// section header, and the executable paths folded until opened.
+#[test]
+fn version_control_shows_the_machines_tools_and_folds_the_paths() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "git");
+    assert!(said(&rt, "2.50.1"));
+    assert!(said(&rt, "Signed in on 2 hosts"));
+    assert!(said(&rt, "studio-work"));
+    assert!(said(&rt, "Not installed"));
+    assert!(said(&rt, "gh and glab from PATH"));
+    assert!(
+        rt.find("setting-forge-ghPath").is_none(),
+        "the paths start folded"
+    );
+    click(&mut rt, "git-paths-toggle");
+    assert!(
+        rt.find("setting-forge-ghPath").is_some(),
+        "the paths did not open"
+    );
+    click(&mut rt, "setting-forge-enabled");
+    assert_eq!(setting(&rt, "forge.enabled"), "false");
+}

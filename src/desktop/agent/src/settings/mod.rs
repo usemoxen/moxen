@@ -15,6 +15,7 @@ pub mod render;
 pub(crate) mod search;
 #[cfg(test)]
 mod tests;
+pub mod vcs;
 
 use std::collections::HashMap;
 
@@ -74,6 +75,8 @@ pub struct Ui {
     flash_until: Option<std::time::Instant>,
     selected_result: usize,
     collapsed: std::collections::HashSet<String>,
+    /// Disclosures a page holds open (Version control's executable paths).
+    pub expanded: std::collections::HashSet<String>,
     resetting: Vec<String>,
     reset_pending: bool,
     /// Text drafts, one per setting key (text, secret, multiline, pairs).
@@ -108,6 +111,7 @@ impl Default for Ui {
             flash_until: None,
             selected_result: 0,
             collapsed: Default::default(),
+            expanded: Default::default(),
             resetting: Vec::new(),
             reset_pending: false,
             drafts: HashMap::new(),
@@ -256,6 +260,9 @@ impl Ui {
             }
             "skills" => {
                 source.read_managed_skills(None);
+            }
+            "git" if source.git_environment().is_none() => {
+                source.read_git_environment();
             }
             "general" => {
                 source.read_remote();

@@ -1124,3 +1124,95 @@ mod tests {
         assert_eq!(open_request_summary("hello"), None);
     }
 }
+
+// -- this machine's tools -----------------------------------------------------
+
+/// One host a forge CLI is signed in to, with the account it names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignIn {
+    pub host: String,
+    pub account: Option<String>,
+}
+
+/// A forge CLI on this machine (`gh`, `glab`): installed or not, its version,
+/// where it is signed in, and the command or page that fixes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForgeTool {
+    /// `github` or `gitlab`.
+    pub kind: String,
+    pub cli: String,
+    pub installed: bool,
+    pub version: Option<String>,
+    pub sign_ins: Vec<SignIn>,
+    pub fix: Option<String>,
+}
+
+/// What the settings page's Version control cards show (`git.environment`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Environment {
+    pub git_installed: bool,
+    pub git_version: Option<String>,
+    pub git_detail: Option<String>,
+    pub forges: Vec<ForgeTool>,
+    pub checked_at: Option<i64>,
+}
+
+impl Environment {
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let git = value.get("git")?;
+        let forges = value
+            .get("forges")
+            .and_then(Value::as_array)
+            .map(|all| {
+                all.iter()
+                    .filter_map(|forge| {
+                        Some(ForgeTool {
+                            kind: owned(forge, "kind")?,
+                            cli: owned(forge, "cli")?,
+                            installed: forge.get("installed").and_then(Value::as_bool)?,
+                            version: owned(forge, "version"),
+                            sign_ins: forge
+                                .get("signIns")
+                                .and_then(Value::as_array)
+                                .map(|ins| {
+                                    ins.iter()
+                                        .filter_map(|one| {
+                                            Some(SignIn {
+                                                host: owned(one, "host")?,
+                                                account: owned(one, "account"),
+                                            })
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                            fix: owned(forge, "fix"),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            git_installed: git.get("installed").and_then(Value::as_bool)?,
+            git_version: owned(git, "version"),
+            git_detail: owned(git, "detail"),
+            forges,
+            checked_at: text(value, &["checkedAt"]).and_then(parse_iso_ms),
+        })
+    }
+
+    /// The fixtures' machine: Git, gh signed in on two hosts, glab missing.
+    pub fn fixture() -> Self {
+        Self::from_json(&serde_json::json!({
+            "git": {"installed": true, "version": "2.50.1", "detail": "Apple Git-155"},
+            "forges": [
+                {"kind": "github", "cli": "gh", "installed": true, "version": "2.83.0",
+                 "signIns": [{"host": "github.com", "account": "studio-dev"},
+                             {"host": "git.example.com", "account": "studio-work"}]},
+                {"kind": "gitlab", "cli": "glab", "installed": false,
+                 "signIns": [], "fix": "https://gitlab.com/gitlab-org/cli"}
+            ],
+            "checkedAt": "2026-12-05T10:00:00.000Z"
+        }))
+        .expect("the fixture environment")
+    }
+}

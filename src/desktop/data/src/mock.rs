@@ -2515,6 +2515,9 @@ impl ThreadSource for MockSource {
             state.devices.retain(|device| device.id != device_id);
         }
     }
+    fn git_environment(&self) -> Option<Arc<Result<crate::git::Environment, String>>> {
+        Some(Arc::new(Ok(crate::git::Environment::fixture())))
+    }
     fn read_updates(&mut self) {
         if self.updates.is_none() {
             self.updates = Some(crate::mock_settings::updates_fixture());

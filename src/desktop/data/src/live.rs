@@ -617,6 +617,7 @@ struct State {
     remote: Option<Arc<Result<RemoteState, String>>>,
     /// The providers' newest versions and Moxen's own update check, once read.
     updates: Option<Arc<Result<UpdateState, String>>>,
+    git_environment: Option<Arc<Result<git::Environment, String>>>,
     /// Configured multi-account logins (`providers.accounts`), once read.
     provider_accounts: Option<Arc<Result<Vec<settings::ProviderAccountSummary>, String>>>,
     /// What the last thread search answered, while the palette shows it.
@@ -3505,6 +3506,29 @@ impl ThreadSource for ServerSource {
     }
     fn read_updates(&mut self) {
         read_update_state(&self.shared);
+    }
+    fn read_git_environment(&mut self) {
+        settings_read(
+            &self.shared,
+            Some(("git.environment", None)),
+            |wire| {
+                wire.query("git.environment", json!({}))
+                    .map_err(|error| error.message)
+                    .and_then(|value| {
+                        git::Environment::from_json(&value)
+                            .ok_or_else(|| "The server's Git answer was unreadable.".to_string())
+                    })
+            },
+            |state, answer| state.git_environment = Some(Arc::new(answer)),
+        );
+    }
+    fn git_environment(&self) -> Option<Arc<Result<git::Environment, String>>> {
+        self.shared
+            .state
+            .lock()
+            .expect("live state")
+            .git_environment
+            .clone()
     }
     fn check_app_update(&mut self) {
         let allowed = self.shared.update(|state| {

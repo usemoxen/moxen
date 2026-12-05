@@ -454,6 +454,14 @@ fn switch_control(ui: &Ui, view: &SettingView, theme: Theme) -> El {
     switch.build(&moxen_ui::kit::kit(theme))
 }
 
+/// The switch for a boolean setting, for a page that places it itself
+/// (Version control's forge switch sits in its section header).
+pub(super) fn switch_for(ui: &Ui, view: &SettingView, theme: Theme) -> El {
+    row()
+        .key(row_key(&view.key))
+        .child(switch_control(ui, view, theme))
+}
+
 /// Whether a switch shows On: its own value, else the value in force for it.
 pub(crate) fn switch_checked(view: &SettingView) -> bool {
     match &view.value {

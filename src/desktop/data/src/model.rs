@@ -1269,6 +1269,12 @@ pub trait ThreadSource {
     fn cancel_pairing(&mut self) {}
     /// Forgets one paired device.
     fn revoke_device(&mut self, _device_id: &str) {}
+    /// Reads Git's and the forge CLIs' state on the server's machine
+    /// (`git.environment`), for the Version control settings page.
+    fn read_git_environment(&mut self) {}
+    fn git_environment(&self) -> Option<Arc<Result<crate::git::Environment, String>>> {
+        None
+    }
     /// Reads the providers' newest versions and Moxen's own update check.
     fn read_updates(&mut self) {}
     fn check_app_update(&mut self) {
