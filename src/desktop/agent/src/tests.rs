@@ -261,7 +261,8 @@ fn the_footer_reaches_stats_and_the_palette_reaches_the_work_screens() {
 fn cmd_b_toggles_the_sidebar_against_its_automatic_width() {
     let mut rt = app(1440.);
     rt.frame(1. / 60.);
-    assert!(rt.presented("sidebar").is_some());
+    let width = |rt: &rune::Runtime<crate::State>| rt.presented("sidebar-slot").unwrap().0[2];
+    assert_eq!(width(&rt), crate::SIDEBAR);
     press(
         &mut rt,
         Key::Text("b".into()),
@@ -273,7 +274,7 @@ fn cmd_b_toggles_the_sidebar_against_its_automatic_width() {
     for _ in 0..40 {
         rt.frame(1. / 60.);
     }
-    assert!(rt.presented("sidebar").is_none(), "Cmd+B hides the sidebar");
+    assert_eq!(width(&rt), 0., "Cmd+B slides the sidebar away");
     press(
         &mut rt,
         Key::Text("b".into()),
@@ -282,8 +283,10 @@ fn cmd_b_toggles_the_sidebar_against_its_automatic_width() {
             ..Mods::default()
         },
     );
-    rt.frame(1. / 60.);
-    assert!(rt.presented("sidebar").is_some(), "Cmd+B shows it again");
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(width(&rt), crate::SIDEBAR, "Cmd+B slides it back");
 }
 
 /// The running thread's queue names itself in the title bar, and the chip

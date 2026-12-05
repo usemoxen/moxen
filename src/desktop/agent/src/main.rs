@@ -44,6 +44,19 @@ const SIDEBAR: f32 = 280.;
 /// hides it at 700.
 const SIDEBAR_MIN: f32 = 1100.;
 pub(crate) const TITLEBAR: f32 = 44.;
+
+/// Where the sidebar toggle sits from the window's leading edge: just past
+/// the window's own controls, the same place with the sidebar open or shut.
+pub(crate) fn toggle_x(leading: f32) -> f32 {
+    (leading + 6.).max(12.)
+}
+
+fn sidebar_toggle(open: bool, leading: f32, t: moxen_ui::Palette) -> El {
+    let label = if open { "Hide sidebar" } else { "Show sidebar" };
+    icon_button("toggle-sidebar", label, &icons::SIDEBAR, t, true)
+        .absolute(toggle_x(leading), (TITLEBAR - 28.) / 2.)
+        .on_press(move |s: &mut State| s.sidebar_open = Some(!open))
+}
 const MOD: &str = if cfg!(target_os = "macos") {
     "⌘"
 } else {
@@ -565,18 +578,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else if open {
             20.
         } else {
-            chrome.leading + 12.
+            toggle_x(chrome.leading) + 28. + 12.
         })
         .window_drag()
         .border_sides([0., 0., 1., 0.], t.line_1);
-    if !open {
-        bar = bar
-            .child(
-                icon_button("open-sidebar", "Show sidebar", &icons::SIDEBAR, t, true)
-                    .on_press(|s: &mut State| s.sidebar_open = Some(true)),
-            )
-            .child(icon(&icons::MARK, 18.).color(t.ink_1));
-    }
     let bar_title = if s.research_run.open {
         // A run is one row in the thread list: its parent thread's title.
         s.research_run.run.parent.clone()
@@ -587,19 +592,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
     };
     if s.screen == state::Screen::Thread || s.research_run.open {
-        // The project crumb rides only while the sidebar is open, as in the
-        // narrow references; the title takes the remaining width and
-        // truncates, so the pill, the Tasks chip and the toggle keep their
-        // place at the right edge even at 700 pt.
-        if open {
-            bar = bar
-                .child(
-                    text(&s.thread.fixture.project)
-                        .font(type_::UI)
-                        .color(t.ink_3),
-                )
-                .child(text("/").font(type_::UI).color(t.ink_3));
-        }
+        // The project crumb stays whether or not the sidebar is open; the
+        // title takes the remaining width and truncates, so the pill, the
+        // Tasks chip and the toggle keep their place at the right edge even
+        // at 700 pt.
+        bar = bar
+            .child(
+                text(&s.thread.fixture.project)
+                    .font(type_::UI)
+                    .color(t.ink_3),
+            )
+            .child(text("/").font(type_::UI).color(t.ink_3));
         bar = bar.child(
             text(&s.thread.fixture.title)
                 .key("titlebar-title")
@@ -736,14 +739,46 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
         }
     };
-    let mut root = row().w_full().h_full().fill(t.surface_canvas);
+    // Nothing fades in: a thread, an opened output or a section shows whole
+    // on the frame it is asked for. Layout and colours keep their motion.
+    let mut root = row()
+        .w_full()
+        .h_full()
+        .fill(t.surface_canvas)
+        .instant_entrances();
     // The window's width, measured where the frame lays it out, so keys
     // can act on the layout the eye sees (Cmd/Ctrl+B).
     root = root.on_layout(|s: &mut State, rect| s.window_width = rect[2]);
-    if open && !floating {
-        root = root.child(sidebar::view(s, theme, chrome.leading));
+    if !floating {
+        // The sidebar slides: it stays in the window, inside a slot whose
+        // width runs between its own and zero, pinned to the slot's trailing
+        // edge so it travels out to the left as the slot narrows. Nothing
+        // leaves the tree, so nothing fades, and the toggle drawn after it
+        // stays on top the whole way.
+        root = root.child(
+            row()
+                .key("sidebar-slot")
+                .w(if open { SIDEBAR } else { 0. })
+                .h_full()
+                .justify_end()
+                .clip_rounded(0.)
+                .motion(rune::Spring::new(0.22, 0.0))
+                .child(sidebar::view(s, theme, chrome.leading).min_w(SIDEBAR)),
+        );
     }
-    root = root.child(col().grow(1.).min_w(0.).h_full().child(bar).child(content));
+    // Keyed, so the column stays the same element when the sidebar before it
+    // comes or goes, instead of a new one fading in over the old.
+    root = root.child(
+        col()
+            .key("main-column")
+            .grow(1.)
+            .min_w(0.)
+            .h_full()
+            .child(bar)
+            // Switching screens swaps the content at once: the screen being
+            // left never lingers, fading, over the one being opened.
+            .child(content.transition(rune::Transition::none())),
+    );
     // A run's sidebar floats over its panes rather than pushing them, so it is
     // drawn after the column, at the full window height: it covers the title
     // row it made room for, and the panes stay where they were.
@@ -753,6 +788,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 tokens::Elevation::Float.apply(sidebar::view(s, theme, chrome.leading), theme),
             ));
     }
+    // One sidebar toggle, at one place beside the window's controls whether
+    // the sidebar is open or closed.
+    root = root.child(sidebar_toggle(open, chrome.leading, t));
     if let Some(popup) = s.picker {
         root = root.child(new_thread::popup(s, theme, popup));
     }

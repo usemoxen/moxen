@@ -920,28 +920,20 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         .fill(t.surface_sidebar)
         .border_sides([0., 1., 0., 0.], t.line_1)
         .child(
+            // The window's own sidebar toggle is drawn over this row at a
+            // fixed place (`crate::sidebar_toggle`), so the brand starts past
+            // it and the row is exactly the title bar's height.
             row()
                 .w_full()
-                .h(52.)
-                .pl((leading + 10.).max(14.))
+                .h(crate::TITLEBAR)
+                .pl(crate::toggle_x(leading) + 28. + 8.)
                 .pr(10.)
                 .gap(4.)
                 .items_center()
                 .window_drag()
                 .child(icon(&icons::MARK, 18.).color(t.ink_1))
                 .child(text("Moxen").font(type_::UI_MEDIUM).color(t.ink_1))
-                .child(text("Agent").font(type_::UI_MEDIUM).color(t.ink_3))
-                .child(el().grow(1.))
-                .child(
-                    controls::icon_button(
-                        "close-sidebar",
-                        "Hide sidebar",
-                        &icons::SIDEBAR,
-                        t,
-                        true,
-                    )
-                    .on_press(|s: &mut State| s.sidebar_open = Some(false)),
-                ),
+                .child(text("Agent").font(type_::UI_MEDIUM).color(t.ink_3)),
         )
         .child(
             col()

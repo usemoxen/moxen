@@ -129,16 +129,13 @@ fn the_waiting_thread_names_its_tasks_in_the_titlebar() {
 fn the_sidebar_stays_open_down_to_1100() {
     let mut at = app(1100.);
     at.frame(1. / 60.);
-    assert!(
-        at.presented("sidebar").is_some(),
-        "the sidebar shows at 1100 pt"
-    );
+    // The sidebar stays in the window and slides inside a slot: its width
+    // says whether it shows.
+    let width = |rt: &rune::Runtime<crate::State>| rt.presented("sidebar-slot").unwrap().0[2];
+    assert_eq!(width(&at), crate::SIDEBAR, "the sidebar shows at 1100 pt");
     let mut below = app(1099.);
     below.frame(1. / 60.);
-    assert!(
-        below.presented("sidebar").is_none(),
-        "the sidebar hides below 1100 pt"
-    );
+    assert_eq!(width(&below), 0., "the sidebar hides below 1100 pt");
 }
 
 /// At 700 pt the status pill, the Tasks chip and the inspector toggle all

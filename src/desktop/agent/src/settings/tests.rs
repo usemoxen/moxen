@@ -149,6 +149,10 @@ fn retry_tests_the_server_and_the_row_reports_what_it_found() {
     page(&mut rt, "mcp");
     click(&mut rt, "entry-mcpServers-docs-retry");
     assert!(said(&rt, "Connected · 3 tools · stdio"));
+    // The control leaves on its exit fade.
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
     assert!(rt.presented("entry-mcpServers-docs-retry").is_none());
     assert!(
         rt.state
