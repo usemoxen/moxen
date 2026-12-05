@@ -88,6 +88,11 @@ pub fn description(view: &SettingView) -> String {
 pub fn default_label(effective: Option<&Effective>) -> String {
     match effective {
         None => message("settings.default").to_string(),
+        // A fallback the server already words as a default ("Each
+        // provider's own default") reads alone, not "Default (… default)".
+        Some(effective) if effective.label.to_lowercase().contains("default") => {
+            effective.label.clone()
+        }
         Some(effective) => language::fill("settings.defaultOf", &[("{value}", &effective.label)]),
     }
 }

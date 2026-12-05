@@ -303,14 +303,22 @@ fn diagram(snapshot: &Snapshot, theme: Theme) -> El {
         .w(0.)
         .min_w(0.)
         .grow(grow(1. - last))
-        .h(4.)
-        .gap(3.)
-        .clip_rounded(2.);
+        .h(6.)
+        .gap(4.)
+        .items_center()
+        .clip_rounded(1.);
     if marks.is_empty() {
         hatch = row().w(0.).grow(1.).h(4.).fill(t.line_1);
     } else {
-        for _ in 0..160 {
-            hatch = hatch.child(el().w(5.).h(4.).radius(1.).fill(t.line_2));
+        // Diagonal hatching, as the mockup draws the stretch past both
+        // lines: thin bars leaned 45°, clipped to the band.
+        for _ in 0..200 {
+            hatch = hatch.child(
+                el().w(2.)
+                    .h(12.)
+                    .fill(t.ink_3)
+                    .rotate(std::f32::consts::FRAC_PI_4),
+            );
         }
     }
     track = track.child(hatch);
