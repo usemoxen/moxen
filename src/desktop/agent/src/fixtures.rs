@@ -70,6 +70,18 @@ pub trait ThreadSource {
     fn refresh(&mut self) -> bool {
         false
     }
+    /// Settle a row's thread, or bring it back: the server's own action,
+    /// which a live source's next snapshot reflects.
+    fn set_settled(&mut self, row: &str, settled: bool) {
+        if let Some(id) = self.thread_of(row) {
+            let action = if settled {
+                moxen_agent_data::model::ThreadAction::Settle { stop: false }
+            } else {
+                moxen_agent_data::model::ThreadAction::Unsettle
+            };
+            self.server_mut().thread_action(id, action);
+        }
+    }
 }
 
 pub struct Fixtures {
@@ -597,6 +609,21 @@ fn pair(
 }
 
 impl ThreadSource for Fixtures {
+    fn set_settled(&mut self, row: &str, settled: bool) {
+        // The stills' rows are their own universe: flip the row and the
+        // threads delegated from it, as the server settles a family.
+        let mut family = vec![row.to_string()];
+        while let Some(parent) = family.pop() {
+            for thread in self.snapshot.threads.iter_mut() {
+                if thread.id == parent {
+                    thread.settled = settled;
+                } else if thread.parent.as_deref() == Some(parent.as_str()) {
+                    family.push(thread.id.clone());
+                }
+            }
+        }
+    }
+
     fn snapshot(&self) -> &Snapshot {
         &self.snapshot
     }

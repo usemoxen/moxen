@@ -122,6 +122,12 @@ pub struct State {
     pub sidebar_open: Option<bool>,
     pub settled_open: bool,
     pub delegated_open: HashSet<String>,
+    /// The families whose settled delegated threads are shown: a second
+    /// click under the open strip, so they never clutter it by default.
+    pub delegated_settled_open: HashSet<String>,
+    /// The thread family under the pointer: its delegated strip shows while
+    /// it is hovered or open, and stays out of the list otherwise.
+    pub hovered_family: Option<String>,
     pub projects_closed: HashSet<usize>,
     pub filter: View,
     pub selected: Option<String>,
@@ -206,6 +212,8 @@ impl State {
             sidebar_open: None,
             settled_open: false,
             delegated_open: HashSet::new(),
+            delegated_settled_open: HashSet::new(),
+            hovered_family: None,
             projects_closed: HashSet::new(),
             filter: View::All,
             selected: None,
@@ -318,6 +326,15 @@ impl State {
 
     /// Opens the thread a sidebar row, a search result or the new thread's
     /// recent list names: the row carries the source's own id.
+    /// Settle a sidebar row's thread (and what it delegated), or bring it
+    /// back, as the TUI's settle and unsettle do.
+    pub fn set_settled(&mut self, row: &str, settled: bool) {
+        self.source.set_settled(row, settled);
+        if settled && self.hovered_family.as_deref() == Some(row) {
+            self.hovered_family = None;
+        }
+    }
+
     pub fn open_thread(&mut self, id: &str) {
         self.picker = None;
         self.selected = Some(id.into());

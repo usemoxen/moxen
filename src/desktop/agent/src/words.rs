@@ -291,6 +291,18 @@ pub fn running_count(count: usize) -> String {
     format!("{count} {}", own("running", "en curso"))
 }
 
+pub fn settled_count(count: usize) -> String {
+    format!("{count} {}", own("settled", "cerradas"))
+}
+
+pub fn settle_thread() -> &'static str {
+    message("app.settle_thread_7401")
+}
+
+pub fn unsettle_thread() -> &'static str {
+    message("app.unsettle_thread_8bf3")
+}
+
 pub fn done_count(count: usize) -> String {
     format!("{count} {}", own("done", "terminadas"))
 }
