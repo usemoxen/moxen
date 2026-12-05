@@ -61,10 +61,10 @@ pub fn view(
         }
         _ => {}
     }
-    let mut out = vec![];
     if ui.page == "interface" {
-        out.push(look_cards(s, theme));
+        return super::interface::view(s, theme, snapshot, width, popups);
     }
+    let mut out = vec![];
     out.extend(generic(s, ui, snapshot, theme, width, popups));
     out
 }
@@ -157,7 +157,7 @@ fn generic(
 
 /// The Appearance page's first group: which look the app itself uses. This is
 /// a client choice (the palette the window paints), not a server setting.
-fn look_cards(s: &State, theme: Theme) -> El {
+pub(super) fn look_cards(s: &State, theme: Theme) -> El {
     let t = theme.palette();
     let current = s.theme;
     let cards = [

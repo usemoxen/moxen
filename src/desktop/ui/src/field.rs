@@ -25,7 +25,7 @@ pub const CONTROL_HEIGHT: f32 = 28.;
 /// choice (within limits) so a row's value is never cut short.
 pub fn select(key: &str, labels: &[String]) -> rune_kit::Select {
     let longest = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-    let width = (longest as f32 * 7. + 44.).clamp(140., 300.);
+    let width = (longest as f32 * 7.6 + 52.).clamp(140., 320.);
     rune_kit::Select::new(key, labels)
         .appearance(rune_kit::SelectAppearance::Field)
         .width(width)

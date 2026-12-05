@@ -5,6 +5,7 @@
 //! fixture's.
 
 pub mod editors;
+pub mod interface;
 pub mod labels;
 pub mod listeditor;
 pub mod longthreads;

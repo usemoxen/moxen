@@ -221,25 +221,24 @@ fn a_server_the_table_gives_no_switch_reads_always_on() {
     assert!(said(&rt, "Always on"));
 }
 
-/// The Appearance page names its theme group, and its Backdrop row is the
-/// reference's three segments — Animated, Still, Off — not a select.
+/// The Interface page picks its Backdrop from three preview tiles —
+/// Animated, Still, Off — as the v3 redesign draws it, not a select.
 #[test]
-fn the_appearance_page_offers_a_segmented_backdrop() {
+fn the_interface_page_picks_the_backdrop_from_tiles() {
     let mut rt = app(1440.);
     page(&mut rt, "interface");
-    assert!(said(&rt, "Theme"));
-    for segment in ["animated", "static", "off"] {
+    assert!(said(&rt, "New thread scene"));
+    for tile in ["animated", "static", "off"] {
         assert!(
-            rt.presented(&format!("setting-ui-backdrop-segment-{segment}"))
-                .is_some(),
-            "{segment} segment"
+            rt.presented(&format!("backdrop-{tile}")).is_some(),
+            "{tile} tile"
         );
     }
     assert!(rt.presented("setting-ui-backdrop-trigger").is_none());
     // The table's `static` reads "Still" here, as the reference does.
     assert!(said(&rt, "Still"));
     assert_eq!(setting(&rt, "ui.backdrop"), "animated");
-    click(&mut rt, "setting-ui-backdrop-segment-off");
+    click(&mut rt, "backdrop-off");
     assert_eq!(setting(&rt, "ui.backdrop"), "off");
 }
 
