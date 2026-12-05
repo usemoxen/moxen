@@ -419,6 +419,28 @@ impl State {
         }
     }
 
+    /// A paste into the composer: an image on the clipboard (a screenshot,
+    /// an image copied from a browser) becomes a PNG file attached to the
+    /// draft, and files copied in the file manager are attached as they are.
+    /// Anything else is text, left to the field. Returns whether the paste
+    /// was taken.
+    pub fn paste_into_draft(&mut self, content: &rune::ClipboardContent) -> bool {
+        if !content.files().is_empty() {
+            self.attach(content.files().iter().cloned());
+            return true;
+        }
+        let Some(image) = content.image() else {
+            return false;
+        };
+        match save_pasted_image(image.png()) {
+            Ok(path) => self.attach([path]),
+            Err(error) => {
+                self.message = Some(format!("{}: {error}", crate::words::attach_failed()));
+            }
+        }
+        true
+    }
+
     /// Takes the attachment at `at` off the draft.
     pub fn detach(&mut self, at: usize) {
         if at < self.attachments.len() {
@@ -619,4 +641,21 @@ pub(crate) fn prompt_with_files(
         assets,
         ..Prompt::default()
     })
+}
+
+/// Writes a pasted image where the draft can name it: a fresh PNG in the
+/// system's temporary folder, so it goes out like any attached file.
+fn save_pasted_image(png: &[u8]) -> std::io::Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join("moxen-agent-pastes");
+    std::fs::create_dir_all(&dir)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("pasted-{stamp}-{}-{n}.png", std::process::id()));
+    std::fs::write(&path, png)?;
+    Ok(path)
 }

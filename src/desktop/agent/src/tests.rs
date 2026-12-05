@@ -637,6 +637,31 @@ fn the_new_thread_paperclip_attaches_files_and_send_carries_them() {
     let _ = std::fs::remove_file(shot);
 }
 
+/// Pasting a screenshot into the composer attaches it: the clipboard's image
+/// becomes a PNG on the draft that goes out as an image, and the field's text
+/// is left alone. Pasting text still types it.
+#[test]
+fn pasting_an_image_into_the_composer_attaches_it() {
+    let mut rt = app(1440.);
+    click(&mut rt, "message");
+    let image = rune::ClipboardImage::from_rgba(2, 2, &[255; 16]).expect("a 2x2 image");
+    rt.paste_content(rune::ClipboardContent::default().with_image(image));
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.attachments.len(), 1, "the image is on the draft");
+    let path = rt.state.attachments[0].clone();
+    assert_eq!(path.extension().and_then(|e| e.to_str()), Some("png"));
+    let prompt = crate::state::prompt_with_files("", &rt.state.attachments)
+        .expect("the pasted image goes out as an attachment");
+    assert_eq!(prompt.assets.len(), 1);
+    assert!(rt.presented("attachment-0").is_some(), "it has a chip");
+    assert!(rt.state.edit.text.is_empty(), "no text was typed");
+    rt.paste_content(rune::ClipboardContent::new("and some words"));
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.edit.text, "and some words");
+    assert_eq!(rt.state.attachments.len(), 1);
+    let _ = std::fs::remove_file(path);
+}
+
 /// Dropping a file on the new thread's composer attaches it too, and the same
 /// file dropped twice is one attachment.
 #[test]

@@ -303,6 +303,7 @@ fn editor(s: &State, theme: Theme) -> El {
         footer,
         |s: &mut State| &mut s.edit,
         State::send,
+        |s: &mut State, content, _| s.paste_into_draft(content),
     )
     .on_drop_files(|s: &mut State, paths, _| s.attach(paths.iter().cloned()));
     let meter_label = |label| {

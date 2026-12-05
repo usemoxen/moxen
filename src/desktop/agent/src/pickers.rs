@@ -789,6 +789,7 @@ impl Pickers {
             .placeholder(placeholder, t.ink_3)
             .caret(t.ink_1, t.accent_soft)
             .on_edit(|state: &mut State| &mut state.pickers.edit)
+            .on_input_paste(|state: &mut State, content, _| state.paste_into_draft(content))
             .on_submit(|state: &mut State, tx| state.send_to_thread(tx));
         let can_send = !self.edit.text.trim().is_empty() || attachments.is_some();
         let send =

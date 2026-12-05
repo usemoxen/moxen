@@ -173,6 +173,7 @@ pub fn composer<S: 'static>(
     footer: El,
     access: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
     submit: impl Fn(&mut S, &mut Tx) + 'static,
+    paste: impl Fn(&mut S, &rune::ClipboardContent, &mut Tx) -> bool + 'static,
 ) -> El {
     let t = theme.palette();
     let field = text_input(edit, type_::BODY)
@@ -185,6 +186,7 @@ pub fn composer<S: 'static>(
         )
         .caret(t.ink_1, t.accent_soft)
         .on_edit(access)
+        .on_input_paste(paste)
         .on_submit(submit);
     Elevation::Float.apply(
         col()
