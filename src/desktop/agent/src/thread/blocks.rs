@@ -543,12 +543,46 @@ fn created(output: &str) -> bool {
 
 /// What a usage-limit notice says beside its time.
 fn limits(label: Option<&str>, resets_at: Option<&str>) -> Option<String> {
+    let now = jiff::Timestamp::now().as_millisecond();
+    let resets_at = resets_at.map(|iso| reset_phrase(iso, now));
+    let resets_at = resets_at.as_deref();
     match (label, resets_at) {
         (Some(label), Some(at)) => Some(words::fresh(label, at)),
         (Some(label), None) => Some(words::fresh(label, "")),
         (None, Some(at)) => Some(words::resets(at)),
         (None, None) => None,
     }
+}
+
+/// When a limit lifts, as a person reads it: the local clock ("11:20", or
+/// "Sat 11:20" past today) and how long until then, as the TUI writes it;
+/// an answer the server sent in a shape it cannot read stays as it came.
+pub(crate) fn reset_phrase(iso: &str, now_ms: i64) -> String {
+    use jiff::{Timestamp, tz::TimeZone};
+    let Ok(at) = iso.parse::<Timestamp>() else {
+        return iso.to_string();
+    };
+    let ms = at.as_millisecond();
+    let zone = TimeZone::system();
+    let local = at.to_zoned(zone.clone());
+    let today = Timestamp::from_millisecond(now_ms)
+        .map(|now| now.to_zoned(zone).date() == local.date())
+        .unwrap_or(false);
+    let clock = local
+        .strftime(if today { "%H:%M" } else { "%a %H:%M" })
+        .to_string();
+    let left = ms - now_ms;
+    if left <= 0 {
+        return clock;
+    }
+    let minutes = left / 60_000;
+    let until = match (minutes / (24 * 60), minutes / 60 % 24, minutes % 60) {
+        (0, 0, 0) => "under a minute".to_string(),
+        (0, 0, m) => format!("{m}m"),
+        (0, h, m) => format!("{h}h {m}m"),
+        (d, h, _) => format!("{d}d {h}h"),
+    };
+    format!("{clock} (in {until})")
 }
 
 /// The key row `i` draws: a block's own key, or the inline wait marker.
@@ -905,6 +939,42 @@ fn notice(
             (&crate::glyphs::BOOK, words::instructions_title(), t.ink_2)
         }
     };
+    // A usage limit is one line, as the TUI writes it: what stopped the turn,
+    // which window and when it lifts, on the waiting tone.
+    if matches!(kind, super::blocks::Notice::Limit) {
+        let mut line = row()
+            .key("notice")
+            .w_full()
+            .max_w(column)
+            .min_h(36.)
+            .px(12.)
+            .py(8.)
+            .my(8.)
+            .gap(8.)
+            .items_center()
+            .radius(radius::LG)
+            .fill(t.state_wait_soft)
+            .border(1., t.state_wait_line)
+            .child(icon(glyph, 14.).color(ink))
+            .child(text(title).font(type_::UI_MEDIUM).color(ink));
+        if let Some(detail) = detail {
+            line = line.child(text("·").font(type_::UI).color(t.ink_3)).child(
+                text(detail)
+                    .font(type_::UI.features("'tnum' 1"))
+                    .color(t.ink_2)
+                    .grow(1.)
+                    .min_w(0.)
+                    .wrap(),
+            );
+        } else {
+            line = line.child(el().grow(1.));
+        }
+        return line.child(
+            text(at)
+                .font(type_::MICRO.features("'tnum' 1"))
+                .color(t.ink_3),
+        );
+    }
     let mut card = col()
         .key("notice")
         .w_full()

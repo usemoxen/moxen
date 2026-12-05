@@ -833,3 +833,18 @@ fn the_streaming_caret_follows_the_last_word() {
     let closed = super::markdown::with_caret("```rust\nfn main() {}\n```\nDone");
     assert!(closed.ends_with('\u{258D}'));
 }
+
+/// A limit's reset reads as a clock and a countdown, never the raw ISO
+/// time the server sends.
+#[test]
+fn a_limit_reset_reads_as_a_clock_and_a_countdown() {
+    let reset = "2026-12-05T10:20:00.000Z";
+    let at: jiff::Timestamp = reset.parse().unwrap();
+    let now = at.as_millisecond() - (2 * 60 + 3) * 60_000;
+    let said = super::blocks::reset_phrase(reset, now);
+    assert!(!said.contains('T') && !said.contains('Z'), "{said}");
+    assert!(said.ends_with("(in 2h 3m)"), "{said}");
+    let passed = super::blocks::reset_phrase(reset, at.as_millisecond() + 1);
+    assert!(!passed.contains("in "), "{passed}");
+    assert_eq!(super::blocks::reset_phrase("soon", now), "soon");
+}
