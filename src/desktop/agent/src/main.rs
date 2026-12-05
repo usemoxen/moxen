@@ -74,15 +74,12 @@ static TASKS: rune::Icon = rune::Icon {
     ),
 };
 
-/// The open thread's plan as a titlebar chip ("Tasks 3/6"), beside the
-/// status pill while the thread waits on the person, as in the thread
-/// references. The chip opens the inspector with the plan expanded above
-/// its tab strip, the only way back to a section the chevron collapsed.
+/// The open thread's plan as a titlebar chip ("Tasks 3/6") at the right of
+/// the bar, whenever the thread keeps one: the checklist tools stay out of
+/// the conversation, so this is where the plan is followed. The chip opens
+/// the inspector with the plan expanded above its tab strip.
 fn tasks_chip(s: &State, theme: Theme) -> Option<El> {
     use moxen_agent_data::model::Status;
-    if s.thread.fixture.status != Status::Held {
-        return None;
-    }
     let id = s.open.unwrap_or(s.inspector.thread);
     let data = s.source.server().inspector(id);
     let total = data.tasks.len();

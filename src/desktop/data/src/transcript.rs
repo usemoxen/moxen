@@ -462,6 +462,11 @@ pub fn project(thread: &Value) -> Vec<Row> {
     }
     for call in order {
         let c = &by_call[call];
+        // The checklist tools only keep the plan the Tasks chip and panel
+        // show, so their calls stay out of the conversation, as in the TUI.
+        if is_checklist_call(c.latest) {
+            continue;
+        }
         rows.push((
             c.started,
             1_000_000 + c.n,
@@ -473,6 +478,19 @@ pub fn project(thread: &Value) -> Vec<Row> {
     }
     rows.sort_by_key(|(when, n, _)| (*when, *n));
     rows.into_iter().map(|(_, _, row)| row).collect()
+}
+
+/// Claude's `TodoWrite` and its `TaskCreate`/`TaskUpdate`/`TaskList`/
+/// `TaskGet` successors, and OpenCode's `todowrite`/`todoread`: bookkeeping
+/// for the thread's checklist, which renders as the plan instead.
+fn is_checklist_call(p: &Value) -> bool {
+    let tool = text(p, &["data", "tool"])
+        .or_else(|| text(p, &["title"]))
+        .unwrap_or_default();
+    matches!(
+        tool.to_ascii_lowercase().as_str(),
+        "todowrite" | "todoread" | "todo" | "taskcreate" | "taskupdate" | "tasklist" | "taskget"
+    )
 }
 
 struct Call<'a> {
@@ -1372,6 +1390,28 @@ mod tests {
                 activity("a7", "tool-call.started", "2026-11-16T10:00:25.000Z", json!({"itemType": "dynamic_tool_call", "status": "inProgress", "toolCallId": "c3", "title": "mcp__linear__get_issue", "data": {"tool": "mcp__linear__get_issue", "state": {"input": {"id": "MXN-30"}}}})),
             ],
         })
+    }
+
+    /// The checklist tools keep the plan the Tasks chip shows; their calls
+    /// never become rows, as the TUI leaves them out too.
+    #[test]
+    fn checklist_tool_calls_stay_out_of_the_conversation() {
+        let mut t = thread();
+        let list = t["activities"].as_array_mut().unwrap();
+        for (n, tool) in ["TaskCreate", "TaskUpdate", "TodoWrite", "todowrite"]
+            .iter()
+            .enumerate()
+        {
+            list.push(activity(&format!("k{n}"), "tool-call.completed", "2026-11-16T10:00:26.000Z", json!({"itemType": "dynamic_tool_call", "status": "completed", "toolCallId": format!("k{n}"), "title": tool, "data": {"tool": tool, "state": {"input": {"subject": "x"}}}})));
+        }
+        let names: Vec<String> = project(&t)
+            .iter()
+            .filter_map(|r| match &r.message {
+                Message::Tool { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(project(&thread()).len(), project(&t).len(), "{names:?}");
     }
 
     #[test]

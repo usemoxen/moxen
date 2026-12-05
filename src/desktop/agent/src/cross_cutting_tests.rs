@@ -85,10 +85,12 @@ fn the_inspector_opens_with_a_selected_thread() {
     );
 }
 
-/// A waiting thread carries its plan in the titlebar as a "Tasks n/m" chip
-/// beside the status pill, with the counts from the source's inspector data.
+/// A thread carries its plan in the titlebar as a "Tasks n/m" chip at the
+/// right of the bar, with the counts from the source's inspector data: the
+/// checklist tools stay out of the conversation, so this is where the plan
+/// is followed, running or waiting.
 #[test]
-fn the_waiting_thread_names_its_tasks_in_the_titlebar() {
+fn a_thread_names_its_tasks_in_the_titlebar() {
     let mut rt = app(1440.);
     rt.update(|s, _| s.open_overlay_thread(None));
     rt.frame(1. / 60.);
@@ -110,7 +112,7 @@ fn the_waiting_thread_names_its_tasks_in_the_titlebar() {
         .filter(|step| step.status == Status::Idle)
         .count();
     assert_eq!((done, total), (3, 6), "the fixture plan the chip counts");
-    // A thread that is not waiting for the person shows no chip.
+    // A running thread keeps the chip: the plan matters most while it runs.
     rt.update(|s, _| {
         s.thread = crate::thread::Thread::open("running");
     });
@@ -118,8 +120,8 @@ fn the_waiting_thread_names_its_tasks_in_the_titlebar() {
         rt.frame(1. / 60.);
     }
     assert!(
-        rt.presented("tasks-chip").is_none(),
-        "a running thread carries no Tasks chip"
+        rt.presented("tasks-chip").is_some(),
+        "a running thread carries the Tasks chip too"
     );
 }
 
