@@ -769,3 +769,16 @@ fn long_threads_draws_its_lines_and_each_providers_values() {
     click(&mut rt, "long-provider-claude");
     assert_eq!(rt.state.settings.page, "provider:claude");
 }
+
+/// An account row reads like the providers mockup: its usage windows reset
+/// at a local clock, a lone account does not claim to be "In use", and a
+/// client that signs in for itself says who manages the sign-in.
+#[test]
+fn account_rows_show_windows_and_drop_the_lone_in_use_mark() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "providers");
+    assert!(said(&rt, "resets "));
+    assert!(!said(&rt, "In use"));
+    assert!(said(&rt, "Managed by OpenCode"));
+    assert!(!said(&rt, "One sign-in for the whole client"));
+}

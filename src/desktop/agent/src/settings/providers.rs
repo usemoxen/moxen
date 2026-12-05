@@ -274,16 +274,27 @@ pub(super) fn account_block(
     let ui = &s.settings;
     let t = theme.palette();
     let key = format!("account-{}", account.instance_id.replace(['/', '.'], "-"));
-    // The name column: the account's mark, its name, its plan chip.
-    let mut name_col = col().gap(2.).child(
-        text(if let Some(email) = &account.email {
-            email.clone()
-        } else {
-            account.label.clone()
-        })
-        .font(type_::UI_MEDIUM)
-        .color(t.ink_1),
+    // The name column, as the providers mockup draws it: the account's
+    // name and plan on one line, its email under it, and a status line
+    // when it cannot run or is signing in.
+    let mut name_line = row().items_center().gap(8.).child(
+        text(account.label.clone())
+            .font(type_::UI_MEDIUM)
+            .color(t.ink_1)
+            .truncate(),
     );
+    if let Some(plan) = &account.plan_type {
+        name_line = name_line.child(plan_tag(plan, t));
+    }
+    let mut name_col = col().gap(2.).min_w(0.).child(name_line);
+    if let Some(email) = account.email.as_ref().filter(|e| **e != account.label) {
+        name_col = name_col.child(
+            text(email.clone())
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .truncate(),
+        );
+    }
     if let Some(reason) = &account.disabled_reason {
         name_col = name_col.child(field::status_dot(field::Status::Fail, reason, t));
     } else if account.signed_in == Some(false) {
@@ -299,20 +310,22 @@ pub(super) fn account_block(
                 .color(t.state_wait_ink),
         );
     }
-    let mut left = row()
+    let left = row()
+        .w(220.)
         .items_center()
         .gap(10.)
-        .child(provider_tile(&account.kind, t));
-    if let Some(plan) = &account.plan_type {
-        left = left.child(name_col).child(plan_tag(plan, t));
-    } else {
-        left = left.child(name_col);
-    }
+        .child(provider_tile(&account.kind, t))
+        .child(name_col);
     // The centre: the plan's meter and how long until it resets.
-    let centre = usage_meter(s.source.server(), theme, &account.instance_id);
-    // The actions: in-use mark or switch, and the settings disclosure.
+    let centre = usage_windows(s.source.server(), theme, &account.instance_id);
+    // The actions: in-use mark (only where there is another account to
+    // switch to) or switch, and the disclosure.
+    let siblings = account_list(s.source.server())
+        .iter()
+        .filter(|a| a.kind == account.kind)
+        .count();
     let mut actions = row().items_center().gap(8.);
-    if account.enabled && account.disabled_reason.is_none() {
+    if account.enabled && account.disabled_reason.is_none() && siblings > 1 {
         actions = actions.child(
             row()
                 .items_center()
@@ -324,7 +337,7 @@ pub(super) fn account_block(
                         .color(t.ink_2),
                 ),
         );
-    } else if account.disabled_reason.is_none() {
+    } else if account.disabled_reason.is_none() && !account.enabled {
         let (kind, id) = (account.kind.clone(), account.id.clone());
         actions = actions.child(
             field::secondary_button(
@@ -356,7 +369,13 @@ pub(super) fn account_block(
         .on_press(move |s: &mut State| {
             s.settings.accounts.open = Some(instance.clone());
         })
-        .child(icon(&icons::SLIDERS, 13.).color(if open { t.ink_1 } else { t.ink_2 })),
+        .child(
+            icon(if open { &icons::DOWN } else { &icons::RIGHT }, 12.).color(if open {
+                t.ink_1
+            } else {
+                t.ink_3
+            }),
+        ),
     );
     let mut block = col().key(&key).w_full();
     if ui.hit.as_deref() == Some(account.label.as_str()) {
@@ -366,10 +385,10 @@ pub(super) fn account_block(
         row()
             .w_full()
             .items_center()
-            .gap(12.)
+            .gap(16.)
             .px(16.)
-            .py(8.)
-            .min_h(44.)
+            .py(12.)
+            .min_h(56.)
             .child(left)
             .child(centre)
             .child(actions),
@@ -377,13 +396,9 @@ pub(super) fn account_block(
     if open {
         // Everything the disclosure holds sits in a padded inset under the
         // row: the full usage breakdown, the sign-in flow, the actions.
+        // The row already shows every usage window.
+        let _ = width;
         let mut inset = col().gap(10.).px(16.).py(12.);
-        inset = inset.child(usage_bars(
-            s.source.server(),
-            theme,
-            &account.instance_id,
-            width,
-        ));
         inset = inset.child(login_flow(s, theme, account));
         inset = inset.child(account_actions(s, theme, account));
         block = block.child(el().w_full().fill(t.surface_sunk).py(1.).child(inset));
@@ -406,35 +421,29 @@ fn provider_enabled(snapshot: &Snapshot, page: &str) -> bool {
 fn single_provider_block(s: &State, theme: Theme, page: &str, instance: &str, mark: &str) -> El {
     let t = theme.palette();
     let key = format!("provider-row-{}", mark);
+    // The client signs in once for itself: the row says who manages the
+    // sign-in, in the same columns as the account rows above it.
+    let name = super::nav_label(page);
+    let managed = if language::spanish() {
+        format!("Gestionado por {name}")
+    } else {
+        format!("Managed by {name}")
+    };
     let left = row()
+        .w(220.)
         .items_center()
         .gap(10.)
         .child(provider_tile(mark, t))
         .child(
             col()
                 .gap(2.)
-                .child(
-                    text(super::nav_label(page))
-                        .font(type_::UI_MEDIUM)
-                        .color(t.ink_1),
-                )
-                .child(
-                    text(language::desktop(
-                        "One sign-in for the whole client, not an account.",
-                        "Una sesión para todo el cliente, no una cuenta.",
-                    ))
-                    .font(type_::SMALL)
-                    .color(t.ink_3),
-                ),
+                .min_w(0.)
+                .child(text(name).font(type_::UI_MEDIUM).color(t.ink_1).truncate())
+                .child(text(managed).font(type_::SMALL).color(t.ink_3).truncate()),
         );
     let page_key = page.to_string();
     let open = button(
-        row()
-            .h(28.)
-            .px(10.)
-            .items_center()
-            .gap(6.)
-            .radius(radius::SM),
+        row().size(24., 24.).center().radius(radius::SM),
         &format!("{key}-open"),
         &format!("Settings of {}", super::nav_label(page)),
         t,
@@ -443,22 +452,17 @@ fn single_provider_block(s: &State, theme: Theme, page: &str, instance: &str, ma
         s.settings
             .open_page(s.source.server_mut(), page_key.as_str())
     })
-    .child(icon(&icons::SLIDERS, 13.).color(t.ink_2))
-    .child(
-        text(message("skills.edit"))
-            .font(type_::UI_MEDIUM)
-            .color(t.ink_1),
-    );
+    .child(icon(&icons::RIGHT, 12.).color(t.ink_3));
     col().key(&key).w_full().child(
         row()
             .w_full()
             .items_center()
-            .gap(12.)
+            .gap(16.)
             .px(16.)
-            .py(8.)
-            .min_h(44.)
+            .py(12.)
+            .min_h(56.)
             .child(left)
-            .child(usage_meter(s.source.server(), theme, instance))
+            .child(usage_windows(s.source.server(), theme, instance))
             .child(open),
     )
 }
@@ -702,141 +706,94 @@ fn plan_tag(plan: &str, t: moxen_ui::Palette) -> El {
         .child(text(plan).font(type_::MICRO).color(t.accent_ink))
 }
 
-/// The one-line meter an account row carries in its centre: the plan's
-/// primary window, how full it is, and when it resets.
-fn usage_meter(source: &dyn ThreadSource, theme: Theme, instance: &str) -> El {
+/// The usage windows an account row carries in its centre, stacked as the
+/// providers mockup draws them: the window's name, a fixed-width meter, the
+/// share used and the local time it resets ("resets 14:30", "resets Mon
+/// 09:00"). A provider that reports no windows says so in their place.
+fn usage_windows(source: &dyn ThreadSource, theme: Theme, instance: &str) -> El {
     let t = theme.palette();
     let limits: Option<std::sync::Arc<moxen_agent_data::usage::LimitsData>> = source.limits();
     let catalog = match source.catalog() {
         moxen_agent_data::catalog::CatalogState::Ready(catalog) => Some(catalog),
         _ => None,
     };
+    let mut out = col().grow(1.).min_w(0.).gap(6.);
     let Some(provider) = provider_limits(limits.as_deref(), catalog.as_deref(), instance) else {
-        return row().grow(1.);
+        return out;
     };
-    let groups = plan_usage_groups(&provider.windows);
-    let Some(usage_row) = groups.first().and_then(|group| group.rows.first()) else {
-        return row().grow(1.);
-    };
-    let percent = (usage_row.used_percent.clamp(0., 100.) / 100.).min(1.);
-    let high = usage_row.used_percent > 55.;
-    row()
-        .grow(1.)
-        .min_w(0.)
-        .max_w(280.)
-        .items_center()
-        .gap(8.)
-        .child(
-            row()
-                .grow(1.)
-                .min_w(0.)
-                .h(4.)
-                .radius(radius::FULL)
-                .fill(t.overlay_pressed)
-                .child(
-                    el().h(4.)
-                        .w((160. * percent as f32).max(4.))
-                        .radius(radius::FULL)
-                        .fill(if high { t.state_wait } else { t.accent }),
-                ),
-        )
-        .child(
-            text(format!("{}%", usage_row.used_percent.round()))
-                .font(type_::SMALL)
-                .color(if high { t.state_wait_ink } else { t.ink_2 })
-                .w(32.),
-        )
-        .children(usage_row.resets_at.as_deref().map(|reset| {
-            row()
-                .items_center()
-                .gap(4.)
-                .child(icon(&icons::REFRESH, 11.).color(t.ink_3))
-                .child(text(remaining(reset)).font(type_::SMALL).color(t.ink_3))
-        }))
-}
-
-fn usage_bars(source: &dyn ThreadSource, theme: Theme, instance: &str, width: f32) -> El {
-    let t = theme.palette();
-    let limits: Option<std::sync::Arc<moxen_agent_data::usage::LimitsData>> = source.limits();
-    let catalog = match source.catalog() {
-        moxen_agent_data::catalog::CatalogState::Ready(catalog) => Some(catalog),
-        _ => None,
-    };
-    let Some(provider) = provider_limits(limits.as_deref(), catalog.as_deref(), instance) else {
-        return col();
-    };
-    let groups = plan_usage_groups(&provider.windows);
-    let track_width = (width - 320.).max(80.);
-    let mut col_el = col().gap(6.);
-    for group in &groups {
+    const TRACK: f32 = 160.;
+    for group in plan_usage_groups(&provider.windows) {
         for usage_row in &group.rows {
-            let percent = (usage_row.used_percent.clamp(0., 100.) / 100.).min(1.);
-            let high = usage_row.used_percent > 55.;
-            let fill = el()
-                .h(4.)
-                .w((track_width * percent as f32).max(4.))
-                .radius(radius::FULL)
-                .fill(if high { t.state_wait } else { t.accent });
-            col_el = col_el.child(
+            let percent = (usage_row.used_percent.clamp(0., 100.) / 100.) as f32;
+            // The mockup's thresholds: amber from 80%, red when spent.
+            let (bar, ink) = if usage_row.used_percent >= 100. {
+                (t.state_fail, t.state_fail_ink)
+            } else if usage_row.used_percent >= 80. {
+                (t.state_wait, t.state_wait_ink)
+            } else {
+                (t.ink_2, t.ink_1)
+            };
+            out = out.child(
                 row()
                     .items_center()
-                    .gap(8.)
+                    .gap(12.)
                     .child(
-                        text(&usage_row.label)
+                        text(usage_row.label.clone())
                             .font(type_::SMALL)
-                            .color(t.ink_2)
-                            .w(64.),
+                            .color(t.ink_3)
+                            .w(84.)
+                            .truncate(),
                     )
                     .child(
                         row()
-                            .grow(1.)
-                            .min_w(0.)
+                            .w(TRACK)
                             .h(4.)
                             .radius(radius::FULL)
                             .fill(t.overlay_pressed)
-                            .child(fill),
+                            .child(
+                                el().h(4.)
+                                    .w((TRACK * percent).max(3.))
+                                    .radius(radius::FULL)
+                                    .fill(bar),
+                            ),
                     )
                     .child(
                         text(format!("{}%", usage_row.used_percent.round()))
-                            .font(type_::SMALL)
-                            .color(if high { t.state_wait_ink } else { t.ink_2 })
-                            .w(36.),
+                            .font(type_::UI)
+                            .color(ink)
+                            .w(40.)
+                            .align(rune::Align::End),
                     )
                     .children(usage_row.resets_at.as_deref().map(|reset| {
-                        row()
-                            .items_center()
-                            .gap(3.)
-                            .child(icon(&icons::REFRESH, 11.).color(t.ink_3))
-                            .child(text(remaining(reset)).font(type_::SMALL).color(t.ink_3))
+                        text(reset_clock(reset))
+                            .font(type_::SMALL)
+                            .color(t.ink_3)
+                            .truncate()
                     })),
             );
         }
     }
     if let Some(reason) = &provider.unavailable {
-        col_el = col_el.child(text(reason.clone()).font(type_::SMALL).color(t.ink_3));
+        out = out.child(text(reason.clone()).font(type_::SMALL).color(t.ink_3));
     }
-    col_el
+    out
 }
 
-/// How long until a reset time, as the prototype's reset column shows.
-fn remaining(iso: &str) -> String {
-    let (Ok(target), now) = (
-        iso.trim().parse::<jiff::Timestamp>(),
-        jiff::Timestamp::now(),
-    ) else {
+/// A reset as the local clock: "resets 14:30" today, "resets Mon 09:00"
+/// on a later day.
+fn reset_clock(iso: &str) -> String {
+    use jiff::{Timestamp, tz::TimeZone};
+    let Ok(at) = iso.trim().parse::<Timestamp>() else {
         return String::new();
     };
-    let seconds = (target.as_millisecond() - now.as_millisecond()).max(0) / 1000;
-    let days = seconds / 86_400;
-    let hours = (seconds % 86_400) / 3600;
-    let minutes = (seconds % 3600) / 60;
-    if days > 0 {
-        format!("{days}d {hours}h")
-    } else if hours > 0 {
-        format!("{hours}h {minutes}m")
-    } else {
-        format!("{minutes}m")
-    }
+    let zone = TimeZone::system();
+    let local = at.to_zoned(zone.clone());
+    let today = Timestamp::now().to_zoned(zone).date() == local.date();
+    let clock = local.strftime(if today { "%H:%M" } else { "%a %H:%M" });
+    format!(
+        "{} {clock}",
+        language::tr(language::desktop("resets", "se renueva"))
+    )
 }
 
 /// The updates group: each updatable provider's newest release, one update
