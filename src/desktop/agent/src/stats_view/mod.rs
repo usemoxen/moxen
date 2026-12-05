@@ -11,7 +11,7 @@ use moxen_ui::{
     Palette, Theme, controls, field, icons, marks,
     tokens::{self, radius, type_},
 };
-use rune::{Align, Color, El, ScrollSpec, Side, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
 
 use crate::State;
 
@@ -63,16 +63,25 @@ pub fn popover(s: &State, theme: Theme, w: f32, h: f32) -> El {
     // the measurements cached across frames.
     let _fonts = rune::text::with_fonts(tokens::FONTS, tokens::FAMILIES);
     let t = theme.palette();
-    let width = (w - 48.).clamp(760., 880.);
+    // Centred over the window as Settings is, at a height that never follows
+    // what the range holds: switching All, 30d and 7d swaps the content in a
+    // frame that stays put, instead of shrinking and growing back.
+    let width = (w - 48.).clamp(0., 920.);
+    let below_bar = (h - crate::TITLEBAR).max(0.);
+    let height = (below_bar - 32.).clamp(0., 760.);
+    let x = (w - width) / 2.;
+    let y = crate::TITLEBAR + (below_bar - height) / 2.;
     let inner = width - 40.;
     let mut panel = col()
         .key("stats-popover")
+        .absolute(x, y)
         .w(width)
-        .max_h((h * 0.8).max(320.))
-        .radius(radius::LG)
+        .h(height)
+        .radius(16.)
+        .clip_rounded(16.)
         .role("dialog")
         .label(language::desktop("Stats", "Estadísticas"))
-        .fill(t.surface_float)
+        .fill(t.surface_canvas)
         .focusable(true)
         .no_focus_ring()
         .modal_tx(true, |s: &mut State, _| s.stats.open = false)
@@ -102,25 +111,35 @@ pub fn popover(s: &State, theme: Theme, w: f32, h: f32) -> El {
         Some(data) if data.sessions == 0 && data.total_tokens == 0 => nothing_yet(theme),
         Some(data) => content(s, data, theme, inner, catalog.as_deref()),
     };
+    // The body lands at once when the range changes: no fade, no growth.
     panel = panel.child(
         col()
             .key("stats-scroll")
             .w_full()
+            .grow(1.)
             .min_h(0.)
-            .shrink()
             .scroll(ScrollSpec::default())
             .scroll_edge_fade(16.)
             .scroll_margin(16.)
+            .instant_changes()
             .child(col().w_full().px(20.).py(16.).child(body)),
     );
-    // The card keeps its own padding under the scrolling page, so a row
-    // halfway down is cut inside the card rather than against its bottom
-    // edge: the panel always ends whole.
-    panel = panel.child(el().w_full().h(16.));
-    moxen_ui::tokens::Elevation::Float
+    let modal = moxen_ui::tokens::Elevation::Modal
         .apply(panel, theme)
-        .focus_return("stats")
-        .anchored_fit("stats", Side::Top, Align::Start, 10.)
+        .focus_return("stats");
+    let scrim = el()
+        .key("stats-scrim")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .fill(t.scrim)
+        .on_press(|s: &mut State| s.stats.open = false);
+    el().key("stats-overlay")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .child(scrim)
+        .child(modal)
 }
 
 /// The panel's own content, once an answer holds something to read.

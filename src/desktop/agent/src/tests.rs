@@ -176,14 +176,22 @@ fn the_footer_reaches_stats_and_the_palette_reaches_the_work_screens() {
     rt.pointer_up(x, y);
     rt.frame(1. / 60.);
     assert!(rt.state.stats.open);
-    // The popover opens over the page, above the chart button it anchors
-    // to; the page behind keeps its own interactive state.
+    // Stats opens centred over the window, as Settings does, and keeps
+    // one height whatever the range holds: switching ranges never shrinks
+    // the panel and grows it back.
     let panel = rt.presented("stats-popover").unwrap().0;
-    let button = rt.presented("stats").unwrap().0;
     assert!(
-        panel[1] + panel[3] <= button[1] + 0.5,
-        "the popover sits above the chart button: {panel:?} over {button:?}"
+        (panel[0] + panel[2] / 2. - 720.).abs() < 1.,
+        "the stats panel is centred: {panel:?}"
     );
+    for range in ["7d", "30d", "all"] {
+        let (x, y) = rt.find(&format!("stats-range-{range}")).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        let now = rt.presented("stats-popover").unwrap().0;
+        assert_eq!(now, panel, "switching to {range} keeps the panel's frame");
+    }
     assert!(
         rt.presented("composer").is_some(),
         "the page behind the popover stays"
