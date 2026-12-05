@@ -80,6 +80,7 @@ import {
   viewRequest,
   type ForgeDetection,
 } from "../core/forge/forge.js";
+import { readGitEnvironment } from "../core/forge/environment.js";
 import { toWsConfigPayload } from "./config-payload.js";
 import { MOXEN_MCP_SERVER_NAME, moxenMcpServerSpec } from "./mcp/main.js";
 import { MOXEN_CHECKLIST_ARG, MOXEN_CHECKLIST_QUERY, MOXEN_DELEGATED_ARG, MOXEN_DELEGATED_QUERY, MOXEN_MCP_TOKEN_ENV, MOXEN_MCP_URL_ENV, MOXEN_MEMORY_ARG, MOXEN_MEMORY_QUERY, MOXEN_NO_WEB_FETCH_ARG, MOXEN_NO_WEB_FETCH_QUERY, moxenInstructions } from "./mcp/stdio.js";
@@ -4167,6 +4168,8 @@ export class DirectConnection implements ClientApi {
       }
       case "forge.detect":
         return await this.forgeFor(query.threadId, ctx.config.forge);
+      case "git.environment":
+        return await readGitEnvironment(ctx.config.forge);
       case "forge.requests.list": {
         const cwd = await this.workspaceFor(query.threadId);
         const detection = await this.forgeFor(query.threadId, ctx.config.forge);

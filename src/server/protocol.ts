@@ -86,6 +86,7 @@ import type {
   ForgeRequestStatus,
   MergeStrategy,
 } from "../core/forge/forge.js";
+import type { GitEnvironment } from "../core/forge/environment.js";
 import type { Diagnosis } from "../core/diagnostics/doctor.js";
 import type { StoreProblem } from "../core/threads/problems.js";
 import type { StoreImportReport } from "../core/threads/sqlite/import.js";
@@ -134,6 +135,7 @@ export type {
   StoredResearchRun,
 };
 
+export type { ForgeSignIn, ForgeTool, GitEnvironment, GitTool } from "../core/forge/environment.js";
 export type {
   GitBranch,
   GitCommit,
@@ -951,6 +953,8 @@ export type Query =
   | { readonly type: "image.read"; readonly threadId: string; readonly path: string }
   /** Which forge this checkout belongs to, and whether its CLI is usable. */
   | { readonly type: "forge.detect"; readonly threadId: string }
+  /** Git's version and each forge CLI's version and sign-ins on this machine (the settings page's status cards). */
+  | { readonly type: "git.environment" }
   | {
       readonly type: "forge.requests.list";
       readonly threadId: string;
@@ -1069,6 +1073,7 @@ export interface QueryResults {
   "image.read": { readonly mimeType: string; readonly dataUrl: string };
   "git.commit.diff": { readonly sha: string; readonly diff: string | null };
   "forge.detect": ForgeDetection;
+  "git.environment": GitEnvironment;
   "forge.requests.list": { readonly requests: readonly ForgeRequest[] };
   "forge.request.view": { readonly request: ForgeRequestDetail | null };
   "git.commit.detail": { readonly commit: GitCommitDetail | null };
@@ -2293,6 +2298,8 @@ export function decodeQuery(value: unknown): Query {
       return { type, threadId: requireThreadId(record.threadId), sha: requireField(record.sha, type, "sha") };
     case "forge.detect":
       return { type, threadId: requireThreadId(record.threadId) };
+    case "git.environment":
+      return { type };
     case "forge.requests.list":
       return {
         type,
