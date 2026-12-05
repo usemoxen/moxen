@@ -132,6 +132,13 @@ pub struct State {
     /// The open thread's transcript, its dock and its composer.
     pub thread: crate::thread::Thread,
     pub theme: Option<Theme>,
+    /// The theme laid over the dark and the light palette (`moxen_ui::themes`
+    /// ids); None keeps Moxen's own.
+    pub theme_dark: Option<&'static str>,
+    pub theme_light: Option<&'static str>,
+    /// Which appearance the Theming page's grid picks for: the light slot or
+    /// the dark one.
+    pub theming_light: bool,
     pub still_backdrop: bool,
     pub edit: TextEdit,
     pub attachments: Vec<PathBuf>,
@@ -265,6 +272,9 @@ impl State {
             pickers,
             palette,
             theme: None,
+            theme_dark: None,
+            theme_light: None,
+            theming_light: false,
             still_backdrop: false,
             edit: TextEdit::default(),
             attachments: Vec::new(),

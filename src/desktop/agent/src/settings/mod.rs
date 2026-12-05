@@ -17,6 +17,7 @@ pub(crate) mod search;
 pub mod servers;
 #[cfg(test)]
 mod tests;
+pub mod theming;
 pub mod vcs;
 
 use std::collections::HashMap;
@@ -311,6 +312,7 @@ pub const CATEGORIES: [(&str, &[&str]); 5] = [
             "memory",
             "memory-manager",
             "interface",
+            "theming",
             "git",
         ],
     ),
@@ -338,6 +340,7 @@ pub fn nav_label(section: &str) -> &str {
         "sessions" => language::desktop("Sessions and usage", "Sesiones y uso"),
         "providers" => message("settings.providers.overview"),
         "memory-manager" => "Memory manager",
+        "theming" => language::desktop("Theming", "Temas"),
         _ => SETTING_SECTIONS
             .iter()
             .find(|(id, _)| *id == section)
@@ -398,6 +401,11 @@ pub fn rail_sections(snapshot: Option<&Snapshot>) -> Vec<String> {
     if !sections.iter().any(|section| section == "memory-manager") {
         sections.push("memory-manager".into());
     }
+    // Theming is the desktop's own page too: which theme each appearance
+    // uses is the window's choice.
+    if !sections.iter().any(|section| section == "theming") {
+        sections.push("theming".into());
+    }
     sections.sort_by_key(|section| rank(section));
     sections
 }
@@ -453,11 +461,12 @@ pub(super) fn nav_icon(section: &str, t: Palette) -> El {
         "long-threads" => Some(&icons::LAYERS),
         "agent" => Some(&icons::BOT),
         "memory" => Some(&icons::BRAIN),
-        "interface" => Some(&icons::THEME),
+        "interface" => Some(&icons::LAPTOP),
         "git" => Some(&icons::GITBRANCH),
         "mcp" => Some(&icons::SERVER),
         "skills" => Some(&icons::PUZZLE),
         "memory-manager" => Some(&icons::BRAIN),
+        "theming" => Some(&icons::THEME),
         "provider:harness" => Some(&icons::TERMINAL),
         "provider:acp" => Some(&icons::BOT),
         _ => None,

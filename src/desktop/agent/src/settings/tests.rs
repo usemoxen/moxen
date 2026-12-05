@@ -248,7 +248,6 @@ fn the_appearance_page_keeps_the_rows_the_table_carries() {
     let mut rt = app(1440.);
     page(&mut rt, "interface");
     for key in [
-        "setting-ui-theme",
         "setting-ui-language",
         "setting-ui-backdrop",
         "setting-ui-defaultSidePanel",
@@ -257,6 +256,12 @@ fn the_appearance_page_keeps_the_rows_the_table_carries() {
     ] {
         assert!(rt.presented(key).is_some(), "{key}");
     }
+    // The terminal's theme lives on Theming now, beside the window's own.
+    page(&mut rt, "theming");
+    assert!(
+        rt.presented("setting-ui-theme").is_some(),
+        "setting-ui-theme"
+    );
 }
 
 /// The rail lists the providers in the table's own order: Claude, OpenCode,
@@ -561,6 +566,7 @@ fn the_rail_files_its_pages_the_way_the_tui_does() {
         "Memory",
         "Memory manager",
         "Interface",
+        "Theming",
         "Git and forges",
         "PROVIDERS",
         "Overview",
@@ -931,4 +937,30 @@ fn the_palette_follows_its_rebindable_chord() {
     assert!(!rt.state.palette.open, "the old chord still opened it");
     press(&mut rt, "j", !mac, true);
     assert!(rt.state.palette.open, "the new chord did not open it");
+}
+
+/// Theming picks a theme for each appearance: the grid sets the slot being
+/// edited, the window's palette takes the theme's colours, and the other
+/// slot keeps its own.
+#[test]
+fn theming_picks_a_theme_per_appearance() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "theming");
+    click(&mut rt, "theme-dracula");
+    assert_eq!(rt.state.theme_dark, Some("dracula"));
+    assert_eq!(rt.state.theme_light, None);
+    moxen_ui::themes::set_chosen(rt.state.theme_dark, rt.state.theme_light);
+    let dracula = moxen_ui::themes::SPECS
+        .iter()
+        .find(|s| s.id == "dracula")
+        .unwrap();
+    assert_eq!(
+        moxen_ui::Theme::Dark.palette().surface_canvas,
+        moxen_ui::tokens::rgb(dracula.base)
+    );
+    click(&mut rt, "theming-slot-light");
+    click(&mut rt, "theme-catppuccin-latte");
+    assert_eq!(rt.state.theme_light, Some("catppuccin-latte"));
+    assert_eq!(rt.state.theme_dark, Some("dracula"));
+    moxen_ui::themes::set_chosen(None, None);
 }

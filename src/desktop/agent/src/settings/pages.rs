@@ -1,12 +1,9 @@
 //! The pages: each of the server's own sections rendered generically, with
 //! the special pages (providers, MCP, skills, memory) layered on top.
 
-use moxen_agent_data::{
-    language::{self, message},
-    settings::Snapshot,
-};
-use moxen_ui::{Theme, field, icons, tokens::type_};
-use rune::{El, col, el, icon, row, text};
+use moxen_agent_data::{language::message, settings::Snapshot};
+use moxen_ui::{Theme, field, tokens::type_};
+use rune::{El, row, text};
 
 use crate::State;
 
@@ -26,6 +23,7 @@ pub fn view(
     };
     match ui.page.as_str() {
         "providers" => return super::providers::overview(s, theme, snapshot, width),
+        "theming" => return super::theming::view(s, theme, snapshot, width, popups),
         "long-threads" => return super::longthreads::view(s, theme, snapshot, width, popups),
         "git" => return super::vcs::view(s, theme, snapshot, width, popups),
         "mcp" => return super::listeditor::mcp_page(s, theme, snapshot, width, popups),
@@ -163,81 +161,4 @@ fn generic(
         ));
     }
     out
-}
-
-/// The Appearance page's first group: which look the app itself uses. This is
-/// a client choice (the palette the window paints), not a server setting.
-pub(super) fn look_cards(s: &State, theme: Theme) -> El {
-    let t = theme.palette();
-    let current = s.theme;
-    let cards = [
-        (None, "Match system", &icons::LAPTOP),
-        (Some(Theme::Dark), "Dark", &icons::MOON),
-        (Some(Theme::Light), "Light", &icons::SUN),
-    ];
-    let mut row_el = row().w_full().gap(12.);
-    for (choice, label, glyph) in cards {
-        let chosen = current == choice;
-        row_el = row_el.child(
-            moxen_ui::controls::button(
-                col()
-                    .grow(1.)
-                    .gap(8.)
-                    .padding(6.)
-                    .items_center()
-                    .radius(12.),
-                &format!("look-{}", label.to_lowercase().replace(' ', "-")),
-                label,
-                t,
-            )
-            .fill(if chosen {
-                t.accent_soft
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .checked(chosen)
-            .on_press(move |s: &mut State| s.theme = choice)
-            .child(look_preview(choice, theme))
-            .child(
-                row()
-                    .gap(6.)
-                    .items_center()
-                    .child(icon(glyph, 13.).color(t.ink_2))
-                    .child(
-                        text(label)
-                            .font(if chosen { type_::UI_MEDIUM } else { type_::UI })
-                            .color(if chosen { t.ink_1 } else { t.ink_2 }),
-                    ),
-            ),
-        );
-    }
-    field::group(
-        "settings-look",
-        Some(language::desktop("Theme", "Tema")),
-        None,
-        vec![row_el],
-        theme,
-    )
-}
-
-/// A tiny window preview for each look, as the prototype's theme cards show.
-fn look_preview(choice: Option<Theme>, current: Theme) -> El {
-    let t = choice.unwrap_or(current).palette();
-    row()
-        .w_full()
-        .h(64.)
-        .radius(8.)
-        .clip_rounded(8.)
-        .fill(t.surface_canvas)
-        .child(el().w(28.).h_full().fill(t.surface_sidebar))
-        .child(
-            col()
-                .grow(1.)
-                .min_w(0.)
-                .padding(8.)
-                .gap(5.)
-                .child(el().h(5.).w(36.).fill(t.ink_3).radius(2.))
-                .child(el().h(5.).w(24.).fill(t.line_2).radius(2.))
-                .child(el().h(14.).w_full().fill(t.surface_raised_2).radius(4.)),
-        )
 }

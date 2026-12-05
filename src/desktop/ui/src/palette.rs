@@ -14,10 +14,21 @@ macro_rules! palette {
         pub struct Palette { $(pub $name: Color,)+ }
 
         impl Theme {
-            pub fn palette(self) -> Palette {
+            /// The desktop's own palette for this appearance, with no theme
+            /// laid over (Moxen Dark, Moxen Light).
+            pub fn own_palette(self) -> Palette {
                 match self {
                     Self::Dark => Palette { $($name: rgb($dark).alpha($da),)+ },
                     Self::Light => Palette { $($name: rgb($light).alpha($la),)+ },
+                }
+            }
+
+            pub fn palette(self) -> Palette {
+                let base = self.own_palette();
+                // The theme the app chose for this appearance, laid over.
+                match crate::themes::chosen(self == Self::Light) {
+                    Some(spec) => crate::themes::apply(base, spec),
+                    None => base,
                 }
             }
         }

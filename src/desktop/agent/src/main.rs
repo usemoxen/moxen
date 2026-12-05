@@ -678,6 +678,8 @@ fn initial() -> State {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // The themes chosen for each appearance, laid over the palettes below.
+    moxen_ui::themes::set_chosen(s.theme_dark, s.theme_light);
     let theme = s.theme(cx.system_dark());
     let t = theme.palette();
     cx.foreground(t.ink_1);

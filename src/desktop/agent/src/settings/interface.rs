@@ -98,20 +98,7 @@ pub fn view(
     popups: &mut Vec<El>,
 ) -> Vec<El> {
     let mut out = vec![];
-    let appearance = rows(s, snapshot, APPEARANCE, theme, width, popups);
-    out.push(titled(
-        language::desktop("Appearance", "Apariencia"),
-        None,
-        col()
-            .w_full()
-            .gap(10.)
-            .child(super::pages::look_cards(s, theme))
-            .children(
-                (!appearance.is_empty())
-                    .then(|| field::group("interface-appearance", None, None, appearance, theme)),
-            ),
-        theme,
-    ));
+    // The window's look and the terminal theme live on Theming.
     let mut scene = vec![];
     if let Some(tiles) = backdrop(snapshot, theme) {
         scene.push(tiles);
