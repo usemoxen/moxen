@@ -527,6 +527,10 @@ pub fn no_branch() -> &'static str {
     own("This thread has no branch", "Este hilo no tiene rama")
 }
 
+pub fn dismiss() -> &'static str {
+    own("Dismiss", "Descartar")
+}
+
 pub fn no_reply() -> &'static str {
     own(
         "No assistant message yet",

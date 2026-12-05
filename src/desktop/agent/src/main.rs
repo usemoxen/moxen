@@ -302,6 +302,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     // A thread that needs the person is worth a banner while another one has
     // their attention, and a banner's click opens the thread it named.
+    streamed |= take_problems(s, tx);
     notify::poll(s);
     inspector::poll(s);
     let Some(id) = s.open else {
@@ -313,6 +314,86 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // lock.
     s.source.server_mut().focus(id);
     follow(&mut s.thread, s.source.server(), id) || streamed
+}
+
+/// How long a notice stays on screen before it leaves on its own.
+const NOTICE_FOR: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Takes what the server refused or failed at since the last frame: the
+/// latest is shown, and a message that did not go out goes back into its
+/// composer when that composer is empty, so nothing typed is lost.
+fn take_problems(s: &mut State, tx: &mut Tx) -> bool {
+    let now = std::time::Instant::now();
+    let mut changed = false;
+    while let Some(problem) = s.source.server_mut().take_problem() {
+        if let Some((thread, prompt)) = problem.unsent {
+            let edit = if thread.is_some() && thread == s.open {
+                &mut s.pickers.edit
+            } else {
+                &mut s.edit
+            };
+            if edit.text.trim().is_empty() {
+                *edit = rune::TextEdit::new(prompt.text);
+            }
+        }
+        s.notice = Some(state::Notice::error(problem.message));
+        changed = true;
+    }
+    match s.notice.as_ref().map(|notice| notice.at) {
+        Some(at) if now.duration_since(at) >= NOTICE_FOR => {
+            s.notice = None;
+            changed = true;
+        }
+        Some(at) => tx.wake_after(NOTICE_FOR.saturating_sub(now.duration_since(at))),
+        None => {}
+    }
+    changed
+}
+
+/// The window's notice, over its top: what the server refused, or what a press
+/// needs next, and a close button. It takes no room from what is under it.
+fn notice_toast(s: &State, theme: moxen_ui::Theme, width: f32) -> Option<El> {
+    let notice = s.notice.as_ref()?;
+    let t = theme.palette();
+    let card_w = (width - 48.).min(480.);
+    let card = row()
+        .key("notice")
+        .w(card_w)
+        .px(14.)
+        .py(10.)
+        .gap(10.)
+        .items_center()
+        .radius(tokens::radius::MD)
+        .fill(t.surface_float)
+        .border(1., t.line_2)
+        .role(if notice.error { "alert" } else { "status" })
+        .child(
+            rune::el()
+                .size(8., 8.)
+                .radius(tokens::radius::FULL)
+                .fill(if notice.error {
+                    t.state_fail_ink
+                } else {
+                    t.accent_ink
+                }),
+        )
+        .child(
+            text(&notice.text)
+                .font(type_::SMALL)
+                .color(t.ink_1)
+                .wrap()
+                .grow(1.)
+                .shrink(),
+        )
+        .child(
+            icon_button("notice-close", words::dismiss(), &icons::CLOSE, t, false)
+                .on_press(|s: &mut State| s.notice = None),
+        );
+    Some(
+        row()
+            .absolute((width - card_w) / 2., TITLEBAR + 10.)
+            .child(tokens::Elevation::Float.apply(card, theme)),
+    )
 }
 
 /// The wait before the next attempt, from a second up to half a minute, and
@@ -848,6 +929,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.palette.open {
         root = root.child(s.palette.view(s.source.server(), theme, w, h));
+    }
+    if let Some(toast) = notice_toast(s, theme, w) {
+        root = root.child(toast);
     }
     root
 }

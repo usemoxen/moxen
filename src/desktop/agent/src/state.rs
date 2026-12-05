@@ -136,6 +136,13 @@ pub struct State {
     pub edit: TextEdit,
     pub attachments: Vec<PathBuf>,
     pub message: Option<String>,
+    /// A line shown at the top of the window for a few seconds: what the
+    /// server refused or failed at (a send that did not go out), or what a
+    /// press needs next (settle again to stop what runs).
+    pub notice: Option<Notice>,
+    /// The row a first settle press armed, and when: its family still runs,
+    /// so only a second press within a few seconds stops it and settles.
+    pub settle_armed: Option<(String, std::time::Instant)>,
     pub sidebar_open: Option<bool>,
     pub settled_open: bool,
     pub delegated_open: HashSet<String>,
@@ -162,6 +169,35 @@ pub struct State {
     /// The backdrop scene a `--scene` asks for, whatever model is chosen.
     pub backdrop: Option<moxen_backdrops::SceneId>,
     pub greeting: &'static str,
+}
+
+/// How long a first settle press stays armed (the TUI's four seconds).
+const SETTLE_ARMED_FOR: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// A line at the top of the window that leaves on its own.
+#[derive(Clone, Debug)]
+pub struct Notice {
+    pub text: String,
+    pub at: std::time::Instant,
+    /// Something failed, rather than a hint about what to do next.
+    pub error: bool,
+}
+
+impl Notice {
+    pub fn info(text: String) -> Self {
+        Self {
+            text,
+            at: std::time::Instant::now(),
+            error: false,
+        }
+    }
+    pub fn error(text: String) -> Self {
+        Self {
+            text,
+            at: std::time::Instant::now(),
+            error: true,
+        }
+    }
 }
 
 impl Default for State {
@@ -247,6 +283,8 @@ impl State {
             machine: 0,
             environment: 0,
             backdrop: None,
+            notice: None,
+            settle_armed: None,
             greeting: match jiff::Zoned::now().hour() {
                 0..=4 => crate::words::still_up(),
                 5..=11 => crate::words::good_morning(),
@@ -347,10 +385,62 @@ impl State {
     /// Settle a sidebar row's thread (and what it delegated), or bring it
     /// back, as the TUI's settle and unsettle do.
     pub fn set_settled(&mut self, row: &str, settled: bool) {
-        self.source.set_settled(row, settled);
+        let running = if settled { self.family_running(row) } else { 0 };
+        if running > 0 {
+            // A family with work running settles only by stopping it, as in
+            // the TUI: the first press says so, a second one within a few
+            // seconds does it. Without `stop` the server refuses.
+            let now = std::time::Instant::now();
+            let armed = self.settle_armed.as_ref().is_some_and(|(armed, at)| {
+                armed == row && now.duration_since(*at) < SETTLE_ARMED_FOR
+            });
+            if !armed {
+                self.settle_armed = Some((row.to_string(), now));
+                self.notice = Some(Notice::info(moxen_agent_data::language::plural(
+                    "ops.settleAgain.one",
+                    "ops.settleAgain.other",
+                    running,
+                )));
+                return;
+            }
+            self.settle_armed = None;
+            self.notice = None;
+            if let Some(id) = self.source.thread_of(row) {
+                self.source.server_mut().thread_action(
+                    id,
+                    moxen_agent_data::model::ThreadAction::Settle { stop: true },
+                );
+            }
+        } else {
+            self.source.set_settled(row, settled);
+        }
         if settled && self.hovered_family.as_deref() == Some(row) {
             self.hovered_family = None;
         }
+    }
+
+    /// How many threads run in a row's family: the thread and every thread
+    /// delegated under it, at any depth.
+    fn family_running(&self, row: &str) -> usize {
+        let threads = &self.source.snapshot().threads;
+        let mut family = vec![row.to_string()];
+        let mut at = 0;
+        while at < family.len() {
+            let parent = family[at].clone();
+            family.extend(
+                threads
+                    .iter()
+                    .filter(|thread| thread.parent.as_deref() == Some(parent.as_str()))
+                    .map(|thread| thread.id.clone()),
+            );
+            at += 1;
+        }
+        threads
+            .iter()
+            .filter(|thread| {
+                family.contains(&thread.id) && thread.status == moxen_ui::controls::Status::Running
+            })
+            .count()
     }
 
     /// Opens the thread a sidebar row, a search result or the new thread's

@@ -277,15 +277,13 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette, strip: bool) -> El {
                 .shrink()
                 .truncate(),
         )
-        .child(meta_slot(
+        .child(
             status.child(
                 text(meta)
                     .font(type_::SMALL.features("'tnum' 1"))
                     .color(ink),
             ),
-            thread,
-            t,
-        ));
+        );
     let mut branch = row()
         .key("branch-provider")
         .w_full()
@@ -316,13 +314,17 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette, strip: bool) -> El {
                     .shrink()
                     .truncate(),
             );
-        branch = branch.child(
+        // The settle control takes the mark's place, at the card's bottom
+        // right, while the pointer is on the card.
+        branch = branch.child(meta_slot(
             icon(
                 marks::mark(&thread.provider).unwrap_or(&icons::PROVIDER),
                 12.,
             )
             .color(marks::color(&thread.provider, t)),
-        );
+            thread,
+            t,
+        ));
     } else {
         // No checkout to name: the provider's mark and the thread's own
         // summary line, never a mark standing alone on a line of its own.
@@ -341,7 +343,8 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette, strip: bool) -> El {
                     .grow(1.)
                     .shrink()
                     .truncate(),
-            );
+            )
+            .child(meta_slot(el(), thread, t));
     }
     let key = format!("thread-{}", thread.id);
     let id = thread.id.clone();
@@ -390,7 +393,7 @@ fn thread_family(s: &State, thread: &Thread, t: Palette, rich: bool) -> El {
     // a second row under every card in the sidebar.
     let strip = !children.is_empty() && (selected || hovered || open);
     let hover_id = thread.id.clone();
-    let mut family = col()
+    let family = col()
         .w_full()
         .key(format!("family-{}", thread.id))
         .radius(radius::SM)
@@ -405,10 +408,15 @@ fn thread_family(s: &State, thread: &Thread, t: Palette, rich: bool) -> El {
             t.overlay_hover
         })
         .hover_group_pointer()
+        // The strip shows the moment the pointer settles on a card, and the
+        // families below make room at once: a spring here slid every card
+        // under it down the list a beat after the strip had appeared.
         .hover_delays(
-            std::time::Duration::from_millis(90),
-            std::time::Duration::from_millis(60),
+            std::time::Duration::from_millis(30),
+            std::time::Duration::from_millis(80),
         )
+        .motion(Spring::NONE)
+        .transition(Transition::none())
         .on_hover_change(move |s: &mut State, inside, _| {
             if inside {
                 s.hovered_family = Some(hover_id.clone());
@@ -454,12 +462,13 @@ fn thread_family(s: &State, thread: &Thread, t: Palette, rich: bool) -> El {
     }
     let id = thread.id.clone();
     let r = radius::SM;
-    // The strip hangs off the card: no border and no top corners, one piece
-    // with the row above it.
-    let toggle = controls::button(row().h(30.).px(10.).gap(7.).items_center(), &key, &label, t)
+    // The strip hangs off the card like a tab: narrower than the card, no
+    // top border and no top corners, flush with the card's bottom edge.
+    let toggle = controls::button(row().h(26.).px(8.).gap(6.).items_center(), &key, &label, t)
         .corners([0., 0., r, r])
+        .fill(t.overlay_hover)
+        .hover_fill(t.overlay_selected)
         .hover_alone()
-        .border_sides([1., 0., 0., 0.], t.line_1)
         .expanded(open)
         .child(states)
         .child(text(label.clone()).font(type_::SMALL).color(t.ink_2))
@@ -479,13 +488,22 @@ fn thread_family(s: &State, thread: &Thread, t: Palette, rich: bool) -> El {
                 s.delegated_open.insert(id.clone());
             }
         });
-    family = family.child(toggle);
+    let mut strip_col = col()
+        .w_full()
+        .px(10.)
+        .transition(Transition::none())
+        .child(toggle);
     if open {
-        let mut group = col().w_full().px(4.).pb(4.).gap(2.);
+        let mut group = col().w_full().pt(2.).pb(6.).gap(2.);
         for child in &live {
             group = group.child(thread_row(s, child, t, false));
         }
-        if !settled.is_empty() {
+        if !settled.is_empty() && live.is_empty() {
+            // Nothing else is delegated: the settled ones are the list.
+            for child in &settled {
+                group = group.child(thread_row(s, child, t, false));
+            }
+        } else if !settled.is_empty() {
             // Settled delegated threads sit behind one more click, so the
             // open list holds the live ones and nothing else by default.
             let shown = s.delegated_settled_open.contains(&thread.id);
@@ -520,9 +538,9 @@ fn thread_family(s: &State, thread: &Thread, t: Palette, rich: bool) -> El {
                 }
             }
         }
-        family = family.child(group);
+        strip_col = strip_col.child(group);
     }
-    family
+    family.child(strip_col.pb(if open { 0. } else { 6. }))
 }
 
 /// A settled thread a live thread still holds under itself. It has no row of
@@ -1206,21 +1224,22 @@ mod tests {
     /// one more click away, as the TUI hides them outright.
     #[test]
     fn settled_delegated_threads_wait_behind_their_own_row() {
-        let mut state = State::over(Box::new(crate::fixtures::Fixtures::settled()));
-        state.selected = Some("live-stream".into());
-        state.delegated_open.insert("live-stream".into());
+        let mut state = State::over(Box::new(crate::fixtures::Fixtures::live()));
+        state.selected = Some("live-parent".into());
+        state.delegated_open.insert("live-parent".into());
+        // All but the last two, so the list fits the window and lays out whole.
+        for at in 1..25 {
+            state.source.set_settled(&format!("live-child-{at}"), true);
+        }
         let mut rt = runtime(state);
-        assert_eq!(count(&rt, "delegated-settled-live-stream"), 1);
-        assert_eq!(count(&rt, "thread-live-stream-task-0"), 0, "behind the row");
+        assert_eq!(count(&rt, "delegated-settled-live-parent"), 1);
+        assert_eq!(count(&rt, "thread-live-child-25"), 1, "live ones show");
+        assert_eq!(count(&rt, "thread-live-child-1"), 0, "behind the row");
         rt.update(|s, _| {
-            s.delegated_settled_open.insert("live-stream".into());
+            s.delegated_settled_open.insert("live-parent".into());
         });
         rt.frame(1. / 60.);
-        assert_eq!(
-            count(&rt, "thread-live-stream-task-0"),
-            1,
-            "one click shows them"
-        );
+        assert_eq!(count(&rt, "thread-live-child-1"), 1, "one click shows them");
     }
 
     /// Settling from the sidebar moves the thread and its family out of the
@@ -1238,6 +1257,55 @@ mod tests {
                 .filter(|t| t.id.starts_with("live-"))
                 .all(|t| t.settled)
         );
+    }
+
+    /// A family whose delegated threads are all settled lists them as soon
+    /// as its strip opens, with no second row to get through.
+    #[test]
+    fn an_all_settled_strip_lists_its_threads_at_once() {
+        let mut state = State::over(Box::new(crate::fixtures::Fixtures::settled()));
+        state.selected = Some("live-stream".into());
+        state.delegated_open.insert("live-stream".into());
+        let rt = runtime(state);
+        assert_eq!(count(&rt, "delegated-settled-live-stream"), 0);
+        assert_eq!(count(&rt, "thread-live-stream-task-0"), 1);
+    }
+
+    /// The card's settle button sits at its bottom right.
+    #[test]
+    fn the_card_settle_button_sits_bottom_right() {
+        let rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::live())));
+        let rect = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .map(|element| element.rect)
+                .unwrap_or_else(|| panic!("no element keyed {key:?}"))
+        };
+        let card = rect("thread-live-parent");
+        let button = rect("settle-live-parent");
+        assert!(button[1] > card[1] + card[3] / 2., "bottom half");
+        assert!(button[0] > card[0] + card[2] / 2., "right half");
+    }
+
+    /// A family with a thread still running settles only on a second press,
+    /// as in the TUI: the first one says what the second will do.
+    #[test]
+    fn settling_a_running_family_asks_for_a_second_press() {
+        let mut rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::settled())));
+        rt.update(|s, _| s.set_settled("live-stream", true));
+        rt.frame(1. / 60.);
+        let notice = rt.state.notice.clone().expect("the first press explains");
+        assert!(!notice.error);
+        assert!(notice.text.contains('1'), "{}", notice.text);
+        assert_eq!(
+            rt.state.settle_armed.as_ref().map(|(row, _)| row.as_str()),
+            Some("live-stream")
+        );
+        rt.update(|s, _| s.set_settled("live-stream", true));
+        rt.frame(1. / 60.);
+        assert!(rt.state.settle_armed.is_none(), "the second press settles");
+        assert!(rt.state.notice.is_none());
     }
 
     /// The funnel's state filter keeps the threads in that state and no
