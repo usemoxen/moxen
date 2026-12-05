@@ -57,6 +57,13 @@ pub fn view(
         page if page.starts_with("provider:") => {
             let mut out = super::providers::page(s, theme, snapshot, width);
             out.extend(generic(s, ui, snapshot, theme, width, popups));
+            // The harness's servers are cards of their own, not a
+            // "1 profile" row.
+            if page == "provider:harness"
+                && let Some(servers) = super::servers::view(s, theme, snapshot)
+            {
+                out.push(servers);
+            }
             return out;
         }
         _ => {}
@@ -99,7 +106,10 @@ fn generic(
     popups: &mut Vec<El>,
 ) -> Vec<El> {
     let section = &ui.page;
-    let views = page_rows(snapshot, section);
+    let views: Vec<_> = page_rows(snapshot, section)
+        .into_iter()
+        .filter(|v| v.key != super::servers::PROFILES)
+        .collect();
     if views.is_empty() && ui.page != "skills" {
         // A server section this table has nothing to show for: say so rather
         // than leave a blank page.

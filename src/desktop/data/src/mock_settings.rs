@@ -342,7 +342,16 @@ pub fn snapshot_fixture() -> Snapshot {
                      {"path": "apiKey", "value": "keychain:providers.harness.profiles[office].apiKey", "explicit": true},
                      {"path": "apiKeyEnv", "value": "", "explicit": false},
                      {"path": "slots", "value": 4, "explicit": false,
-                      "effective": {"value": 4, "origin": "the Moxen Harness's own Requests at once"}}],
+                      "effective": {"value": 4, "origin": "the Moxen Harness's own Requests at once"}},
+                     {"path": "models", "explicit": true, "items": [
+                         {"id": "qwen3.8-flash-next", "title": "qwen3.8-flash-next", "summary": "131,072 tokens", "status": null, "resolved": [],
+                          "fields": [{"path": "contextWindow", "value": 131072, "explicit": true},
+                                     {"path": "maxOutput", "value": 16384, "explicit": true},
+                                     {"path": "vision", "value": true, "explicit": true},
+                                     {"path": "efforts", "value": "low, medium, high", "explicit": true}]},
+                         {"id": "glm-5.3", "title": "glm-5.3", "summary": "204,800 tokens", "status": null, "resolved": [],
+                          "fields": [{"path": "contextWindow", "explicit": false, "effective": {"value": 204800, "origin": "the server, from a probe"}},
+                                     {"path": "maxOutput", "value": 32768, "explicit": true}]}]}],
                  "resolved": [
                      {"label": "large", "value": "ready", "origin": "the last probe"},
                      {"label": "small", "value": "not probed", "origin": "no probe yet"}]}]},

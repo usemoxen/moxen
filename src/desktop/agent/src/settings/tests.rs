@@ -876,3 +876,23 @@ fn providers_overview_is_a_card_per_provider_under_an_updates_strip() {
     click(&mut rt, "provider-card-claude-open");
     assert_eq!(rt.state.settings.page, "provider:claude");
 }
+
+/// The Moxen Harness page draws each model server as a card with its
+/// address, format, requests at once, where its key lives and a table of
+/// its models, in place of a "1 profile" row; Edit opens that server.
+#[test]
+fn harness_servers_are_cards_with_their_models() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "provider:harness");
+    assert!(rt.find("setting-providers-harness-profiles").is_none());
+    assert!(rt.find("harness-server-office").is_some());
+    assert!(said(&rt, "http://localhost:8080"));
+    assert!(said(&rt, "4 requests at once"));
+    assert!(said(&rt, "Key in Keychain"));
+    assert!(said(&rt, "qwen3.8-flash-next"));
+    // A probed window reads as the value in force.
+    assert!(said(&rt, "200K"));
+    click(&mut rt, "harness-server-office-edit");
+    let list = rt.state.settings.list.as_ref().expect("the list editor");
+    assert_eq!(list.open.as_deref(), Some("office"));
+}

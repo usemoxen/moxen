@@ -14,6 +14,7 @@ pub mod pages;
 pub mod providers;
 pub mod render;
 pub(crate) mod search;
+pub mod servers;
 #[cfg(test)]
 mod tests;
 pub mod vcs;
