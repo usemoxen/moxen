@@ -96,6 +96,11 @@ outline!(
 outline!(PLUS, r#"<path d="M12 5v14M5 12h14"/>"#);
 outline!(MINUS, r#"<path d="M5 12h14"/>"#);
 outline!(CLOSE, r#"<path d="m6 6 12 12M18 6 6 18"/>"#);
+// Lucide `download`: an update to fetch.
+outline!(
+    DOWNLOAD,
+    r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>"#
+);
 outline!(
     ALERT,
     r#"<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 3h.01"/>"#

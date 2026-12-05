@@ -860,3 +860,20 @@ fn search_results_count_show_values_and_clear() {
     click(&mut rt, "settings-search-clear");
     assert!(rt.state.settings.search.text.is_empty());
 }
+
+/// The providers overview is one card per provider under an updates strip
+/// that counts what can be updated.
+#[test]
+fn providers_overview_is_a_card_per_provider_under_an_updates_strip() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "providers");
+    assert!(said(&rt, "1 update available"));
+    for kind in ["claude", "chatgpt", "opencode", "vibe"] {
+        assert!(
+            rt.find(&format!("provider-card-{kind}")).is_some(),
+            "no card for {kind}"
+        );
+    }
+    click(&mut rt, "provider-card-claude-open");
+    assert_eq!(rt.state.settings.page, "provider:claude");
+}

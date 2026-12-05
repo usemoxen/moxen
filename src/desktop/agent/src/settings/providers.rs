@@ -47,29 +47,215 @@ const SINGLE_PROVIDERS: [(&str, &str, &str); 2] = [
 /// The providers overview: every account across providers, with plan usage,
 /// the providers that have no accounts, plus the update lines.
 pub fn overview(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<El> {
+    let t = theme.palette();
     let accounts = account_list(s.source.server());
-    let mut rows: Vec<El> = Vec::new();
+    // One card per provider, as the providers mockup draws them: the
+    // provider's mark and name in an identity column, its accounts (or the
+    // client's own sign-in) stacked beside it.
+    let mut kinds: Vec<String> = vec![];
     for account in &accounts {
-        rows.push(account_block(s, theme, account, width));
+        if !kinds.contains(&account.kind) {
+            kinds.push(account.kind.clone());
+        }
+    }
+    let mut cards: Vec<El> = vec![];
+    for kind in &kinds {
+        let rows: Vec<El> = accounts
+            .iter()
+            .filter(|a| &a.kind == kind)
+            .map(|a| account_row(s, theme, a, width, false))
+            .collect();
+        cards.push(provider_card(
+            kind,
+            &format!("provider:{kind}"),
+            rows,
+            theme,
+        ));
     }
     for (page, instance, mark) in SINGLE_PROVIDERS {
         if provider_enabled(snapshot, page) {
-            rows.push(single_provider_block(s, theme, page, instance, mark));
+            let row = single_provider_row(s, theme, page, instance, mark, false);
+            cards.push(provider_card(mark, page, vec![row], theme));
         }
     }
-    rows.extend(add_form(s, theme));
-    let mut out = vec![field::group(
-        "providers-accounts",
-        Some(message("settings.providers.accountsHeading")),
-        Some(language::desktop(
+    let head = row()
+        .w_full()
+        .items_center()
+        .px(4.)
+        .pt(8.)
+        .child(
+            text(message("settings.providers.accountsHeading"))
+                .font(type_::SECTION)
+                .color(t.ink_1),
+        )
+        .child(el().grow(1.))
+        .child(
+            text(language::desktop(
+                "Percent used · local time",
+                "Porcentaje usado · hora local",
+            ))
+            .font(type_::SMALL)
+            .color(t.ink_3),
+        );
+    let mut section = col().w_full().gap(10.).child(head).children(cards);
+    section = section.children(add_form(s, theme));
+    section = section.child(
+        text(language::desktop(
             "Each provider runs its official client with the account's own sign-in.",
             "Cada proveedor ejecuta su cliente oficial con la sesión propia de la cuenta.",
-        )),
-        rows,
+        ))
+        .font(type_::SMALL)
+        .color(t.ink_3)
+        .pl(4.),
+    );
+    vec![updates_strip(s, theme), section]
+}
+
+/// One provider's card: its identity column, then its rows split by hairlines.
+fn provider_card(kind: &str, page: &str, rows: Vec<El>, theme: Theme) -> El {
+    let t = theme.palette();
+    let name = super::nav_label(page).to_string();
+    let open = page.to_string();
+    let identity = button(
+        col().w(176.).min_w(176.).px(16.).py(14.).gap(4.),
+        &format!("provider-card-{kind}-open"),
+        &name,
+        t,
+    )
+    .on_press(move |s: &mut State| s.settings.open_page(s.source.server_mut(), &open))
+    .child(
+        row()
+            .items_center()
+            .gap(10.)
+            .child(provider_tile(kind, t))
+            .child(
+                text(name.clone())
+                    .font(type_::UI_MEDIUM)
+                    .color(t.ink_1)
+                    .truncate(),
+            ),
+    );
+    let mut list = col()
+        .grow(1.)
+        .min_w(0.)
+        .border_sides([0., 0., 0., 1.], t.line_1);
+    for (at, one) in rows.into_iter().enumerate() {
+        if at > 0 {
+            list = list.child(el().w_full().h(1.).fill(t.line_1));
+        }
+        list = list.child(one);
+    }
+    moxen_ui::tokens::Elevation::Raised.apply(
+        row()
+            .key(format!("provider-card-{kind}"))
+            .w_full()
+            .radius(radius::LG)
+            .fill(t.surface_raised)
+            .child(identity)
+            .child(list),
         theme,
-    )];
-    out.push(updates_group(s, theme));
-    out
+    )
+}
+
+/// The updates strip at the top of the overview: how many updates there
+/// are and for what, with Update all; a quiet line when everything is
+/// current.
+fn updates_strip(s: &State, theme: Theme) -> El {
+    let t = theme.palette();
+    let updates = s
+        .source
+        .server()
+        .updates()
+        .and_then(|arc| arc.as_ref().as_ref().ok().cloned());
+    let pending: Vec<String> = updates
+        .as_ref()
+        .map(|state| {
+            state
+                .providers
+                .iter()
+                .filter_map(|p| {
+                    p.latest.as_ref().map(|latest| {
+                        format!(
+                            "{} {latest}",
+                            super::nav_label(&format!("provider:{}", p.id))
+                        )
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let (title, line) = if pending.is_empty() {
+        (
+            language::tr(language::desktop("Updates", "Actualizaciones")).to_string(),
+            updates
+                .as_ref()
+                .map(UpdateState::line)
+                .unwrap_or_else(|| message("settings.update.checking").to_string()),
+        )
+    } else {
+        let n = pending.len();
+        (
+            if language::spanish() {
+                format!(
+                    "{n} {} disponibles",
+                    if n == 1 {
+                        "actualización"
+                    } else {
+                        "actualizaciones"
+                    }
+                )
+            } else {
+                format!(
+                    "{n} {} available",
+                    if n == 1 { "update" } else { "updates" }
+                )
+            },
+            pending.join(" · "),
+        )
+    };
+    let mut strip = row()
+        .key("providers-updates")
+        .w_full()
+        .items_center()
+        .gap(14.)
+        .px(16.)
+        .py(12.)
+        .child(
+            el().size(32., 32.)
+                .center()
+                .radius(radius::MD)
+                .fill(t.accent_soft)
+                .child(icon(&icons::DOWNLOAD, 15.).color(t.accent_ink)),
+        )
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(2.)
+                .child(text(title).font(type_::UI_MEDIUM).color(t.ink_1))
+                .child(text(line).font(type_::SMALL).color(t.ink_3).truncate()),
+        );
+    if !pending.is_empty() {
+        strip = strip.child(
+            field::secondary_button(
+                "update-all",
+                message("settings.providers.updateAllButton"),
+                theme,
+            )
+            .on_press(|s: &mut State| {
+                s.source.server_mut().update_all_providers();
+                s.settings.collect(s.source.server_mut());
+            }),
+        );
+    }
+    moxen_ui::tokens::Elevation::Raised.apply(
+        col()
+            .w_full()
+            .radius(radius::LG)
+            .fill(t.surface_raised)
+            .child(strip),
+        theme,
+    )
 }
 
 /// One provider's page: its accounts first, then the generic renderer's rows
@@ -271,6 +457,18 @@ pub(super) fn account_block(
     account: &ProviderAccountSummary,
     width: f32,
 ) -> El {
+    account_row(s, theme, account, width, true)
+}
+
+/// An account's row; `tile` draws the provider's mark, which a provider
+/// card already shows in its identity column.
+fn account_row(
+    s: &State,
+    theme: Theme,
+    account: &ProviderAccountSummary,
+    width: f32,
+    tile: bool,
+) -> El {
     let ui = &s.settings;
     let t = theme.palette();
     let key = format!("account-{}", account.instance_id.replace(['/', '.'], "-"));
@@ -311,10 +509,11 @@ pub(super) fn account_block(
         );
     }
     let left = row()
-        .w(220.)
+        .w(if tile { 220. } else { 160. })
+        .min_w(if tile { 220. } else { 160. })
         .items_center()
         .gap(10.)
-        .child(provider_tile(&account.kind, t))
+        .children(tile.then(|| provider_tile(&account.kind, t)))
         .child(name_col);
     // The centre: the plan's meter and how long until it resets.
     let centre = usage_windows(s.source.server(), theme, &account.instance_id);
@@ -418,7 +617,14 @@ fn provider_enabled(snapshot: &Snapshot, page: &str) -> bool {
 
 /// One provider that runs as a single sign-in rather than an account: its
 /// name, what it is, its plan usage, and the way to its page.
-fn single_provider_block(s: &State, theme: Theme, page: &str, instance: &str, mark: &str) -> El {
+fn single_provider_row(
+    s: &State,
+    theme: Theme,
+    page: &str,
+    instance: &str,
+    mark: &str,
+    tile: bool,
+) -> El {
     let t = theme.palette();
     let key = format!("provider-row-{}", mark);
     // The client signs in once for itself: the row says who manages the
@@ -429,18 +635,27 @@ fn single_provider_block(s: &State, theme: Theme, page: &str, instance: &str, ma
     } else {
         format!("Managed by {name}")
     };
+    // In a provider card the identity column already names it: the row
+    // says only who manages the sign-in.
+    let mut words = col().gap(2.).min_w(0.);
+    if tile {
+        words = words.child(text(name).font(type_::UI_MEDIUM).color(t.ink_1).truncate());
+        words = words.child(text(managed).font(type_::SMALL).color(t.ink_3).truncate());
+    } else {
+        words = words.child(
+            text(managed)
+                .font(type_::UI_MEDIUM)
+                .color(t.ink_1)
+                .truncate(),
+        );
+    }
     let left = row()
-        .w(220.)
+        .w(if tile { 220. } else { 160. })
+        .min_w(if tile { 220. } else { 160. })
         .items_center()
         .gap(10.)
-        .child(provider_tile(mark, t))
-        .child(
-            col()
-                .gap(2.)
-                .min_w(0.)
-                .child(text(name).font(type_::UI_MEDIUM).color(t.ink_1).truncate())
-                .child(text(managed).font(type_::SMALL).color(t.ink_3).truncate()),
-        );
+        .children(tile.then(|| provider_tile(mark, t)))
+        .child(words);
     let page_key = page.to_string();
     let open = button(
         row().size(24., 24.).center().radius(radius::SM),
@@ -721,7 +936,7 @@ fn usage_windows(source: &dyn ThreadSource, theme: Theme, instance: &str) -> El 
     let Some(provider) = provider_limits(limits.as_deref(), catalog.as_deref(), instance) else {
         return out;
     };
-    const TRACK: f32 = 160.;
+    const TRACK: f32 = 120.;
     for group in plan_usage_groups(&provider.windows) {
         for usage_row in &group.rows {
             let percent = (usage_row.used_percent.clamp(0., 100.) / 100.) as f32;
@@ -742,11 +957,13 @@ fn usage_windows(source: &dyn ThreadSource, theme: Theme, instance: &str) -> El 
                             .font(type_::SMALL)
                             .color(t.ink_3)
                             .w(84.)
+                            .min_w(84.)
                             .truncate(),
                     )
                     .child(
                         row()
                             .w(TRACK)
+                            .min_w(TRACK)
                             .h(4.)
                             .radius(radius::FULL)
                             .fill(t.overlay_pressed)
@@ -762,13 +979,14 @@ fn usage_windows(source: &dyn ThreadSource, theme: Theme, instance: &str) -> El 
                             .font(type_::UI)
                             .color(ink)
                             .w(40.)
+                            .min_w(40.)
                             .align(rune::Align::End),
                     )
                     .children(usage_row.resets_at.as_deref().map(|reset| {
                         text(reset_clock(reset))
                             .font(type_::SMALL)
                             .color(t.ink_3)
-                            .truncate()
+                            .nowrap()
                     })),
             );
         }
@@ -793,121 +1011,5 @@ fn reset_clock(iso: &str) -> String {
     format!(
         "{} {clock}",
         language::tr(language::desktop("resets", "se renueva"))
-    )
-}
-
-/// The updates group: each updatable provider's newest release, one update
-/// button each, and update-all.
-fn updates_group(s: &State, theme: Theme) -> El {
-    let t = theme.palette();
-    let updates = s
-        .source
-        .server()
-        .updates()
-        .and_then(|arc| match arc.as_ref() {
-            Ok(state) => Some(state.clone()),
-            Err(_) => None,
-        });
-    let mut rows: Vec<El> = Vec::new();
-    if let Some(state) = &updates {
-        for provider in &state.providers {
-            let name = match provider.id.as_str() {
-                "claude" => "Claude Code",
-                "codex" => "Codex",
-                "opencode" => "OpenCode",
-                "antigravity" => "Antigravity",
-                "vibe" => "Mistral Vibe",
-                other => other,
-            };
-            let id = provider.id.clone();
-            let latest = provider.latest.clone();
-            rows.push(
-                row()
-                    .key(format!("update-{}", provider.id))
-                    .w_full()
-                    .items_center()
-                    .gap(12.)
-                    .px(16.)
-                    .py(8.)
-                    .min_h(44.)
-                    .child(
-                        col()
-                            .gap(2.)
-                            .child(text(name).font(type_::UI_MEDIUM).color(t.ink_1))
-                            .child(
-                                text(if let Some(latest) = latest.as_deref() {
-                                    language::fill(
-                                        "settings.update.available",
-                                        &[("{latest}", latest), ("{channel}", "")],
-                                    )
-                                } else {
-                                    message("settings.update.checkingLatest").to_string()
-                                })
-                                .font(type_::SMALL)
-                                .color(t.ink_3),
-                            ),
-                    )
-                    .child(el().grow(1.))
-                    .child(
-                        field::secondary_button(
-                            &format!("update-{}-run", provider.id),
-                            message("settings.providers.updateLabel"),
-                            theme,
-                        )
-                        .on_press(move |s: &mut State| {
-                            s.source.server_mut().update_provider(&id);
-                            s.settings.collect(s.source.server_mut());
-                        }),
-                    ),
-            );
-        }
-    }
-    // The card's footer: the version line the TUI's providerVersionLine
-    // words spell, with update-all beside it, as one row.
-    let line = updates
-        .as_ref()
-        .map(UpdateState::line)
-        .unwrap_or_else(|| message("settings.update.checking").to_string());
-    rows.push(
-        row()
-            .key("updates-footer")
-            .w_full()
-            .items_center()
-            .gap(12.)
-            .px(16.)
-            .py(10.)
-            .border_sides([1., 0., 0., 0.], t.line_1)
-            .fill(t.surface_sunk)
-            .child(
-                text(line)
-                    .font(type_::SMALL)
-                    .color(t.ink_3)
-                    .grow(1.)
-                    .min_w(0.)
-                    .wrap(),
-            )
-            .children(
-                updates
-                    .as_ref()
-                    .is_some_and(|state| !state.providers.is_empty())
-                    .then(|| {
-                        field::primary_button(
-                            "update-all",
-                            message("settings.providers.updateAllButton"),
-                            t,
-                        )
-                        .on_press(|s: &mut State| {
-                            s.source.server_mut().update_all_providers();
-                            s.settings.collect(s.source.server_mut());
-                        })
-                    }),
-            ),
-    );
-    field::group(
-        "providers-updates",
-        Some(language::desktop("Updates", "Actualizaciones")),
-        None,
-        rows,
-        theme,
     )
 }
