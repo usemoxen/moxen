@@ -120,6 +120,15 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         return escape(s);
     }
+    // The open thread's question answers to the arrows, Enter and digits
+    // while no field holds the keys, as the TUI's answer panel does.
+    if s.screen == state::Screen::Thread
+        && !s.palette.open
+        && !s.settings.open
+        && thread::question::key(s, ev, tx)
+    {
+        return true;
+    }
     if !ev.mods.primary() || ev.mods.shift || ev.mods.alt {
         return false;
     }

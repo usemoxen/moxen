@@ -92,13 +92,6 @@ pub fn paused_for_answer() -> &'static str {
     own("Paused for your answer", "En pausa esperando tu respuesta")
 }
 
-pub fn question_of(at: usize, total: usize) -> String {
-    translate(
-        format!("Question {at} of {total}"),
-        format!("Pregunta {at} de {total}"),
-    )
-}
-
 pub fn dismiss_question() -> &'static str {
     own("Dismiss the question", "Descartar la pregunta")
 }
@@ -109,6 +102,24 @@ pub fn carry_on() -> &'static str {
 
 pub fn answer_yourself() -> &'static str {
     own("Type an answer of your own", "Escribe tu propia respuesta")
+}
+
+/// The keys the question card answers to, as its foot spells them out.
+pub fn question_hint(multi: bool, many: bool) -> &'static str {
+    match (multi, many) {
+        (false, false) => own(
+            "↑↓ to move · ↵ to pick · 1–9 to answer · esc to dismiss",
+            "↑↓ para moverte · ↵ para elegir · 1–9 para responder · esc para descartar",
+        ),
+        (false, true) => own(
+            "↑↓ to move · ↵ to pick · ←→ between questions · esc to dismiss",
+            "↑↓ para moverte · ↵ para elegir · ←→ entre preguntas · esc para descartar",
+        ),
+        (true, _) => own(
+            "↑↓ to move · ↵ to toggle · Continue sends what is picked · esc to dismiss",
+            "↑↓ para moverte · ↵ para marcar · Continuar envía lo marcado · esc para descartar",
+        ),
+    }
 }
 
 pub fn send_answer() -> &'static str {
@@ -350,6 +361,9 @@ pub fn supervised() -> &'static str {
 }
 
 pub fn asked_ago(when: &str) -> String {
+    if when == "now" {
+        return own("asked just now", "preguntado ahora mismo").to_string();
+    }
     translate(
         format!("asked {when} ago"),
         format!("preguntado hace {when}"),

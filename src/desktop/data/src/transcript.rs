@@ -689,6 +689,39 @@ fn call_step(call: &Call) -> Message {
                     running,
                 )
             }
+            // The question itself waits in its own card; its row names how
+            // many were asked and the first one, as the TUI reads it, and
+            // opens on the answer instead of the request's JSON.
+            "AskUserQuestion" | "question" => {
+                let questions = input
+                    .get("questions")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let count = questions.len();
+                let verb = match count {
+                    0 => "Asked a question".to_string(),
+                    1 => "Asked 1 question".to_string(),
+                    n => format!("Asked {n} questions"),
+                };
+                let first = questions
+                    .first()
+                    .and_then(|one| text(one, &["question"]))
+                    .unwrap_or_default();
+                let summary = if first.is_empty() {
+                    verb
+                } else {
+                    format!("{verb}  {}", first.replace('\n', " "))
+                };
+                step(
+                    "tool",
+                    clip(&summary),
+                    cap(output),
+                    meta(elapsed(None)),
+                    failed,
+                    running,
+                )
+            }
             "Grep" | "Glob" | "ToolSearch" | "WebSearch" => {
                 let what = text(input, &["pattern"])
                     .or_else(|| text(input, &["Pattern"]))
@@ -1390,6 +1423,26 @@ mod tests {
                 activity("a7", "tool-call.started", "2026-11-16T10:00:25.000Z", json!({"itemType": "dynamic_tool_call", "status": "inProgress", "toolCallId": "c3", "title": "mcp__linear__get_issue", "data": {"tool": "mcp__linear__get_issue", "state": {"input": {"id": "MXN-30"}}}})),
             ],
         })
+    }
+
+    /// A question's row reads like the TUI's: how many were asked and the
+    /// first one, never the request's JSON.
+    #[test]
+    fn a_question_call_reads_as_what_was_asked() {
+        let mut t = thread();
+        t["activities"].as_array_mut().unwrap().push(activity("q1", "tool-call.completed", "2026-11-16T10:00:26.000Z", json!({"itemType": "dynamic_tool_call", "status": "completed", "toolCallId": "q1", "title": "AskUserQuestion", "data": {"tool": "AskUserQuestion", "state": {"input": {"questions": [{"question": "Which way should Stats open?", "header": "Stats", "options": []}, {"question": "Where?", "header": "Funnel"}]}, "output": "Stats: Centred"}}})));
+        let rows = project(&t);
+        let Some(Message::Tool {
+            summary, output, ..
+        }) = rows
+            .iter()
+            .map(|r| &r.message)
+            .find(|m| matches!(m, Message::Tool { summary, .. } if summary.starts_with("Asked")))
+        else {
+            panic!("no question row");
+        };
+        assert_eq!(summary, "Asked 2 questions  Which way should Stats open?");
+        assert!(!output.contains("\"questions\""), "no JSON: {output}");
     }
 
     /// The checklist tools keep the plan the Tasks chip shows; their calls

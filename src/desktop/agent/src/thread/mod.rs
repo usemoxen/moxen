@@ -16,7 +16,7 @@ mod approval;
 mod blocks;
 mod composer;
 pub mod markdown;
-mod question;
+pub mod question;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -81,6 +81,9 @@ pub struct Thread {
     pub answers: Vec<(String, Answer)>,
     /// Which question of the request is showing.
     pub picking: usize,
+    /// The row of the showing question the keys move between: its options,
+    /// then the answer of the person's own.
+    pub highlight: usize,
     /// An answer of the person's own, while they type it.
     pub custom: TextEdit,
     /// The viewport shows its bottom, so a growing reply is followed.
@@ -129,6 +132,7 @@ impl Thread {
             settled: None,
             answers: vec![],
             picking: 0,
+            highlight: 0,
             custom: TextEdit::default(),
             at_bottom: true,
             far: false,
@@ -160,6 +164,7 @@ impl Thread {
             settled: None,
             answers: vec![],
             picking: 0,
+            highlight: 0,
             custom: TextEdit::default(),
             at_bottom: true,
             far: false,
@@ -221,6 +226,7 @@ impl Thread {
             settled: None,
             answers: vec![],
             picking: 0,
+            highlight: 0,
             custom: TextEdit::default(),
             at_bottom: true,
             far: false,
@@ -423,6 +429,7 @@ impl Thread {
         self.settled = Some(ask.request);
         self.answers.clear();
         self.picking = 0;
+        self.highlight = 0;
         self.custom = TextEdit::default();
         true
     }
@@ -464,6 +471,7 @@ impl Thread {
             .position(|question| self.answered(&question.id).is_none())
         {
             self.picking = next;
+            self.highlight = 0;
             self.custom = TextEdit::default();
             return;
         }
@@ -473,6 +481,7 @@ impl Thread {
         self.settled = Some(ask.request.clone());
         self.answers.clear();
         self.picking = 0;
+        self.highlight = 0;
         self.custom = TextEdit::default();
     }
 
@@ -609,9 +618,18 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 .child(stage(s, theme, column)),
         );
     }
-    if let Some(dock) = approval::dock(s, theme, column) {
+    // A waiting question takes the composer's place, as the TUI's answer
+    // panel does; an approval docks above the composer.
+    let asking = s.thread.asking();
+    if !asking && let Some(dock) = approval::dock(s, theme, column) {
         pane = pane.child(col().w_full().items_center().px(32.).pb(12.).child(dock));
     }
+    let input = if asking {
+        approval::dock(s, theme, column)
+            .unwrap_or_else(|| composer::composer(s, theme, column, false))
+    } else {
+        composer::composer(s, theme, column, false)
+    };
     // The status line rides under the composer at its width, as the
     // prototype draws it, not along the window's foot.
     pane.child(
@@ -620,7 +638,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
             .items_center()
             .px(32.)
             .pb(10.)
-            .child(composer::composer(s, theme, column, false))
+            .child(input)
             .child(composer::status(s, theme, column)),
     )
 }

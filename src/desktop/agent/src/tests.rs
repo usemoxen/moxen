@@ -804,3 +804,35 @@ fn an_open_threads_composer_shows_the_threads_own_values() {
     rt.frame(1. / 60.);
     assert_eq!(label(&rt, "chip-permission"), draft_permission);
 }
+
+/// A waiting question takes the composer's place, as the TUI's answer panel
+/// does, and answers to the keys: the arrows move the highlight, a digit
+/// picks its option and moves to the next question.
+#[test]
+fn a_question_replaces_the_composer_and_answers_to_keys() {
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.thread = crate::thread::Thread::open("question");
+        s.screen = crate::state::Screen::Thread;
+    });
+    rt.frame(1. / 60.);
+    assert!(rt.presented("question").is_some(), "the question card");
+    assert!(
+        rt.presented("message").is_none(),
+        "the composer gives the question its place"
+    );
+    press(&mut rt, Key::Down, Mods::default());
+    assert_eq!(rt.state.thread.highlight, 1, "Down moves the highlight");
+    press(&mut rt, Key::Up, Mods::default());
+    press(&mut rt, Key::Up, Mods::default());
+    let rows = rt.state.thread.ask().unwrap().questions[0].choices.len();
+    assert_eq!(
+        rt.state.thread.highlight, rows,
+        "Up from the top wraps to the answer of the person's own"
+    );
+    press(&mut rt, Key::Text("1".into()), Mods::default());
+    assert_eq!(rt.state.thread.picking, 1, "a digit answers and moves on");
+    assert_eq!(rt.state.thread.highlight, 0);
+    press(&mut rt, Key::Left, Mods::default());
+    assert_eq!(rt.state.thread.picking, 0, "Left goes back a question");
+}
