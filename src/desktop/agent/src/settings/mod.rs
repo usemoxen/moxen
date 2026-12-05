@@ -7,6 +7,7 @@
 pub mod editors;
 pub mod labels;
 pub mod listeditor;
+pub mod longthreads;
 pub mod manager;
 pub mod pages;
 pub mod providers;

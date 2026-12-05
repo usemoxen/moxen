@@ -751,3 +751,21 @@ fn an_unset_switch_shows_the_value_in_force() {
     )));
     assert!(switch_checked(&view(SettingValue::Flag(true), None)));
 }
+
+/// Long threads draws the window with both lines on it, picks Hand off from
+/// segments that show the value in force, and lists each provider's values,
+/// marking the ones it sets; a provider's row opens its page.
+#[test]
+fn long_threads_draws_its_lines_and_each_providers_values() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "long-threads");
+    assert!(said(&rt, "Hand off · 50%"));
+    assert!(said(&rt, "Compact · 80%"));
+    assert!(said(&rt, "Hand off comes first"));
+    // The harness sets its own Compact at; Claude Code follows the global.
+    assert!(said(&rt, "128K tokens"));
+    click(&mut rt, "setting-longThreads-handoff-segment-auto");
+    assert_eq!(setting(&rt, "longThreads.handoff"), "auto");
+    click(&mut rt, "long-provider-claude");
+    assert_eq!(rt.state.settings.page, "provider:claude");
+}

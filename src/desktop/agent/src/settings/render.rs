@@ -185,8 +185,25 @@ pub fn setting_row(
     width: f32,
     popups: &mut Vec<El>,
 ) -> Vec<El> {
+    setting_row_described(data, ui, snapshot, view, None, theme, width, popups)
+}
+
+/// [`setting_row`] with the page's own short description in place of the
+/// table's, for a page that explains the setting elsewhere (Long threads
+/// draws how its lines interact instead of spelling it out per row).
+#[allow(clippy::too_many_arguments)]
+pub fn setting_row_described(
+    data: &dyn ThreadSource,
+    ui: &Ui,
+    snapshot: &Snapshot,
+    view: &SettingView,
+    short: Option<&str>,
+    theme: Theme,
+    width: f32,
+    popups: &mut Vec<El>,
+) -> Vec<El> {
     let t = theme.palette();
-    let description = labels::description(view);
+    let description = short.map_or_else(|| labels::description(view), str::to_string);
     let (control, stack) = if let Some(reason) = &view.unavailable {
         // The server says this setting can do nothing right now: the row
         // says why instead of showing a control, as the TUI's card does.
@@ -253,7 +270,7 @@ fn control(
                         &row_id,
                         &view.label,
                         &segments,
-                        &view.value.wire(),
+                        &segment_value(view),
                         t,
                         move |s: &mut State, value: &str| {
                             s.settings.set(s.source.server_mut(), &key, value);
@@ -452,8 +469,20 @@ pub(crate) fn switch_checked(view: &SettingView) -> bool {
 /// reference draws Backdrop (`Animated | Still | Off`). More choices, a
 /// longer word, or a setting with no default of its own (whose row needs a
 /// Default entry) stays a select.
+///
+/// A global setting with no default of its own but a value the server names
+/// as in force (Long threads' Hand off follows each provider's own) reads as
+/// segments too, with that value chosen, as a switch shows what is in force;
+/// the page's Reset takes it back to following. A provider's copy keeps its
+/// select, whose Default entry says it follows the global one.
 fn segments(view: &SettingView, choices: &[Choice]) -> Option<Vec<(String, String)>> {
-    if !(2..=3).contains(&choices.len()) || view.default == SettingValue::Unset {
+    let follows = view.default == SettingValue::Unset
+        && !(view.key.starts_with("longThreads.")
+            && view
+                .effective
+                .as_ref()
+                .is_some_and(|e| e.value != SettingValue::Unset));
+    if !(2..=3).contains(&choices.len()) || follows {
         return None;
     }
     let segments: Vec<(String, String)> = choices
@@ -472,6 +501,15 @@ fn segments(view: &SettingView, choices: &[Choice]) -> Option<Vec<(String, Strin
                 && !(view.key == "ui.language" && view.value.wire() == "auto")
         })
         .then_some(segments)
+}
+
+/// The segment a segmented control shows chosen: its own value, else the
+/// value in force for it.
+fn segment_value(view: &SettingView) -> String {
+    match (&view.value, &view.effective) {
+        (SettingValue::Unset, Some(effective)) => effective.value.wire(),
+        (value, _) => value.wire(),
+    }
 }
 
 /// The choices of an enum, with the Default option first when the setting has

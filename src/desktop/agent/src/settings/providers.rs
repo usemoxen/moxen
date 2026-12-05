@@ -674,7 +674,7 @@ fn quiet_action<S: 'static>(
     .child(text(label).font(type_::SMALL).color(ink))
 }
 
-fn provider_tile(kind: &str, t: moxen_ui::Palette) -> El {
+pub(super) fn provider_tile(kind: &str, t: moxen_ui::Palette) -> El {
     if let Some(mark) = moxen_ui::marks::mark(kind) {
         return el()
             .size(18., 18.)
