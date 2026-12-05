@@ -48,8 +48,13 @@ pub(crate) const TITLEBAR: f32 = 44.;
 /// Where the sidebar toggle sits from the window's leading edge: just past
 /// the window's own controls, the same place with the sidebar open or shut.
 pub(crate) fn toggle_x(leading: f32) -> f32 {
-    (leading + 6.).max(12.)
+    (leading + 12.).max(12.)
 }
+
+/// Where the window's traffic lights sit: the close button's top-left. The
+/// lights are 14 pt, so this centres them on the bar, on the same line as
+/// the sidebar toggle and the crumb beside them.
+const TRAFFIC_LIGHTS: (f32, f32) = (18., (TITLEBAR - 14.) / 2.);
 
 fn sidebar_toggle(open: bool, leading: f32, t: moxen_ui::Palette) -> El {
     let label = if open { "Hide sidebar" } else { "Show sidebar" };
@@ -689,7 +694,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // title takes the remaining width and truncates, so the pill, the
         // Tasks chip and the toggle keep their place at the right edge even
         // at 700 pt.
+        // The Moxen mark leads the crumb, as in the design mockup, rather
+        // than a wordmark crowding the window's own controls.
         bar = bar
+            .child(icon(&icons::MARK, 16.).color(t.ink_2))
             .child(
                 text(&s.thread.fixture.project)
                     .font(type_::UI)
@@ -856,7 +864,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .justify_end()
                 .clip_rounded(0.)
                 .motion(rune::Spring::new(0.14, 0.0))
-                .child(sidebar::view(s, theme, chrome.leading).min_w(SIDEBAR)),
+                .child(sidebar::view(s, theme).min_w(SIDEBAR)),
         );
     }
     // Keyed, so the column stays the same element when the sidebar before it
@@ -876,10 +884,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // drawn after the column, at the full window height: it covers the title
     // row it made room for, and the panes stay where they were.
     if open && floating {
-        root =
-            root.child(row().absolute(0., 0.).h_full().child(
-                tokens::Elevation::Float.apply(sidebar::view(s, theme, chrome.leading), theme),
-            ));
+        root = root.child(
+            row()
+                .absolute(0., 0.)
+                .h_full()
+                .child(tokens::Elevation::Float.apply(sidebar::view(s, theme), theme)),
+        );
     }
     // One sidebar toggle, at one place beside the window's controls whether
     // the sidebar is open or closed.
@@ -1050,7 +1060,7 @@ fn main() {
     // window drew what it brought only once the pointer moved.
     let handle = app.handle();
     moxen_agent_data::live::on_change(move || handle.wake());
-    app.titlebar(Titlebar::new(TITLEBAR).traffic_lights(18., 19.))
+    app.titlebar(Titlebar::new(TITLEBAR).traffic_lights(TRAFFIC_LIGHTS.0, TRAFFIC_LIGHTS.1))
         // The model backdrop's compositor: without it the `rune::effect(SLOT)`
         // pass in new_thread.rs is never painted — not in `--snap` stills, and
         // not in a live window either. Rune's headless path runs attached
