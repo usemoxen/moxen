@@ -12,7 +12,7 @@ use moxen_agent_data::{
     model::{Status, ThreadId},
 };
 use moxen_ui::{Theme, controls::button, tokens::type_};
-use rune::{El, ScrollSpec, TextEdit, col, el, row, text};
+use rune::{El, ScrollSpec, col, el, row, text};
 
 use crate::State;
 
@@ -102,8 +102,6 @@ pub struct Ui {
     pub agents_open: HashSet<String>,
     /// Which background tasks show their output, by id.
     pub outputs_open: HashSet<String>,
-    /// The Git tab's commit box.
-    pub commit: TextEdit,
     /// The line the last action left.
     pub notice: Option<String>,
     /// The thread and tab whose reads were last asked for: the panel asks
@@ -125,7 +123,6 @@ impl Default for Ui {
             tasks_open: true,
             agents_open: HashSet::new(),
             outputs_open: HashSet::new(),
-            commit: TextEdit::default(),
             notice: None,
             asked: None,
             diff_built: false,
