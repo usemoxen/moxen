@@ -1,7 +1,7 @@
 //! The live `ThreadSource`: the user's real projects and threads, from the
 //! Moxen server's shell subscription. It holds the latest snapshot behind a
-//! mutex and wakes the window by bumping a revision, so the connection thread
-//! never touches the UI.
+//! mutex and wakes the window by bumping a revision and ringing the window's
+//! wake-up ([`on_change`]), so the connection thread never touches the UI.
 //!
 //! Which threads are listed, how they nest and how their status reads follow
 //! the TUI's sidebar (`src/tui/model/sidebar.ts`, `shell.ts`). A thread keeps
@@ -1044,6 +1044,17 @@ pub fn move_steps(queue: &[(String, String)], thread: &str, turn: &str, up: bool
     neighbour.map_or(0, |other| at.abs_diff(other))
 }
 
+/// What wakes the window's event loop. The window draws a new frame only on
+/// input, motion or a wake: bumping the revision alone left an idle window
+/// showing old data until the mouse moved, so every update rings this too.
+static WAKE: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Installs the window's wake-up, once, before or after the connection
+/// starts: an update made before it exists is picked up by the first frame.
+pub fn on_change(wake: impl Fn() + Send + Sync + 'static) {
+    let _ = WAKE.set(Box::new(wake));
+}
+
 struct Shared {
     state: Mutex<State>,
     revision: AtomicU64,
@@ -1052,6 +1063,9 @@ impl Shared {
     fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
         let changed = change(&mut self.state.lock().expect("live state"));
         self.revision.fetch_add(1, Ordering::SeqCst);
+        if let Some(wake) = WAKE.get() {
+            wake();
+        }
         changed
     }
     /// Changes a thread's Git tab data, unless a newer read has begun since

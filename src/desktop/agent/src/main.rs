@@ -242,7 +242,7 @@ fn escape(s: &mut State) -> bool {
 /// Nothing here waits on the network. A live connection answers on its own
 /// thread, and this only copies what that thread has already put in place:
 /// one mutex lock per question, never a round trip.
-fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
+fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     use moxen_agent_data::model::ThreadSource;
     // What the source holds now: a live connection re-lays the sidebar, the
     // titlebar and the composer's catalog as its snapshots arrive.
@@ -252,7 +252,12 @@ fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
     streamed |= s.pickers.refresh(s.source.server());
     // A connection that is down comes back on its own: the server restarts,
     // or the window opened before it did.
-    streamed |= reconnect(s, std::time::Instant::now());
+    let now = std::time::Instant::now();
+    streamed |= reconnect(s, now);
+    // The next attempt comes due on its own, with no input to wake the loop.
+    if let Some(at) = s.reconnect_at {
+        tx.wake_after(at.saturating_duration_since(now));
+    }
     // A still of a thread with none named: the source's first, as the server
     // lists it. The fixtures keep their own `--fixture` transcript.
     if s.screen == state::Screen::Thread
@@ -928,7 +933,7 @@ fn main() {
     if std::env::args().any(|arg| arg == "--check-live") {
         std::process::exit(live_check::run());
     }
-    rune::App::new(AppSpec {
+    let app = rune::App::new(AppSpec {
         fonts: tokens::FONTS,
         families: tokens::FAMILIES,
         min_size: Some((960., 600.)),
@@ -956,13 +961,17 @@ fn main() {
         poll: Some(poll),
         on_key: Some(key),
         ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), initial, view)
-    })
-    .titlebar(Titlebar::new(TITLEBAR).traffic_lights(18., 19.))
-    // The model backdrop's compositor: without it the `rune::effect(SLOT)`
-    // pass in new_thread.rs is never painted — not in `--snap` stills, and
-    // not in a live window either. Rune's headless path runs attached
-    // compositors too, so the stills get the starburst as well.
-    .compositor(moxen_backdrops::BackdropCompositor::default())
-    .settle_ready(std::time::Duration::from_secs(20), ready)
-    .run();
+    });
+    // The connection answers on its own thread; without a wake an idle
+    // window drew what it brought only once the pointer moved.
+    let handle = app.handle();
+    moxen_agent_data::live::on_change(move || handle.wake());
+    app.titlebar(Titlebar::new(TITLEBAR).traffic_lights(18., 19.))
+        // The model backdrop's compositor: without it the `rune::effect(SLOT)`
+        // pass in new_thread.rs is never painted — not in `--snap` stills, and
+        // not in a live window either. Rune's headless path runs attached
+        // compositors too, so the stills get the starburst as well.
+        .compositor(moxen_backdrops::BackdropCompositor::default())
+        .settle_ready(std::time::Duration::from_secs(20), ready)
+        .run();
 }

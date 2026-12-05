@@ -476,8 +476,58 @@ pub fn project(thread: &Value) -> Vec<Row> {
             },
         ));
     }
-    rows.sort_by_key(|(when, n, _)| (*when, *n));
+    sort_rows(thread, &mut rows);
     rows.into_iter().map(|(_, _, row)| row).collect()
+}
+
+/// Orders the rows by time. A prompt opens what follows it, so at one instant
+/// another turn's rows go first, then the prompt, then its own turn's: a
+/// promoted prompt shares its millisecond with the turn it waited behind
+/// ending, closing reply included, and was stored before that reply, so the
+/// stored order put the queued message above the answer sent ahead of it
+/// (the TUI's `timelineEntries` sort).
+fn sort_rows(thread: &Value, rows: &mut [(i64, usize, Row)]) {
+    let mut turn_of: HashMap<&str, &str> = HashMap::new();
+    let mut prompts: HashSet<&str> = HashSet::new();
+    for message in thread["messages"].as_array().into_iter().flatten() {
+        if let (Some(id), Some(turn)) = (text(message, &["id"]), text(message, &["turnId"])) {
+            turn_of.insert(id, turn);
+            if text(message, &["role"]) == Some("user") {
+                prompts.insert(id);
+            }
+        }
+    }
+    for list in ["activities", "proposedPlans"] {
+        for item in thread[list].as_array().into_iter().flatten() {
+            let Some(turn) = text(item, &["turnId"]) else {
+                continue;
+            };
+            if let Some(id) = text(item, &["id"]) {
+                turn_of.insert(id, turn);
+            }
+            if let Some(call) = item.get("payload").and_then(|p| text(p, &["toolCallId"])) {
+                turn_of.entry(call).or_insert(turn);
+            }
+        }
+    }
+    let opened: HashSet<(i64, &str)> = rows
+        .iter()
+        .filter(|(_, _, row)| prompts.contains(row.key.as_str()))
+        .filter_map(|(when, _, row)| Some((*when, *turn_of.get(row.key.as_str())?)))
+        .collect();
+    let place = |when: i64, row: &Row| -> u8 {
+        if prompts.contains(row.key.as_str()) {
+            1
+        } else if turn_of
+            .get(row.key.as_str())
+            .is_some_and(|turn| opened.contains(&(when, *turn)))
+        {
+            2
+        } else {
+            0
+        }
+    };
+    rows.sort_by_cached_key(|(when, n, row)| (*when, place(*when, row), *n));
 }
 
 /// Claude's `TodoWrite` and its `TaskCreate`/`TaskUpdate`/`TaskList`/
@@ -1397,6 +1447,34 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["previous", "reply", "restored"]);
+    }
+
+    /// A message queued mid-turn is stored before the reply that turn ends
+    /// with, and is promoted the millisecond that reply lands: it still reads
+    /// below the reply, and its own turn's work below it.
+    #[test]
+    fn a_promoted_prompt_follows_the_reply_it_waited_behind() {
+        let end = "2026-11-16T10:05:00.000Z";
+        let thread = json!({
+            "messages": [
+                {"id": "m1", "role": "user", "text": "first", "turnId": "t1", "createdAt": "2026-11-16T10:00:00.000Z"},
+                {"id": "m2", "role": "user", "text": "queued", "turnId": "t2", "createdAt": "2026-11-16T10:02:00.000Z"},
+                {"id": "m3", "role": "assistant", "text": "answer", "turnId": "t1", "createdAt": end},
+                {"id": "m4", "role": "assistant", "text": "second answer", "turnId": "t2", "createdAt": end},
+            ],
+            "activities": [
+                {"id": "q", "turnId": "t2", "kind": "turn.queued", "createdAt": "2026-11-16T10:02:00.000Z"},
+                {"id": "p", "turnId": "t2", "kind": "turn.promoted", "createdAt": end},
+            ],
+        });
+        let texts: Vec<String> = project(&thread)
+            .into_iter()
+            .filter_map(|row| match row.message {
+                Message::User { text, .. } | Message::Assistant { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["first", "answer", "queued", "second answer"]);
     }
 
     use super::*;
