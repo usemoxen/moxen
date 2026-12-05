@@ -16,16 +16,40 @@ use super::{heading, tasks};
 pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
     let Some(view) = s.source.server().work(id, &Read::Background) else {
-        return tasks::empty(theme);
+        return tasks::empty_state(
+            theme,
+            "background-empty",
+            &moxen_ui::icons::TERMINAL,
+            message("side.running_in_the_background_e706"),
+            message("side.background_commands_monitor_watches_487b"),
+        );
     };
     let Ok(view) = view.as_ref() else {
-        return tasks::empty(theme);
+        return tasks::empty_state(
+            theme,
+            "background-empty",
+            &moxen_ui::icons::TERMINAL,
+            message("side.running_in_the_background_e706"),
+            message("side.background_commands_monitor_watches_487b"),
+        );
     };
     let View::Background(background) = view else {
-        return tasks::empty(theme);
+        return tasks::empty_state(
+            theme,
+            "background-empty",
+            &moxen_ui::icons::TERMINAL,
+            message("side.running_in_the_background_e706"),
+            message("side.background_commands_monitor_watches_487b"),
+        );
     };
     if background.tasks.is_empty() {
-        return tasks::empty(theme);
+        return tasks::empty_state(
+            theme,
+            "background-empty",
+            &moxen_ui::icons::TERMINAL,
+            message("side.running_in_the_background_e706"),
+            message("side.background_commands_monitor_watches_487b"),
+        );
     }
     let mut out = col().key("inspector-background").w_full().gap(10.);
     let running = background

@@ -57,7 +57,13 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let data = s.source.server().inspector(id);
     let delegated = delegated(s, id);
     if delegated.is_empty() && data.agents.is_empty() {
-        return tasks::empty(theme);
+        return tasks::empty_state(
+            theme,
+            "agents-empty",
+            &crate::glyphs::THREAD,
+            message("side.delegated_threads_3be3"),
+            message("side.tasks_this_thread_delegates_5e72"),
+        );
     }
     let permission = s.source.server().permission(id);
     let mut out = col().key("inspector-agents").w_full().gap(4.);

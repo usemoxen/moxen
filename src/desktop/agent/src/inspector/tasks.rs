@@ -15,6 +15,8 @@ use super::status_dot;
 
 /// How wide one segment of the header's progress meter draws.
 const SEGMENT: f32 = 33.;
+/// The tallest the open plan grows before it scrolls.
+const TASKS_MAX_H: f32 = 300.;
 /// The gap between two segments.
 const SEGMENT_GAP: f32 = 3.5;
 
@@ -35,11 +37,6 @@ pub fn section(s: &State, theme: Theme, id: ThreadId) -> El {
         .pt(12.)
         .pb(12.)
         .gap(10.);
-    if !s.inspector.tasks_open {
-        // Collapsed: nothing of the section draws, as the reference's
-        // agents tab shows. The title bar's Tasks chip opens it again.
-        return col().key("inspector-tasks").w_full();
-    }
     let done = data
         .tasks
         .iter()
@@ -65,8 +62,13 @@ pub fn section(s: &State, theme: Theme, id: ThreadId) -> El {
                     .color(t.ink_1),
             )
             .child(text(summary).font(type_::SMALL).color(t.ink_3))
-            .child(el().grow(1.))
-            .child(segments(&data.tasks, t))
+            .child(
+                segments(&data.tasks, t)
+                    .grow(1.)
+                    .min_w(0.)
+                    .max_w(220.)
+                    .ml(8.),
+            )
             .child(
                 button(
                     row().size(20., 20.).center(),
@@ -77,9 +79,16 @@ pub fn section(s: &State, theme: Theme, id: ThreadId) -> El {
                 .fill(rune::Color::TRANSPARENT)
                 .on_press(|s: &mut State| s.inspector.tasks_open = !s.inspector.tasks_open)
                 .child(
-                    icon(&icons::DOWN, 13.)
-                        .color(t.ink_3)
-                        .key("inspector-tasks-chevron"),
+                    icon(
+                        if s.inspector.tasks_open {
+                            &icons::DOWN
+                        } else {
+                            &icons::RIGHT
+                        },
+                        13.,
+                    )
+                    .color(t.ink_3)
+                    .key("inspector-tasks-chevron"),
                 ),
             ),
     );
@@ -124,18 +133,33 @@ pub fn section(s: &State, theme: Theme, id: ThreadId) -> El {
                 ),
         );
     }
-    out = out.child(list);
+    // Collapsed, the header stays as the way back; open, a long plan
+    // scrolls inside the section instead of pushing the tabs away.
+    if s.inspector.tasks_open {
+        out = out.child(
+            col()
+                .key("inspector-tasks-list")
+                .w_full()
+                .max_h(TASKS_MAX_H)
+                .scroll(rune::ScrollSpec::default())
+                .child(list),
+        );
+    }
     out
 }
 
 /// The header's progress meter: one segment per task, its colour the
 /// step's own state — the plan at a glance.
 pub(crate) fn segments(steps: &[moxen_agent_data::work::Step], t: moxen_ui::Palette) -> El {
-    let mut bar = row().key("tasks-progress").gap(SEGMENT_GAP);
+    // The segments share the room the header leaves, so a long plan narrows
+    // them instead of pushing the chevron out of the panel.
+    let mut bar = row().key("tasks-progress").gap(SEGMENT_GAP).justify_end();
     for (at, step) in steps.iter().enumerate() {
         bar = bar.child(
             el().key(format!("tasks-progress-segment-{at}"))
-                .w(SEGMENT)
+                .grow(1.)
+                .min_w(2.)
+                .max_w(SEGMENT)
                 .h(4.)
                 .radius(2.)
                 .fill(segment_color(step.status, t)),
@@ -152,6 +176,44 @@ pub(crate) fn segment_color(status: Status, t: moxen_ui::Palette) -> rune::Color
         Status::Error => t.state_fail,
         _ => t.overlay_hover,
     }
+}
+
+/// A tab with nothing in it yet: what will show here and when, under the
+/// section's own name, as the TUI's panel says it; a bare "none yet" read
+/// as a broken tab.
+pub fn empty_state(
+    theme: Theme,
+    key: &str,
+    glyph: &'static rune::Icon,
+    title: &str,
+    body: &str,
+) -> El {
+    let t = theme.palette();
+    col()
+        .key(key)
+        .w_full()
+        .pt(28.)
+        .pb(16.)
+        .px(16.)
+        .gap(8.)
+        .items_center()
+        .child(
+            row()
+                .size(36., 36.)
+                .center()
+                .radius(18.)
+                .fill(t.overlay_hover)
+                .child(icon(glyph, 17.).color(t.ink_3)),
+        )
+        .child(text(title).font(type_::UI_MEDIUM).color(t.ink_2))
+        .child(
+            text(body)
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .wrap()
+                .align(rune::Align::Center)
+                .max_w(260.),
+        )
 }
 
 /// What the tab says when the thread has no plan yet.
