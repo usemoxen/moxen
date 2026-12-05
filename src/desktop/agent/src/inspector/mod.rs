@@ -188,7 +188,11 @@ pub fn poll(s: &mut State) {
         s.inspector.asked = Some((id, tab));
         match tab {
             Tab::Diff | Tab::Git => source.read_git(id, None),
-            Tab::Context => source.read_context(id),
+            Tab::Context => {
+                source.read_context(id);
+                // The plan windows of the thread's account.
+                source.read_limits();
+            }
             Tab::Agents => source.read_work(id, Read::Delegation),
             Tab::Background => source.read_work(id, Read::Background),
         }

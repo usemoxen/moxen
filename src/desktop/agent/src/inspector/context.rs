@@ -3,11 +3,13 @@
 //! thread's context answer and the usage protection the server reports.
 
 use moxen_agent_data::{
+    catalog::CatalogState,
     language::{self, message},
     model::ThreadId,
+    usage::{CategoryKind, context_shares},
 };
-use moxen_ui::{Theme, tokens::type_};
-use rune::{El, col, el, row, text};
+use moxen_ui::{Palette, Theme, tokens::type_};
+use rune::{Color, El, col, el, row, text};
 
 use crate::State;
 
@@ -45,17 +47,90 @@ fn until(iso: &str) -> String {
     }
 }
 
-/// The category colours, in the palette's own context tokens, in order.
-fn category_color(at: usize, t: moxen_ui::Palette) -> rune::Color {
-    match at {
-        0 => t.ctx_messages,
-        1 => t.ctx_tools,
-        2 => t.ctx_system,
-        3 => t.ctx_mcp,
-        4 => t.ctx_skills,
-        5 => t.ctx_memory,
-        6 => t.ctx_mcp_ins,
-        _ => t.ctx_buffer,
+/// A category's colour, by its name, in the palette's own context tokens:
+/// the same category keeps its colour whatever its rank (the TUI's
+/// `categoryColor`).
+fn category_color(name: &str, kind: CategoryKind, t: Palette) -> Color {
+    match kind {
+        CategoryKind::Free => return t.overlay_pressed,
+        CategoryKind::Buffer => return t.ctx_buffer,
+        CategoryKind::Used => {}
+    }
+    let name = name.to_ascii_lowercase();
+    if name.contains("message") {
+        t.ctx_messages
+    } else if name.contains("mcp") && name.contains("instruction") {
+        t.ctx_mcp_ins
+    } else if name.contains("mcp") {
+        t.ctx_mcp
+    } else if name.contains("system") {
+        t.ctx_system
+    } else if name.contains("reason") || name.contains("think") {
+        t.ctx_memory
+    } else if name.contains("tool") {
+        t.ctx_tools
+    } else if name.contains("skill") {
+        t.ctx_skills
+    } else if name.contains("memory") {
+        t.ctx_memory
+    } else {
+        t.ctx_buffer
+    }
+}
+
+/// A bar whose parts share its width by weight, whatever width the panel
+/// lays it out at: each part grows from nothing by its share.
+fn weighted(key: &str, height: f32, parts: Vec<(f32, Color)>, track: Color) -> El {
+    let mut bar = row()
+        .key(key)
+        .w_full()
+        .h(height)
+        .radius(height / 2.)
+        .clip_rounded(height / 2.)
+        .fill(track);
+    for (weight, color) in parts.into_iter().filter(|(weight, _)| *weight > 0.) {
+        bar = bar.child(el().w(0.).grow(weight).h(height).fill(color));
+    }
+    bar
+}
+
+/// A section: its heading with what it is about beside it, then its body.
+fn section(key: &str, label: &str, meta: Option<&str>, body: El, t: Palette) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .gap(8.)
+        .child(heading(&format!("{key}-head"), label, meta, t))
+        .child(body)
+}
+
+/// A name and a dollar figure on one line.
+fn cost_line(name: &str, cost: Option<f64>, t: Palette) -> El {
+    row()
+        .w_full()
+        .items_center()
+        .gap(8.)
+        .child(
+            text(name)
+                .font(type_::CODE_UI)
+                .color(t.ink_2)
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+        )
+        .child(
+            text(cost.map_or_else(|| "—".to_string(), dollars))
+                .font(type_::UI.features("'tnum' 1"))
+                .color(t.ink_1),
+        )
+}
+
+/// Dollars as the TUI writes them: cents, and more places below a cent.
+fn dollars(cost: f64) -> String {
+    if cost > 0. && cost < 0.01 {
+        format!("${cost:.4}")
+    } else {
+        format!("${cost:.2}")
     }
 }
 
@@ -72,6 +147,8 @@ struct Window {
     live: bool,
     /// Only a live breakdown splits the window; a snapshot totals it.
     categories: Vec<moxen_agent_data::usage::Category>,
+    tools: Vec<moxen_agent_data::usage::ToolShare>,
+    provider_cost: Vec<moxen_agent_data::usage::ProviderCost>,
 }
 
 impl Window {
@@ -97,6 +174,12 @@ impl Window {
             categories: breakdown
                 .map(|breakdown| breakdown.categories.clone())
                 .unwrap_or_default(),
+            tools: breakdown
+                .map(|breakdown| breakdown.tools.clone())
+                .unwrap_or_default(),
+            provider_cost: breakdown
+                .map(|breakdown| breakdown.provider_cost.clone())
+                .unwrap_or_default(),
         })
     }
 }
@@ -118,177 +201,110 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let Some(window) = Window::of(context.as_deref(), usage.as_ref()) else {
         return super::tasks::empty(theme);
     };
-    let mut out = col().key("inspector-context").w_full().gap(12.);
-    {
-        // The headline figure: how full the window is, live or last reading.
-        let percent = window
-            .max
-            .filter(|max| *max > 0)
-            .map(|max| (window.used as f64 / max as f64) * 100.);
-        let mut head = row().w_full().items_center().gap(6.);
-        head = head.child(
-            text(tokens(window.used))
-                .font(type_::UI_MEDIUM)
+    let thread_cost = context.as_ref().and_then(|context| context.cost.clone());
+    let cost = thread_cost
+        .as_ref()
+        .and_then(|cost| cost.total)
+        .or(window.cost);
+    let mut out = col().key("inspector-context").w_full().gap(20.);
+
+    // The window: "210K / 400K · 52% · $17.14", the bar split by category
+    // with the auto-compact mark, and how far that mark is.
+    let max = window.max.filter(|max| *max > 0);
+    let mut figure = vec![tokens(window.used)];
+    let mut rest = match max {
+        Some(max) => format!(
+            "/ {} · {}%",
+            tokens(max),
+            (window.used as f64 / max as f64 * 100.).round() as i64
+        ),
+        None => message("side.tokens_in_context_be58").trim().to_string(),
+    };
+    if let Some(cost) = cost {
+        rest.push_str(&format!(" · {}", dollars(cost)));
+    }
+    figure.push(rest);
+    let head = row()
+        .w_full()
+        .items_end()
+        .gap(6.)
+        .child(
+            text(&figure[0])
+                .font(type_::TITLE.features("'tnum' 1"))
                 .color(t.ink_1),
+        )
+        .child(
+            text(&figure[1])
+                .font(type_::SMALL.features("'tnum' 1"))
+                .color(t.ink_3)
+                .pb(2.),
         );
-        match (window.max, percent) {
-            (Some(max), Some(percent)) => {
-                head = head.child(
-                    text(language::fill(
-                        "side.ofMax",
-                        &[
-                            ("{max}", &tokens(max)),
-                            ("{percent}", &format!("{}", percent.round() as i64)),
-                        ],
-                    ))
-                    .font(type_::SMALL)
-                    .color(t.ink_3),
-                );
-            }
-            _ => {
-                head = head.child(
-                    text(message("side.tokens_in_context_be58").trim())
-                        .font(type_::SMALL)
-                        .color(t.ink_3),
-                );
-            }
-        }
-        head = head.child(el().grow(1.)).child(
-            text(if window.live {
-                language::desktop("live", "live")
-            } else {
-                message("side.last_reading_d532")
-            })
-            .font(type_::SMALL)
-            .color(t.ink_3),
-        );
-        out = out.child(
-            col()
-                .w_full()
-                .gap(6.)
-                .child(heading(
-                    "context-usage",
-                    message("side.context_usage_5621"),
-                    None,
-                    t,
-                ))
-                .child(head),
-        );
-        // The window as one stacked bar: each category its own colour, with
-        // the auto-compact threshold marked where the server puts it. A
-        // reading that totals the window without splitting it fills the bar
-        // as one.
-        if let Some(max) = window.max.filter(|max| *max > 0) {
-            let width: f32 = 356.;
-            let scale = max as f32;
-            let mut bar = row()
-                .key("context-bar")
-                .w_full()
-                .h(8.)
-                .radius(4.)
-                .fill(t.overlay_pressed);
-            if window.categories.is_empty() {
-                let cells = (width * window.used as f32 / scale).clamp(0., width);
-                if cells > 0. {
-                    bar = bar.child(
-                        el().key("context-bar-used")
-                            .h(8.)
-                            .w(cells)
-                            .fill(t.ctx_messages),
-                    );
-                }
-            }
-            for (index, category) in window.categories.iter().enumerate() {
-                let cells = (width * category.tokens as f32 / scale).round();
-                if cells > 0. {
-                    bar = bar.child(el().h(8.).w(cells).fill(category_color(index, t)));
-                }
-            }
-            if let Some(threshold) = window.threshold.filter(|value| *value > 0) {
-                let x = (width * threshold as f32 / scale).min(width - 2.);
-                bar = bar.child(
-                    el().key("context-threshold")
-                        .absolute(x, 0.)
-                        .w(2.)
-                        .h(8.)
-                        .radius(1.)
-                        .fill(t.state_wait),
-                );
-            }
-            out = out.child(bar);
-        }
-        // The categories, each with its own colour and its share.
-        if !window.categories.is_empty() {
-            let mut list = col().w_full().gap(4.);
-            for (index, category) in window.categories.iter().enumerate() {
-                list = list.child(
-                    row()
-                        .key(format!(
-                            "context-category-{}",
-                            category.name.replace(' ', "-")
-                        ))
-                        .w_full()
-                        .items_center()
-                        .gap(8.)
-                        .child(el().size(8., 8.).radius(2.).fill(category_color(index, t)))
-                        .child(
-                            text(category.name.trim())
-                                .font(type_::UI)
-                                .color(t.ink_2)
-                                .grow(1.)
-                                .min_w(0.)
-                                .wrap(),
-                        )
-                        .child(
-                            text(tokens(category.tokens))
-                                .font(type_::SMALL)
-                                .color(t.ink_3),
-                        ),
-                );
-            }
-            out = out.child(
-                col()
+    let mut usage_body = col().w_full().gap(8.).child(head);
+    let shares = context_shares(&window.categories, max, window.used);
+    if let Some(max) = max {
+        let parts: Vec<(f32, Color)> = if shares.is_empty() {
+            vec![(window.used as f32, t.ctx_messages)]
+        } else {
+            shares
+                .iter()
+                .filter(|share| share.kind != CategoryKind::Free)
+                .map(|share| {
+                    (
+                        share.tokens as f32,
+                        category_color(share.name, share.kind, t),
+                    )
+                })
+                .collect()
+        };
+        let filled: f32 = parts.iter().map(|(weight, _)| weight).sum();
+        let mut parts = parts;
+        parts.push(((max as f32 - filled).max(0.), Color::TRANSPARENT));
+        let mut bar = col()
+            .w_full()
+            .child(weighted("context-bar", 10., parts, t.overlay_pressed));
+        if let Some(threshold) = window.threshold.filter(|value| *value > 0 && *value < max) {
+            // The mark sits at the threshold's share of the bar.
+            bar = bar.child(
+                row()
+                    .key("context-threshold")
+                    .absolute(0., -2.)
                     .w_full()
-                    .gap(6.)
-                    .child(heading(
-                        "context-categories",
-                        message("side.usage_by_category_5014"),
-                        None,
-                        t,
-                    ))
-                    .child(list),
+                    .h(14.)
+                    .child(el().w(0.).grow(threshold as f32))
+                    .child(el().w(2.).h(14.).radius(1.).fill(t.state_wait))
+                    .child(el().w(0.).grow((max - threshold) as f32)),
             );
         }
-        // The compaction line: what the server says it will do, and the
-        // button that asks for it now.
+        usage_body = usage_body.child(bar);
         if let Some(threshold) = window.threshold.filter(|value| *value > 0) {
-            let line = language::fill("side.autoCompactsAt", &[("{at}", &tokens(threshold))]);
-            out = out.child(
+            let to_go = (threshold - window.used).max(0);
+            usage_body = usage_body.child(
                 row()
                     .key("context-compaction")
                     .w_full()
                     .items_center()
                     .gap(8.)
-                    .px(10.)
-                    .py(8.)
-                    .radius(6.)
-                    .fill(t.surface_sunk)
                     .child(
-                        text(line.trim())
-                            .font(type_::SMALL)
-                            .color(t.ink_2)
-                            .grow(1.)
-                            .min_w(0.)
-                            .wrap(),
+                        text(format!(
+                            "{}{}",
+                            language::fill("side.autoCompactsAt", &[("{at}", &tokens(threshold))]),
+                            language::fill("side.toGo", &[("{count}", &tokens(to_go))])
+                        ))
+                        .font(type_::SMALL)
+                        .color(t.ink_3)
+                        .grow(1.)
+                        .min_w(0.)
+                        .wrap(),
                     )
                     .child(
                         moxen_ui::controls::button(
-                            row().h(24.).px(8.).items_center().radius(6.),
+                            row().h(24.).px(10.).items_center().radius(12.),
                             "context-compact",
                             language::desktop("Compact now", "Compactar ya"),
                             t,
                         )
-                        .fill(t.surface_raised_2)
+                        .fill(t.overlay_hover)
+                        .border(1., t.line_1)
                         // The `/compact` maintenance turn: the thread's own
                         // source carries it, and reads its rows back.
                         .on_press(move |s: &mut State| s.source.server_mut().compact(id))
@@ -300,93 +316,266 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
                     ),
             );
         }
-        // The cost of the thread's turns: its own priced turns where the
-        // server priced them, the window's own figure where it did not.
-        let cost = context
-            .as_ref()
-            .and_then(|context| context.cost.as_ref())
-            .and_then(|cost| cost.total)
-            .or(window.cost);
-        if let Some(cost) = cost {
-            out = out.child(
+    }
+    out = out.child(section(
+        "context-usage",
+        message("side.context_usage_5621"),
+        Some(if window.live {
+            language::desktop("live", "en vivo")
+        } else {
+            message("side.last_reading_d532")
+        }),
+        usage_body,
+        t,
+    ));
+
+    // The categories with their share of the window, buffer and free last.
+    if !shares.is_empty() {
+        let mut list = col().w_full().gap(6.);
+        for share in &shares {
+            let quiet = share.kind != CategoryKind::Used;
+            list = list.child(
                 row()
+                    .key(format!("context-category-{}", share.name.replace(' ', "-")))
                     .w_full()
                     .items_center()
                     .gap(8.)
-                    .child(text(message("side.cost")).font(type_::UI).color(t.ink_2))
-                    .child(el().grow(1.))
                     .child(
-                        text(format!("${cost:.2}"))
-                            .font(type_::UI_MEDIUM)
-                            .color(t.ink_1),
-                    ),
-            );
-        }
-    }
-    // The plan windows: what protection says is left, per provider.
-    if let Some(protection) = s.source.server().protection()
-        && !protection.forecasts.is_empty()
-    {
-        let mut list = col().w_full().gap(8.);
-        for forecast in &protection.forecasts {
-            let percent = (forecast.used_percent.clamp(0., 100.) / 100.).min(1.);
-            let high = forecast.used_percent > 55.;
-            list = list.child(
-                col()
-                    .key(format!("context-plan-{}", forecast.label.replace(' ', "-")))
-                    .w_full()
-                    .gap(4.)
-                    .child(
-                        row()
-                            .w_full()
-                            .items_center()
-                            .gap(8.)
-                            .child(
-                                text(forecast.label.trim())
-                                    .font(type_::UI)
-                                    .color(t.ink_2)
-                                    .grow(1.)
-                                    .min_w(0.)
-                                    .wrap(),
-                            )
-                            .child(
-                                text(format!("{}%", forecast.used_percent.round()))
-                                    .font(type_::SMALL)
-                                    .color(if high { t.state_wait_ink } else { t.ink_3 }),
-                            )
-                            .children(forecast.resets_at.as_deref().map(|reset| {
-                                text(format!("· {}", until(reset)))
-                                    .font(type_::SMALL)
-                                    .color(t.ink_3)
-                            })),
+                        el().size(8., 8.)
+                            .radius(2.)
+                            .fill(category_color(share.name, share.kind, t))
+                            .border(
+                                if share.kind == CategoryKind::Free {
+                                    1.
+                                } else {
+                                    0.
+                                },
+                                t.line_2,
+                            ),
                     )
                     .child(
-                        row()
-                            .w_full()
-                            .h(4.)
-                            .radius(2.)
-                            .fill(t.overlay_pressed)
-                            .child(
-                                el().h(4.)
-                                    .w((356f32 * percent as f32).min(356.))
-                                    .radius(2.)
-                                    .fill(if high { t.state_wait } else { t.accent }),
-                            ),
+                        text(share.name.trim())
+                            .font(type_::UI)
+                            .color(if quiet { t.ink_3 } else { t.ink_2 })
+                            .grow(1.)
+                            .min_w(0.)
+                            .truncate(),
+                    )
+                    .child(
+                        text(tokens(share.tokens))
+                            .font(type_::SMALL.features("'tnum' 1"))
+                            .color(t.ink_2),
+                    )
+                    .child(
+                        text(format!("{:.1}%", share.percent))
+                            .font(type_::SMALL.features("'tnum' 1"))
+                            .color(t.ink_3)
+                            .w(44.)
+                            .align(rune::Align::End),
                     ),
             );
         }
-        out = out.child(
-            col()
-                .w_full()
-                .gap(6.)
-                .child(heading(
-                    "context-plans",
-                    message("side.plan_usage_48f7"),
-                    None,
-                    t,
+        out = out.child(section(
+            "context-categories",
+            message("side.usage_by_category_5014"),
+            None,
+            list,
+            t,
+        ));
+    }
+
+    // The tools whose results weigh most, as bars against the heaviest.
+    if !window.tools.is_empty() {
+        let mut tools = window.tools.clone();
+        tools.sort_by_key(|tool| std::cmp::Reverse(tool.tokens));
+        let top = tools.first().map_or(1, |tool| tool.tokens.max(1));
+        let mut list = col().w_full().gap(6.);
+        for tool in tools.iter().take(5) {
+            list = list.child(
+                row()
+                    .key(format!("context-tool-{}", tool.name))
+                    .w_full()
+                    .items_center()
+                    .gap(10.)
+                    .child(
+                        text(&tool.name)
+                            .font(type_::CODE_UI)
+                            .color(t.ink_2)
+                            .w(104.)
+                            .truncate(),
+                    )
+                    .child(el().grow(1.).min_w(0.).child(weighted(
+                        &format!("context-tool-bar-{}", tool.name),
+                        6.,
+                        vec![
+                            (tool.tokens as f32, t.ctx_tools),
+                            ((top - tool.tokens) as f32, Color::TRANSPARENT),
+                        ],
+                        t.overlay_pressed,
+                    )))
+                    .child(
+                        text(tokens(tool.tokens))
+                            .font(type_::SMALL.features("'tnum' 1"))
+                            .color(t.ink_3)
+                            .w(44.)
+                            .align(rune::Align::End),
+                    ),
+            );
+        }
+        out = out.child(section(
+            "context-tools",
+            message("side.heaviest_tools_a33c"),
+            None,
+            list,
+            t,
+        ));
+    }
+
+    // What the thread's turns cost, by model: the API-equivalent price.
+    if let Some(thread_cost) = thread_cost
+        .as_ref()
+        .filter(|cost| !cost.by_model.is_empty())
+    {
+        let mut list = col().w_full().gap(6.);
+        for model in &thread_cost.by_model {
+            list = list.child(cost_line(&model.model, model.cost, t));
+        }
+        if thread_cost.unpriced_turns > 0 {
+            list = list.child(
+                text(language::fill(
+                    "side.costPartial",
+                    &[("{count}", &thread_cost.unpriced_turns.to_string())],
                 ))
-                .child(list),
-        );
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .wrap(),
+            );
+        }
+        out = out.child(section(
+            "context-cost",
+            message("side.costByModel"),
+            Some(message("side.apiEquivalent")),
+            list,
+            t,
+        ));
+    }
+
+    // The provider's own session spend, as it reports it.
+    let selection = s.source.server().selection(id);
+    let provider_name =
+        selection
+            .as_ref()
+            .and_then(|selection| match s.source.server().catalog() {
+                CatalogState::Ready(catalog) => catalog
+                    .provider(&selection.instance)
+                    .map(|provider| provider.name.clone()),
+                _ => None,
+            });
+    if !window.provider_cost.is_empty() {
+        let mut list = col().w_full().gap(6.);
+        if let Some(name) = &provider_name {
+            list = list.child(
+                text(language::fill(
+                    "side.providerCostSplit",
+                    &[("{name}", name)],
+                ))
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .wrap(),
+            );
+        }
+        for model in &window.provider_cost {
+            list = list.child(cost_line(&model.model, Some(model.cost), t));
+        }
+        let total = window.cost.map(dollars);
+        out = out.child(section(
+            "context-session",
+            message("side.currentSession"),
+            total.as_deref(),
+            list,
+            t,
+        ));
+    }
+
+    // The plan windows of the thread's own account: how much is used and
+    // when each resets.
+    let limits = s.source.server().limits();
+    let windows = selection.as_ref().and_then(|selection| {
+        limits
+            .as_ref()
+            .and_then(|limits| limits.for_instance(&selection.instance))
+            .map(|limits| limits.windows.clone())
+            .filter(|windows| !windows.is_empty())
+            .or_else(|| match s.source.server().catalog() {
+                CatalogState::Ready(catalog) => catalog
+                    .provider(&selection.instance)
+                    .and_then(|provider| provider.usage_limits.as_ref())
+                    .map(|limits| limits.windows.clone()),
+                _ => None,
+            })
+    });
+    if let Some(windows) = windows.filter(|windows| !windows.is_empty()) {
+        let mut list = col().w_full().gap(8.);
+        for window in &windows {
+            let used = window.used_percent.clamp(0., 100.);
+            let color = if used >= 90. {
+                t.state_fail
+            } else if used >= 60. {
+                t.state_wait
+            } else {
+                t.accent
+            };
+            list = list.child(
+                row()
+                    .key(format!("context-plan-{}", window.id))
+                    .w_full()
+                    .items_center()
+                    .gap(10.)
+                    .child(
+                        text(window.label.trim())
+                            .font(type_::UI)
+                            .color(t.ink_2)
+                            .w(72.)
+                            .truncate(),
+                    )
+                    .child(el().grow(1.).min_w(0.).child(weighted(
+                        &format!("context-plan-bar-{}", window.id),
+                        6.,
+                        vec![
+                            (used as f32, color),
+                            ((100. - used) as f32, Color::TRANSPARENT),
+                        ],
+                        t.overlay_pressed,
+                    )))
+                    .child(
+                        text(format!("{}%", used.round()))
+                            .font(type_::SMALL.features("'tnum' 1"))
+                            .color(t.ink_2)
+                            .w(36.)
+                            .align(rune::Align::End),
+                    )
+                    .child(
+                        text(
+                            window
+                                .resets_at
+                                .as_deref()
+                                .map(|reset| format!("↻ {}", until(reset)))
+                                .unwrap_or_default(),
+                        )
+                        .font(type_::SMALL.features("'tnum' 1"))
+                        .color(t.ink_3)
+                        .w(64.)
+                        .align(rune::Align::End),
+                    ),
+            );
+        }
+        out = out.child(section(
+            "context-plans",
+            message("side.plan_usage_48f7"),
+            provider_name.as_deref(),
+            list,
+            t,
+        ));
     }
     out
 }
