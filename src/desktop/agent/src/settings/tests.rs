@@ -565,14 +565,14 @@ fn the_rail_files_its_pages_the_way_the_tui_does() {
         "Git and forges",
         "PROVIDERS",
         "Overview",
+        // A provider with one account lists no child: the account is the
+        // provider itself.
         "Claude Code",
-        "Personal",
         "OpenCode",
         "Codex",
         "Antigravity",
         "Mistral Vibe",
         "ChatGPT",
-        "Work",
         "ACP",
         "ACP",
         "MOXEN HARNESS",
@@ -710,4 +710,44 @@ fn dormant_children_cannot_change_and_reset_only_touches_this_page() {
             .any(|v| v.section == "sessions" && v.modified())
     );
     assert_eq!(setting(&rt, "providers.codex.model"), "gpt-6-sol");
+}
+
+/// A switch left unset shows the value in force for it, as the TUI's
+/// "Default (On)" reads: a provider's Memory switch that follows the
+/// global On drew Off on the desktop.
+#[test]
+fn an_unset_switch_shows_the_value_in_force() {
+    use moxen_agent_data::settings::{Effective, SettingKind, SettingValue, SettingView};
+    let view = |value: SettingValue, effective: Option<bool>| SettingView {
+        key: "providers.claude.memory".into(),
+        label: "Memory".into(),
+        description: String::new(),
+        section: String::new(),
+        group: None,
+        kind: SettingKind::Boolean,
+        default: SettingValue::Unset,
+        applies_at: None,
+        hidden: false,
+        visible_when: None,
+        value,
+        explicit: false,
+        unavailable: None,
+        effective: effective.map(|on| Effective {
+            value: SettingValue::Flag(on),
+            label: String::new(),
+            origin: None,
+        }),
+        in_force: None,
+        items: Vec::new(),
+        order: Vec::new(),
+        shipped_prices: Default::default(),
+    };
+    use super::render::switch_checked;
+    assert!(switch_checked(&view(SettingValue::Unset, Some(true))));
+    assert!(!switch_checked(&view(SettingValue::Unset, Some(false))));
+    assert!(!switch_checked(&view(
+        SettingValue::Flag(false),
+        Some(true)
+    )));
+    assert!(switch_checked(&view(SettingValue::Flag(true), None)));
 }

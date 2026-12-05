@@ -563,7 +563,13 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 continue;
             }
             for section in sections {
-                let selected = ui.page == section;
+                // A lone account's page belongs to its provider's row.
+                let lone_account = section.strip_prefix("provider:").is_some_and(|kind| {
+                    let own: Vec<_> = accounts.iter().filter(|a| a.kind == kind).collect();
+                    own.len() == 1
+                        && ui.page.strip_prefix("account:") == Some(own[0].instance_id.as_str())
+                });
+                let selected = ui.page == section || lone_account;
                 let label = nav_label(&section).to_string();
                 let key = format!("settings-nav-{section}");
                 let page = section.clone();
@@ -600,10 +606,14 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                             .color(if selected { t.ink_1 } else { t.ink_2 }),
                     ),
                 );
-                for account in accounts
+                // A provider's accounts nest under it only when there is a
+                // choice to make: a lone account is the provider itself, and
+                // a "Default" child under it only asked what it was for.
+                let own: Vec<_> = accounts
                     .iter()
                     .filter(|a| section.strip_prefix("provider:") == Some(&a.kind))
-                {
+                    .collect();
+                for account in own.iter().filter(|_| own.len() > 1) {
                     let page = format!("account:{}", account.instance_id);
                     let chosen = ui.page == page;
                     group_el = group_el.child(
@@ -681,7 +691,19 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
             .iter()
             .find(|a| a.instance_id == id)
     });
-    let section = account.map_or_else(|| nav_label(&ui.page), |a| a.label.as_str());
+    // A lone account is its provider: its page reads by the provider's name.
+    let lone = account.is_some_and(|a| {
+        accounts
+            .as_deref()
+            .and_then(|r| r.as_ref().ok())
+            .is_some_and(|all| all.iter().filter(|b| b.kind == a.kind).count() == 1)
+    });
+    let provider_page = account.map(|a| format!("provider:{}", a.kind));
+    let section = match (account, lone) {
+        (Some(_), true) => nav_label(provider_page.as_deref().unwrap_or_default()),
+        (Some(a), false) => a.label.as_str(),
+        (None, _) => nav_label(&ui.page),
+    };
     let sub = ui
         .editor
         .as_ref()
@@ -698,8 +720,13 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         },
         |v| v.label.as_str(),
     );
-    let parent =
-        account.map(|a| format!("Providers › {}", nav_label(&format!("provider:{}", a.kind))));
+    let parent = account.map(|a| {
+        if lone {
+            "Providers".to_string()
+        } else {
+            format!("Providers › {}", nav_label(&format!("provider:{}", a.kind)))
+        }
+    });
     let eyebrow = if parent.is_some() {
         parent.as_deref()
     } else if sub.is_some() {
@@ -758,7 +785,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         .self_center()
         .gap(12.)
         .px(28.)
-        .pt(6.)
+        .pt(18.)
         .pb(40.);
     if ui.snapshot(s.source.server()).is_none() {
         inner = inner.child(

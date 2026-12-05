@@ -47,7 +47,7 @@ pub fn page_header(
     col()
         .key("settings-head")
         .w_full()
-        .h(64.)
+        .h(76.)
         .child(
             row()
                 .w_full()

@@ -421,42 +421,31 @@ fn preset_field(
 /// is set here.
 fn switch_control(ui: &Ui, view: &SettingView, theme: Theme) -> El {
     let key = view.key.clone();
-    let tristate = view.default == SettingValue::Unset;
-    let checked = matches!(view.value, SettingValue::Flag(true));
-    let mut switch = rune_kit::Switch::new(checked)
+    // A setting left unset shows what is in force: the value it inherits
+    // (a provider's switch follows the global one, as the TUI's "Default
+    // (On)" reads), not Off. Flipping it writes the opposite of what shows;
+    // the page's Reset takes it back to following the default.
+    let checked = switch_checked(view);
+    let switch = rune_kit::Switch::new(checked)
         .hide_label()
-        .label(view.label.clone());
-    if tristate {
-        switch = switch.on_toggle(move |s: &mut State| {
-            let next = match current_of(s, &key) {
-                Some(current) if current == "true" => "false",
-                Some(current) if current == "false" => "",
-                _ => "true",
-            };
+        .label(view.label.clone())
+        .on_toggle(move |s: &mut State| {
+            let next = if checked { "false" } else { "true" };
             s.settings.set(s.source.server_mut(), &key, next);
         });
-    } else {
-        switch = switch.on_toggle(move |s: &mut State| {
-            let next = if current_of(s, &key) == Some("true".into()) {
-                "false"
-            } else {
-                "true"
-            };
-            s.settings.set(s.source.server_mut(), &key, next);
-        });
-    }
     let _ = ui;
     switch.build(&moxen_ui::kit::kit(theme))
 }
 
-fn current_of(s: &State, key: &str) -> Option<String> {
-    let arc = s.settings.snapshot(s.source.server())?;
-    let snapshot = match arc.as_ref() {
-        Ok(snapshot) => snapshot,
-        Err(_) => return None,
-    };
-    let value = snapshot.find(key)?.value.wire();
-    (!value.is_empty()).then_some(value)
+/// Whether a switch shows On: its own value, else the value in force for it.
+pub(crate) fn switch_checked(view: &SettingView) -> bool {
+    match &view.value {
+        SettingValue::Flag(on) => *on,
+        _ => match view.effective.as_ref().map(|effective| &effective.value) {
+            Some(SettingValue::Flag(on)) => *on,
+            _ => matches!(view.default, SettingValue::Flag(true)),
+        },
+    }
 }
 
 /// A short three-way choice reads as a segmented control, the way the
