@@ -16,7 +16,7 @@ use rune::{
 use crate::{
     MOD, SIDEBAR,
     fixtures::{Snapshot, Thread},
-    state::{Picker, State, View},
+    state::{State, View},
     stats_view, words,
 };
 
@@ -544,38 +544,156 @@ fn settled_families(snap: &Snapshot, rows: &[usize]) -> usize {
         .count()
 }
 
+/// The funnel's menu: grouping, then one project, one state and one provider
+/// to keep. Each pick replaces that filter; picking the "any" item clears it.
+fn filter_menu(s: &mut State, tx: &mut rune::Tx) {
+    use crate::state::StatusFilter;
+    use rune::{PopupItem, PopupMenu};
+    let snap = s.source.snapshot();
+    let mut projects = PopupMenu::new().item(
+        PopupItem::new("project-any", words::any_project()).checked(s.filter_project.is_none()),
+    );
+    let live = |i: usize| {
+        snap.threads
+            .iter()
+            .any(|th| th.project == i && th.parent.is_none() && !th.settled)
+    };
+    for (i, project) in snap.projects.iter().enumerate().filter(|(i, _)| live(*i)) {
+        projects = projects.item(
+            PopupItem::new(format!("project-{i}"), project.name.clone())
+                .checked(s.filter_project == Some(i)),
+        );
+    }
+    let statuses = PopupMenu::new()
+        .item(PopupItem::new("status-any", words::any_status()).checked(s.filter_status.is_none()))
+        .separator()
+        .items(
+            [
+                (
+                    StatusFilter::Running,
+                    "status-running",
+                    words::running_label(),
+                ),
+                (
+                    StatusFilter::Waiting,
+                    "status-waiting",
+                    words::needs_you_label(),
+                ),
+                (StatusFilter::Done, "status-done", words::done_label()),
+            ]
+            .map(|(f, id, title)| PopupItem::new(id, title).checked(s.filter_status == Some(f))),
+        );
+    let mut names: Vec<&str> = snap
+        .threads
+        .iter()
+        .filter(|th| !th.settled && !th.provider.is_empty())
+        .map(|th| th.provider.as_str())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut providers = PopupMenu::new().item(
+        PopupItem::new("provider-any", words::any_provider()).checked(s.filter_provider.is_none()),
+    );
+    for name in &names {
+        providers = providers.item(
+            PopupItem::new(format!("provider:{name}"), (*name).to_string())
+                .checked(s.filter_provider.as_deref() == Some(*name)),
+        );
+    }
+    let menu = PopupMenu::new()
+        .item(
+            PopupItem::new("group", words::group_by_project()).checked(s.filter == View::Projects),
+        )
+        .separator()
+        .submenu(words::projects(), projects)
+        .submenu(words::status_label(), statuses)
+        .submenu(words::provider_label(), providers);
+    tx.popup_menu(menu, "filter", |s: &mut State, picked, _| {
+        let Some(picked) = picked else { return };
+        match picked {
+            "group" => {
+                s.filter = if s.filter == View::Projects {
+                    View::All
+                } else {
+                    View::Projects
+                }
+            }
+            "project-any" => s.filter_project = None,
+            "status-any" => s.filter_status = None,
+            "status-running" => s.filter_status = Some(StatusFilter::Running),
+            "status-waiting" => s.filter_status = Some(StatusFilter::Waiting),
+            "status-done" => s.filter_status = Some(StatusFilter::Done),
+            "provider-any" => s.filter_provider = None,
+            other => {
+                if let Some(at) = other.strip_prefix("project-") {
+                    s.filter_project = at.parse().ok();
+                } else if let Some(name) = other.strip_prefix("provider:") {
+                    s.filter_provider = Some(name.to_string());
+                }
+            }
+        }
+    });
+}
+
 pub fn view(s: &State, theme: Theme, leading: f32) -> El {
     let t = theme.palette();
     let snap = s.source.snapshot();
-    let mut tabs = row()
+    let filtering =
+        s.filter_project.is_some() || s.filter_status.is_some() || s.filter_provider.is_some();
+    // The list's heading, with the funnel at its end: grouping and every
+    // filter live in one menu instead of three fixed tabs.
+    let mut heading = row()
         .w_full()
+        .h(36.)
+        .mt(6.)
+        .pl(10.)
+        .pr(2.)
         .items_center()
-        .gap(3.)
-        .h(58.)
-        .border_sides([1., 0., 0., 0.], t.line_1);
-    for (filter, name, key) in [
-        (View::All, words::all(), "filter-all"),
-        (View::Projects, words::projects(), "filter-projects"),
-        (View::Current, words::this_project(), "filter-current"),
-    ] {
-        let active = s.filter == filter;
-        let tab = controls::button(row().h(26.).px(10.).center(), key, name, t)
-            .role("tab")
-            .radius(radius::FULL)
-            .checked(active)
-            .fill(if active {
-                t.overlay_selected
-            } else {
-                Color::TRANSPARENT
-            })
-            .child(
-                text(name)
-                    .font(type_::SMALL)
-                    .color(if active { t.ink_1 } else { t.ink_3 }),
+        .gap(6.)
+        .border_sides([1., 0., 0., 0.], t.line_1)
+        .child(
+            text(words::threads())
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .grow(1.),
+        );
+    if filtering {
+        heading = heading.child(
+            controls::button(
+                row().h(22.).px(8.).center(),
+                "clear-filters",
+                words::clear_filters(),
+                t,
             )
-            .on_press(move |s: &mut State| s.filter = filter);
-        tabs = tabs.child(tab);
+            .radius(radius::FULL)
+            .child(
+                text(words::clear_filters())
+                    .font(type_::MICRO)
+                    .color(t.accent_ink),
+            )
+            .on_press(|s: &mut State| {
+                s.filter_project = None;
+                s.filter_status = None;
+                s.filter_provider = None;
+            }),
+        );
     }
+    let tabs = heading.child(
+        controls::button(
+            row().size(26., 26.).center(),
+            "filter",
+            words::filter_threads(),
+            t,
+        )
+        .help(words::filter_threads())
+        .fill(if filtering {
+            t.accent_soft
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(icon(&icons::FILTER, 14.).color(if filtering { t.accent_ink } else { t.ink_2 }))
+        .on_press_tx(filter_menu),
+    );
     let mut list = col()
         .key("sidebar-scroll")
         .w_full()
@@ -600,11 +718,27 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         snap.threads
             .iter()
             .filter(|thread| thread.parent.is_none() && !thread.settled)
+            .filter(|thread| s.filter_project.is_none_or(|p| thread.project == p))
+            .filter(|thread| s.filter_status.is_none_or(|f| f.holds(thread.status)))
+            .filter(|thread| {
+                s.filter_provider
+                    .as_deref()
+                    .is_none_or(|p| thread.provider == p)
+            })
     };
+    if filtering && roots().next().is_none() {
+        list = list.child(
+            text(words::no_thread_matches_filter())
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .px(10.)
+                .py(8.),
+        );
+    }
     match s.filter {
-        View::All | View::Current => {
-            for thread in roots().filter(|th| s.filter == View::All || th.project == s.project) {
-                list = list.child(thread_family(s, thread, t, s.filter == View::All));
+        View::All => {
+            for thread in roots() {
+                list = list.child(thread_family(s, thread, t, true));
             }
         }
         View::Projects => {
@@ -653,8 +787,10 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
     }
     let section = settled_rows(snap);
     let settled_count = settled_families(snap, &section);
+    // The Settled section's own row, full width over the window's two
+    // controls, so it never squeezes in beside them.
     let settled = controls::button(
-        row().grow(1.).items_center().h(32.).gap(8.).px(6.),
+        row().w_full().items_center().h(32.).gap(8.).px(10.),
         "settled",
         words::settled(),
         t,
@@ -668,8 +804,8 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
             .grow(1.),
     )
     .child(
-        text(format!("· {}", words::thread_count(settled_count)))
-            .font(type_::UI.features("'tnum' 1"))
+        text(words::thread_count(settled_count))
+            .font(type_::SMALL.features("'tnum' 1"))
             .color(t.ink_3),
     )
     .child(
@@ -688,32 +824,38 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
     // identity across the section opening (a key, so Rune matches the row it
     // already has instead of fading in a new one), and their own layout
     // changes land at once rather than sliding on the default spring.
-    let controls = row()
+    let controls = col()
         .key("sidebar-footer-controls")
-        .h(43.)
         .w_full()
-        .items_center()
-        .gap(3.)
         .px(10.)
+        .pt(4.)
+        .pb(8.)
+        .gap(2.)
         .motion(Spring::NONE)
         .child(settled)
         .child(
-            controls::icon_button(
-                "stats",
-                language::desktop("Stats", "Estadísticas"),
-                &icons::CHART,
-                t,
-                true,
-            )
-            .on_press(stats_view::toggle),
-        )
-        .child(
-            controls::icon_button("settings", "Settings", &icons::GEAR, t, true).on_press_tx(
-                |s: &mut State, tx| {
-                    s.settings.toggle(s.source.server_mut());
-                    tx.focus_when_shown("settings-search", false);
-                },
-            ),
+            row()
+                .w_full()
+                .h(32.)
+                .items_center()
+                .gap(2.)
+                .child(
+                    controls::icon_button("settings", "Settings", &icons::GEAR, t, true)
+                        .on_press_tx(|s: &mut State, tx| {
+                            s.settings.toggle(s.source.server_mut());
+                            tx.focus_when_shown("settings-search", false);
+                        }),
+                )
+                .child(
+                    controls::icon_button(
+                        "stats",
+                        language::desktop("Stats", "Estadísticas"),
+                        &icons::CHART,
+                        t,
+                        true,
+                    )
+                    .on_press(stats_view::toggle),
+                ),
         );
     let mut footer = col()
         .key("sidebar-footer")
@@ -825,7 +967,10 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                         t,
                         false,
                     )
-                    .on_press(|s: &mut State| s.toggle_picker(Picker::Search)),
+                    .on_press(|s: &mut State| {
+                        s.palette.show(s.source.server_mut());
+                        s.palette.tab = crate::palette::Tab::Threads;
+                    }),
                 )
                 .child(el().h(4.))
                 .child(tabs),
@@ -883,7 +1028,7 @@ mod tests {
             .filter_map(|element| element.text)
             .collect();
         assert!(
-            texts.iter().any(|text| text == "· 23 threads"),
+            texts.iter().any(|text| text == "23 threads"),
             "the count reads with its unit"
         );
         assert!(
@@ -923,7 +1068,7 @@ mod tests {
             .filter_map(|element| element.text)
             .collect();
         assert!(
-            texts.iter().any(|text| text == "· 1196 threads"),
+            texts.iter().any(|text| text == "1196 threads"),
             "the footer counts the fixture's 1,196 families, not its 1,360 threads"
         );
     }
@@ -1071,5 +1216,26 @@ mod tests {
                 .filter(|t| t.id.starts_with("live-"))
                 .all(|t| t.settled)
         );
+    }
+
+    /// The funnel's state filter keeps the threads in that state and no
+    /// others; clearing it brings the rest back.
+    #[test]
+    fn the_funnel_keeps_threads_in_the_picked_state() {
+        let mut state = State::over(Box::new(crate::fixtures::Fixtures::settled()));
+        state.filter_status = Some(crate::state::StatusFilter::Waiting);
+        let mut rt = runtime(state);
+        assert_eq!(
+            count(&rt, "thread-live-stream"),
+            0,
+            "a running thread is filtered out"
+        );
+        assert!(
+            count(&rt, "clear-filters") == 1,
+            "and the heading offers to clear it"
+        );
+        rt.update(|s, _| s.filter_status = None);
+        rt.frame(1. / 60.);
+        assert_eq!(count(&rt, "thread-live-stream"), 1);
     }
 }

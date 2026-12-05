@@ -54,7 +54,6 @@ pub enum Picker {
     Project,
     Machine,
     Environment,
-    Search,
 }
 
 impl Picker {
@@ -63,7 +62,6 @@ impl Picker {
             Self::Project => "project",
             Self::Machine => "machine",
             Self::Environment => "environment",
-            Self::Search => "search",
         }
     }
 }
@@ -73,7 +71,27 @@ pub enum View {
     #[default]
     All,
     Projects,
-    Current,
+}
+
+/// Which threads the sidebar's funnel keeps by their state. A thread that
+/// stopped on an error waits on the person as much as one asking a question,
+/// so the two read as one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusFilter {
+    Running,
+    Waiting,
+    Done,
+}
+
+impl StatusFilter {
+    pub fn holds(self, status: moxen_ui::controls::Status) -> bool {
+        use moxen_ui::controls::Status;
+        match self {
+            Self::Running => status == Status::Running,
+            Self::Waiting => matches!(status, Status::Waiting | Status::Failed),
+            Self::Done => status == Status::Done,
+        }
+    }
 }
 
 pub struct State {
@@ -116,7 +134,6 @@ pub struct State {
     pub theme: Option<Theme>,
     pub still_backdrop: bool,
     pub edit: TextEdit,
-    pub query: TextEdit,
     pub attachments: Vec<PathBuf>,
     pub message: Option<String>,
     pub sidebar_open: Option<bool>,
@@ -130,6 +147,11 @@ pub struct State {
     pub hovered_family: Option<String>,
     pub projects_closed: HashSet<usize>,
     pub filter: View,
+    /// The sidebar funnel's filters: one project, one state, one provider.
+    /// None of them set lists every live thread.
+    pub filter_project: Option<usize>,
+    pub filter_status: Option<StatusFilter>,
+    pub filter_provider: Option<String>,
     pub selected: Option<String>,
     pub picker: Option<Picker>,
     /// The row the open sentence chip's menu has its cursor on.
@@ -206,7 +228,6 @@ impl State {
             theme: None,
             still_backdrop: false,
             edit: TextEdit::default(),
-            query: TextEdit::default(),
             attachments: Vec::new(),
             message: None,
             sidebar_open: None,
@@ -216,6 +237,9 @@ impl State {
             hovered_family: None,
             projects_closed: HashSet::new(),
             filter: View::All,
+            filter_project: None,
+            filter_status: None,
+            filter_provider: None,
             selected: None,
             picker: None,
             menu_cursor: 0,
@@ -301,7 +325,6 @@ impl State {
             Picker::Project => self.project = i,
             Picker::Machine => self.machine = i,
             Picker::Environment => self.environment = i,
-            Picker::Search => return,
         }
         self.picker = None;
         tx.focus(picker.key(), true);
@@ -319,13 +342,8 @@ impl State {
     pub fn toggle_picker(&mut self, picker: Picker) {
         self.picker = (self.picker != Some(picker)).then_some(picker);
         self.menu_cursor = 0;
-        if self.picker == Some(Picker::Search) {
-            self.query = TextEdit::default();
-        }
     }
 
-    /// Opens the thread a sidebar row, a search result or the new thread's
-    /// recent list names: the row carries the source's own id.
     /// Settle a sidebar row's thread (and what it delegated), or bring it
     /// back, as the TUI's settle and unsettle do.
     pub fn set_settled(&mut self, row: &str, settled: bool) {
@@ -335,6 +353,8 @@ impl State {
         }
     }
 
+    /// Opens the thread a sidebar row, a search result or the new thread's
+    /// recent list names: the row carries the source's own id.
     pub fn open_thread(&mut self, id: &str) {
         self.picker = None;
         self.selected = Some(id.into());

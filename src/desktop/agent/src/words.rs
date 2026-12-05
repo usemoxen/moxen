@@ -245,8 +245,55 @@ pub fn projects() -> &'static str {
     own("Projects", "Proyectos")
 }
 
-pub fn this_project() -> &'static str {
-    own("This project", "Este proyecto")
+pub fn group_by_project() -> &'static str {
+    own("Group by project", "Agrupar por proyecto")
+}
+
+pub fn filter_threads() -> &'static str {
+    own("Filter threads", "Filtrar hilos")
+}
+
+pub fn any_project() -> &'static str {
+    own("All projects", "Todos los proyectos")
+}
+
+pub fn any_status() -> &'static str {
+    own("Any state", "Cualquier estado")
+}
+
+pub fn any_provider() -> &'static str {
+    own("Any provider", "Cualquier proveedor")
+}
+
+pub fn status_label() -> &'static str {
+    own("State", "Estado")
+}
+
+pub fn provider_label() -> &'static str {
+    own("Provider", "Proveedor")
+}
+
+pub fn running_label() -> &'static str {
+    own("Running", "En marcha")
+}
+
+pub fn needs_you_label() -> &'static str {
+    own("Needs you", "Te necesita")
+}
+
+pub fn done_label() -> &'static str {
+    own("Done", "Terminado")
+}
+
+pub fn clear_filters() -> &'static str {
+    own("Clear filters", "Quitar filtros")
+}
+
+pub fn no_thread_matches_filter() -> &'static str {
+    own(
+        "No thread matches the filter.",
+        "Ningún hilo coincide con el filtro.",
+    )
 }
 
 pub fn settled() -> &'static str {
@@ -254,7 +301,7 @@ pub fn settled() -> &'static str {
 }
 
 /// How many threads a section holds, beside the section's own name: the
-/// sidebar's footer reads "Settled · 1360 threads" rather than a bare number.
+/// sidebar's footer reads "Settled … 1360 threads" rather than a bare number.
 pub fn thread_count(count: usize) -> String {
     if count == 1 {
         own("1 thread", "1 hilo").to_string()
@@ -313,18 +360,6 @@ pub fn lets_start_a_thread() -> &'static str {
 
 pub fn recent_in(project: &str) -> String {
     format!("{} {}", own("Recent in", "Recientes en"), project)
-}
-
-pub fn no_thread_matches() -> &'static str {
-    own("No matches", "Sin coincidencias")
-}
-
-pub fn search_threads() -> &'static str {
-    own("Search threads", "Buscar hilos")
-}
-
-pub fn search_threads_hint() -> &'static str {
-    own("Search mock threads…", "Buscar hilos de muestra…")
 }
 
 pub fn still_up() -> &'static str {

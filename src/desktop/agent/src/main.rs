@@ -114,7 +114,8 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     match &ev.key {
-        Key::Text(letter) if letter == "k" => {
+        // Cmd+K, and Cmd+P as the TUI's Ctrl+P: both open the palette.
+        Key::Text(letter) if letter == "k" || letter == "p" => {
             s.palette.toggle(s.source.server_mut());
             true
         }
@@ -753,7 +754,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             ));
     }
     if let Some(popup) = s.picker {
-        root = root.child(new_thread::popup(s, theme, popup, open));
+        root = root.child(new_thread::popup(s, theme, popup));
     }
     // The composer's own overlays: an open picker, else the `/` or `$` menu
     // for the word under the caret. They float over whichever screen holds

@@ -54,6 +54,7 @@ outline!(
     r#"<path d="m12 2 2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4zM20 2v4m-2-2h4"/>"#
 );
 outline!(EXTERNAL, r#"<path d="M13 3h8v8m0-8L10 14m11 1v5H4V3h5"/>"#);
+outline!(FILTER, r#"<path d="M3 5h18l-7 8.5V19l-4 2v-7.5z"/>"#);
 outline!(
     ARCHIVE,
     r#"<path d="M4 9v12h16V9M9 13h6"/><rect x="2" y="3" width="20" height="6" rx="1"/>"#

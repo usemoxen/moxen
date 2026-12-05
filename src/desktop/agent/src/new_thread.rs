@@ -1,12 +1,12 @@
 use moxen_ui::{
     Palette, Theme, controls, icons,
     popover::{Item, Menu, Nav},
-    tokens::{Elevation, radius, type_},
+    tokens::{radius, type_},
 };
-use rune::{Align, El, InlineAlign, InlineBox, ScrollSpec, col, el, icon, row, text, text_input};
+use rune::{El, InlineAlign, InlineBox, ScrollSpec, col, el, icon, row, text};
 
 use crate::{
-    MOD, TITLEBAR, look, pickers,
+    TITLEBAR, look, pickers,
     sidebar::project_color,
     state::{Picker, State},
     words,
@@ -461,86 +461,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32, reduced_motion: bo
         )
 }
 
-fn search(s: &State, theme: Theme, sidebar_open: bool) -> El {
-    let t = theme.palette();
-    let query = s.query.text.trim().to_lowercase();
-    let mut results = s
-        .source
-        .snapshot()
-        .threads
-        .iter()
-        .filter(|thread| thread.title.to_lowercase().contains(&query))
-        .take(8)
-        .peekable();
-    let mut panel = col()
-        .key("search-popup")
-        .w(360.)
-        .padding(8.)
-        .gap(3.)
-        .role("dialog")
-        .label(words::search_threads())
-        .radius(radius::LG)
-        .fill(t.surface_float)
-        .modal(true, |s: &mut State| s.picker = None);
-    panel = if sidebar_open {
-        panel
-            .anchored_fit("search", rune::Side::Bottom, Align::Start, 8.)
-            .focus_return("search")
-    } else {
-        panel.anchored_fit("titlebar", rune::Side::Bottom, Align::Center, 8.)
-    };
-    let first = results.peek().map(|t| t.id.clone());
-    panel = panel.child(
-        col()
-            .w_full()
-            .padding(8.)
-            .radius(radius::SM)
-            .fill(t.surface_sunk)
-            .child(
-                text_input(&s.query, type_::BODY)
-                    .key("search-query")
-                    .single_line()
-                    .w_full()
-                    .label(words::search_threads())
-                    .placeholder(words::search_threads_hint(), t.ink_3)
-                    .caret(t.ink_1, t.accent_soft)
-                    .autofocus()
-                    .on_edit(|s: &mut State| &mut s.query)
-                    .on_submit(move |s: &mut State, _| {
-                        if let Some(id) = &first {
-                            s.open_thread(id);
-                        }
-                    }),
-            ),
-    );
-    if results.peek().is_none() {
-        panel = panel.child(
-            text(words::no_thread_matches())
-                .font(type_::SMALL)
-                .color(t.ink_3),
-        );
-    }
-    for thread in results {
-        let id = thread.id.clone();
-        panel = panel.child(
-            controls::modal_item(&format!("result-{id}"), &thread.title, false, t)
-                .on_press(move |s: &mut State| s.open_thread(&id)),
-        );
-    }
-    Elevation::Float.apply(
-        panel.child(
-            row()
-                .justify_end()
-                .child(controls::keycap(&format!("{MOD}K"), t)),
-        ),
-        theme,
-    )
-}
-
-pub fn popup(s: &State, theme: Theme, picker: Picker, sidebar_open: bool) -> El {
-    if picker == Picker::Search {
-        return search(s, theme, sidebar_open);
-    }
+pub fn popup(s: &State, theme: Theme, picker: Picker) -> El {
     let t = theme.palette();
     let snap = s.source.snapshot();
     let checkout = format!("the checkout on {}", snap.projects[s.project].branch);
@@ -569,7 +490,6 @@ pub fn popup(s: &State, theme: Theme, picker: Picker, sidebar_open: bool) -> El 
             s.environment,
             292.,
         ),
-        Picker::Search => return search(s, theme, sidebar_open),
     };
     let lead = |i: usize| match picker {
         Picker::Project => {
