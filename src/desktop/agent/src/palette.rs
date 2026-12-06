@@ -105,6 +105,8 @@ enum Action {
     Queue,
     Stats,
     Theme,
+    /// A settings page, or one setting on it.
+    Setting(String, Option<String>),
 }
 
 /// One row of the palette, before it becomes an element.
@@ -130,6 +132,8 @@ enum Lead {
     /// An approval waiting on the person: the same dot, in the waiting amber.
     Waiting,
     Mode(&'static str),
+    /// A settings page's own icon or provider mark.
+    SettingPage(String),
 }
 
 /// The palette's state: the query, the tab and which row a destructive Enter
@@ -354,7 +358,7 @@ impl Palette {
                 }
                 self.close();
             }
-            Action::Theme => self.close(),
+            Action::Theme | Action::Setting(..) => self.close(),
             // The screens themselves open from the caller, which holds the
             // app's state; closing here is all this side does.
             Action::Guide
@@ -684,20 +688,6 @@ impl Palette {
             }
         }
 
-        push(Entry {
-            key: "switch-theme".into(),
-            label: moxen_agent_data::language::desktop("Switch theme", "Cambiar tema").into(),
-            group: words::settings_tab().into(),
-            kind: Kind::Setting,
-            lead: Lead::Glyph(&icons::THEME),
-            subtitle: None,
-            hint: None,
-            keys: None,
-            confirm: false,
-            action: Action::Theme,
-            keywords: "appearance light dark aspecto claro oscuro".into(),
-        });
-
         // The work screens: the queue behind a running turn.
         let work = words::own("Work", "Trabajo").to_string();
         push(Entry {
@@ -787,6 +777,74 @@ impl Palette {
                 action,
                 keywords: keywords.into(),
             });
+        }
+
+        // Quick theme toggle plus every settings page and setting, after
+        // commands so exact command matches (like "Servers") win ties. In the
+        // All tab with no query, only Switch theme and settings pages appear
+        // so the list stays scannable; typing a query or switching to the
+        // Settings tab exposes every individual setting grouped by its page.
+        push(Entry {
+            key: "switch-theme".into(),
+            label: moxen_agent_data::language::desktop("Switch theme", "Cambiar tema").into(),
+            group: words::settings_tab().into(),
+            kind: Kind::Setting,
+            lead: Lead::Glyph(&icons::THEME),
+            subtitle: None,
+            hint: None,
+            keys: None,
+            confirm: false,
+            action: Action::Theme,
+            keywords: "appearance light dark aspecto claro oscuro settings ajustes".into(),
+        });
+        let snapshot_arc = source.settings();
+        let snapshot = snapshot_arc.as_deref().and_then(|res| res.as_ref().ok());
+        let all_items = crate::settings::search::palette_items(snapshot);
+        for item in all_items.iter().filter(|item| item.key.is_none()) {
+            push(Entry {
+                key: format!("setting-page-{}", item.page),
+                keywords: format!("{} {} settings ajustes", item.label, item.page),
+                label: item.label.clone(),
+                group: words::settings_tab().into(),
+                kind: Kind::Setting,
+                lead: Lead::SettingPage(item.page.clone()),
+                subtitle: None,
+                hint: None,
+                keys: None,
+                confirm: false,
+                action: Action::Setting(item.page.clone(), None),
+            });
+        }
+        if self.tab == Tab::Settings || searching {
+            for item in all_items.into_iter().filter(|item| item.key.is_some()) {
+                let setting = item.key.as_deref().unwrap_or_default();
+                let group = if self.tab == Tab::Settings {
+                    item.page_title.clone()
+                } else {
+                    words::settings_tab().into()
+                };
+                let subtitle = if searching {
+                    Some(item.page_title.clone())
+                } else {
+                    (!item.description.is_empty()).then(|| item.description.clone())
+                };
+                push(Entry {
+                    key: format!("setting-{}-{setting}", item.page),
+                    keywords: format!(
+                        "{} {} {} {} settings ajustes",
+                        item.label, item.page_title, item.description, item.page
+                    ),
+                    label: item.label,
+                    group,
+                    kind: Kind::Setting,
+                    lead: Lead::SettingPage(item.page.clone()),
+                    subtitle,
+                    hint: item.value,
+                    keys: None,
+                    confirm: false,
+                    action: Action::Setting(item.page, item.key),
+                });
+            }
         }
         entries
     }
@@ -904,6 +962,9 @@ impl Palette {
                     Action::Servers => experience_view::open_servers(state),
                     Action::Queue => queue::open(state),
                     Action::Stats => stats_view::open(state, None),
+                    Action::Setting(page, setting) => {
+                        crate::settings::search::reveal(state, page, setting.as_deref(), tx)
+                    }
                     _ => {}
                 }
             });
@@ -917,32 +978,25 @@ impl Palette {
             .w_full()
             .h(34.)
             .items_center()
-            .gap(2.)
-            .px(10.)
+            .gap(4.)
+            .px(14.)
             .pb(8.)
             .border_sides([0., 0., 1., 0.], t.line_1);
         for tab in Tab::ALL {
             let on = self.tab == tab;
             bar = bar.child(
                 controls::button(
-                    row().h(24.).px(10.).center().radius(999.),
+                    row().h(24.).px(10.).center(),
                     &format!("tab-{}", tab.label()),
                     tab.label(),
                     t,
                 )
+                .radius(radius::FULL)
                 .fill(if on {
                     t.overlay_selected
                 } else {
                     rune::Color::TRANSPARENT
                 })
-                .border(
-                    1.,
-                    if on {
-                        t.line_1
-                    } else {
-                        rune::Color::TRANSPARENT
-                    },
-                )
                 .child(text(tab.label()).font(type_::SMALL).color(if on {
                     t.ink_1
                 } else {
@@ -1029,6 +1083,7 @@ fn lead(lead: &Lead, t: Ink) -> El {
         }),
         Lead::Waiting => dot(t.state_wait_ink),
         Lead::Mode(id) => icon(mode_glyph(id), 15.).color(look::mode_ink(id, t)),
+        Lead::SettingPage(page) => crate::settings::nav_icon(page, t),
     }
 }
 
@@ -1395,6 +1450,38 @@ mod tests {
         assert!(
             results.starts_with("34 ") || results.starts_with("34\u{a0}"),
             "{results}"
+        );
+    }
+
+    /// The Settings tab must list every settings page and real settings from
+    /// the snapshot, not just "Switch theme".
+    #[test]
+    fn settings_tab_lists_pages_and_settings_and_search_finds_them() {
+        let mut source = moxen_agent_data::mock::MockSource::new();
+        source.read_settings();
+        let mut palette = Palette::new(&source);
+        palette.tab = Tab::Settings;
+        let entries = palette.entries(&source);
+        assert!(
+            entries.len() > 10,
+            "Settings tab should list pages and settings, got {}",
+            entries.len()
+        );
+        assert!(entries.iter().any(|e| e.key == "setting-page-providers"));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.key.starts_with("setting-general-"))
+        );
+        assert!(entries.iter().any(|e| e.key == "switch-theme"));
+        // Searching from All also finds individual settings.
+        palette.tab = Tab::All;
+        palette.typed("compact", &mut source);
+        let hits = palette.entries(&source);
+        assert!(
+            hits.iter()
+                .any(|e| e.kind == Kind::Setting && e.key.contains("long-threads")),
+            "expected a Long threads setting in All search hits"
         );
     }
 }

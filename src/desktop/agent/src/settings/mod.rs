@@ -441,7 +441,7 @@ fn rank(section: &str) -> (usize, usize) {
     )
 }
 
-pub(super) fn nav_icon(section: &str, t: Palette) -> El {
+pub(crate) fn nav_icon(section: &str, t: Palette) -> El {
     // The overview is every provider at once, so it carries no one provider's
     // mark: four tiles, one for each family the page lists, in the rail's own
     // grey. (`icons::PROVIDER` is a twelve-ray starburst, which is Claude's

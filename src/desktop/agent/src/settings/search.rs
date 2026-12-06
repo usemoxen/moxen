@@ -118,6 +118,71 @@ fn hits(ui: &Ui, snapshot: Option<&Snapshot>) -> Vec<Hit> {
     out
 }
 
+/// One settings page or individual setting offered by the command palette.
+pub struct PaletteItem {
+    pub page: String,
+    pub key: Option<String>,
+    pub label: String,
+    pub page_title: String,
+    pub description: String,
+    pub value: Option<String>,
+}
+
+/// Every settings page and every setting, for the command palette's
+/// Settings tab. A page has no `key`; a setting names the page it sits on
+/// and carries its formatted current value.
+pub fn palette_items(snapshot: Option<&Snapshot>) -> Vec<PaletteItem> {
+    let mut out = vec![];
+    for page in rail_sections(snapshot) {
+        let title = if page == "providers" {
+            language::tr(language::desktop("Providers", "Proveedores")).to_string()
+        } else {
+            nav_label(&page).to_string()
+        };
+        out.push(PaletteItem {
+            page: page.clone(),
+            key: None,
+            label: title.clone(),
+            page_title: title.clone(),
+            description: String::new(),
+            value: None,
+        });
+        let Some(snapshot) = snapshot else {
+            continue;
+        };
+        for view in pages::page_rows(snapshot, &page) {
+            out.push(PaletteItem {
+                page: page.clone(),
+                key: Some(view.key.clone()),
+                label: view.label.clone(),
+                page_title: title.clone(),
+                description: super::labels::description(view),
+                value: value_words(view, &page),
+            });
+        }
+    }
+    out
+}
+
+/// Opens the settings window on `page` and, given a setting, scrolls to its
+/// row and flashes it: where a search result or the palette leads.
+pub fn reveal(s: &mut State, page: &str, key: Option<&str>, tx: &mut Tx) {
+    if !s.settings.open {
+        s.settings.open = true;
+    }
+    open(
+        s,
+        &Hit {
+            page: page.to_string(),
+            key: key.map(str::to_string),
+            label: String::new(),
+            description: String::new(),
+            value: None,
+        },
+        tx,
+    );
+}
+
 fn open(s: &mut State, hit: &Hit, tx: &mut Tx) {
     s.settings.open_page(s.source.server_mut(), &hit.page);
     s.settings.search = TextEdit::default();

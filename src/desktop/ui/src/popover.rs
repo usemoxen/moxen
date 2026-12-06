@@ -520,7 +520,14 @@ impl<S: 'static> Menu<S> {
             );
         }
         if let Some(search) = search {
-            panel = panel.child(search_view(&key, search, search_style, search_icon, t));
+            panel = panel.child(search_view(
+                &key,
+                search,
+                search_style,
+                search_icon,
+                header.is_none(),
+                t,
+            ));
         }
         if let Some(header) = header {
             panel = panel.child(header);
@@ -738,6 +745,7 @@ fn search_view<S: 'static>(
     search: Search<S>,
     style: Option<(TextStyle, f32)>,
     glyph: &'static rune::Icon,
+    border: bool,
     t: Palette,
 ) -> El {
     let Search {
@@ -759,15 +767,18 @@ fn search_view<S: 'static>(
     if let Some(changed) = changed {
         field = field.on_input_change(move |s: &mut S, tx: &mut Tx| changed(s, tx));
     }
-    row()
+    let mut bar = row()
         .w_full()
         .h(height)
         .px(if height > 40. { 14. } else { 8. })
         .gap(if height > 40. { 10. } else { 6. })
         .items_center()
-        .border_sides([0., 0., 1., 0.], t.line_1)
         .child(icon(glyph, if height > 40. { 17. } else { 14. }).color(t.ink_3))
-        .child(field)
+        .child(field);
+    if border {
+        bar = bar.border_sides([0., 0., 1., 0.], t.line_1);
+    }
+    bar
 }
 
 fn empty_state(title: &str, hint: &str, t: Palette) -> El {
