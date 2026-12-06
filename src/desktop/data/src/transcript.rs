@@ -548,7 +548,14 @@ fn is_checklist_call(p: &Value) -> bool {
         .unwrap_or_default();
     matches!(
         tool.to_ascii_lowercase().as_str(),
-        "todowrite" | "todoread" | "todo" | "taskcreate" | "taskupdate" | "tasklist" | "taskget"
+        "todowrite"
+            | "todoread"
+            | "todo"
+            | "taskcreate"
+            | "taskupdate"
+            | "tasklist"
+            | "taskget"
+            | "update_steps"
     )
 }
 

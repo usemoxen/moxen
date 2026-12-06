@@ -90,6 +90,7 @@ import {
   buildAcpPromptBlocks,
   extractAcpToolContent,
   extractSelectionEffort,
+  extractUpdateStepsPlan,
   findAcpEffortOption,
   isAcpAuthErrorText,
   isAcpSessionNotFoundText,
@@ -352,6 +353,7 @@ interface AcpSession {
   context: ContextWindowUsage | null;
   /** Cumulative-counter cost accounting state (see `cost.ts`, LOCAL-013). */
   costState: AcpSessionCostState;
+  lastPlanJson: string | null;
   tier: string | null;
   readonly sessionAllowKeys: Set<string>;
   readonly transcript: AcpTranscriptTurn[];
@@ -1453,6 +1455,7 @@ export class AcpDriver implements ProviderAdapter<CliError> {
           title: initialTitle,
           context: null,
           costState: createAcpSessionCost(resumed),
+          lastPlanJson: null,
           tier,
           sessionAllowKeys: new Set(),
           transcript: [],
@@ -2767,6 +2770,25 @@ export class AcpDriver implements ProviderAdapter<CliError> {
           endMs: state.endedAt,
         },
       });
+
+      // Mirror Antigravity's `update_steps` checklist into Moxen's canonical
+      // `turn.plan.updated` stream so both TUI and Desktop Tasks panels stay live.
+      if (canonicalTool.toLowerCase() === "update_steps") {
+        const plan = extractUpdateStepsPlan(state.input);
+        if (plan !== null) {
+          const serialized = JSON.stringify(plan);
+          if (serialized !== session.lastPlanJson) {
+            session.lastPlanJson = serialized;
+            this.publish({
+              type: "turn.plan.updated",
+              provider: this.provider,
+              threadId: session.threadId,
+              turnId: turn.id,
+              raw: { plan },
+            });
+          }
+        }
+      }
 
       if (
         this.provider === "antigravity" &&

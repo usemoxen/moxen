@@ -1414,3 +1414,37 @@ export function parseAcpTurnUsage(raw: unknown): {
     ...(costUsd === undefined ? {} : { costUsd }),
   };
 }
+
+export interface AcpPlanStep {
+  readonly step: string;
+  readonly status: "pending" | "in_progress" | "completed";
+}
+
+/**
+ * Extracts Moxen's canonical `turn.plan.updated` steps from Antigravity's
+ * `update_steps` tool input (`{ steps: [{ title, status }] }`).
+ */
+export function extractUpdateStepsPlan(rawInput: unknown): AcpPlanStep[] | null {
+  const input = asRecord(rawInput);
+  const rawSteps = input?.["steps"];
+  if (!Array.isArray(rawSteps)) return null;
+  const plan: AcpPlanStep[] = [];
+  for (const entry of rawSteps) {
+    const rec = asRecord(entry);
+    const title = (
+      asNonEmptyString(rec?.["title"]) ??
+      asNonEmptyString(rec?.["step"]) ??
+      asNonEmptyString(rec?.["content"])
+    )?.trim();
+    if (!title) continue;
+    const rawStatus = asNonEmptyString(rec?.["status"])?.toLowerCase();
+    const status: AcpPlanStep["status"] =
+      rawStatus === "done" || rawStatus === "completed" || rawStatus === "skipped"
+        ? "completed"
+        : rawStatus === "in_progress" || rawStatus === "inprogress"
+          ? "in_progress"
+          : "pending";
+    plan.push({ step: title, status });
+  }
+  return plan.length > 0 ? plan : null;
+}

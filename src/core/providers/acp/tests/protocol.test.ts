@@ -10,6 +10,7 @@ import {
   buildAcpElicitationResponse,
   buildAcpPromptBlocks,
   extractAcpToolContent,
+  extractUpdateStepsPlan,
   normalizeAcpToolCall,
   parseAcpCatalogModels,
   parseAcpElicitationQuestions,
@@ -446,5 +447,34 @@ describe("ACP elicitation <field>_other folding (MXN-464)", () => {
         q2_other: "Linux only",
       },
     });
+  });
+});
+
+describe("extractUpdateStepsPlan (Antigravity update_steps -> Moxen Tasks)", () => {
+  it("normalizes Antigravity update_steps statuses into Moxen plan steps", () => {
+    expect(
+      extractUpdateStepsPlan({
+        steps: [
+          { title: "Inspect protocol", status: "done" },
+          { title: "Wire driver plan event", status: "in_progress" },
+          { title: "Add unit tests", status: "pending" },
+          { title: "Skipped cleanup", status: "skipped" },
+          { title: "Failed check", status: "failed" },
+        ],
+      }),
+    ).toEqual([
+      { step: "Inspect protocol", status: "completed" },
+      { step: "Wire driver plan event", status: "in_progress" },
+      { step: "Add unit tests", status: "pending" },
+      { step: "Skipped cleanup", status: "completed" },
+      { step: "Failed check", status: "pending" },
+    ]);
+  });
+
+  it("ignores non-checklist payloads and empty step lists", () => {
+    expect(extractUpdateStepsPlan(null)).toBeNull();
+    expect(extractUpdateStepsPlan({})).toBeNull();
+    expect(extractUpdateStepsPlan({ steps: [] })).toBeNull();
+    expect(extractUpdateStepsPlan({ steps: [{ title: "  ", status: "done" }] })).toBeNull();
   });
 });

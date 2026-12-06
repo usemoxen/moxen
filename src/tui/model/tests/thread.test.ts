@@ -1031,3 +1031,54 @@ describe("pendingPermissionRequests", () => {
     });
   });
 });
+
+describe("Antigravity update_steps checklist projection", () => {
+  it("extracts tasks from historical update_steps tool calls and hides them from the transcript", () => {
+    const state = applyThreadFrame(
+      emptyThreadState(),
+      snapshotWith({
+        id: "t1",
+        activities: [
+          {
+            id: "a1",
+            tone: "tool",
+            kind: "tool-call.completed",
+            summary: "update_steps",
+            turnId: "turn-1",
+            createdAt: "2026-12-06T12:00:00.000Z",
+            payload: {
+              itemType: "dynamic_tool_call",
+              status: "completed",
+              toolCallId: "call_1",
+              title: "update_steps",
+              data: {
+                tool: "update_steps",
+                state: {
+                  status: "completed",
+                  input: {
+                    steps: [
+                      { title: "Inspect driver", status: "done" },
+                      { title: "Wire tasks panel", status: "in_progress" },
+                      { title: "Run tests", status: "pending" },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    expect(latestPlan(state)).toEqual({
+      at: "2026-12-06T12:00:00.000Z",
+      items: [
+        { content: "Inspect driver", status: "completed" },
+        { content: "Wire tasks panel", status: "in_progress" },
+        { content: "Run tests", status: "pending" },
+      ],
+    });
+    // Bookkeeping update_steps rows stay out of the chat timeline, like TodoWrite.
+    expect(timeline(state)).toHaveLength(0);
+  });
+});

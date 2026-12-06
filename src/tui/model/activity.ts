@@ -310,7 +310,7 @@ export type ActivityView =
  * panel (fed by `turn.plan.updated`), so each call maps to a `todos` view,
  * which `isPlanActivity` keeps out of the transcript.
  */
-const CHECKLIST_TOOLS: ReadonlySet<string> = new Set(["todowrite", "todoread", "todo", "taskcreate", "taskupdate", "tasklist", "taskget"]);
+const CHECKLIST_TOOLS: ReadonlySet<string> = new Set(["todowrite", "todoread", "todo", "taskcreate", "taskupdate", "tasklist", "taskget", "update_steps"]);
 
 /** Tool verbs rendered as a `$ <shell>` command card. */
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "shell", "exec", "powershell", "pwsh", "monitor"]);
@@ -1392,8 +1392,8 @@ export function describeActivity(activity: ActivityEnvelope): ActivityView {
         running,
       };
     }
-    if (CHECKLIST_TOOLS.has(short)) {
-      return { kind: "todos", title, items: decodeTodos(input.todos), running };
+    if (CHECKLIST_TOOLS.has(name) || CHECKLIST_TOOLS.has(short)) {
+      return { kind: "todos", title, items: decodeTodos(input.todos ?? input.steps), running };
     }
     // OpenCode's Code Mode: a script that calls tools from its catalog. The
     // row says which tools it reached for, not the script.

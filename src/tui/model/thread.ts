@@ -623,7 +623,7 @@ export function isPlanActivity(activity: ActivityEnvelope): boolean {
   }
   const titles = [activity.summary, asRecord(activity.payload)?.title]
     .filter((value): value is string => typeof value === "string");
-  return titles.some((title) => /todowrite/i.test(title) || /^\d+\s+todos?$/i.test(title.trim()));
+  return titles.some((title) => /todowrite|update_steps/i.test(title) || /^\d+\s+todos?$/i.test(title.trim()));
 }
 
 /**
@@ -1539,19 +1539,42 @@ export interface PlanSnapshot {
 export function latestPlan(state: ThreadState): PlanSnapshot | null {
   for (let index = state.activities.length - 1; index >= 0; index -= 1) {
     const activity = state.activities[index];
-    if (activity === undefined || activity.kind !== "turn.plan.updated") continue;
+    if (activity === undefined) continue;
     const payload = asRecord(activity.payload);
-    const plan = payload === null ? null : payload.plan;
-    if (!Array.isArray(plan)) continue;
-    const items = plan.flatMap((row) => {
-      const record = asRecord(row);
-      const step = record === null || typeof record.step !== "string" || record.step.length === 0 ? null : record.step;
-      if (step === null) return [];
-      const status = record !== null && typeof record.status === "string" ? record.status : "pending";
-      return [{ content: step, status }];
-    });
-    if (items.length === 0) continue;
-    return { items, at: activity.createdAt };
+    if (activity.kind === "turn.plan.updated") {
+      const plan = payload === null ? null : payload.plan;
+      if (!Array.isArray(plan)) continue;
+      const items = plan.flatMap((row) => {
+        const record = asRecord(row);
+        const step = record === null || typeof record.step !== "string" || record.step.length === 0 ? null : record.step;
+        if (step === null) return [];
+        const status = record !== null && typeof record.status === "string" ? record.status : "pending";
+        return [{ content: step, status }];
+      });
+      if (items.length === 0) continue;
+      return { items, at: activity.createdAt };
+    }
+    // Historical Antigravity threads logged `update_steps` as a tool call before
+    // the ACP driver mirrored it to `turn.plan.updated`: read it too.
+    if (activity.kind.startsWith("tool-call") && payload !== null) {
+      const data = asRecord(payload.data);
+      const tool = typeof data?.tool === "string" ? data.tool : typeof payload.title === "string" ? payload.title : null;
+      if (tool?.toLowerCase() !== "update_steps") continue;
+      const toolState = asRecord(data?.state);
+      const input = asRecord(toolState?.input) ?? asRecord(payload.input);
+      const steps = input === null ? null : input.steps;
+      if (!Array.isArray(steps)) continue;
+      const items = steps.flatMap((row) => {
+        const record = asRecord(row);
+        const title = record === null || typeof record.title !== "string" || record.title.trim().length === 0 ? null : record.title.trim();
+        if (title === null) return [];
+        const raw = record !== null && typeof record.status === "string" ? record.status : "pending";
+        const status = raw === "done" || raw === "completed" || raw === "skipped" ? "completed" : raw === "in_progress" ? "in_progress" : "pending";
+        return [{ content: title, status }];
+      });
+      if (items.length === 0) continue;
+      return { items, at: activity.createdAt };
+    }
   }
   return null;
 }

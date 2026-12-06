@@ -18,25 +18,59 @@ pub fn checklist(thread: &Value) -> Vec<Step> {
         .into_iter()
         .flatten()
         .rev()
-        .filter(|row| row["kind"] == "turn.plan.updated")
-        .map(|row| {
-            row["payload"]["plan"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|step| {
-                    Some(Step {
-                        title: text(step, &["step"]).filter(|s| !s.is_empty())?.into(),
-                        status: match text(step, &["status"]) {
-                            Some("completed") => Status::Idle,
-                            Some("inProgress" | "in_progress") => Status::Running,
-                            _ => Status::Queued,
-                        },
+        .filter_map(|row| {
+            let kind = text(row, &["kind"])?;
+            if kind == "turn.plan.updated" {
+                let steps = row["payload"]["plan"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|step| {
+                        Some(Step {
+                            title: text(step, &["step"]).filter(|s| !s.is_empty())?.into(),
+                            status: match text(step, &["status"]) {
+                                Some("completed") => Status::Idle,
+                                Some("inProgress" | "in_progress") => Status::Running,
+                                _ => Status::Queued,
+                            },
+                        })
                     })
-                })
-                .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                return (!steps.is_empty()).then_some(steps);
+            }
+            // Fallback for Antigravity threads whose `update_steps` tool calls
+            // were recorded before `turn.plan.updated` mirroring existed.
+            if kind.starts_with("tool-call") {
+                let tool = text(row, &["payload", "data", "tool"])
+                    .or_else(|| text(row, &["payload", "title"]))?;
+                if !tool.eq_ignore_ascii_case("update_steps") {
+                    return None;
+                }
+                let raw_steps = row["payload"]["data"]["state"]["input"]["steps"]
+                    .as_array()
+                    .or_else(|| row["payload"]["input"]["steps"].as_array())?;
+                let steps = raw_steps
+                    .iter()
+                    .filter_map(|step| {
+                        let title = text(step, &["title"])?.trim();
+                        if title.is_empty() {
+                            return None;
+                        }
+                        Some(Step {
+                            title: title.into(),
+                            status: match text(step, &["status"]) {
+                                Some("done" | "completed" | "skipped") => Status::Idle,
+                                Some("inProgress" | "in_progress") => Status::Running,
+                                _ => Status::Queued,
+                            },
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                return (!steps.is_empty()).then_some(steps);
+            }
+            None
         })
-        .find(|steps| !steps.is_empty())
+        .next()
         .unwrap_or_default()
 }
 
@@ -406,5 +440,45 @@ mod tests {
             {"kind": "background.tasks", "payload": {"tasks": []}},
         ]});
         assert_eq!(background_count(&thread), 0);
+    }
+
+    #[test]
+    fn checklist_reads_antigravity_update_steps_tool_calls() {
+        let thread = json!({
+            "activities": [
+                {
+                    "kind": "tool-call.completed",
+                    "payload": {
+                        "title": "update_steps",
+                        "data": {
+                            "tool": "update_steps",
+                            "state": {
+                                "status": "completed",
+                                "input": {
+                                    "steps": [
+                                        {"title": "Inspect ACP events", "status": "done"},
+                                        {"title": "Wire Tasks panel", "status": "in_progress"},
+                                        {"title": "Verify desktop", "status": "pending"},
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            ]
+        });
+        let steps = checklist(&thread);
+        assert_eq!(
+            steps
+                .iter()
+                .map(|step| (step.title.as_str(), step.status))
+                .collect::<Vec<_>>(),
+            [
+                ("Inspect ACP events", Status::Idle),
+                ("Wire Tasks panel", Status::Running),
+                ("Verify desktop", Status::Queued),
+            ]
+        );
+        assert_eq!(completed(&steps), 1);
     }
 }
