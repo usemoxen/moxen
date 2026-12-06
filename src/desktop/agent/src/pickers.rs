@@ -99,6 +99,8 @@ pub struct Pickers {
     pub open: Option<Kind>,
     pub cursor: usize,
     pub query: TextEdit,
+    /// Active provider filter in the model picker's left siderail (`None` = All).
+    pub model_provider: Option<String>,
     pub edit: TextEdit,
     pub slash: slash::Slash,
     /// A tool approval waits, so Full access is out of reach until it is
@@ -140,6 +142,7 @@ impl Pickers {
             open: None,
             cursor: 0,
             query: TextEdit::default(),
+            model_provider: None,
             edit: TextEdit::default(),
             approval_pending: false,
             notice: None,
@@ -299,6 +302,9 @@ fn inventory(
 
 impl Pickers {
     pub fn open(&mut self, kind: Kind) {
+        if kind == Kind::Model {
+            self.model_provider = None;
+        }
         self.cursor = match kind {
             Kind::Model => self.model_index(),
             Kind::Effort => self
@@ -467,8 +473,19 @@ impl Pickers {
     fn model_menu(&self, theme: Theme) -> El {
         let t = theme.palette();
         let query = self.query.text.trim().to_lowercase();
+        // The prototype's picker reads the providers alphabetically, which
+        // also keeps the group a window clamps short of from being the one
+        // that carries a sign-in hint.
+        let mut providers: Vec<&Provider> = self.catalog.offerable().collect();
+        providers.sort_by(|a, b| a.name.cmp(&b.name));
+        let show_rail = providers.len() > 1;
+        let selected_provider = self
+            .model_provider
+            .as_deref()
+            .filter(|id| providers.iter().any(|p| p.instance == *id));
+
         let mut menu = Menu::new("model-picker", words::model_title())
-            .width(384.)
+            .width(if show_rail { 536. } else { 384. })
             .max_height(500.)
             .anchor(MODEL_CHIP, Side::Top, Align::Start, 8.)
             .search(
@@ -486,25 +503,153 @@ impl Pickers {
                 ),
             )
             .escape(|state: &mut State, _| {
-                if state.pickers.query.text.is_empty() {
-                    return false;
+                if !state.pickers.query.text.is_empty() {
+                    state.pickers.query = TextEdit::default();
+                    state.pickers.cursor = 0;
+                    return true;
                 }
-                state.pickers.query = TextEdit::default();
-                state.pickers.cursor = 0;
-                true
+                if state.pickers.model_provider.is_some() {
+                    state.pickers.model_provider = None;
+                    state.pickers.cursor = 0;
+                    return true;
+                }
+                false
             })
             .dismiss(|state: &mut State, _| state.pickers.close());
-        let mut shown = 0;
-        // The prototype's picker reads the providers alphabetically, which
-        // also keeps the group a window clamps short of from being the one
-        // that carries a sign-in hint.
-        let mut providers: Vec<&Provider> = self.catalog.offerable().collect();
-        providers.sort_by(|a, b| a.name.cmp(&b.name));
-        for provider in providers {
+
+        // Compute per-provider matched model counts so the siderail shows live
+        // totals even while searching.
+        let mut total_matches = 0usize;
+        let mut counts: Vec<(&Provider, Vec<&ModelInfo>)> = Vec::with_capacity(providers.len());
+        for provider in &providers {
             let models: Vec<&ModelInfo> = provider
                 .offerable_models(Some(&self.selection.model))
-                .filter(|model| query.is_empty() || model.name.to_lowercase().contains(&query))
+                .filter(|model| {
+                    query.is_empty()
+                        || model.name.to_lowercase().contains(&query)
+                        || provider.name.to_lowercase().contains(&query)
+                })
                 .collect();
+            total_matches += models.len();
+            counts.push((provider, models));
+        }
+
+        if show_rail {
+            let all_active = selected_provider.is_none();
+            let all_label = words::own("All", "Todos");
+            let mut rail_list = col().w_full().gap(2.).py(4.).px(4.);
+            rail_list = rail_list.child(
+                moxen_ui::controls::button(
+                    row().w_full().h(28.).px(8.).gap(8.).items_center(),
+                    "model-provider-all",
+                    all_label,
+                    t,
+                )
+                .radius(radius::MD)
+                .fill(if all_active {
+                    t.overlay_selected
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(if all_active {
+                    t.overlay_selected
+                } else {
+                    t.overlay_hover
+                })
+                .checked(all_active)
+                .on_press(|state: &mut State| {
+                    state.pickers.model_provider = None;
+                    state.pickers.cursor = 0;
+                })
+                .child(icon(&GRID, 13.).color(if all_active { t.ink_1 } else { t.ink_3 }))
+                .child(
+                    text(all_label)
+                        .font(if all_active {
+                            type_::UI_MEDIUM
+                        } else {
+                            type_::UI
+                        })
+                        .color(if all_active { t.ink_1 } else { t.ink_2 })
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(
+                    text(total_matches.to_string())
+                        .font(type_::MICRO.features("'tnum' 1"))
+                        .color(t.ink_3),
+                ),
+            );
+            for (provider, models) in &counts {
+                let active = selected_provider == Some(provider.instance.as_str());
+                let instance = provider.instance.clone();
+                let key = format!(
+                    "model-provider-{}",
+                    provider.instance.replace(['/', '.'], "-")
+                );
+                rail_list = rail_list.child(
+                    moxen_ui::controls::button(
+                        row().w_full().h(28.).px(8.).gap(8.).items_center(),
+                        &key,
+                        &provider.name,
+                        t,
+                    )
+                    .radius(radius::MD)
+                    .fill(if active {
+                        t.overlay_selected
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover_fill(if active {
+                        t.overlay_selected
+                    } else {
+                        t.overlay_hover
+                    })
+                    .checked(active)
+                    .on_press(move |state: &mut State| {
+                        state.pickers.model_provider = Some(instance.clone());
+                        state.pickers.cursor = 0;
+                    })
+                    .child(look::provider_tile(&provider.driver, t, 15.))
+                    .child(
+                        text(provider.name.clone())
+                            .font(if active { type_::UI_MEDIUM } else { type_::UI })
+                            .color(if active { t.ink_1 } else { t.ink_2 })
+                            .grow(1.)
+                            .min_w(0.)
+                            .truncate(),
+                    )
+                    .child(
+                        text(models.len().to_string())
+                            .font(type_::MICRO.features("'tnum' 1"))
+                            .color(if models.is_empty() {
+                                t.ink_disabled
+                            } else {
+                                t.ink_3
+                            }),
+                    ),
+                );
+            }
+            let rail = col()
+                .key("model-picker-rail")
+                .w(158.)
+                .min_w(158.)
+                .max_w(158.)
+                .min_h(0.)
+                .border_sides([0., 1., 0., 0.], t.line_1)
+                .scroll(rune::ScrollSpec::default())
+                .scroll_edge_fade(12.)
+                .child(rail_list);
+            menu = menu.siderail(rail);
+        }
+
+        let mut shown = 0;
+        for (provider, models) in counts {
+            if let Some(only) = selected_provider
+                && provider.instance != only
+            {
+                continue;
+            }
             if models.is_empty() {
                 continue;
             }
@@ -542,8 +687,13 @@ impl Pickers {
         }
         menu = menu.footer(self.effort_footer(t));
         if shown == 0 {
+            let empty_title = if self.query.text.trim().is_empty() {
+                words::no_models().to_string()
+            } else {
+                format!("{} “{}”", words::no_models(), self.query.text.trim())
+            };
             menu = menu.empty(
-                format!("{} “{}”", words::no_models(), self.query.text.trim()),
+                empty_title,
                 words::own(
                     "Try a provider, a model family, or a shorter word.",
                     "Prueba con un proveedor, una familia de modelos o una palabra más corta.",

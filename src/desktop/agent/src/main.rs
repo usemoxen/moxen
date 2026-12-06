@@ -314,8 +314,18 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     streamed |= settings::search::expire(&mut s.settings);
     streamed |= s.settings.advance_reset(s.source.server_mut());
+    if s.settings.open {
+        streamed |= s.settings.poll(s.source.server_mut());
+        if s.settings.needs_poll(s.source.server()) {
+            tx.wake_after(std::time::Duration::from_millis(250));
+        }
+    }
     streamed |= s.pickers.refresh(s.source.server());
     streamed |= s.sync_image_pills();
+    streamed |= s.poll_file_picker();
+    if s.pending_picker.is_some() {
+        tx.wake_after(std::time::Duration::from_millis(120));
+    }
     // A connection that is down comes back on its own: the server restarts,
     // or the window opened before it did.
     let now = std::time::Instant::now();
@@ -748,7 +758,21 @@ fn initial() -> State {
         at += 1;
     }
     if screen.as_deref() == Some("settings") {
-        settings::open(&mut s, page.as_deref().unwrap_or("general"));
+        let p = page.as_deref().unwrap_or("general");
+        settings::open(&mut s, p);
+        if p == "providers:add" {
+            let mut wizard = settings::providers::AddWizard::new("claude".into(), false);
+            wizard.name = rune::TextEdit::new("Studio");
+            wizard.id = rune::TextEdit::new("studio");
+            wizard.instance_id = Some("claude/studio".into());
+            if tab.as_deref() == Some("signin") {
+                wizard.step = settings::providers::AddStep::SignIn;
+                wizard.started_at = Some(std::time::Instant::now());
+            } else if tab.as_deref() == Some("done") {
+                wizard.step = settings::providers::AddStep::Done;
+            }
+            s.settings.accounts.wizard = Some(wizard);
+        }
         if let Some(editor) = editor {
             settings::open_editor(&mut s, &editor);
         }

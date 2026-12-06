@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use moxen_agent_data::{
     language::{self, message},
     model::ThreadSource,
-    settings::{ProviderAccountSummary, Snapshot, UpdateState},
+    settings::{
+        ProviderAccountSummary, ProviderUpdateItemStatus, ProviderUpdateRun, Snapshot, UpdateState,
+    },
     usage::{format_credits, plan_usage_groups, provider_limits},
 };
 use moxen_ui::{
@@ -22,12 +24,93 @@ use crate::State;
 
 const ACCOUNT_KINDS: [&str; 3] = ["claude", "chatgpt", "antigravity"];
 
-/// The account flows the providers pages run: an add form, a login code
-/// entry, and removal confirmation.
+/// Active step of the v3 3-step Add Account wizard (`B1 → B2 → B3`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddStep {
+    Details,
+    SignIn,
+    Done,
+}
+
+/// Full-page 3-step Add Account onboarding flow matching `B1/B2/B3-add-account-v3`.
+#[derive(Clone)]
+pub struct AddWizard {
+    pub step: AddStep,
+    pub kind: String,
+    pub locked: bool,
+    pub name: TextEdit,
+    pub id: TextEdit,
+    /// True once the person edited the ID directly (stops auto-slugging from Name).
+    pub id_edited: bool,
+    pub error: Option<String>,
+    pub suggestion: Option<String>,
+    pub started_at: Option<std::time::Instant>,
+    pub last_poll: Option<std::time::Instant>,
+    pub instance_id: Option<String>,
+}
+
+impl AddWizard {
+    pub fn new(kind: String, locked: bool) -> Self {
+        Self {
+            step: AddStep::Details,
+            kind,
+            locked,
+            name: TextEdit::default(),
+            id: TextEdit::default(),
+            id_edited: false,
+            error: None,
+            suggestion: None,
+            started_at: None,
+            last_poll: None,
+            instance_id: None,
+        }
+    }
+
+    pub fn resolved_slug(&self) -> String {
+        let raw = self.id.text.trim();
+        if raw.is_empty() {
+            slugify_account_id(&self.name.text)
+        } else {
+            slugify_account_id(raw)
+        }
+    }
+
+    pub fn resolved_name(&self) -> String {
+        let raw = self.name.text.trim();
+        if !raw.is_empty() {
+            raw.to_string()
+        } else {
+            self.resolved_slug()
+        }
+    }
+}
+
+pub(crate) fn slugify_account_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        let low = ch.to_ascii_lowercase();
+        if low.is_ascii_alphanumeric() {
+            out.push(low);
+            prev_dash = false;
+        } else if (low == '-' || low == '_' || low.is_whitespace()) && !out.is_empty() && !prev_dash
+        {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// The account flows the providers pages run: the 3-step add wizard, a login
+/// code entry, and removal confirmation.
 #[derive(Default)]
 pub struct AccountsUi {
-    /// The add-account form: (provider kind, id, label, locked to one kind).
-    pub add: Option<(String, TextEdit, TextEdit, bool)>,
+    /// The 3-step Add Account wizard (`providers:add`).
+    pub wizard: Option<AddWizard>,
     /// The pasted-login code entry, by account instance id.
     pub codes: HashMap<String, TextEdit>,
     /// The sign-in flow running, by account instance id.
@@ -98,9 +181,6 @@ pub fn overview(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec
             .color(t.ink_3),
         );
     let mut section = col().w_full().gap(10.).child(head).children(cards);
-    if let Some(form) = add_form(s, theme, true) {
-        section = section.child(form);
-    }
     section = section.child(
         text(language::desktop(
             "Each provider runs its official client with the account's own sign-in.",
@@ -110,7 +190,11 @@ pub fn overview(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec
         .color(t.ink_3)
         .pl(4.),
     );
-    vec![updates_strip(s, theme), section]
+    let mut out = vec![updates_strip(s, theme), section];
+    if let Some(software) = software_section(s, theme) {
+        out.push(software);
+    }
+    out
 }
 
 /// One provider's card: its identity column, then its rows split by hairlines.
@@ -119,7 +203,7 @@ fn provider_card(kind: &str, page: &str, rows: Vec<El>, theme: Theme) -> El {
     let name = super::nav_label(page).to_string();
     let open = page.to_string();
     let identity = button(
-        col().w(176.).min_w(176.).px(16.).py(14.).gap(4.),
+        col().w(172.).min_w(172.).px(16.).py(14.).gap(4.),
         &format!("provider-card-{kind}-open"),
         &name,
         t,
@@ -147,21 +231,19 @@ fn provider_card(kind: &str, page: &str, rows: Vec<El>, theme: Theme) -> El {
         }
         list = list.child(one);
     }
-    moxen_ui::tokens::Elevation::Raised.apply(
-        row()
-            .key(format!("provider-card-{kind}"))
-            .w_full()
-            .radius(radius::LG)
-            .fill(t.surface_raised)
-            .child(identity)
-            .child(list),
-        theme,
-    )
+    row()
+        .key(format!("provider-card-{kind}"))
+        .w_full()
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1)
+        .child(identity)
+        .child(list)
 }
 
-/// The updates strip at the top of the overview: how many updates there
-/// are and for what, with Update all; a quiet line when everything is
-/// current.
+/// The updates strip at the top of the overview: shows pending updates with
+/// `Update all`, switches immediately to a live updating bar when clicked,
+/// and surfaces completion or errors cleanly once finished.
 fn updates_strip(s: &State, theme: Theme) -> El {
     let t = theme.palette();
     let updates = s
@@ -169,6 +251,7 @@ fn updates_strip(s: &State, theme: Theme) -> El {
         .server()
         .updates()
         .and_then(|arc| arc.as_ref().as_ref().ok().cloned());
+    let run: Option<ProviderUpdateRun> = s.source.server().provider_update_run();
     let pending: Vec<String> = updates
         .as_ref()
         .map(|state| {
@@ -186,15 +269,70 @@ fn updates_strip(s: &State, theme: Theme) -> El {
                 .collect()
         })
         .unwrap_or_default();
-    let (title, line) = if pending.is_empty() {
+
+    let updating = run.as_ref().is_some_and(|r| r.running);
+    let finished_ok = run.as_ref().is_some_and(|r| !r.running && !r.had_error);
+    let finished_err = run.as_ref().is_some_and(|r| !r.running && r.had_error);
+
+    let (title, line, icon_bg, icon_el) = if updating {
+        let names: Vec<String> = run
+            .as_ref()
+            .map(|r| {
+                r.items
+                    .iter()
+                    .map(|(id, _)| super::nav_label(&format!("provider:{id}")).to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let n = names.len().max(1);
+        let heading = if language::spanish() {
+            format!(
+                "Actualizando {n} {}…",
+                if n == 1 { "cliente" } else { "clientes" }
+            )
+        } else {
+            format!(
+                "Updating {n} {}…",
+                if n == 1 { "client" } else { "clients" }
+            )
+        };
+        let sub = if names.is_empty() {
+            language::tr(language::desktop(
+                "Running provider updaters…",
+                "Ejecutando actualizadores…",
+            ))
+            .to_string()
+        } else {
+            names.join(" · ")
+        };
         (
-            language::tr(language::desktop("Updates", "Actualizaciones")).to_string(),
-            updates
-                .as_ref()
-                .map(UpdateState::line)
-                .unwrap_or_else(|| message("settings.update.checking").to_string()),
+            heading,
+            sub,
+            t.accent_soft,
+            icon(&icons::REFRESH, 15.).color(t.accent_ink),
         )
-    } else {
+    } else if finished_err {
+        let summary = run
+            .as_ref()
+            .and_then(|r| r.summary.clone())
+            .unwrap_or_else(|| {
+                language::tr(language::desktop(
+                    "One or more clients failed to update.",
+                    "Uno o más clientes fallaron al actualizar.",
+                ))
+                .to_string()
+            });
+        (
+            language::tr(language::desktop(
+                "Some updates failed",
+                "Algunas actualizaciones fallaron",
+            ))
+            .to_string(),
+            summary,
+            t.state_fail_soft,
+            icon(&icons::FAIL, 15.).color(t.state_fail),
+        )
+    } else if !pending.is_empty() {
         let n = pending.len();
         (
             if language::spanish() {
@@ -213,8 +351,58 @@ fn updates_strip(s: &State, theme: Theme) -> El {
                 )
             },
             pending.join(" · "),
+            t.accent_soft,
+            icon(&icons::DOWNLOAD, 15.).color(t.accent_ink),
+        )
+    } else if finished_ok {
+        let summary = run
+            .as_ref()
+            .and_then(|r| r.summary.clone())
+            .unwrap_or_else(|| {
+                language::tr(language::desktop(
+                    "All provider clients are up to date.",
+                    "Todos los clientes están al día.",
+                ))
+                .to_string()
+            });
+        (
+            language::tr(language::desktop("Updates installed", "Actualizado")).to_string(),
+            summary,
+            t.diff_add_soft,
+            icon(&icons::CHECK, 15.).color(t.diff_add),
+        )
+    } else {
+        (
+            language::tr(language::desktop("Updates", "Actualizaciones")).to_string(),
+            updates
+                .as_ref()
+                .map(UpdateState::line)
+                .unwrap_or_else(|| message("settings.update.checking").to_string()),
+            t.overlay_hover,
+            icon(&icons::DOWNLOAD, 15.).color(t.ink_2),
         )
     };
+
+    let mut body = col()
+        .grow(1.)
+        .min_w(0.)
+        .gap(3.)
+        .child(text(title).font(type_::UI_MEDIUM).color(t.ink_1))
+        .child(text(line).font(type_::SMALL).color(t.ink_3).truncate());
+
+    if updating {
+        body = body.child(
+            row()
+                .key("providers-updates-bar")
+                .w(220.)
+                .h(3.)
+                .mt(3.)
+                .radius(radius::FULL)
+                .fill(t.overlay_pressed)
+                .child(el().w(96.).h(3.).radius(radius::FULL).fill(t.accent)),
+        );
+    }
+
     let mut strip = row()
         .key("providers-updates")
         .w_full()
@@ -226,38 +414,216 @@ fn updates_strip(s: &State, theme: Theme) -> El {
             el().size(32., 32.)
                 .center()
                 .radius(radius::MD)
-                .fill(t.accent_soft)
-                .child(icon(&icons::DOWNLOAD, 15.).color(t.accent_ink)),
+                .fill(icon_bg)
+                .child(icon_el),
         )
-        .child(
-            col()
-                .grow(1.)
-                .min_w(0.)
-                .gap(2.)
-                .child(text(title).font(type_::UI_MEDIUM).color(t.ink_1))
-                .child(text(line).font(type_::SMALL).color(t.ink_3).truncate()),
-        );
-    if !pending.is_empty() {
+        .child(body);
+
+    if updating {
         strip = strip.child(
             field::secondary_button(
-                "update-all",
-                message("settings.providers.updateAllButton"),
+                "update-all-running",
+                language::desktop("Updating…", "Actualizando…"),
                 theme,
             )
-            .on_press(|s: &mut State| {
+            .disabled(true),
+        );
+    } else if !pending.is_empty() || finished_err {
+        let label = if finished_err {
+            language::desktop("Retry all", "Reintentar")
+        } else {
+            message("settings.providers.updateAllButton")
+        };
+        strip = strip.child(
+            field::secondary_button("update-all", label, theme).on_press(|s: &mut State| {
                 s.source.server_mut().update_all_providers();
                 s.settings.collect(s.source.server_mut());
             }),
         );
+    } else {
+        strip = strip.child(
+            field::secondary_button(
+                "updates-check-again",
+                language::desktop("Check again", "Comprobar"),
+                theme,
+            )
+            .on_press(|s: &mut State| {
+                s.source.server_mut().read_updates();
+            }),
+        );
     }
-    moxen_ui::tokens::Elevation::Raised.apply(
-        col()
+
+    col()
+        .w_full()
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1)
+        .child(strip)
+}
+
+/// Per-client update status list matching `A-providers-updating-v3`, shown
+/// while an update run is active or after one completes so the person sees
+/// which clients updated, are up to date, or failed (with Copy log + Retry).
+fn software_section(s: &State, theme: Theme) -> Option<El> {
+    let run = s.source.server().provider_update_run()?;
+    if run.items.is_empty() {
+        return None;
+    }
+    let t = theme.palette();
+    let mut rows: Vec<El> = Vec::new();
+    for (id, status) in &run.items {
+        let name = super::nav_label(&format!("provider:{id}")).to_string();
+        let row_key = format!("software-{id}");
+        let mut line = row()
+            .key(&row_key)
             .w_full()
-            .radius(radius::LG)
-            .fill(t.surface_raised)
-            .child(strip),
-        theme,
-    )
+            .items_center()
+            .gap(12.)
+            .px(16.)
+            .py(11.)
+            .child(provider_tile(id, t))
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(1.)
+                    .child(text(name).font(type_::UI_MEDIUM).color(t.ink_1))
+                    .children(match status {
+                        ProviderUpdateItemStatus::Updated {
+                            before: Some(b),
+                            after: Some(a),
+                        } => Some(
+                            text(format!("{b} → {a}"))
+                                .font(type_::CODE_UI)
+                                .color(t.ink_3),
+                        ),
+                        ProviderUpdateItemStatus::Updated {
+                            before: None,
+                            after: Some(a),
+                        }
+                        | ProviderUpdateItemStatus::UpToDate { version: Some(a) } => {
+                            Some(text(a.clone()).font(type_::CODE_UI).color(t.ink_3))
+                        }
+                        _ => None,
+                    }),
+            );
+        let right = match status {
+            ProviderUpdateItemStatus::Updating => row()
+                .items_center()
+                .gap(10.)
+                .child(
+                    row()
+                        .w(88.)
+                        .h(3.)
+                        .radius(radius::FULL)
+                        .fill(t.overlay_pressed)
+                        .child(el().w(38.).h(3.).radius(radius::FULL).fill(t.accent)),
+                )
+                .child(field::status_dot(
+                    field::Status::Running,
+                    language::desktop("Installing", "Instalando"),
+                    t,
+                )),
+            ProviderUpdateItemStatus::Updated { .. } => row()
+                .items_center()
+                .gap(5.)
+                .child(icon(&icons::CHECK, 12.).color(t.diff_add))
+                .child(
+                    text(language::desktop("Updated", "Actualizado"))
+                        .font(type_::SMALL)
+                        .color(t.diff_add),
+                ),
+            ProviderUpdateItemStatus::UpToDate { .. } => row()
+                .items_center()
+                .gap(5.)
+                .child(icon(&icons::CHECK, 12.).color(t.ink_3))
+                .child(
+                    text(language::desktop("Up to date", "Al día"))
+                        .font(type_::SMALL)
+                        .color(t.ink_3),
+                ),
+            ProviderUpdateItemStatus::Failed { .. } => {
+                let retry_id = id.clone();
+                row()
+                    .items_center()
+                    .gap(8.)
+                    .child(field::status_dot(
+                        field::Status::Fail,
+                        language::desktop("Update failed", "Error al actualizar"),
+                        t,
+                    ))
+                    .child(
+                        field::secondary_button(
+                            &format!("{row_key}-retry"),
+                            language::desktop("Retry", "Reintentar"),
+                            theme,
+                        )
+                        .on_press(move |s: &mut State| {
+                            s.source.server_mut().update_provider(&retry_id);
+                        }),
+                    )
+            }
+        };
+        line = line.child(right);
+        let mut block = col().w_full().child(line);
+        if let ProviderUpdateItemStatus::Failed { error } = status {
+            let copy_text = error.clone();
+            block = block.child(
+                row().w_full().px(16.).pb(12.).child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(10.)
+                        .px(12.)
+                        .py(9.)
+                        .radius(radius::MD)
+                        .fill(t.state_fail_soft)
+                        .border(1., t.state_fail.alpha(0.32))
+                        .child(icon(&icons::FAIL, 14.).color(t.state_fail))
+                        .child(
+                            text(error.clone())
+                                .font(type_::SMALL)
+                                .color(t.state_fail_ink)
+                                .grow(1.)
+                                .min_w(0.)
+                                .wrap(),
+                        )
+                        .child(
+                            field::secondary_button(
+                                &format!("{row_key}-copy-log"),
+                                language::desktop("Copy log", "Copiar"),
+                                theme,
+                            )
+                            .on_press_tx(
+                                move |_: &mut State, tx: &mut rune::Tx| {
+                                    tx.copy(copy_text.clone());
+                                },
+                            ),
+                        ),
+                ),
+            );
+        }
+        rows.push(block);
+    }
+
+    let head = row().w_full().items_center().px(4.).pt(6.).child(
+        text(language::desktop("Software", "Software"))
+            .font(type_::SECTION)
+            .color(t.ink_1),
+    );
+    let mut card = col()
+        .key("providers-software")
+        .w_full()
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1);
+    for (at, one) in rows.into_iter().enumerate() {
+        if at > 0 {
+            card = card.child(row().px(16.).child(el().w_full().h(1.).fill(t.line_1)));
+        }
+        card = card.child(one);
+    }
+    Some(col().w_full().gap(8.).child(head).child(card))
 }
 
 /// One provider's page: its accounts first, then the generic renderer's rows
@@ -291,9 +657,6 @@ pub fn page(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<El>
         );
     }
     rows.push(add_link(theme, Some(kind.clone())));
-    if let Some(form) = add_form(s, theme, false) {
-        rows.push(form);
-    }
     vec![field::group(
         &format!("provider-{}-accounts", kind),
         Some(message("settings.providers.accountsHeading")),
@@ -316,6 +679,14 @@ fn account_list(source: &dyn ThreadSource) -> Vec<ProviderAccountSummary> {
         .unwrap_or_default()
 }
 
+/// Opens the v3 3-step Add Account wizard (`providers:add`).
+pub fn open_add_wizard(s: &mut State, kind: Option<String>) {
+    let locked = kind.is_some();
+    let kind = kind.unwrap_or_else(|| ACCOUNT_KINDS[0].to_string());
+    s.settings.accounts.wizard = Some(AddWizard::new(kind, locked));
+    s.settings.page = "providers:add".into();
+}
+
 /// Primary "+ Add account" button for the Providers overview header.
 pub(super) fn add_header_button(theme: Theme) -> El {
     let t = theme.palette();
@@ -329,14 +700,7 @@ pub(super) fn add_header_button(theme: Theme) -> El {
     .radius(radius::SM)
     .fill(t.ink_1)
     .hover_fill(t.ink_2)
-    .on_press(|s: &mut State| {
-        s.settings.accounts.add = Some((
-            ACCOUNT_KINDS[0].to_string(),
-            TextEdit::default(),
-            TextEdit::default(),
-            false,
-        ));
-    })
+    .on_press(|s: &mut State| open_add_wizard(s, None))
     .child(icon(&icons::PLUS, 12.).color(t.surface_canvas))
     .child(text(label).font(type_::UI_MEDIUM).color(t.surface_canvas))
 }
@@ -348,194 +712,882 @@ pub(super) fn add_link(theme: Theme, kind: Option<String>) -> El {
         message("settings.providers.addTitle"),
         t,
     );
-    link = link.on_press(move |s: &mut State| {
-        let locked = kind.is_some();
-        let kind = kind.clone().unwrap_or_else(|| ACCOUNT_KINDS[0].to_string());
-        s.settings.accounts.add = Some((kind, TextEdit::default(), TextEdit::default(), locked));
-    });
+    link = link.on_press(move |s: &mut State| open_add_wizard(s, kind.clone()));
     link
 }
 
-fn add_form(s: &State, theme: Theme, boxed: bool) -> Option<El> {
-    let t = theme.palette();
-    let ui = &s.settings;
-    let (kind, id, label, locked) = ui.accounts.add.clone()?;
-    let kind_field = match kind.as_str() {
-        "chatgpt" => "settings.providers.kindDesc.chatgpt",
-        "antigravity" => "settings.providers.kindDesc.antigravity",
-        _ => "settings.providers.kindDesc.claude",
+/// Full-page 3-step Add Account onboarding flow (`B1 → B2 → B3` in v3 mockups).
+pub(super) fn add_wizard_page(s: &State, theme: Theme) -> Vec<El> {
+    let wizard = s
+        .settings
+        .accounts
+        .wizard
+        .clone()
+        .unwrap_or_else(|| AddWizard::new(ACCOUNT_KINDS[0].to_string(), false));
+    let steps = wizard_steps_bar(wizard.step, theme);
+    let body = match wizard.step {
+        AddStep::Details => wizard_step_details(s, theme, &wizard),
+        AddStep::SignIn => wizard_step_signin(s, theme, &wizard),
+        AddStep::Done => wizard_step_done(s, theme, &wizard),
     };
-    let mut form = col().key("account-add").gap(10.).w_full().px(16.).py(14.);
-    if !locked {
-        let choices: Vec<(String, String)> = ACCOUNT_KINDS
-            .iter()
-            .map(|k| {
-                (
-                    (*k).to_string(),
-                    super::nav_label(&format!("provider:{k}")).to_string(),
-                )
-            })
-            .collect();
-        form = form.child(
-            row()
-                .items_center()
-                .gap(8.)
-                .child(
-                    text(language::tr(language::desktop("Provider", "Proveedor")))
-                        .font(type_::SMALL)
-                        .color(t.ink_2)
-                        .w(160.)
-                        .min_w(160.),
-                )
-                .child(field::segmented(
-                    "account-add-kind",
-                    "Provider",
-                    &choices,
-                    &kind,
-                    t,
-                    |s: &mut State, picked: &str| {
-                        if let Some((k, _, _, _)) = s.settings.accounts.add.as_mut() {
-                            *k = picked.to_string();
-                        }
-                    },
-                )),
+    vec![
+        col()
+            .key("account-add-wizard")
+            .w_full()
+            .max_w(640.)
+            .self_center()
+            .gap(22.)
+            .child(steps)
+            .child(body),
+    ]
+}
+
+fn wizard_steps_bar(active: AddStep, theme: Theme) -> El {
+    let t = theme.palette();
+    let active_idx = match active {
+        AddStep::Details => 0,
+        AddStep::SignIn => 1,
+        AddStep::Done => 2,
+    };
+    let labels = [
+        language::desktop("1 · Account", "1 · Cuenta"),
+        language::desktop("2 · Sign in", "2 · Iniciar sesión"),
+        language::desktop("3 · Done", "3 · Listo"),
+    ];
+    let mut bar = row().key("account-add-steps").w_full().gap(10.);
+    for (idx, label) in labels.into_iter().enumerate() {
+        let seg_color = if idx == active_idx {
+            t.accent
+        } else if idx < active_idx {
+            t.ink_2
+        } else {
+            t.line_2
+        };
+        let label_color = if idx == active_idx { t.ink_1 } else { t.ink_3 };
+        bar = bar.child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(6.)
+                .child(el().w_full().h(2.).radius(radius::FULL).fill(seg_color))
+                .child(text(label).font(type_::MICRO).color(label_color)),
         );
     }
-    let prefix = format!("{kind}/");
-    form = form
-        .child(text(message(kind_field)).font(type_::SMALL).color(t.ink_3))
-        .child(labeled_field(
-            "account-add-id",
-            language::desktop("Account ID", "ID de cuenta"),
-            Some(&prefix),
-            &id,
-            "work",
-            t,
-            AddField::Id,
-        ))
-        .child(labeled_field(
-            "account-add-label",
-            language::desktop("Display name", "Nombre"),
-            None,
-            &label,
-            "Work",
-            t,
-            AddField::Label,
-        ))
+    bar
+}
+
+fn provider_cli_label(kind: &str) -> &'static str {
+    match kind {
+        "claude" => "claude",
+        "chatgpt" => "codex",
+        "antigravity" => "agy",
+        _ => "",
+    }
+}
+
+fn wizard_step_details(s: &State, theme: Theme, wizard: &AddWizard) -> El {
+    let t = theme.palette();
+    let heading_style = rune::TextStyle::new(16., 600.).lh(22.);
+    let intro = col()
+        .w_full()
+        .gap(4.)
         .child(
-            row()
-                .gap(8.)
-                .pt(2.)
-                .child(
-                    field::primary_button(
-                        "account-add-save",
-                        language::desktop("Add account", "Añadir cuenta"),
-                        t,
-                    )
-                    .on_press(|s: &mut State| {
-                        let Some((kind, id, label, _)) = s.settings.accounts.add.clone() else {
-                            return;
-                        };
-                        if id.text.trim().is_empty() {
-                            return;
-                        }
-                        let payload = serde_json::json!({
-                            "kind": kind,
-                            "id": id.text.trim(),
-                            "label": label.text.trim(),
-                        });
-                        s.source.server_mut().save_provider_account(payload);
-                        s.settings.accounts.add = None;
-                        s.settings.collect(s.source.server_mut());
-                    }),
-                )
-                .child(
-                    field::secondary_button(
-                        "account-add-cancel",
-                        language::desktop("Cancel", "Cancelar"),
-                        theme,
-                    )
-                    .on_press(|s: &mut State| s.settings.accounts.add = None),
-                ),
-        );
-    if let Some(error) = ui.errors.get("account-add") {
-        form = form.child(field::inline_notice("account-add-error", error, true, t));
-    }
-    if boxed {
-        Some(
-            moxen_ui::tokens::Elevation::Raised.apply(
-                col()
-                    .w_full()
-                    .radius(radius::LG)
-                    .fill(t.surface_raised)
-                    .child(form),
-                theme,
-            ),
+            text(language::desktop(
+                "Which account do you want to add?",
+                "¿Qué cuenta quieres añadir?",
+            ))
+            .font(heading_style)
+            .color(t.ink_1),
         )
-    } else {
-        Some(form)
-    }
-}
+        .child(
+            text(language::desktop(
+                "You sign in through the provider's own client. Moxen never sees your password.",
+                "Inicias sesión a través del cliente oficial del proveedor. Moxen nunca ve tu contraseña.",
+            ))
+            .font(type_::SMALL)
+            .color(t.ink_3),
+        );
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AddField {
-    Id,
-    Label,
-}
-
-fn labeled_field(
-    key: &str,
-    label: &str,
-    prefix: Option<&str>,
-    edit: &TextEdit,
-    placeholder: &str,
-    t: moxen_ui::Palette,
-    field: AddField,
-) -> El {
-    let input = text_input(edit, type_::UI)
-        .key(key)
-        .grow(1.)
-        .h(26.)
-        .single_line()
-        .label(label)
-        .placeholder(placeholder, t.ink_3)
-        .caret(t.ink_1, t.accent_soft)
-        .on_edit(move |s: &mut State| {
-            let form = s.settings.accounts.add.get_or_insert_with(|| {
-                (
-                    ACCOUNT_KINDS[0].to_string(),
-                    TextEdit::default(),
-                    TextEdit::default(),
-                    false,
-                )
-            });
-            match field {
-                AddField::Id => &mut form.1,
-                AddField::Label => &mut form.2,
-            }
+    let updates = s
+        .source
+        .server()
+        .updates()
+        .and_then(|arc| arc.as_ref().as_ref().ok().cloned());
+    let mut radio_card = col()
+        .key("account-add-providers")
+        .w_full()
+        .radius(radius::LG)
+        .clip_rounded(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1);
+    for (idx, kind) in ACCOUNT_KINDS.iter().enumerate() {
+        if idx > 0 {
+            radio_card = radio_card.child(el().w_full().h(1.).fill(t.line_1));
+        }
+        let chosen = wizard.kind == *kind;
+        let name = super::nav_label(&format!("provider:{kind}")).to_string();
+        let cli = provider_cli_label(kind);
+        let ver = updates.as_ref().and_then(|u| {
+            let lookup = if *kind == "chatgpt" { "codex" } else { *kind };
+            u.providers
+                .iter()
+                .find(|p| p.id == lookup)
+                .and_then(|p| p.latest.as_deref())
         });
-    let box_el = row()
-        .grow(1.)
-        .h(28.)
-        .px(8.)
-        .gap(2.)
-        .items_center()
+        let right_hint = match ver {
+            Some(v) => format!("{cli} {v}"),
+            None => cli.to_string(),
+        };
+        let radio_dot = if chosen {
+            el().size(15., 15.)
+                .center()
+                .radius(radius::FULL)
+                .fill(t.accent)
+                .child(
+                    el().size(5., 5.)
+                        .radius(radius::FULL)
+                        .fill(t.surface_canvas),
+                )
+        } else {
+            el().size(15., 15.)
+                .radius(radius::FULL)
+                .border(1.5, t.line_2)
+        };
+        let pick_kind = (*kind).to_string();
+        let opt = button(
+            row().w_full().h(44.).px(14.).items_center().gap(12.),
+            &format!("account-add-kind-{kind}"),
+            &name,
+            t,
+        )
+        .fill(if chosen {
+            t.overlay_selected
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .hover_fill(if chosen {
+            t.overlay_selected
+        } else {
+            t.overlay_hover
+        })
+        .checked(chosen)
+        .disabled(wizard.locked && !chosen)
+        .on_press(move |s: &mut State| {
+            if let Some(w) = s.settings.accounts.wizard.as_mut() {
+                w.kind = pick_kind.clone();
+                w.error = None;
+                w.suggestion = None;
+            }
+        })
+        .child(radio_dot)
+        .child(provider_tile(kind, t))
+        .child(
+            text(name)
+                .font(if chosen { type_::UI_MEDIUM } else { type_::UI })
+                .color(t.ink_1)
+                .grow(1.),
+        )
+        .child(text(right_hint).font(type_::CODE_UI).color(t.ink_3));
+        radio_card = radio_card.child(opt);
+    }
+
+    let provider_section = col()
+        .w_full()
+        .gap(8.)
+        .child(
+            text(language::desktop("Provider", "Proveedor"))
+                .font(type_::SMALL)
+                .color(t.ink_2),
+        )
+        .child(radio_card);
+
+    let prefix = format!("{}/", wizard.kind);
+    let slug_preview = {
+        let slug = wizard.resolved_slug();
+        if slug.is_empty() {
+            "work".to_string()
+        } else {
+            slug
+        }
+    };
+    let folder_preview = format!("~/.moxen/accounts/{}/{}", wizard.kind, slug_preview);
+
+    let name_input = text_input(&wizard.name, type_::UI)
+        .key("account-add-label")
+        .w_full()
+        .h(32.)
+        .px(10.)
+        .py(6.)
+        .single_line()
+        .label(language::desktop("Name", "Nombre"))
+        .placeholder("Studio", t.ink_3)
+        .caret(t.ink_1, t.accent_soft)
         .fill(t.surface_sunk)
         .radius(radius::SM)
         .border(1., t.line_2)
-        .children(prefix.map(|p| text(p).font(type_::CODE_UI).color(t.ink_3)))
-        .child(input);
-    row()
+        .on_edit(|s: &mut State| {
+            let w = s
+                .settings
+                .accounts
+                .wizard
+                .get_or_insert_with(|| AddWizard::new(ACCOUNT_KINDS[0].to_string(), false));
+            w.error = None;
+            w.suggestion = None;
+            &mut w.name
+        });
+
+    let id_input = text_input(&wizard.id, type_::CODE_UI)
+        .key("account-add-id")
+        .grow(1.)
+        .h(18.)
+        .single_line()
+        .label(language::desktop("Account ID", "ID de cuenta"))
+        .placeholder(&slug_preview, t.ink_3)
+        .caret(t.ink_1, t.accent_soft)
+        .on_edit(|s: &mut State| {
+            let w = s
+                .settings
+                .accounts
+                .wizard
+                .get_or_insert_with(|| AddWizard::new(ACCOUNT_KINDS[0].to_string(), false));
+            w.id_edited = true;
+            w.error = None;
+            w.suggestion = None;
+            &mut w.id
+        });
+    let id_border = if wizard.error.is_some() {
+        t.state_fail
+    } else {
+        t.line_2
+    };
+    let id_box = row()
+        .w_full()
+        .h(32.)
+        .px(10.)
+        .gap(1.)
+        .items_center()
+        .fill(t.surface_sunk)
+        .radius(radius::SM)
+        .border(1., id_border)
+        .child(text(prefix).font(type_::CODE_UI).color(t.ink_3))
+        .child(id_input);
+
+    let fields_row = row()
+        .w_full()
+        .gap(16.)
+        .items_start()
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(6.)
+                .child(
+                    text(language::desktop("Name", "Nombre"))
+                        .font(type_::SMALL)
+                        .color(t.ink_2),
+                )
+                .child(name_input)
+                .child(
+                    text(language::desktop(
+                        "Shown in the model picker",
+                        "Visible en el selector de modelos",
+                    ))
+                    .font(type_::MICRO)
+                    .color(t.ink_3),
+                ),
+        )
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(6.)
+                .child(
+                    row()
+                        .items_center()
+                        .gap(6.)
+                        .child(text("ID").font(type_::SMALL).color(t.ink_2))
+                        .child(
+                            text(language::desktop("from the name", "del nombre"))
+                                .font(type_::MICRO)
+                                .color(t.ink_3),
+                        ),
+                )
+                .child(id_box)
+                .child(
+                    text(language::desktop(
+                        "Lowercase letters, digits and dashes",
+                        "Letras minúsculas, dígitos y guiones",
+                    ))
+                    .font(type_::MICRO)
+                    .color(t.ink_3),
+                ),
+        );
+
+    let folder_line = row()
+        .w_full()
         .items_center()
         .gap(8.)
+        .child(icon(&icons::FOLDER, 13.).color(t.ink_3))
         .child(
-            text(label)
-                .font(type_::SMALL)
-                .color(t.ink_2)
-                .w(160.)
-                .min_w(160.),
+            text(language::desktop(
+                "Signs in to its own folder",
+                "Inicia sesión en su propia carpeta",
+            ))
+            .font(type_::SMALL)
+            .color(t.ink_3),
         )
-        .child(box_el)
+        .child(
+            text(folder_preview)
+                .font(type_::CODE_UI)
+                .color(t.ink_2)
+                .truncate(),
+        );
+
+    let provider_name = super::nav_label(&format!("provider:{}", wizard.kind)).to_string();
+    let continue_label = if language::spanish() {
+        format!("Continuar en {provider_name}")
+    } else {
+        format!("Continue in {provider_name}")
+    };
+    let can_continue = !wizard.resolved_slug().is_empty();
+    let mut actions = row()
+        .w_full()
+        .pt(16.)
+        .border_sides([1., 0., 0., 0.], t.line_1)
+        .items_center()
+        .child(
+            button(
+                row().h(30.).px(4.).items_center(),
+                "account-add-cancel",
+                language::desktop("Cancel", "Cancelar"),
+                t,
+            )
+            .on_press(|s: &mut State| {
+                s.settings.accounts.wizard = None;
+                s.settings.open_page(s.source.server_mut(), "providers");
+            })
+            .child(
+                text(language::desktop("Cancel", "Cancelar"))
+                    .font(type_::UI)
+                    .color(t.ink_2),
+            ),
+        )
+        .child(el().grow(1.))
+        .child(
+            button(
+                row().h(32.).px(14.).gap(6.).items_center(),
+                "account-add-save",
+                &continue_label,
+                t,
+            )
+            .radius(radius::SM)
+            .fill(if can_continue {
+                t.ink_1
+            } else {
+                t.overlay_hover
+            })
+            .hover_fill(if can_continue {
+                t.ink_2
+            } else {
+                t.overlay_hover
+            })
+            .disabled(!can_continue)
+            .on_press(submit_add_wizard_step1)
+            .child(
+                text(continue_label)
+                    .font(type_::UI_MEDIUM)
+                    .color(if can_continue {
+                        t.surface_canvas
+                    } else {
+                        t.ink_disabled
+                    }),
+            )
+            .child(icon(&icons::EXTERNAL, 12.).color(if can_continue {
+                t.surface_canvas
+            } else {
+                t.ink_disabled
+            })),
+        );
+
+    let mut page = col()
+        .w_full()
+        .gap(18.)
+        .child(intro)
+        .child(provider_section)
+        .child(fields_row)
+        .child(folder_line);
+
+    if let Some(error) = &wizard.error {
+        let mut notice = row()
+            .key("account-add-error")
+            .w_full()
+            .items_center()
+            .gap(10.)
+            .px(12.)
+            .py(9.)
+            .radius(radius::MD)
+            .fill(t.state_fail_soft)
+            .border(1., t.state_fail.alpha(0.32))
+            .child(icon(&icons::FAIL, 14.).color(t.state_fail))
+            .child(
+                text(error.clone())
+                    .font(type_::SMALL)
+                    .color(t.state_fail_ink)
+                    .grow(1.)
+                    .wrap(),
+            );
+        if let Some(suggested) = &wizard.suggestion {
+            let pick = suggested.clone();
+            let use_label = format!("{} {suggested}", language::desktop("Use", "Usar"));
+            notice = notice.child(
+                field::secondary_button("account-add-use-suggestion", &use_label, theme).on_press(
+                    move |s: &mut State| {
+                        if let Some(w) = s.settings.accounts.wizard.as_mut() {
+                            w.id = TextEdit::new(pick.clone());
+                            w.id_edited = true;
+                            w.error = None;
+                            w.suggestion = None;
+                        }
+                    },
+                ),
+            );
+        }
+        page = page.child(notice);
+    }
+
+    if let Some(err) = s.settings.errors.get("account-add") {
+        page = page.child(field::inline_notice(
+            "account-add-server-error",
+            err,
+            true,
+            t,
+        ));
+    }
+
+    let _ = &mut actions;
+    page.child(actions)
+}
+
+fn submit_add_wizard_step1(s: &mut State) {
+    let Some(mut wizard) = s.settings.accounts.wizard.clone() else {
+        return;
+    };
+    let slug = wizard.resolved_slug();
+    if slug.is_empty() {
+        wizard.error = Some(
+            language::tr(language::desktop(
+                "Enter a name or lowercase ID for this account.",
+                "Escribe un nombre o un ID en minúsculas para esta cuenta.",
+            ))
+            .to_string(),
+        );
+        s.settings.accounts.wizard = Some(wizard);
+        return;
+    }
+    let instance_id = format!("{}/{slug}", wizard.kind);
+    let existing = account_list(s.source.server());
+    if existing.iter().any(|a| a.instance_id == instance_id) {
+        let mut n = 2usize;
+        let mut candidate = format!("{slug}-{n}");
+        while existing
+            .iter()
+            .any(|a| a.instance_id == format!("{}/{candidate}", wizard.kind))
+        {
+            n += 1;
+            candidate = format!("{slug}-{n}");
+        }
+        wizard.error = Some(if language::spanish() {
+            format!("Ya existe una cuenta con el ID {instance_id}.")
+        } else {
+            format!("An account with ID {instance_id} already exists.")
+        });
+        wizard.suggestion = Some(candidate);
+        s.settings.accounts.wizard = Some(wizard);
+        return;
+    }
+    let label = wizard.resolved_name();
+    let payload = serde_json::json!({
+        "kind": wizard.kind,
+        "id": slug,
+        "label": label,
+    });
+    s.source.server_mut().save_provider_account(payload);
+    start_login(s, &wizard.kind, &slug);
+    let now = std::time::Instant::now();
+    wizard.id = TextEdit::new(slug);
+    wizard.name = TextEdit::new(label);
+    wizard.error = None;
+    wizard.suggestion = None;
+    wizard.instance_id = Some(instance_id);
+    wizard.started_at = Some(now);
+    wizard.last_poll = Some(now);
+    wizard.step = AddStep::SignIn;
+    s.settings.accounts.wizard = Some(wizard);
+}
+
+fn wizard_step_signin(s: &State, theme: Theme, wizard: &AddWizard) -> El {
+    let t = theme.palette();
+    let provider_name = super::nav_label(&format!("provider:{}", wizard.kind)).to_string();
+    let slug = wizard.resolved_slug();
+    let folder = format!("~/.moxen/accounts/{}/{}", wizard.kind, slug);
+    let elapsed_secs = wizard
+        .started_at
+        .map(|at| at.elapsed().as_secs())
+        .unwrap_or(0);
+    let timer = format!("{}:{:02}", elapsed_secs / 60, elapsed_secs % 60);
+    let heading_style = rune::TextStyle::new(16., 600.).lh(22.);
+
+    let badge = el()
+        .size(56., 56.)
+        .center()
+        .radius(radius::FULL)
+        .fill(t.surface_raised)
+        .border(2., t.accent)
+        .child(provider_tile(&wizard.kind, t));
+
+    let heading = if language::spanish() {
+        format!("Termina de iniciar sesión en {provider_name}")
+    } else {
+        format!("Finish signing in to {provider_name}")
+    };
+    let subtitle = if language::spanish() {
+        format!(
+            "{provider_name} abrió su página de inicio de sesión en tu navegador. Esta página avanza sola cuando se confirme la cuenta."
+        )
+    } else {
+        format!(
+            "{provider_name} opened its sign-in page in your browser. This page moves on by itself once the client confirms the account."
+        )
+    };
+
+    let mut checks = col()
+        .key("account-add-signin-steps")
+        .w_full()
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1)
+        .child(
+            row()
+                .w_full()
+                .px(16.)
+                .py(12.)
+                .items_center()
+                .gap(10.)
+                .child(icon(&icons::CHECK, 13.).color(t.diff_add))
+                .child(
+                    text(language::desktop("Made the folder", "Carpeta creada"))
+                        .font(type_::UI)
+                        .color(t.ink_1),
+                )
+                .child(text(folder).font(type_::CODE_UI).color(t.ink_3).truncate()),
+        )
+        .child(el().w_full().h(1.).fill(t.line_1))
+        .child(
+            row()
+                .w_full()
+                .px(16.)
+                .py(12.)
+                .items_center()
+                .gap(10.)
+                .child(icon(&icons::CHECK, 13.).color(t.diff_add))
+                .child(
+                    text(if language::spanish() {
+                        format!("Inicio de sesión de {provider_name} iniciado")
+                    } else {
+                        format!("Started {provider_name}'s sign-in")
+                    })
+                    .font(type_::UI)
+                    .color(t.ink_1),
+                ),
+        )
+        .child(el().w_full().h(1.).fill(t.line_1))
+        .child(
+            row()
+                .w_full()
+                .px(16.)
+                .py(12.)
+                .items_center()
+                .gap(10.)
+                .child(el().size(8., 8.).radius(radius::FULL).fill(t.state_run))
+                .child(
+                    text(language::desktop(
+                        "Waiting for you in the browser",
+                        "Esperando a que confirmes en el navegador",
+                    ))
+                    .font(type_::UI)
+                    .color(t.ink_1)
+                    .grow(1.),
+                )
+                .child(
+                    text(timer)
+                        .font(type_::CODE_UI.features("'tnum' 1"))
+                        .color(t.ink_3),
+                ),
+        );
+
+    if let Some(instance) = wizard.instance_id.as_deref()
+        && let Some(acct) = account_list(s.source.server())
+            .into_iter()
+            .find(|a| a.instance_id == instance)
+        && s.settings.accounts.login.is_some()
+    {
+        checks = checks.child(el().w_full().h(1.).fill(t.line_1)).child(
+            row()
+                .w_full()
+                .px(16.)
+                .py(10.)
+                .child(login_code_row(s, theme, &acct)),
+        );
+    }
+
+    let (reopen_kind, reopen_id) = (wizard.kind.clone(), slug);
+    let actions = row()
+        .w_full()
+        .pt(16.)
+        .border_sides([1., 0., 0., 0.], t.line_1)
+        .items_center()
+        .gap(10.)
+        .child(
+            button(
+                row().h(30.).px(4.).items_center(),
+                "account-add-cancel-signin",
+                language::desktop("Cancel sign-in", "Cancelar inicio de sesión"),
+                t,
+            )
+            .on_press(|s: &mut State| {
+                if let Some(pending) = s.source.server_mut().pending_account_login() {
+                    s.source
+                        .server_mut()
+                        .cancel_account_login(&pending.session_id);
+                }
+                s.settings.accounts.login = None;
+                if let Some(w) = s.settings.accounts.wizard.as_mut() {
+                    w.step = AddStep::Details;
+                    w.started_at = None;
+                }
+            })
+            .child(
+                text(language::desktop(
+                    "Cancel sign-in",
+                    "Cancelar inicio de sesión",
+                ))
+                .font(type_::UI)
+                .color(t.ink_2),
+            ),
+        )
+        .child(el().grow(1.))
+        .child(
+            field::secondary_button(
+                "account-add-reopen",
+                language::desktop("Open the sign-in page again", "Abrir de nuevo"),
+                theme,
+            )
+            .on_press(move |s: &mut State| {
+                start_login(s, &reopen_kind, &reopen_id);
+            }),
+        )
+        .child(
+            field::primary_button(
+                "account-add-finish-check",
+                language::desktop("Continue", "Continuar"),
+                t,
+            )
+            .on_press(|s: &mut State| {
+                s.source.server_mut().read_provider_accounts();
+                s.source.server_mut().refresh_limits();
+                if let Some(w) = s.settings.accounts.wizard.as_mut() {
+                    w.step = AddStep::Done;
+                }
+            }),
+        );
+
+    col()
+        .w_full()
+        .gap(18.)
+        .items_center()
+        .child(
+            col()
+                .w_full()
+                .items_center()
+                .gap(10.)
+                .pt(8.)
+                .child(badge)
+                .child(text(heading).font(heading_style).color(t.ink_1))
+                .child(
+                    text(subtitle)
+                        .font(type_::SMALL)
+                        .color(t.ink_3)
+                        .max_w(480.)
+                        .align(rune::Align::Center)
+                        .wrap(),
+                ),
+        )
+        .child(checks)
+        .child(actions)
+}
+
+fn wizard_step_done(s: &State, theme: Theme, wizard: &AddWizard) -> El {
+    let t = theme.palette();
+    let heading_style = rune::TextStyle::new(16., 600.).lh(22.);
+    let instance_id = wizard
+        .instance_id
+        .clone()
+        .unwrap_or_else(|| format!("{}/{}", wizard.kind, wizard.resolved_slug()));
+    let account = account_list(s.source.server())
+        .into_iter()
+        .find(|a| a.instance_id == instance_id);
+    let display_name = account
+        .as_ref()
+        .map(|a| a.label.clone())
+        .unwrap_or_else(|| wizard.resolved_name());
+    let folder = account
+        .as_ref()
+        .and_then(|a| a.home_path.as_deref().map(shorten_home))
+        .unwrap_or_else(|| {
+            format!(
+                "~/.moxen/accounts/{}/{}",
+                wizard.kind,
+                wizard.resolved_slug()
+            )
+        });
+
+    let header = row()
+        .w_full()
+        .items_center()
+        .gap(12.)
+        .child(
+            el().size(36., 36.)
+                .center()
+                .radius(radius::FULL)
+                .fill(t.diff_add_soft)
+                .child(icon(&icons::CHECK, 16.).color(t.diff_add)),
+        )
+        .child(
+            col()
+                .gap(2.)
+                .child(
+                    text(if language::spanish() {
+                        format!("{display_name} está lista")
+                    } else {
+                        format!("{display_name} is ready")
+                    })
+                    .font(heading_style)
+                    .color(t.ink_1),
+                )
+                .child(
+                    text(language::desktop(
+                        "Pick it in the model picker when you start a thread.",
+                        "Elígela en el selector de modelos al empezar un hilo.",
+                    ))
+                    .font(type_::SMALL)
+                    .color(t.ink_3),
+                ),
+        );
+
+    let receipt_row = |label: &str, value: String, mono: bool| {
+        row()
+            .w_full()
+            .px(16.)
+            .py(11.)
+            .items_center()
+            .gap(16.)
+            .child(
+                text(label)
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+                    .w(120.)
+                    .min_w(120.),
+            )
+            .child(
+                text(value)
+                    .font(if mono { type_::CODE_UI } else { type_::UI })
+                    .color(t.ink_1)
+                    .truncate(),
+            )
+    };
+
+    let mut receipt_rows: Vec<El> = Vec::new();
+    if let Some(email) = account.as_ref().and_then(|a| a.email.clone()) {
+        receipt_rows.push(receipt_row(
+            language::desktop("Signed in as", "Sesión"),
+            email,
+            false,
+        ));
+    }
+    if let Some(plan) = account.as_ref().and_then(|a| a.plan_type.clone()) {
+        receipt_rows.push(receipt_row(language::desktop("Plan", "Plan"), plan, false));
+    }
+    receipt_rows.push(receipt_row("ID", instance_id.clone(), true));
+    receipt_rows.push(receipt_row(
+        language::desktop("Folder", "Carpeta"),
+        folder,
+        true,
+    ));
+    let mut receipt = col()
+        .key("account-add-receipt")
+        .w_full()
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1);
+    for (idx, row_el) in receipt_rows.into_iter().enumerate() {
+        if idx > 0 {
+            receipt = receipt.child(el().w_full().h(1.).fill(t.line_1));
+        }
+        receipt = receipt.child(row_el);
+    }
+
+    let actions = row()
+        .w_full()
+        .pt(16.)
+        .border_sides([1., 0., 0., 0.], t.line_1)
+        .items_center()
+        .child(
+            field::link_button(
+                "account-add-another",
+                language::desktop("Add another account", "Añadir otra cuenta"),
+                t,
+            )
+            .on_press(|s: &mut State| {
+                s.settings.accounts.wizard =
+                    Some(AddWizard::new(ACCOUNT_KINDS[0].to_string(), false));
+            }),
+        )
+        .child(el().grow(1.))
+        .child(
+            field::primary_button("account-add-done", language::desktop("Done", "Listo"), t)
+                .on_press(|s: &mut State| {
+                    s.settings.accounts.wizard = None;
+                    s.settings.open_page(s.source.server_mut(), "providers");
+                }),
+        );
+
+    let mut out = col().w_full().gap(18.).child(header).child(receipt);
+    if let Some(acct) = account.as_ref() {
+        out = out.child(
+            col()
+                .w_full()
+                .gap(8.)
+                .child(
+                    text(language::desktop(
+                        "First reading · percent used",
+                        "Primera lectura · porcentaje usado",
+                    ))
+                    .font(type_::SMALL)
+                    .color(t.ink_3),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .px(16.)
+                        .py(12.)
+                        .radius(radius::LG)
+                        .fill(t.surface_raised)
+                        .border(1., t.line_1)
+                        .child(usage_windows(s.source.server(), theme, &acct.instance_id)),
+                ),
+        );
+    }
+    out.child(actions)
 }
 
 /// One account: the header (who, which plan, in use or a switch), the plan
@@ -1140,14 +2192,12 @@ fn account_usage_card(s: &State, theme: Theme, account: &ProviderAccountSummary)
             .py(14.)
             .child(text(reason).font(type_::SMALL).color(t.ink_3))
     };
-    moxen_ui::tokens::Elevation::Raised.apply(
-        col()
-            .w_full()
-            .radius(radius::LG)
-            .fill(t.surface_raised)
-            .child(body),
-        theme,
-    )
+    col()
+        .w_full()
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1)
+        .child(body)
 }
 
 fn fact_row(
@@ -1378,23 +2428,33 @@ fn single_provider_row(
     } else {
         format!("Managed by {name}")
     };
-    // In a provider card the identity column already names it: the row
-    // says only who manages the sign-in.
-    let mut words = col().gap(2.).min_w(0.);
-    if tile {
-        words = words.child(text(name).font(type_::UI_MEDIUM).color(t.ink_1).truncate());
-        words = words.child(text(managed).font(type_::SMALL).color(t.ink_3).truncate());
-    } else {
-        words = words.child(
-            text(managed)
-                .font(type_::UI_MEDIUM)
-                .color(t.ink_1)
-                .truncate(),
-        );
+    // Match `A-providers-v3`: the account column always has `Default` on line 1
+    // (plus `Go` tag for OpenCode Go) and muted `Managed by <Name>` on line 2,
+    // aligned to the exact same 172 pt width as multi-account provider rows.
+    let mut top = row().items_center().gap(6.).child(
+        text(if tile {
+            name.to_string()
+        } else {
+            language::tr(language::desktop("Default", "Predeterminada")).to_string()
+        })
+        .font(type_::UI_MEDIUM)
+        .color(t.ink_1)
+        .shrink()
+        .truncate(),
+    );
+    if !tile && mark == "opencode" {
+        top = top.child(plan_tag("Go", t));
     }
+    let words = col()
+        .gap(2.)
+        .min_w(0.)
+        .child(top)
+        .child(text(managed).font(type_::SMALL).color(t.ink_3).truncate());
+    let left_w = if tile { 220. } else { 172. };
     let left = row()
-        .w(if tile { 220. } else { 160. })
-        .min_w(if tile { 220. } else { 160. })
+        .w(left_w)
+        .min_w(left_w)
+        .max_w(left_w)
         .items_center()
         .gap(10.)
         .children(tile.then(|| provider_tile(mark, t)))
@@ -1453,10 +2513,11 @@ pub(super) fn plan_tag(plan: &str, t: moxen_ui::Palette) -> El {
         .child(text(plan).font(type_::MICRO).color(t.accent_ink))
 }
 
-/// The usage windows an account row carries in its centre, stacked as the
-/// providers mockup draws them: the window's name, a fixed-width meter, the
-/// share used and the local time it resets ("resets 14:30", "resets Mon
-/// 09:00"). A provider that reports no windows says so in their place.
+/// The usage windows an account row carries in its centre:
+/// - Single-pool providers (Claude, ChatGPT, OpenCode, Mistral Vibe): stacked
+///   fixed-column rows (`Session`, `Weekly`, `Monthly`) that align down the page.
+/// - Multi-pool providers (Antigravity `Gemini` + `Claude & GPT`): side-by-side
+///   pool columns separated by a hairline so the card stays compact and scannable.
 fn usage_windows(source: &dyn ThreadSource, theme: Theme, instance: &str) -> El {
     let t = theme.palette();
     let limits: Option<std::sync::Arc<moxen_agent_data::usage::LimitsData>> = source.limits();
@@ -1468,91 +2529,180 @@ fn usage_windows(source: &dyn ThreadSource, theme: Theme, instance: &str) -> El 
     let Some(provider) = provider_limits(limits.as_deref(), catalog.as_deref(), instance) else {
         return out;
     };
-    const TRACK: f32 = 120.;
-    for (group_idx, group) in plan_usage_groups(&provider.windows).into_iter().enumerate() {
-        if let Some(title) = group.title {
-            out = out.child(
-                text(title)
-                    .font(type_::MICRO)
-                    .color(t.ink_3)
-                    .pt(if group_idx > 0 { 4. } else { 0. }),
-            );
+    let groups = plan_usage_groups(&provider.windows);
+    if groups.len() > 1 {
+        let mut pools = row().w_full().items_start().gap(14.);
+        for (group_idx, group) in groups.into_iter().enumerate() {
+            if group_idx > 0 {
+                pools = pools.child(el().w(1.).h(52.).fill(t.line_1));
+            }
+            let mut pool = col().grow(1.).min_w(0.).gap(5.);
+            if let Some(title) = group.title {
+                pool = pool.child(text(title).font(type_::MICRO).color(t.ink_2).truncate());
+            }
+            for usage_row in &group.rows {
+                let frac = (usage_row.used_percent.clamp(0., 100.) / 100.) as f32;
+                let (bar, ink) = if usage_row.used_percent >= 100. {
+                    (t.state_fail, t.state_fail_ink)
+                } else if usage_row.used_percent >= 80. {
+                    (t.state_wait, t.state_wait_ink)
+                } else {
+                    (t.ink_2, t.ink_1)
+                };
+                let reset_short = usage_row
+                    .resets_at
+                    .as_deref()
+                    .map(reset_compact)
+                    .filter(|s| !s.is_empty());
+                pool = pool.child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(8.)
+                        .child(
+                            text(usage_row.label.clone())
+                                .font(type_::SMALL)
+                                .color(t.ink_3)
+                                .w(46.)
+                                .min_w(46.)
+                                .truncate(),
+                        )
+                        .child(
+                            row()
+                                .grow(1.)
+                                .min_w(52.)
+                                .h(4.)
+                                .radius(radius::FULL)
+                                .fill(t.overlay_pressed)
+                                .children((usage_row.used_percent > 0.).then(|| {
+                                    el().h(4.)
+                                        .grow(frac.max(0.03))
+                                        .radius(radius::FULL)
+                                        .fill(bar)
+                                }))
+                                .children(
+                                    (frac < 1.).then(|| el().h(4.).grow((1. - frac).max(0.001))),
+                                ),
+                        )
+                        .child(
+                            text(format!("{}%", usage_row.used_percent.round()))
+                                .font(type_::SMALL.features("'tnum' 1"))
+                                .color(ink)
+                                .w(32.)
+                                .min_w(32.)
+                                .align(rune::Align::End),
+                        )
+                        .children(reset_short.map(|clock| {
+                            text(clock)
+                                .font(type_::MICRO.features("'tnum' 1"))
+                                .color(t.ink_3)
+                                .nowrap()
+                        })),
+                );
+            }
+            pools = pools.child(pool);
         }
-        for usage_row in &group.rows {
-            let percent = (usage_row.used_percent.clamp(0., 100.) / 100.) as f32;
-            // The mockup's thresholds: amber from 80%, red when spent.
-            let (bar, ink) = if usage_row.used_percent >= 100. {
-                (t.state_fail, t.state_fail_ink)
-            } else if usage_row.used_percent >= 80. {
-                (t.state_wait, t.state_wait_ink)
-            } else {
-                (t.ink_2, t.ink_1)
-            };
-            out = out.child(
-                row()
-                    .items_center()
-                    .gap(12.)
-                    .child(
-                        text(usage_row.label.clone())
-                            .font(type_::SMALL)
-                            .color(t.ink_3)
-                            .w(84.)
-                            .min_w(84.)
-                            .truncate(),
-                    )
-                    .child(
-                        row()
-                            .w(TRACK)
-                            .min_w(TRACK)
-                            .h(4.)
-                            .radius(radius::FULL)
-                            .fill(t.overlay_pressed)
-                            .child(
-                                el().h(4.)
-                                    .w((TRACK * percent).max(3.))
-                                    .radius(radius::FULL)
-                                    .fill(bar),
-                            ),
-                    )
-                    .child(
-                        text(format!("{}%", usage_row.used_percent.round()))
-                            .font(type_::UI)
-                            .color(ink)
-                            .w(40.)
-                            .min_w(40.)
-                            .align(rune::Align::End),
-                    )
-                    .children(usage_row.resets_at.as_deref().map(|reset| {
-                        text(reset_clock(reset))
-                            .font(type_::SMALL)
-                            .color(t.ink_3)
-                            .nowrap()
-                    })),
-            );
+        out = out.child(pools);
+    } else {
+        const TRACK: f32 = 120.;
+        for group in groups {
+            if let Some(title) = group.title {
+                out = out.child(text(title).font(type_::MICRO).color(t.ink_3));
+            }
+            for usage_row in &group.rows {
+                let percent = (usage_row.used_percent.clamp(0., 100.) / 100.) as f32;
+                // The mockup's thresholds: amber from 80%, red when spent.
+                let (bar, ink) = if usage_row.used_percent >= 100. {
+                    (t.state_fail, t.state_fail_ink)
+                } else if usage_row.used_percent >= 80. {
+                    (t.state_wait, t.state_wait_ink)
+                } else {
+                    (t.ink_2, t.ink_1)
+                };
+                out = out.child(
+                    row()
+                        .items_center()
+                        .gap(12.)
+                        .child(
+                            text(usage_row.label.clone())
+                                .font(type_::SMALL)
+                                .color(t.ink_3)
+                                .w(88.)
+                                .min_w(88.)
+                                .truncate(),
+                        )
+                        .child(
+                            row()
+                                .w(TRACK)
+                                .min_w(TRACK)
+                                .h(4.)
+                                .radius(radius::FULL)
+                                .fill(t.overlay_pressed)
+                                .children((usage_row.used_percent > 0.).then(|| {
+                                    el().h(4.)
+                                        .w((TRACK * percent).max(3.))
+                                        .radius(radius::FULL)
+                                        .fill(bar)
+                                })),
+                        )
+                        .child(
+                            text(format!("{}%", usage_row.used_percent.round()))
+                                .font(type_::UI.features("'tnum' 1"))
+                                .color(ink)
+                                .w(40.)
+                                .min_w(40.)
+                                .align(rune::Align::End),
+                        )
+                        .children(usage_row.resets_at.as_deref().map(|reset| {
+                            text(reset_clock(reset))
+                                .font(type_::SMALL)
+                                .color(t.ink_3)
+                                .nowrap()
+                        })),
+                );
+            }
         }
     }
     if let Some(credits) = provider.credits {
         out = out.child(
-            row()
-                .items_center()
-                .gap(12.)
-                .pt(2.)
-                .child(
-                    text(message("side.remaining_credits_9c4e"))
-                        .font(type_::SMALL)
-                        .color(t.ink_3),
-                )
-                .child(
-                    text(format_credits(credits))
-                        .font(type_::SMALL.features("'tnum' 1"))
-                        .color(t.ink_2),
-                ),
+            row().items_center().gap(6.).pt(2.).child(
+                row()
+                    .px(7.)
+                    .py(2.)
+                    .gap(5.)
+                    .radius(radius::FULL)
+                    .fill(t.overlay_hover)
+                    .border(1., t.line_1)
+                    .child(
+                        text(message("side.remaining_credits_9c4e"))
+                            .font(type_::MICRO)
+                            .color(t.ink_3),
+                    )
+                    .child(
+                        text(format_credits(credits))
+                            .font(type_::MICRO.features("'tnum' 1"))
+                            .color(t.ink_2),
+                    ),
+            ),
         );
     }
     if let Some(reason) = &provider.unavailable {
         out = out.child(text(reason.clone()).font(type_::SMALL).color(t.ink_3));
     }
     out
+}
+
+fn reset_compact(iso: &str) -> String {
+    use jiff::{Timestamp, tz::TimeZone};
+    let Ok(at) = iso.trim().parse::<Timestamp>() else {
+        return String::new();
+    };
+    let zone = TimeZone::system();
+    let local = at.to_zoned(zone.clone());
+    let today = Timestamp::now().to_zoned(zone).date() == local.date();
+    local
+        .strftime(if today { "%H:%M" } else { "%a %H:%M" })
+        .to_string()
 }
 
 /// A reset as the local clock: "resets 14:30" today, "resets Mon 09:00"

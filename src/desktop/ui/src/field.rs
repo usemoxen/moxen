@@ -10,7 +10,7 @@ use crate::{
     Palette, Theme,
     controls::{self, button},
     icons,
-    tokens::{Elevation, radius, type_},
+    tokens::{radius, type_},
 };
 
 /// How wide the control column of a settings row is, so every row's
@@ -53,7 +53,7 @@ pub fn page_header(
     col()
         .key("settings-head")
         .w_full()
-        .h(76.)
+        .h(64.)
         .child(
             row()
                 .w_full()
@@ -124,14 +124,13 @@ pub fn group(
     theme: Theme,
 ) -> El {
     let t = theme.palette();
-    let mut card = Elevation::Raised.apply(
-        col()
-            .key(key)
-            .w_full()
-            .radius(radius::LG)
-            .fill(t.surface_raised),
-        theme,
-    );
+    let mut card = col()
+        .key(key)
+        .w_full()
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1);
+    let _ = theme;
     let title = title.filter(|_| rows.len() > 1);
     let mut first = true;
     for row in rows {
@@ -321,24 +320,24 @@ pub fn link_button(key: &str, label: &str, t: Palette) -> El {
         .child(text(label).font(type_::UI_MEDIUM).color(t.accent_ink))
 }
 
-/// A secondary button, the prototype's `Button variant="secondary"`.
+/// A secondary button, matching the app's bordered control buttons and v3
+/// Settings mockups (`Update all`, `Cancel`, `Open the sign-in page again`).
 pub fn secondary_button(key: &str, label: &str, theme: Theme) -> El {
     let t = theme.palette();
-    Elevation::Raised
-        .apply(
-            button(
-                row().h(28.).px(10.).items_center().radius(radius::SM),
-                key,
-                label,
-                t,
-            )
-            .fill(t.surface_raised_2),
-            theme,
-        )
-        .child(text(label).font(type_::UI_MEDIUM).color(t.ink_1))
+    button(
+        row().h(28.).px(12.).items_center().radius(radius::SM),
+        key,
+        label,
+        t,
+    )
+    .fill(t.surface_raised)
+    .hover_fill(t.overlay_hover)
+    .border(1., t.line_2)
+    .child(text(label).font(type_::UI_MEDIUM).color(t.ink_1))
 }
 
-/// A primary (accent) button.
+/// A high-contrast primary button, matching the rest of Moxen Desktop
+/// (composer Send, `+ Add account`, and v3 Settings CTAs).
 pub fn primary_button(key: &str, label: &str, t: Palette) -> El {
     button(
         row().h(28.).px(12.).items_center().radius(radius::SM),
@@ -346,8 +345,9 @@ pub fn primary_button(key: &str, label: &str, t: Palette) -> El {
         label,
         t,
     )
-    .fill(t.accent)
-    .child(text(label).font(type_::UI_MEDIUM).color(t.ink_inverse))
+    .fill(t.ink_1)
+    .hover_fill(t.ink_2)
+    .child(text(label).font(type_::UI_MEDIUM).color(t.surface_canvas))
 }
 
 /// A quiet danger button (`Remove`).

@@ -227,6 +227,7 @@ pub struct Menu<S: 'static> {
     search_style: Option<(TextStyle, f32)>,
     search_icon: &'static rune::Icon,
     header: Option<El>,
+    siderail: Option<El>,
     radius: f32,
     on_tab: Option<TabHandler<S>>,
     slots: Vec<Slot<S>>,
@@ -253,6 +254,7 @@ impl<S: 'static> Menu<S> {
             search_style: None,
             search_icon: &icons::SEARCH,
             header: None,
+            siderail: None,
             radius: radius::LG,
             on_tab: None,
             slots: Vec::new(),
@@ -329,6 +331,13 @@ impl<S: 'static> Menu<S> {
     /// scroll area (tabs, a scope row).
     pub fn header(mut self, header: El) -> Self {
         self.header = Some(header);
+        self
+    }
+
+    /// A left-hand filter rail beside the scrollable row list (e.g. providers
+    /// in the model picker).
+    pub fn siderail(mut self, rail: El) -> Self {
+        self.siderail = Some(rail);
         self
     }
 
@@ -431,6 +440,7 @@ impl<S: 'static> Menu<S> {
             search_style,
             search_icon,
             header,
+            siderail,
             radius: corners,
             on_tab,
             slots,
@@ -532,13 +542,15 @@ impl<S: 'static> Menu<S> {
         if let Some(header) = header {
             panel = panel.child(header);
         }
-        if rows == 0 {
+        let body = if rows == 0 {
             let (empty_title, hint) = empty.unwrap_or_default();
             if !empty_title.is_empty() || !hint.is_empty() {
-                panel = panel.child(empty_state(&empty_title, &hint, t));
+                Some(empty_state(&empty_title, &hint, t))
+            } else {
+                None
             }
         } else {
-            panel = panel.child(
+            Some(
                 col()
                     .key(format!("{key}-scroll"))
                     .w_full()
@@ -548,7 +560,16 @@ impl<S: 'static> Menu<S> {
                     .scroll_edge_fade(16.)
                     .scroll_margin(16.)
                     .child(list),
-            );
+            )
+        };
+        if let Some(rail) = siderail {
+            let mut split = row().w_full().min_h(0.).shrink().child(rail);
+            if let Some(body) = body {
+                split = split.child(body.grow(1.).min_w(0.));
+            }
+            panel = panel.child(split);
+        } else if let Some(body) = body {
+            panel = panel.child(body);
         }
         if let Some(footer) = footer {
             panel = panel.child(

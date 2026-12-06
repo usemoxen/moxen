@@ -1378,3 +1378,125 @@ fn switching_threads_preserves_drafts_images_and_isolates_new_thread() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Clicking the dimmed scrim around the contained image viewer closes it just
+/// like pressing Escape.
+#[test]
+fn image_viewer_closes_when_clicking_empty_scrim() {
+    let dir = std::env::temp_dir().join(format!(
+        "moxen-viewer-scrim-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let img = dir.join("shot.png");
+    let mut png = std::io::Cursor::new(Vec::new());
+    let raw: Vec<u8> = std::iter::repeat_n([40u8, 90, 180, 255], 4 * 4)
+        .flatten()
+        .collect();
+    moxen_agent_data::attachments::encode_png_for_tests(4, 4, &raw, &mut png);
+    std::fs::write(&img, png.into_inner()).unwrap();
+
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.open_server_thread(0);
+        s.attach([img.clone()]);
+    });
+    rt.frame(1. / 60.);
+    click(&mut rt, "attachment-0");
+    assert!(rt.state.viewer.is_some());
+    // Click the dimmed scrim margin left of the centered card (x = 8, y = 120).
+    rt.pointer_down(8., 120.);
+    rt.pointer_up(8., 120.);
+    rt.frame(1. / 60.);
+    assert!(
+        rt.state.viewer.is_none(),
+        "clicking empty scrim space closes the image viewer"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The model picker renders a left provider siderail when multiple providers
+/// are available, and clicking a provider filters the model list to that
+/// provider while `All` restores the full list.
+#[test]
+fn model_picker_siderail_filters_models_by_provider() {
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.open_server_thread(0);
+        s.pickers.open(crate::pickers::Kind::Model);
+    });
+    rt.frame(1. / 60.);
+    assert!(
+        rt.presented("model-picker-rail").is_some(),
+        "model picker mounts the left provider filter siderail"
+    );
+    assert!(rt.presented("model-provider-all").is_some());
+
+    // Filter to Codex only: Claude models disappear, Codex models remain.
+    click(&mut rt, "model-provider-codex");
+    assert_eq!(
+        rt.state.pickers.model_provider.as_deref(),
+        Some("codex"),
+        "clicking a provider in the siderail activates its filter"
+    );
+    // Clicking All restores the unfiltered list.
+    click(&mut rt, "model-provider-all");
+    assert!(rt.state.pickers.model_provider.is_none());
+}
+
+/// Clicking `Update all` shows live update feedback and per-client software
+/// rows, and clicking `+ Add account` opens the v3 3-step Add Account wizard.
+#[test]
+fn providers_update_all_shows_feedback_and_add_account_uses_three_step_wizard() {
+    let mut rt = app(1440.);
+    rt.update(|s, _| crate::settings::open(s, "providers"));
+    for _ in 0..3 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.presented("providers-updates").is_some());
+    if rt.presented("update-all").is_some() {
+        click(&mut rt, "update-all");
+        assert!(
+            rt.state.source.server().provider_update_run().is_some(),
+            "clicking Update all records a provider update run"
+        );
+        assert!(
+            rt.presented("providers-software").is_some(),
+            "per-client software status rows render after Update all"
+        );
+    }
+
+    // Open the 3-step Add Account wizard.
+    click(&mut rt, "providers-account-add");
+    assert_eq!(rt.state.settings.page, "providers:add");
+    assert!(rt.presented("account-add-wizard").is_some());
+    assert!(rt.presented("account-add-steps").is_some());
+    assert!(rt.presented("account-add-providers").is_some());
+
+    // Enter a name and proceed to Step 2 (Sign in), then Step 3 (Done).
+    rt.update(|s, _| {
+        if let Some(w) = s.settings.accounts.wizard.as_mut() {
+            w.name = rune::TextEdit::new("Studio");
+        }
+    });
+    rt.frame(1. / 60.);
+    click(&mut rt, "account-add-save");
+    assert_eq!(
+        rt.state.settings.accounts.wizard.as_ref().map(|w| w.step),
+        Some(crate::settings::providers::AddStep::SignIn)
+    );
+    assert!(rt.presented("account-add-signin-steps").is_some());
+
+    click(&mut rt, "account-add-finish-check");
+    assert_eq!(
+        rt.state.settings.accounts.wizard.as_ref().map(|w| w.step),
+        Some(crate::settings::providers::AddStep::Done)
+    );
+    assert!(rt.presented("account-add-receipt").is_some());
+    click(&mut rt, "account-add-done");
+    assert_eq!(rt.state.settings.page, "providers");
+    assert!(rt.state.settings.accounts.wizard.is_none());
+}

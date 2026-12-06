@@ -648,6 +648,8 @@ struct State {
     settings_read_id: u64,
     /// The last settings export or import, in a line.
     settings_notice: Option<SettingsNotice>,
+    /// Live status of the most recent `provider.update` / `provider.update-all` run.
+    provider_update_run: Option<settings::ProviderUpdateRun>,
     /// Active interactive CLI login awaiting a pasted OAuth code (e.g. Antigravity).
     pending_account_login: Option<crate::model::PendingAccountLogin>,
     /// The last harness or MCP test or probe, while it runs and after.
@@ -3698,39 +3700,195 @@ impl ThreadSource for ServerSource {
             .updates
             .clone()
     }
+    fn provider_update_run(&self) -> Option<settings::ProviderUpdateRun> {
+        self.shared
+            .state
+            .lock()
+            .expect("live state")
+            .provider_update_run
+            .clone()
+    }
     fn update_provider(&mut self, provider: &str) {
         let fields = json!({"provider": provider});
+        let provider_id = provider.to_string();
         let shared = self.shared.clone();
-        background(&self.shared, move |wire| {
-            let result = wire
-                .dispatch("provider.update", fields)
-                .map_err(|error| problem(&error, None))?;
-            let line = settings::provider_update_line(&result);
-            shared.update(|state| {
-                state.settings_notice = Some(SettingsNotice {
-                    text: line,
-                    error: false,
-                });
+        shared.update(|state| {
+            let mut items = state
+                .provider_update_run
+                .as_ref()
+                .map(|run| run.items.clone())
+                .unwrap_or_default();
+            if let Some(entry) = items.iter_mut().find(|(id, _)| id == &provider_id) {
+                entry.1 = settings::ProviderUpdateItemStatus::Updating;
+            } else {
+                items.push((
+                    provider_id.clone(),
+                    settings::ProviderUpdateItemStatus::Updating,
+                ));
+            }
+            state.provider_update_run = Some(settings::ProviderUpdateRun {
+                running: true,
+                items,
+                summary: None,
+                had_error: false,
             });
-            read_update_state(&shared);
-            Ok(())
+        });
+        let shared_err = self.shared.clone();
+        let provider_err = provider.to_string();
+        background(&self.shared, move |wire| {
+            match wire.dispatch("provider.update", fields) {
+                Ok(result) => {
+                    let line = settings::provider_update_line(&result);
+                    let updated = result
+                        .get("updated")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let before = result
+                        .get("before")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let after = result
+                        .get("after")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let next_status = if updated {
+                        settings::ProviderUpdateItemStatus::Updated { before, after }
+                    } else {
+                        settings::ProviderUpdateItemStatus::UpToDate {
+                            version: after.or(before),
+                        }
+                    };
+                    shared.update(|state| {
+                        state.settings_notice = Some(SettingsNotice {
+                            text: line.clone(),
+                            error: false,
+                        });
+                        if let Some(run) = state.provider_update_run.as_mut() {
+                            if let Some(entry) =
+                                run.items.iter_mut().find(|(id, _)| id == &provider_id)
+                            {
+                                entry.1 = next_status;
+                            }
+                            run.running = run.items.iter().any(|(_, s)| {
+                                matches!(s, settings::ProviderUpdateItemStatus::Updating)
+                            });
+                            run.had_error = run.items.iter().any(|(_, s)| {
+                                matches!(s, settings::ProviderUpdateItemStatus::Failed { .. })
+                            });
+                            run.summary = Some(line);
+                        }
+                    });
+                    read_update_state(&shared);
+                    Ok(())
+                }
+                Err(error) => {
+                    let prob = problem(&error, None);
+                    let msg = prob.message.clone();
+                    shared_err.update(|state| {
+                        if let Some(run) = state.provider_update_run.as_mut() {
+                            if let Some(entry) =
+                                run.items.iter_mut().find(|(id, _)| id == &provider_err)
+                            {
+                                entry.1 = settings::ProviderUpdateItemStatus::Failed {
+                                    error: msg.clone(),
+                                };
+                            }
+                            run.running = false;
+                            run.had_error = true;
+                            run.summary = Some(msg);
+                        }
+                    });
+                    Err(prob)
+                }
+            }
         });
     }
     fn update_all_providers(&mut self) {
         let shared = self.shared.clone();
-        background(&self.shared, move |wire| {
-            let result = wire
-                .dispatch("provider.update-all", json!({}))
-                .map_err(|error| problem(&error, None))?;
-            let line = settings::provider_update_all_line(&result);
-            shared.update(|state| {
-                state.settings_notice = Some(SettingsNotice {
-                    text: line,
-                    error: false,
-                });
+        let targets: Vec<String> = {
+            let guard = self.shared.state.lock().expect("live state");
+            guard
+                .updates
+                .as_ref()
+                .and_then(|arc| arc.as_ref().as_ref().ok())
+                .map(|u| {
+                    let pending: Vec<String> = u
+                        .providers
+                        .iter()
+                        .filter(|p| p.latest.is_some())
+                        .map(|p| p.id.clone())
+                        .collect();
+                    if pending.is_empty() {
+                        u.providers.iter().map(|p| p.id.clone()).collect()
+                    } else {
+                        pending
+                    }
+                })
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| {
+                    ["claude", "opencode", "codex", "antigravity", "vibe"]
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect()
+                })
+        };
+        shared.update(|state| {
+            state.provider_update_run = Some(settings::ProviderUpdateRun {
+                running: true,
+                items: targets
+                    .iter()
+                    .map(|id| (id.clone(), settings::ProviderUpdateItemStatus::Updating))
+                    .collect(),
+                summary: None,
+                had_error: false,
             });
-            read_update_state(&shared);
-            Ok(())
+        });
+        let targets_done = targets.clone();
+        let shared_err = self.shared.clone();
+        background(&self.shared, move |wire| {
+            match wire.dispatch("provider.update-all", json!({})) {
+                Ok(result) => {
+                    let run =
+                        settings::ProviderUpdateRun::from_update_all_json(&result, &targets_done);
+                    let line = run
+                        .summary
+                        .clone()
+                        .unwrap_or_else(|| settings::provider_update_all_line(&result));
+                    let had_error = run.had_error;
+                    shared.update(|state| {
+                        state.provider_update_run = Some(run);
+                        state.settings_notice = Some(SettingsNotice {
+                            text: line,
+                            error: had_error,
+                        });
+                    });
+                    read_update_state(&shared);
+                    Ok(())
+                }
+                Err(error) => {
+                    let prob = problem(&error, None);
+                    let msg = prob.message.clone();
+                    shared_err.update(|state| {
+                        state.provider_update_run = Some(settings::ProviderUpdateRun {
+                            running: false,
+                            items: targets_done
+                                .iter()
+                                .map(|id| {
+                                    (
+                                        id.clone(),
+                                        settings::ProviderUpdateItemStatus::Failed {
+                                            error: msg.clone(),
+                                        },
+                                    )
+                                })
+                                .collect(),
+                            summary: Some(msg),
+                            had_error: true,
+                        });
+                    });
+                    Err(prob)
+                }
+            }
         });
     }
     fn read_provider_accounts(&mut self) {

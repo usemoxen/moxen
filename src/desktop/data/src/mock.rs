@@ -108,6 +108,7 @@ pub struct MockSource {
     settings: Option<Snapshot>,
     settings_write: Option<Result<(), String>>,
     settings_notice: Option<SettingsNotice>,
+    provider_update_run: Option<crate::settings::ProviderUpdateRun>,
     harness_run: Option<HarnessRun>,
     discovered: Option<Discovery>,
     profile_document: Option<(String, String)>,
@@ -1131,6 +1132,7 @@ impl MockSource {
             settings: None,
             settings_write: None,
             settings_notice: None,
+            provider_update_run: None,
             harness_run: None,
             discovered: None,
             profile_document: None,
@@ -2579,17 +2581,70 @@ impl ThreadSource for MockSource {
     fn updates(&self) -> Option<Arc<Result<UpdateState, String>>> {
         self.updates.clone().map(|state| Arc::new(Ok(state)))
     }
-    fn update_provider(&mut self, _provider: &str) {
+    fn provider_update_run(&self) -> Option<crate::settings::ProviderUpdateRun> {
+        self.provider_update_run.clone()
+    }
+    fn update_provider(&mut self, provider: &str) {
+        if let Some(updates) = self.updates.as_mut()
+            && let Some(entry) = updates.providers.iter_mut().find(|p| p.id == provider)
+        {
+            entry.latest = None;
+        }
+        self.provider_update_run = Some(crate::settings::ProviderUpdateRun {
+            running: false,
+            items: vec![(
+                provider.to_string(),
+                crate::settings::ProviderUpdateItemStatus::Updated {
+                    before: None,
+                    after: None,
+                },
+            )],
+            summary: Some(format!("Updated {provider}.")),
+            had_error: false,
+        });
         self.settings_notice = Some(SettingsNotice {
-            text: "Already current.".into(),
+            text: format!("Updated {provider}."),
             error: false,
         });
     }
     fn update_all_providers(&mut self) {
-        self.settings_notice = Some(SettingsNotice {
-            text: "All providers are up to date.".into(),
-            error: false,
+        let items: Vec<(String, crate::settings::ProviderUpdateItemStatus)> = self
+            .updates
+            .as_mut()
+            .map(|updates| {
+                updates
+                    .providers
+                    .iter_mut()
+                    .filter(|p| p.latest.is_some())
+                    .map(|p| {
+                        let after = p.latest.take();
+                        (
+                            p.id.clone(),
+                            crate::settings::ProviderUpdateItemStatus::Updated {
+                                before: None,
+                                after,
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let count = items.len();
+        let text = if count == 0 {
+            "All providers are up to date.".into()
+        } else {
+            format!(
+                "Updated {count} {}.",
+                if count == 1 { "client" } else { "clients" }
+            )
+        };
+        self.provider_update_run = Some(crate::settings::ProviderUpdateRun {
+            running: false,
+            items,
+            summary: Some(text.clone()),
+            had_error: false,
         });
+        self.settings_notice = Some(SettingsNotice { text, error: false });
     }
     fn read_provider_accounts(&mut self) {}
     fn provider_accounts(

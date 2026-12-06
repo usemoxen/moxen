@@ -211,6 +211,60 @@ impl Ui {
         }
     }
 
+    /// True while background work inside Settings (provider updates or the Add
+    /// Account sign-in wait) needs periodic ticks to repaint live progress.
+    pub fn needs_poll(&self, source: &dyn ThreadSource) -> bool {
+        if source.provider_update_run().is_some_and(|r| r.running) {
+            return true;
+        }
+        self.accounts
+            .wizard
+            .as_ref()
+            .is_some_and(|w| w.step == providers::AddStep::SignIn)
+    }
+
+    /// Polls live background Settings work (notices, update-all completion,
+    /// and auto-advancing the Add Account sign-in step once confirmed).
+    pub fn poll(&mut self, source: &mut dyn ThreadSource) -> bool {
+        let mut changed = false;
+        if let Some(notice) = source.take_settings_notice() {
+            self.notice = Some((notice.text, notice.error));
+            changed = true;
+        }
+        if let Some(wizard) = self.accounts.wizard.as_mut()
+            && wizard.step == providers::AddStep::SignIn
+        {
+            let now = std::time::Instant::now();
+            if let Some(instance) = wizard.instance_id.as_deref()
+                && source.provider_accounts().is_some_and(|arc| {
+                    arc.as_ref().as_ref().is_ok_and(|list| {
+                        list.iter()
+                            .any(|a| a.instance_id == instance && a.signed_in == Some(true))
+                    })
+                })
+            {
+                wizard.step = providers::AddStep::Done;
+                self.accounts.login = None;
+                source.refresh_limits();
+                changed = true;
+            } else if wizard
+                .last_poll
+                .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_secs(2))
+            {
+                wizard.last_poll = Some(now);
+                source.read_provider_accounts();
+                changed = true;
+            } else {
+                // Advance the elapsed `0:XX` timer while waiting for browser sign-in.
+                changed = true;
+            }
+        }
+        if source.provider_update_run().is_some_and(|r| r.running) {
+            changed = true;
+        }
+        changed
+    }
+
     /// Open the window on a page, reading what that page needs.
     pub fn open_page(&mut self, source: &mut dyn ThreadSource, page: &str) {
         // Memory and its manager are one page now; a link to the old one
@@ -255,7 +309,11 @@ impl Ui {
     }
 
     fn read_for_page(&mut self, source: &mut dyn ThreadSource, page: &str) {
-        if page == "providers" || page.starts_with("provider:") || page.starts_with("account:") {
+        if page == "providers"
+            || page == "providers:add"
+            || page.starts_with("provider:")
+            || page.starts_with("account:")
+        {
             source.read_provider_accounts();
             source.read_limits();
             // A provider that has not run a turn since the server started has
@@ -803,6 +861,8 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         || {
             if ui.page == "providers" {
                 "Providers"
+            } else if ui.page == "providers:add" {
+                language::desktop("Add account", "Añadir cuenta")
             } else {
                 section
             }
@@ -818,6 +878,8 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     });
     let eyebrow = if parent.is_some() {
         parent.as_deref()
+    } else if ui.page == "providers:add" {
+        Some("Providers")
     } else if sub.is_some() {
         Some(section)
     } else if ui.page.starts_with("provider:") {
@@ -927,6 +989,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
             .h(modal_h)
             .radius(16.)
             .fill(t.surface_canvas)
+            .border(1., t.line_2)
             .clip_rounded(16.)
             .modal(true, |s: &mut State| {
                 if !s.settings.search.text.is_empty() {

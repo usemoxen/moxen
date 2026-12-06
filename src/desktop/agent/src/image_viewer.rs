@@ -699,6 +699,18 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> Option<El> {
                 }
                 Phase::Up => {
                     v.drag_origin = None;
+                    if drag.clicks == 1 && drag.dx.abs() < 4. && drag.dy.abs() < 4. {
+                        let g = image_geometry(
+                            orig_w, orig_h, canvas_w, canvas_h, v.zoom, v.pan_x, v.pan_y,
+                        );
+                        let inside_picture = drag.x >= g.left
+                            && drag.x <= g.left + g.draw_w
+                            && drag.y >= g.top
+                            && drag.y <= g.top + g.draw_h;
+                        if !inside_picture {
+                            s.viewer = None;
+                        }
+                    }
                 }
             }
         })

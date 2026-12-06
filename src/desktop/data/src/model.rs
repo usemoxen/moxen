@@ -1296,6 +1296,10 @@ pub trait ThreadSource {
     fn updates(&self) -> Option<Arc<Result<UpdateState, String>>> {
         None
     }
+    /// Live status of the most recent provider update run (`Update all` or one client).
+    fn provider_update_run(&self) -> Option<crate::settings::ProviderUpdateRun> {
+        None
+    }
     /// Runs a provider CLI's own updater.
     fn update_provider(&mut self, _provider: &str) {}
     /// Runs all provider CLI updaters in parallel.

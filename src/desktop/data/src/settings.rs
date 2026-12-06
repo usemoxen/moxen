@@ -1925,6 +1925,77 @@ pub struct ProviderLatest {
     pub latest: Option<String>,
 }
 
+/// Live status of one provider client during or after `provider.update` / `provider.update-all`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProviderUpdateItemStatus {
+    Updating,
+    Updated {
+        before: Option<String>,
+        after: Option<String>,
+    },
+    UpToDate {
+        version: Option<String>,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+/// Live progress and outcome of the most recent provider update run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderUpdateRun {
+    pub running: bool,
+    pub items: Vec<(String, ProviderUpdateItemStatus)>,
+    pub summary: Option<String>,
+    pub had_error: bool,
+}
+
+impl ProviderUpdateRun {
+    pub fn from_update_all_json(value: &Value, fallback_targets: &[String]) -> Self {
+        let mut items = Vec::new();
+        let mut had_error = false;
+        if let Some(results) = value.get("results").and_then(Value::as_array) {
+            for entry in results {
+                let Some(provider) = text(entry, "provider") else {
+                    continue;
+                };
+                if boolean(entry, "ok").unwrap_or(false) {
+                    let update = entry.get("update");
+                    let updated = update.and_then(|u| boolean(u, "updated")).unwrap_or(false);
+                    let before = update.and_then(|u| text(u, "before"));
+                    let after = update.and_then(|u| text(u, "after"));
+                    let status = if updated {
+                        ProviderUpdateItemStatus::Updated { before, after }
+                    } else {
+                        ProviderUpdateItemStatus::UpToDate {
+                            version: after.or(before),
+                        }
+                    };
+                    items.push((provider, status));
+                } else {
+                    had_error = true;
+                    let error = text(entry, "error").unwrap_or_else(|| "Update failed".into());
+                    items.push((provider, ProviderUpdateItemStatus::Failed { error }));
+                }
+            }
+        }
+        if items.is_empty() {
+            for id in fallback_targets {
+                items.push((
+                    id.clone(),
+                    ProviderUpdateItemStatus::UpToDate { version: None },
+                ));
+            }
+        }
+        Self {
+            running: false,
+            items,
+            summary: Some(provider_update_all_line(value)),
+            had_error,
+        }
+    }
+}
+
 impl UpdateState {
     pub fn providers_from_json(value: &Value) -> Vec<ProviderLatest> {
         ["claude", "opencode", "codex", "antigravity", "vibe"]

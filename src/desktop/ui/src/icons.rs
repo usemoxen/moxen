@@ -37,6 +37,10 @@ outline!(
     r#"<path d="M10 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h8a2 2 0 0 1 2 2v4m-9 6v-5m0 4c0 2 2 2 4 2"/><circle cx="12" cy="12" r="2"/><circle cx="18" cy="20" r="2"/>"#
 );
 outline!(
+    FOLDER,
+    r#"<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9l-.81-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/>"#
+);
+outline!(
     LOCK,
     r#"<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>"#
 );

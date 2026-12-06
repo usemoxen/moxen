@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -168,6 +169,8 @@ pub struct State {
     pub draft_key: DraftKey,
     /// Unsent drafts and attachments stashed for inactive threads / New Thread.
     pub drafts: HashMap<DraftKey, SavedDraft>,
+    /// Native macOS file-and-folder picker running off the UI thread.
+    pub pending_picker: Option<mpsc::Receiver<Result<Vec<PathBuf>, String>>>,
     /// Unified full-screen image viewer overlay, when open.
     pub viewer: Option<crate::image_viewer::ImageViewer>,
     /// Usage-limit banner keys dismissed per thread (cleared on the next reset).
@@ -316,6 +319,7 @@ impl State {
             image_pills: HashMap::new(),
             draft_key: DraftKey::NewThread,
             drafts: HashMap::new(),
+            pending_picker: None,
             viewer: None,
             dismissed_usage_limit: HashMap::new(),
             continue_modal: None,
@@ -686,11 +690,24 @@ impl State {
         }
     }
 
-    /// The paperclip, on either composer: the native multi-file Open dialog,
-    /// its answer added to the draft. A dialog that cannot show says why
-    /// rather than doing nothing.
+    /// The paperclip, on either composer: the native multi-file-and-folder Open
+    /// dialog, its answer added to the draft. On live macOS this opens an
+    /// `NSOpenPanel` with both files and directories enabled (matching the
+    /// TUI's `+ attach` picker); preview/test runs use Rune's file dialog hook.
     pub fn attach_files(&mut self, tx: &mut Tx) {
         let title = crate::words::attach().to_string();
+        #[cfg(target_os = "macos")]
+        if !self.source.server().preview() {
+            if self.pending_picker.is_some() {
+                return;
+            }
+            let (send, recv) = mpsc::channel();
+            self.pending_picker = Some(recv);
+            std::thread::spawn(move || {
+                let _ = send.send(pick_files_and_folders_macos(&title));
+            });
+            return;
+        }
         tx.open_files(
             rune::FileDialogOptions {
                 title,
@@ -704,6 +721,32 @@ impl State {
                 }
             },
         );
+    }
+
+    /// Drains the background macOS file-and-folder picker if it has answered.
+    pub fn poll_file_picker(&mut self) -> bool {
+        let Some(rx) = &self.pending_picker else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(paths)) => {
+                self.pending_picker = None;
+                if !paths.is_empty() {
+                    self.attach(paths);
+                }
+                true
+            }
+            Ok(Err(error)) => {
+                self.pending_picker = None;
+                self.message = Some(format!("{}: {error}", crate::words::attach_failed()));
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pending_picker = None;
+                true
+            }
+        }
     }
 
     /// The draft's files as a turn carries them: an image decoded into what
@@ -915,4 +958,53 @@ fn save_pasted_image(png: &[u8]) -> std::io::Result<PathBuf> {
     let path = dir.join(format!("pasted-{stamp}-{}-{n}.png", std::process::id()));
     std::fs::write(&path, png)?;
     Ok(path)
+}
+
+/// Native macOS `NSOpenPanel` allowing both files and folders to be picked
+/// together (matching `src/tui/model/filepicker.ts`), invoked argv-only.
+#[cfg(target_os = "macos")]
+fn pick_files_and_folders_macos(prompt: &str) -> Result<Vec<PathBuf>, String> {
+    const SCRIPT: &str = concat!(
+        "ObjC.import('AppKit');\n",
+        "function run(argv) {\n",
+        "  const app = $.NSApplication.sharedApplication;\n",
+        "  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);\n",
+        "  app.activateIgnoringOtherApps(true);\n",
+        "  const panel = $.NSOpenPanel.openPanel;\n",
+        "  panel.canChooseFiles = true;\n",
+        "  panel.canChooseDirectories = true;\n",
+        "  panel.allowsMultipleSelection = true;\n",
+        "  panel.message = argv[0];\n",
+        "  if (panel.runModal !== $.NSModalResponseOK) return '';\n",
+        "  const out = [];\n",
+        "  for (let i = 0; i < panel.URLs.count; i += 1) out.push(ObjC.unwrap(panel.URLs.objectAtIndex(i).path));\n",
+        "  return out.join('\\n');\n",
+        "}\n",
+    );
+    let output = std::process::Command::new("osascript")
+        .args(["-l", "JavaScript", "-e", SCRIPT, prompt])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let paths: Vec<PathBuf> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .collect();
+    if !paths.is_empty() || output.status.success() {
+        return Ok(paths);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("-128") || lower.contains("user canceled") {
+        return Ok(Vec::new());
+    }
+    Err(stderr
+        .lines()
+        .next()
+        .unwrap_or("File picker unavailable")
+        .trim()
+        .to_string())
 }
