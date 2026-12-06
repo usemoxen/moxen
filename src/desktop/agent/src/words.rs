@@ -241,10 +241,6 @@ pub fn search() -> &'static str {
     own("Search", "Buscar")
 }
 
-pub fn projects() -> &'static str {
-    own("Projects", "Proyectos")
-}
-
 pub fn group_by_project() -> &'static str {
     own("Group by project", "Agrupar por proyecto")
 }
@@ -258,7 +254,7 @@ pub fn any_project() -> &'static str {
 }
 
 pub fn any_status() -> &'static str {
-    own("Any state", "Cualquier estado")
+    own("Any status", "Cualquier estado")
 }
 
 pub fn any_provider() -> &'static str {
@@ -266,7 +262,12 @@ pub fn any_provider() -> &'static str {
 }
 
 pub fn status_label() -> &'static str {
-    own("State", "Estado")
+    own("Status", "Estado")
+}
+
+/// The filter's project heading, singular like its neighbours.
+pub fn project_label() -> &'static str {
+    own("Project", "Proyecto")
 }
 
 pub fn provider_label() -> &'static str {

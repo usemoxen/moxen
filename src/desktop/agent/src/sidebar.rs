@@ -5,7 +5,7 @@ use moxen_agent_data::language;
 use moxen_ui::{
     Palette, Theme,
     controls::{self, Status},
-    icons, marks,
+    icons,
     tokens::{radius, type_},
 };
 use rune::{
@@ -639,19 +639,28 @@ fn filter_heading(label: &str, t: Palette) -> El {
     text(label)
         .font(type_::MICRO)
         .color(t.ink_3)
-        .px(10.)
-        .pt(10.)
+        .px(8.)
+        .pt(12.)
         .pb(4.)
 }
 
-/// One pickable row of the filter popover: a leading mark, the name, and a
-/// check when it is the one chosen.
-fn filter_row(key: &str, label: &str, lead: El, chosen: bool, t: Palette) -> El {
-    controls::button(
+/// One pickable row of the filter popover: a leading glyph in a fixed slot
+/// (so every label starts on one edge), the name, how many threads it holds,
+/// and a check when it is the one chosen. The check and the brighter name
+/// are the only sign of the choice.
+fn filter_row(
+    key: &str,
+    label: &str,
+    lead: Option<El>,
+    count: Option<usize>,
+    chosen: bool,
+    t: Palette,
+) -> El {
+    let mut row_el = controls::button(
         row()
             .w_full()
-            .h(30.)
-            .px(10.)
+            .h(28.)
+            .px(8.)
             .gap(8.)
             .items_center()
             .radius(radius::SM),
@@ -662,16 +671,23 @@ fn filter_row(key: &str, label: &str, lead: El, chosen: bool, t: Palette) -> El 
     .checked(chosen)
     .fill(Color::TRANSPARENT)
     .hover_fill(t.overlay_hover)
-    .child(lead)
+    .child(row().size(16., 16.).center().child(lead.unwrap_or_else(el)))
     .child(
         text(label)
-            .font(if chosen { type_::UI_MEDIUM } else { type_::UI })
+            .font(type_::UI)
             .color(if chosen { t.ink_1 } else { t.ink_2 })
             .grow(1.)
             .shrink()
             .truncate(),
-    )
-    .child(if chosen {
+    );
+    if let Some(count) = count {
+        row_el = row_el.child(
+            text(count.to_string())
+                .font(type_::SMALL.features("'tnum' 1"))
+                .color(t.ink_3),
+        );
+    }
+    row_el.child(if chosen {
         icon(&icons::CHECK, 14.).color(t.accent_ink)
     } else {
         el().size(14., 14.)
@@ -709,7 +725,7 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
             row()
                 .w_full()
                 .h(34.)
-                .px(10.)
+                .px(8.)
                 .items_center()
                 .child(
                     text(words::group_by_project())
@@ -729,6 +745,12 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
         )
         .child(el().w_full().h(1.).my(4.).fill(t.line_1))
         .child(filter_heading(words::status_label(), t));
+    // What each choice holds: the live threads at the top of the list.
+    let live: Vec<&Thread> = snap
+        .threads
+        .iter()
+        .filter(|th| th.parent.is_none() && !th.settled)
+        .collect();
     for (filter, key, label) in [
         (None, "status-any", words::any_status()),
         (
@@ -743,87 +765,101 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
         ),
         (Some(StatusFilter::Done), "status-done", words::done_label()),
     ] {
-        let lead = match filter {
-            Some(StatusFilter::Running) => Status::Running.glyph(13., t),
-            Some(StatusFilter::Waiting) => Status::Waiting.glyph(13., t),
-            Some(StatusFilter::Done) => Status::Done.glyph(13., t),
-            None => icon(&icons::FILTER, 13.).color(t.ink_3),
-        };
+        let lead = filter.map(|filter| match filter {
+            StatusFilter::Running => Status::Running.glyph(13., t),
+            StatusFilter::Waiting => Status::Waiting.glyph(13., t),
+            StatusFilter::Done => Status::Done.glyph(13., t),
+        });
+        let count = filter.map(|f| live.iter().filter(|th| f.holds(th.status)).count());
         panel = panel.child(
             filter_row(
                 &format!("filter-{key}"),
                 label,
                 lead,
+                count,
                 s.filter_status == filter,
                 t,
             )
             .on_press(move |s: &mut State| s.filter_status = filter),
         );
     }
-    panel = panel
-        .child(el().w_full().h(1.).my(4.).fill(t.line_1))
-        .child(filter_heading(words::projects(), t))
-        .child(
-            filter_row(
-                "filter-project-any",
-                words::any_project(),
-                icon(&icons::LAYERS, 13.).color(t.ink_3),
-                s.filter_project.is_none(),
-                t,
-            )
-            .on_press(|s: &mut State| s.filter_project = None),
-        );
-    let live = |i: usize| {
-        snap.threads
-            .iter()
-            .any(|th| th.project == i && th.parent.is_none() && !th.settled)
-    };
-    for (i, project) in snap.projects.iter().enumerate().filter(|(i, _)| live(*i)) {
-        panel = panel.child(
-            filter_row(
-                &format!("filter-project-{i}"),
-                &project.name,
-                controls::project_badge(&project.name, 14., project_color(i, t)),
-                s.filter_project == Some(i),
-                t,
-            )
-            .on_press(move |s: &mut State| s.filter_project = Some(i)),
-        );
-    }
-    let mut names: Vec<String> = snap
-        .threads
+    // A list with one choice has nothing to choose: Project and Provider
+    // show only when the live threads span more than one, or a filter on
+    // them is already set and needs its way back.
+    let projects: Vec<(usize, &str)> = snap
+        .projects
         .iter()
-        .filter(|th| !th.settled && !th.provider.is_empty())
+        .enumerate()
+        .filter(|(i, _)| live.iter().any(|th| th.project == *i))
+        .map(|(i, project)| (i, project.name.as_str()))
+        .collect();
+    if projects.len() > 1 || s.filter_project.is_some() {
+        panel = panel
+            .child(filter_heading(words::project_label(), t))
+            .child(
+                filter_row(
+                    "filter-project-any",
+                    words::any_project(),
+                    None,
+                    None,
+                    s.filter_project.is_none(),
+                    t,
+                )
+                .on_press(|s: &mut State| s.filter_project = None),
+            );
+        for (i, name) in projects {
+            let count = live.iter().filter(|th| th.project == i).count();
+            panel = panel.child(
+                filter_row(
+                    &format!("filter-project-{i}"),
+                    name,
+                    Some(controls::project_badge(name, 14., project_color(i, t))),
+                    Some(count),
+                    s.filter_project == Some(i),
+                    t,
+                )
+                .on_press(move |s: &mut State| s.filter_project = Some(i)),
+            );
+        }
+    }
+    let mut names: Vec<String> = live
+        .iter()
+        .filter(|th| !th.provider.is_empty())
         .map(|th| th.provider.clone())
         .collect();
     names.sort_unstable();
     names.dedup();
-    panel = panel
-        .child(el().w_full().h(1.).my(4.).fill(t.line_1))
-        .child(filter_heading(words::provider_label(), t))
-        .child(
-            filter_row(
-                "filter-provider-any",
-                words::any_provider(),
-                icon(&icons::PROVIDER, 13.).color(t.ink_3),
-                s.filter_provider.is_none(),
-                t,
-            )
-            .on_press(|s: &mut State| s.filter_provider = None),
-        );
-    for name in names {
-        let chosen = s.filter_provider.as_deref() == Some(name.as_str());
-        let lead = match marks::mark(&name) {
-            Some(mark) => icon(mark, 13.).color(marks::color(&name, t)),
-            None => text(marks::monogram(&name).unwrap_or("·"))
-                .font(type_::MICRO)
-                .color(t.ink_2),
-        };
-        let label = provider_name(&name);
-        panel = panel.child(
-            filter_row(&format!("filter-provider-{name}"), &label, lead, chosen, t)
+    if names.len() > 1 || s.filter_provider.is_some() {
+        panel = panel
+            .child(filter_heading(words::provider_label(), t))
+            .child(
+                filter_row(
+                    "filter-provider-any",
+                    words::any_provider(),
+                    None,
+                    None,
+                    s.filter_provider.is_none(),
+                    t,
+                )
+                .on_press(|s: &mut State| s.filter_provider = None),
+            );
+        for name in names {
+            let chosen = s.filter_provider.as_deref() == Some(name.as_str());
+            let count = live.iter().filter(|th| th.provider == name).count();
+            let lead = crate::look::provider_tile(&name, t, 14.);
+            let label = provider_name(&name);
+            panel = panel.child(
+                filter_row(
+                    &format!("filter-provider-{name}"),
+                    &label,
+                    Some(lead),
+                    Some(count),
+                    chosen,
+                    t,
+                )
                 .on_press(move |s: &mut State| s.filter_provider = Some(name.clone())),
-        );
+            );
+        }
     }
     if s.filter_project.is_some() || s.filter_status.is_some() || s.filter_provider.is_some() {
         panel = panel
@@ -1538,6 +1574,25 @@ mod tests {
         rt.frame(1. / 60.);
         assert!(rt.state.settle_armed.is_none(), "the second press settles");
         assert!(rt.state.notice.is_none());
+    }
+
+    /// A filter list with a single choice offers nothing to pick: the live
+    /// fixture's one project and one provider leave only Status, while the
+    /// default's three projects keep the Project list, each with its count.
+    #[test]
+    fn the_funnel_hides_a_list_with_one_choice() {
+        let open = |state: State| {
+            let mut state = state;
+            state.filter_open = true;
+            runtime(state)
+        };
+        let rt = open(State::over(Box::new(crate::fixtures::Fixtures::live())));
+        assert_eq!(count(&rt, "filter-status-any"), 1);
+        assert_eq!(count(&rt, "filter-project-any"), 0, "one project");
+        assert_eq!(count(&rt, "filter-provider-any"), 0, "one provider");
+        let rt = open(State::default());
+        assert_eq!(count(&rt, "filter-project-any"), 1, "three projects");
+        assert_eq!(count(&rt, "filter-project-0"), 1);
     }
 
     /// The funnel opens its popover under itself; a row there sets that
