@@ -50,34 +50,40 @@ pub fn section(s: &State, theme: Theme, id: ThreadId) -> El {
         language::desktop("of", "de"),
         data.tasks.len()
     );
+    // The whole header folds the list, not only its chevron: the 20 pt
+    // chevron alone was easy to miss.
     out = out.child(
-        row()
-            .key("inspector-tasks-header")
-            .w_full()
-            .items_center()
-            .gap(8.)
-            .child(
-                text(message("tasks.tasks_ef61"))
-                    .font(type_::UI_MEDIUM)
-                    .color(t.ink_1),
-            )
-            .child(text(summary).font(type_::SMALL).color(t.ink_3))
-            .child(
-                segments(&data.tasks, t)
-                    .grow(1.)
-                    .min_w(0.)
-                    .max_w(220.)
-                    .ml(8.),
-            )
-            .child(
-                button(
-                    row().size(20., 20.).center(),
-                    "inspector-tasks-toggle",
-                    message("tasks.tasks_ef61"),
-                    t,
-                )
-                .fill(rune::Color::TRANSPARENT)
-                .on_press(|s: &mut State| s.inspector.tasks_open = !s.inspector.tasks_open)
+        button(
+            row(),
+            "inspector-tasks-header",
+            message("tasks.tasks_ef61"),
+            t,
+        )
+        .fill(rune::Color::TRANSPARENT)
+        .hover_fill(rune::Color::TRANSPARENT)
+        .expanded(s.inspector.tasks_open)
+        .on_press(|s: &mut State| s.inspector.tasks_open = !s.inspector.tasks_open)
+        .w_full()
+        .items_center()
+        .gap(8.)
+        .child(
+            text(message("tasks.tasks_ef61"))
+                .font(type_::UI_MEDIUM)
+                .color(t.ink_1),
+        )
+        .child(text(summary).font(type_::SMALL).color(t.ink_3))
+        .child(
+            segments(&data.tasks, t)
+                .grow(1.)
+                .min_w(0.)
+                .max_w(220.)
+                .ml(8.),
+        )
+        .child(
+            row()
+                .key("inspector-tasks-toggle")
+                .size(20., 20.)
+                .center()
                 .child(
                     icon(
                         if s.inspector.tasks_open {
@@ -90,7 +96,7 @@ pub fn section(s: &State, theme: Theme, id: ThreadId) -> El {
                     .color(t.ink_3)
                     .key("inspector-tasks-chevron"),
                 ),
-            ),
+        ),
     );
     let mut list = col().w_full().gap(2.);
     for (at, step) in data.tasks.iter().enumerate() {

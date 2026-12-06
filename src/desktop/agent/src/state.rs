@@ -579,6 +579,12 @@ impl State {
         prompt_with_files(text, &self.attachments)
     }
 
+    /// Whether the inspector shows and the tasks section shows in it: what
+    /// the Tasks chip's press hides.
+    pub fn open_and_showing_tasks(&self) -> bool {
+        self.inspector.open && self.inspector.tasks_shown
+    }
+
     pub fn new_thread(&mut self, tx: &mut Tx) {
         self.selected = None;
         self.open = None;

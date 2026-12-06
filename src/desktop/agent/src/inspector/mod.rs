@@ -98,6 +98,10 @@ pub struct Ui {
     /// it hides whole, header included, as the reference's agents tab
     /// shows; the title bar's Tasks chip opens it again.
     pub tasks_open: bool,
+    /// Whether the tasks section shows at all. The title bar's Tasks chip
+    /// (and its shortcut) shows and hides it whole; the section's own
+    /// header folds its list.
+    pub tasks_shown: bool,
     /// Which agents stand expanded, by id.
     pub agents_open: HashSet<String>,
     /// Which background tasks show their output, by id.
@@ -121,6 +125,7 @@ impl Default for Ui {
             thread: ThreadId::default(),
             diff: rune_kit::diff::DiffState::default(),
             tasks_open: true,
+            tasks_shown: true,
             agents_open: HashSet::new(),
             outputs_open: HashSet::new(),
             notice: None,
@@ -143,6 +148,16 @@ impl Ui {
     }
 }
 
+/// The Tasks chip and its shortcut: hide the tasks section when the panel
+/// shows it, else open the panel with it showing and unfolded.
+pub fn toggle_tasks(s: &mut State) {
+    if s.open_and_showing_tasks() {
+        s.inspector.tasks_shown = false;
+    } else {
+        open(s, "tasks");
+    }
+}
+
 /// Open the panel on a tab (the palette's panel commands, the snapshot
 /// run), reading what the tab needs from the thread. `"tasks"` names no
 /// tab: the title bar's Tasks chip asks for the plan, so it opens the
@@ -153,6 +168,7 @@ pub fn open(s: &mut State, tab: &str) {
     s.inspector.thread = thread_id(s);
     s.inspector.diff = diff::state(s, s.inspector.thread);
     if tab == "tasks" {
+        s.inspector.tasks_shown = true;
         s.inspector.tasks_open = true;
         return;
     }
@@ -253,7 +269,11 @@ pub fn view(s: &State, theme: Theme, height: f32) -> El {
                 .child(
                     col()
                         .w_full()
-                        .child(tasks::section(s, theme, id))
+                        .children(
+                            s.inspector
+                                .tasks_shown
+                                .then(|| tasks::section(s, theme, id)),
+                        )
                         .child(strip(s, theme, id))
                         .child(
                             col()

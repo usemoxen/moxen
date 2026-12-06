@@ -158,6 +158,32 @@ fn the_tasks_chip_reopens_the_plan_the_chevron_collapsed() {
     assert_eq!(s.inspector.tab, Tab::Git, "the chip leaves the tab alone");
 }
 
+/// The chip hides the tasks whole, where it used to only fold them: folding
+/// is the section header's job. A second press shows them again, unfolded.
+#[test]
+fn the_tasks_chip_hides_and_shows_the_whole_section() {
+    let mut rt = runtime(crate::State::default());
+    rt.update(|s, _| {
+        s.open_overlay_thread(None);
+        super::open(s, "tasks");
+    });
+    rt.frame(1. / 60.);
+    assert!(rt.presented("inspector-tasks-header").is_some());
+    rt.update(|s, _| super::toggle_tasks(s));
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.state.inspector.open, "the panel stays");
+    assert!(
+        rt.presented("inspector-tasks-header").is_none(),
+        "the section is gone"
+    );
+    rt.update(|s, _| super::toggle_tasks(s));
+    rt.frame(1. / 60.);
+    assert!(rt.presented("inspector-tasks-header").is_some());
+    assert!(rt.state.inspector.tasks_open);
+}
+
 /// The panel's plan section is a section, not a placeholder: a thread with
 /// no plan draws nothing above the strip. A live thread had none, and the
 /// line that stood in for it read as the panel's own title.

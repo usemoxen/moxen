@@ -81,8 +81,8 @@ static TASKS: rune::Icon = rune::Icon {
 
 /// The open thread's plan as a titlebar chip ("Tasks 3/6") at the right of
 /// the bar, whenever the thread keeps one: the checklist tools stay out of
-/// the conversation, so this is where the plan is followed. The chip opens
-/// the inspector with the plan expanded above its tab strip.
+/// the conversation, so this is where the plan is followed. The chip shows
+/// the plan above the inspector's tab strip, and hides it again.
 fn tasks_chip(s: &State, theme: Theme) -> Option<El> {
     use moxen_agent_data::model::Status;
     let id = s.open.unwrap_or(s.inspector.thread);
@@ -97,6 +97,7 @@ fn tasks_chip(s: &State, theme: Theme) -> Option<El> {
         .filter(|step| step.status == Status::Idle)
         .count();
     let t = theme.palette();
+    let s_tasks_showing = s.open_and_showing_tasks();
     let label = format!("{} {done}/{total}", language::message("tasks.tasks_ef61"));
     Some(
         moxen_ui::controls::button(
@@ -108,7 +109,8 @@ fn tasks_chip(s: &State, theme: Theme) -> Option<El> {
         .radius(moxen_ui::tokens::radius::FULL)
         .fill(t.overlay_hover)
         .border_sides([1., 1., 1., 1.], t.line_1)
-        .on_press(|s: &mut State| crate::inspector::open(s, "tasks"))
+        .checked(s_tasks_showing)
+        .on_press(crate::inspector::toggle_tasks)
         .child(icon(&TASKS, 14.).color(t.ink_2))
         .child(
             text(&label)
@@ -182,13 +184,9 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if pressed(keys::TASKS) {
-        // The Tasks chip's own toggle: open the panel on the tasks, or fold
-        // them away when they already show.
-        if s.inspector.open && s.inspector.tasks_open {
-            s.inspector.tasks_open = false;
-        } else {
-            inspector::open(s, "tasks");
-        }
+        // The Tasks chip's own toggle: show the tasks, or hide them whole
+        // when they already show.
+        inspector::toggle_tasks(s);
         return true;
     }
     false
