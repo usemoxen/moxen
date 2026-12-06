@@ -115,6 +115,18 @@ pub struct Ui {
     /// the patch comes after the tab opens, so the state is built when it
     /// lands rather than once, empty, on open.
     pub diff_built: bool,
+    /// Inline filter for the Git tab's local branches list.
+    pub git_branch_query: rune::TextEdit,
+    /// Whether the Git tab's local branches list is expanded past its initial cap.
+    pub git_branches_expanded: bool,
+    /// Whether the Git tab's commit list is expanded past its initial cap.
+    pub git_commits_expanded: bool,
+    /// Whether the Git tab's pull-request list is expanded past its initial cap.
+    pub git_prs_expanded: bool,
+    /// Whether the open commit's full body is expanded.
+    pub git_commit_body_expanded: bool,
+    /// Which file diffs inside the open commit are expanded, by path.
+    pub git_commit_files_open: HashSet<String>,
 }
 
 impl Default for Ui {
@@ -131,6 +143,12 @@ impl Default for Ui {
             notice: None,
             asked: None,
             diff_built: false,
+            git_branch_query: rune::TextEdit::default(),
+            git_branches_expanded: false,
+            git_commits_expanded: false,
+            git_prs_expanded: false,
+            git_commit_body_expanded: false,
+            git_commit_files_open: HashSet::new(),
         }
     }
 }

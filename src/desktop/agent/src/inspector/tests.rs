@@ -360,3 +360,53 @@ fn the_diff_tab_without_a_patch_says_what_will_show_there() {
         }
     }
 }
+
+/// Clicking a commit in the Git tab opens its full Commit Detail view (subject,
+/// files, and expandable inline diff), and clicking `< Commits` returns to the
+/// overview.
+#[test]
+fn clicking_a_commit_opens_its_detail_view_and_back_returns_to_overview() {
+    let mut rt = Runtime::new(
+        crate::State::default(),
+        crate::view,
+        (1440., 1600.),
+        Env::new(true, 2.),
+    );
+    rt.text = TextSystem::new(moxen_ui::tokens::FONTS, moxen_ui::tokens::FAMILIES);
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::key);
+    rt.frame(0.);
+    rt.update(|s, _| {
+        s.open_overlay_thread(None);
+        s.inspector.tasks_shown = false;
+        open(s, "git");
+    });
+    // Let `inspector-slot`'s slide-in spring settle to full width.
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.presented("inspector-git").is_some());
+    assert!(
+        rt.presented("git-commit-5a7bee1").is_some(),
+        "recent commit row is clickable"
+    );
+
+    let (x, y) = rt.find("git-commit-5a7bee1").expect("commit button rect");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(
+        rt.presented("inspector-git-commit").is_some(),
+        "commit detail drill-down view opened"
+    );
+    assert!(rt.presented("git-commit-back").is_some());
+
+    let (bx, by) = rt.find("git-commit-back").expect("back button rect");
+    rt.pointer_down(bx, by);
+    rt.pointer_up(bx, by);
+    rt.frame(1. / 60.);
+    assert!(
+        rt.presented("inspector-git").is_some(),
+        "back button returns to the Git overview"
+    );
+}

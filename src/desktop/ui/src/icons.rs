@@ -24,6 +24,7 @@ outline!(
 );
 outline!(DOWN, r#"<path d="m6 9 6 6 6-6"/>"#);
 outline!(RIGHT, r#"<path d="m9 6 6 6-6 6"/>"#);
+outline!(LEFT, r#"<path d="m15 6-6 6 6 6"/>"#);
 outline!(
     LAPTOP,
     r#"<path d="M4 16V6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v10l2 3H2zM4 16h16"/>"#
