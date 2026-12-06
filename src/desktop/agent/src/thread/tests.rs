@@ -35,6 +35,21 @@ fn a_run_of_tool_calls_is_one_group_and_a_message_ends_it() {
     );
 }
 
+/// A group opens and closes on a key of its own. It used to take its first
+/// step's key, so closing that step (a command's output) closed the group
+/// around it as well.
+#[test]
+fn a_group_and_its_steps_never_share_a_key() {
+    for block in project("long") {
+        if let Block::Tools { key, steps } = block {
+            assert!(
+                steps.iter().all(|step| step.key != key),
+                "group {key} shares a step's key"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_reply_being_written_carries_the_header_and_the_working_line() {
     let blocks = project("running");

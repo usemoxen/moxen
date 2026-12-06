@@ -465,8 +465,10 @@ fn flush(blocks: &mut Vec<Block>, steps: &mut Vec<Step>, started: &mut Option<St
     if steps.is_empty() {
         return;
     }
+    // The group's own key, apart from its first step's: sharing it, opening
+    // or closing that step opened or closed the group around it too.
     blocks.push(Block::Tools {
-        key: started.take().unwrap_or_default(),
+        key: format!("tools-{}", started.take().unwrap_or_default()),
         steps: std::mem::take(steps),
     });
 }
