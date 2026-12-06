@@ -104,6 +104,95 @@ describe("discoverModels", () => {
     const ftp = await discoverModels({ baseUrl: "ftp://h", apiFormat: "chat" });
     expect(ftp.ok === false && ftp.message).toContain("http");
   });
+
+  it("discovers Bedrock CRIS inference profiles via the control plane, sorts Global CRIS first, filters by apiFormat, and enriches specs", async () => {
+    const calls: Array<{ url: string; auth: string | null }> = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      const auth = new Headers(init?.headers).get("authorization");
+      calls.push({ url, auth });
+      if (url.includes("nextToken=p2")) {
+        return json({
+          inferenceProfileSummaries: [
+            { inferenceProfileId: "global.zai.glm-5.4", status: "ACTIVE" },
+            { inferenceProfileId: "global.anthropic.claude-opus-5-5", status: "ACTIVE" },
+            { inferenceProfileId: "eu.anthropic.claude-sonnet-5-5", status: "ACTIVE" },
+            { inferenceProfileId: "global.amazon.nova-pro-v1:0", status: "ACTIVE" },
+          ],
+        });
+      }
+      return json({
+        inferenceProfileSummaries: [
+          { inferenceProfileId: "us.moonshotai.kimi-k3.1", status: "ACTIVE" },
+          { inferenceProfileId: "global.moonshotai.kimi-k3.1", status: "ACTIVE" },
+          { inferenceProfileId: "global.retired.model", status: "INACTIVE" },
+        ],
+        nextToken: "p2",
+      });
+    };
+
+    const openai = await discoverModels({
+      baseUrl: "https://bedrock-runtime.eu-north-1.amazonaws.com/openai/v1",
+      apiFormat: "responses",
+      apiKey: "bedrock-key",
+      catalog: [],
+      fetch,
+    });
+    expect(calls[0]?.url).toBe("https://bedrock.eu-north-1.amazonaws.com/inference-profiles?typeEquals=SYSTEM_DEFINED&maxResults=1000");
+    expect(calls[0]?.auth).toBe("Bearer bedrock-key");
+    expect(openai.ok).toBe(true);
+    if (!openai.ok) return;
+    expect(openai.models.map((m) => m.id)).toEqual([
+      "global.moonshotai.kimi-k3.1",
+      "global.zai.glm-5.4",
+      "us.moonshotai.kimi-k3.1",
+    ]);
+    expect(openai.models[0]).toMatchObject({
+      id: "global.moonshotai.kimi-k3.1",
+      contextWindow: 1_000_000,
+      maxOutput: 131_072,
+      vision: true,
+      efforts: ["none", "low", "medium", "high", "xhigh", "max"],
+    });
+    expect(openai.models[1]).toMatchObject({
+      id: "global.zai.glm-5.4",
+      contextWindow: 1_048_576,
+      maxOutput: 131_072,
+      vision: false,
+      efforts: ["low", "high", "highest"],
+    });
+
+    const anthropic = await discoverModels({
+      baseUrl: "https://bedrock-runtime.eu-north-1.amazonaws.com/anthropic",
+      apiFormat: "anthropic",
+      apiKey: "bedrock-key",
+      catalog: [],
+      fetch,
+    });
+    expect(anthropic.ok).toBe(true);
+    if (!anthropic.ok) return;
+    expect(anthropic.models.map((m) => m.id)).toEqual([
+      "global.anthropic.claude-opus-5-5",
+      "eu.anthropic.claude-sonnet-5-5",
+    ]);
+    expect(anthropic.models[0]).toMatchObject({ contextWindow: 1_000_000, maxOutput: 131_072, vision: true });
+  });
+
+  it("uses /v1/models on bedrock-mantle even when the base URL ends in /openai/v1", async () => {
+    let seenUrl = "";
+    const res = await discoverModels({
+      baseUrl: "https://bedrock-mantle.us-east-1.api.aws/openai/v1",
+      apiFormat: "responses",
+      apiKey: "k",
+      catalog: [],
+      fetch: async (input) => {
+        seenUrl = String(input);
+        return json({ data: [{ id: "openai.gpt-6.1-sol" }] });
+      },
+    });
+    expect(seenUrl).toBe("https://bedrock-mantle.us-east-1.api.aws/v1/models");
+    expect(res.ok && res.models[0]).toMatchObject({ id: "openai.gpt-6.1-sol", contextWindow: 1_000_000, maxOutput: 131_072, vision: true });
+  });
 });
 
 describe("presets", () => {
@@ -114,6 +203,8 @@ describe("presets", () => {
     expect(PROVIDER_PRESETS.find((preset) => preset.id === "anthropic")).toMatchObject({ apiFormat: "anthropic", baseUrl: "https://api.anthropic.com", keyEnv: "ANTHROPIC_API_KEY" });
     expect(PROVIDER_PRESETS.find((preset) => preset.id === "openai")).toMatchObject({ apiFormat: "responses", baseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY" });
     expect(PROVIDER_PRESETS.find((preset) => preset.id === "mistral")).toMatchObject({ apiFormat: "chat", baseUrl: "https://api.mistral.ai/v1", keyEnv: "MISTRAL_API_KEY" });
+    expect(PROVIDER_PRESETS.find((preset) => preset.id === "bedrock")).toMatchObject({ apiFormat: "responses", baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1", keyEnv: "AWS_BEARER_TOKEN_BEDROCK" });
+    expect(PROVIDER_PRESETS.find((preset) => preset.id === "bedrock-anthropic")).toMatchObject({ apiFormat: "anthropic", baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com/anthropic", keyEnv: "AWS_BEARER_TOKEN_BEDROCK" });
   });
 
   it("starts an npm preset with the runner chosen, and leaves a non-npm one alone", () => {

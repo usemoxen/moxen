@@ -45,6 +45,25 @@ describe("filterEntries", () => {
     expect(filterEntries(entries, "3 coder").map((entry) => entry.id)).toEqual(["qwen3-coder:30b"]);
     expect(filterEntries(entries, "zzz")).toEqual([]);
   });
+
+  it("defaults to Global CRIS profiles when unfiltered and searches regional profiles when typing", () => {
+    const cris = [
+      { id: "global.moonshotai.kimi-k3.1" },
+      { id: "global.zai.glm-5.4" },
+      { id: "us.moonshotai.kimi-k3.1" },
+      { id: "eu.zai.glm-5.4" },
+    ];
+    expect(filterEntries(cris, "").map((entry) => entry.id)).toEqual([
+      "global.moonshotai.kimi-k3.1",
+      "global.zai.glm-5.4",
+    ]);
+    expect(filterEntries(cris, "us.").map((entry) => entry.id)).toEqual(["us.moonshotai.kimi-k3.1"]);
+    expect(filterEntries(cris, "eu glm").map((entry) => entry.id)).toEqual(["eu.zai.glm-5.4"]);
+    expect(filterEntries(cris, "kimi").map((entry) => entry.id)).toEqual([
+      "global.moonshotai.kimi-k3.1",
+      "us.moonshotai.kimi-k3.1",
+    ]);
+  });
 });
 
 describe("tokensShort", () => {

@@ -73,10 +73,30 @@ export function acpAgentDocument(
   });
 }
 
-/** The entries whose label or id contains every word of `query`; all of them for an empty one. */
+const CRIS_GLOBAL_PREFIX = /^global\./i;
+const CRIS_REGIONAL_PREFIX = /^(?:us-gov|us|eu|apac|ap|in|jp|au)\./i;
+
+/** Whether a model list mixes Global CRIS (`global.*`) and regional CRIS (`us.*`, `eu.*`, …) profiles. */
+export function hasCrisProfiles(entries: readonly { readonly id: string }[]): boolean {
+  return entries.some((entry) => CRIS_GLOBAL_PREFIX.test(entry.id)) && entries.some((entry) => CRIS_REGIONAL_PREFIX.test(entry.id));
+}
+
+/** Count of non-regional (Global CRIS / base) entries shown before the user types a search query. */
+export function crisDefaultCount(entries: readonly { readonly id: string }[]): number {
+  return entries.filter((entry) => !CRIS_REGIONAL_PREFIX.test(entry.id)).length;
+}
+
+/**
+ * The entries whose label or id contains every word of `query`.
+ * When `query` is empty and the list mixes Global CRIS and regional CRIS
+ * profiles, defaults to Global CRIS while allowing `query` to search regional
+ * profiles (such as `us.`, `eu.`, `ap.`) too.
+ */
 export function filterEntries<T extends { readonly id: string; readonly label?: string }>(entries: readonly T[], query: string): T[] {
   const words = query.toLowerCase().split(/\s+/).filter((word) => word !== "");
-  if (words.length === 0) return [...entries];
+  if (words.length === 0) {
+    return hasCrisProfiles(entries) ? entries.filter((entry) => !CRIS_REGIONAL_PREFIX.test(entry.id)) : [...entries];
+  }
   return entries.filter((entry) => {
     const text = `${entry.id} ${entry.label ?? ""}`.toLowerCase();
     return words.every((word) => text.includes(word));

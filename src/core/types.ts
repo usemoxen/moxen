@@ -473,6 +473,8 @@ export interface HarnessModelConfig {
   family?: string;
   /** Reasoning-effort levels the model picker offers (`low`, `high`, …); unset offers none. Sent through the family's effort setting (`quirks.effortParam` / `effortKwarg`) on a chat server. */
   efforts?: string[];
+  /** Per-model service tier override sent as `service_tier` on OpenAI Responses / Chat Completions (overrides the profile's `serviceTier`). */
+  serviceTier?: HarnessServiceTier;
   /** What `moxen harness probe` found out about this model on its server. Written by the probe, never by hand. */
   probed?: HarnessProbedConfig;
 }
@@ -501,6 +503,9 @@ export interface HarnessProbedConfig {
  */
 /** The wire format an endpoint speaks: OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages. */
 export type HarnessApiFormat = "chat" | "responses" | "anthropic";
+
+/** Request-level service tier sent as `service_tier` on OpenAI Responses / Chat Completions (Amazon Bedrock, OpenAI). */
+export type HarnessServiceTier = "default" | "flex" | "priority" | "ultrafast" | "reserved" | "auto";
 
 /**
  * Per-model token prices in USD per million tokens, as model slug to price,
@@ -532,6 +537,8 @@ export interface HarnessProfileConfig {
   sampling?: { temperature?: number; topP?: number; topK?: number; minP?: number };
   /** Concurrent requests the server can take (llama.cpp `-np`); 1 keeps our own subagents from starving it. */
   slots?: number;
+  /** Default service tier sent as `service_tier` on OpenAI Responses / Chat Completions requests for this profile (can be overridden per model). */
+  serviceTier?: HarnessServiceTier;
   /** Send earlier reasoning back to the model (default on); off drops it from the history. */
   preserveThinking?: boolean;
   /** Overrides over the family preset; validated by the harness (`providers/harness/quirks.ts`). */

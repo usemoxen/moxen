@@ -9,7 +9,7 @@ import type { ListEffective, ListFieldView, ListItemView, ListResolvedRow } from
 import { formatWords } from "../../mcpview.js";
 import type { CliConfig, HarnessModelConfig, HarnessProfileConfig, HarnessProviderConfig } from "../../types.js";
 import { compactLineFor, compactionModeFor, driverProviders } from "../../threads/longthreads.js";
-import { resolveCompactionSettings, quirkInputs, serverQuirkFamily } from "./profiles.js";
+import { effectiveServiceTier, resolveCompactionSettings, quirkInputs, serverQuirkFamily } from "./profiles.js";
 import { HARNESS_PROFILE_FIELDS } from "./profileschema.js";
 import { detectQuirkFamily, isQuirkFamily, quirkOrigins, resolveQuirks, type ModelQuirks, type QuirkOrigin } from "./quirks.js";
 
@@ -75,6 +75,9 @@ function modelEffective(profile: HarnessProfileConfig, model: HarnessModelConfig
     const fromServer = serverQuirkFamily(profile, model);
     effective.family = { value: fromServer ?? detectQuirkFamily(model.id), origin: fromServer === undefined ? "the model's name" : "the server's address" };
   }
+  if (model.serviceTier === undefined && profile.serviceTier !== undefined) {
+    effective.serviceTier = { value: profile.serviceTier, origin: "this profile" };
+  }
   return effective;
 }
 
@@ -111,9 +114,11 @@ function compactionEffective(config: CliConfig, profile: HarnessProfileConfig): 
 
 function modelView(profile: HarnessProfileConfig, model: HarnessModelConfig): ListItemView {
   const window = model.contextWindow ?? model.probed?.contextWindow;
+  const tier = effectiveServiceTier(profile, model);
   const parts = [
     window !== undefined ? `${window.toLocaleString("en-US")} tokens${model.contextWindow === undefined ? " (probed)" : ""}` : "no context window",
     ...(model.vision === true ? ["images"] : []),
+    ...(tier !== undefined ? [tier] : []),
     isQuirkFamily(model.family) ? model.family : (serverQuirkFamily(profile, model) ?? detectQuirkFamily(model.id)),
   ];
   const modelFields = (HARNESS_PROFILE_FIELDS.find((field) => field.path === "models")!.kind as { fields: typeof HARNESS_PROFILE_FIELDS }).fields;

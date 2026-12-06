@@ -9,7 +9,7 @@
  * It sends the profile's credentials and nothing else about the user.
  */
 import { CliError } from "../../../errors.js";
-import type { HarnessApiFormat } from "../../../types.js";
+import type { HarnessApiFormat, HarnessServiceTier } from "../../../types.js";
 import { chatCompletionsUrl } from "../profiles.js";
 import type { ModelQuirks } from "../quirks.js";
 import type { WireMessage } from "../normalize.js";
@@ -32,6 +32,8 @@ export interface ChatRequest {
   readonly maxTokens?: number | undefined;
   /** The reasoning effort the user picked, sent through `quirks.effortParam` / `effortKwarg` when the server takes one. */
   readonly effort?: string | undefined;
+  /** Request-level service tier sent as `service_tier` on OpenAI Responses / Chat Completions (Amazon Bedrock, OpenAI). */
+  readonly serviceTier?: HarnessServiceTier | undefined;
   /**
    * "none": the tools are described to the server (so the prompt matches the
    * conversation's and its cache applies) but the model may not call one.
@@ -111,6 +113,7 @@ export function chatRequestBody(request: ChatRequest): Record<string, unknown> {
   if (sampling?.topK !== undefined) body.top_k = sampling.topK;
   if (sampling?.minP !== undefined) body.min_p = sampling.minP;
   if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
+  if (request.serviceTier !== undefined) body.service_tier = request.serviceTier;
   const kwargs: Record<string, unknown> = { ...quirks.chatTemplateKwargs };
   if (request.effort && quirks.effortMode !== "none") {
     if (quirks.effortKwarg) kwargs[quirks.effortKwarg] = request.effort;

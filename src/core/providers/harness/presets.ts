@@ -29,6 +29,8 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   { id: "anthropic", label: "Anthropic", hint: "api.anthropic.com", apiFormat: "anthropic", baseUrl: "https://api.anthropic.com", keyEnv: "ANTHROPIC_API_KEY", profileId: "anthropic" },
   { id: "openai", label: "OpenAI", hint: "api.openai.com (Responses)", apiFormat: "responses", baseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY", profileId: "openai" },
   { id: "mistral", label: "Mistral API", hint: "api.mistral.ai", apiFormat: "chat", baseUrl: "https://api.mistral.ai/v1", keyEnv: "MISTRAL_API_KEY", profileId: "mistral" },
+  { id: "bedrock", label: "Amazon Bedrock (OpenAI)", hint: "bedrock-runtime (Responses / Chat)", apiFormat: "responses", baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1", keyEnv: "AWS_BEARER_TOKEN_BEDROCK", profileId: "bedrock" },
+  { id: "bedrock-anthropic", label: "Amazon Bedrock (Anthropic)", hint: "bedrock-runtime (Messages)", apiFormat: "anthropic", baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com/anthropic", keyEnv: "AWS_BEARER_TOKEN_BEDROCK", profileId: "bedrock-anthropic" },
   { id: "openai-compatible", label: "OpenAI-compatible, hosted", hint: "address + key", apiFormat: "chat", baseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY", profileId: "openai-compat" },
   { id: "anthropic-compatible", label: "Anthropic-compatible", hint: "address + key", apiFormat: "anthropic", baseUrl: "", keyEnv: "ANTHROPIC_API_KEY", profileId: "anthropic-compat" },
   { id: "other", label: "Other server", hint: "enter its address", apiFormat: "chat", baseUrl: "", keyEnv: null, profileId: "server" },

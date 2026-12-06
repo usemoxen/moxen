@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveCompactionSettings, summaryEffortFor } from "../profiles.js";
+import { effectiveServiceTier, resolveCompactionSettings, summaryEffortFor } from "../profiles.js";
 import { chatCompletionsUrl, harnessProfileId, normalizeHarnessConfig, readProfileApiKey, resolveHarnessTarget } from "../profiles.js";
 
 const profile = {
@@ -37,8 +37,13 @@ describe("harness profiles", () => {
   });
 
   it("loads a valid profile and keeps its model facts", () => {
-    const config = normalizeHarnessConfig({ profiles: [{ ...profile, sampling: { temperature: 1, topK: 20 }, slots: 1 }] });
-    expect(config?.profiles?.[0]).toMatchObject({ id: "colab", apiFormat: "chat", slots: 1, sampling: { temperature: 1, topK: 20 } });
+    const config = normalizeHarnessConfig({ profiles: [{ ...profile, sampling: { temperature: 1, topK: 20 }, slots: 1, serviceTier: "flex", models: [{ id: "a" }, { id: "b", serviceTier: "priority" }] }] });
+    const loaded = config?.profiles?.[0]!;
+    expect(loaded).toMatchObject({ id: "colab", apiFormat: "chat", slots: 1, serviceTier: "flex", sampling: { temperature: 1, topK: 20 } });
+    expect(effectiveServiceTier(loaded, loaded.models[0]!)).toBe("flex");
+    expect(effectiveServiceTier(loaded, loaded.models[1]!)).toBe("priority");
+    expect(() => normalizeHarnessConfig({ profiles: [{ ...profile, serviceTier: "turbo" }] })).toThrow(/serviceTier/);
+    expect(() => normalizeHarnessConfig({ profiles: [{ ...profile, models: [{ id: "m", serviceTier: "turbo" }] }] })).toThrow(/serviceTier/);
   });
 
   it("sends a model the profile does not list as asked, with the quirks its name implies", () => {

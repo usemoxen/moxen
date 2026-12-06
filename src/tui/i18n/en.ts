@@ -569,6 +569,7 @@ export const en = {
   "le.askingModels": "Asking {url} which models it serves. esc cancels.",
   "le.modelsOn": "Models on {host}",
   "le.modelsFound": "{count} found. Space picks the ones to add; with none picked, enter adds the highlighted one. Type to filter.",
+  "le.modelsFoundCris": "Showing {global} Global CRIS profiles ({count} total). Type a region prefix (us., eu., …) or model name to search all. Space picks; enter adds.",
   "le.modelName": "Model name",
   "le.modelNameHelp": "{message}\nType the model's name as the server expects it, or esc to cancel and fix the address.",
   "le.nameProvider": "Name this provider",

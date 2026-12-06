@@ -23,7 +23,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import type { HarnessModelConfig, HarnessProbedConfig, HarnessProfileConfig } from "../../types.js";
-import { readProfileApiKey, resolveProfileQuirks } from "./profiles.js";
+import { effectiveServiceTier, readProfileApiKey, resolveProfileQuirks } from "./profiles.js";
 import { parseQuirkOverrides, type ModelQuirks, type ReasoningField } from "./quirks.js";
 import { ChatHttpError, type ChatRequest } from "./transport/chat.js";
 import { streamModel } from "./transport/model.js";
@@ -192,6 +192,7 @@ class Probe {
         ...(format !== "chat" ? { format, transcript: messages.map(plainTranscriptMessage) } : {}),
         tools: options.tools ?? [],
         quirks,
+        serviceTier: effectiveServiceTier(this.context.profile, this.context.model),
         maxTokens: options.maxTokens ?? 16,
         signal: this.signal(),
         fetch: this.#fetch,

@@ -42,14 +42,63 @@ interface KnownModelSpec {
 const KNOWN_MODEL_SPECS: Readonly<Record<string, KnownModelSpec>> = {
   "zai-glm-5-4": { contextWindow: 1_048_576, maxOutput: 131_072, vision: true, efforts: ["low", "high", "max"] },
   "glm-5.4": { contextWindow: 1_048_576, maxOutput: 131_072, vision: true, efforts: ["low", "high", "max"] },
+  "zai.glm-5.4": { contextWindow: 1_048_576, maxOutput: 131_072, vision: false, efforts: ["low", "high", "highest"] },
   "zai-glm-5-3": { contextWindow: 1_048_576, maxOutput: 131_072, vision: false, efforts: ["low", "high", "max"] },
+  "zai.glm-5.3": { contextWindow: 1_048_576, maxOutput: 131_072, vision: false, efforts: ["low", "high", "max"] },
   "zai-glm-5-3-flash": { contextWindow: 1_048_576, maxOutput: 131_072, vision: true, efforts: ["low", "high", "max"] },
   "deepseek-v4-1-flash-1017": { contextWindow: 1_000_000, maxOutput: 131_072, vision: false, efforts: ["low", "high", "max"] },
   "mistral-large-4-0": { contextWindow: 262_144, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high"] },
+  "moonshotai.kimi-k3.1": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["none", "low", "medium", "high", "xhigh", "max"] },
+  "moonshotai.kimi-k3": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["none", "low", "medium", "high", "xhigh", "max"] },
+  "openai.gpt-6.1-sol": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh"] },
+  "openai.gpt-6-sol": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh"] },
+  "openai.gpt-6-luna": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh"] },
+  "anthropic.claude-opus-5-5": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh", "max"] },
+  "anthropic.claude-sonnet-5-5": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh", "max"] },
+  "anthropic.claude-haiku-5-5": { contextWindow: 200_000, maxOutput: 65_536, vision: true, efforts: ["low", "medium", "high"] },
 };
 
 /** Non-chat utility models (embeddings, audio transcription/TTS, image-only, moderation, legacy completions). */
-const NON_CHAT_MODEL_ID = /(?:^|\/)(?:text-embedding|embedding-|mistral-embed|mistral-ocr|mistral-moderation|omni-moderation|text-moderation|whisper|tts-|dall-e|gpt-image|sora-|babbage-|davinci-)/i;
+const NON_CHAT_MODEL_ID = /(?:^|\/|\.)(?:text-embedding|embedding-|mistral-embed|mistral-ocr|mistral-moderation|omni-moderation|text-moderation|whisper|tts-|dall-e|gpt-image|sora-|babbage-|davinci-)/i;
+
+/** Amazon Bedrock Cross-Region Inference (CRIS) scope prefix (`global.`, `us.`, `eu.`, `apac.`, …). */
+const BEDROCK_CRIS_PREFIX = /^(?:global|us-gov|us|eu|apac|ap|in|jp|au)\./i;
+
+/** Amazon Bedrock Runtime regional host (`bedrock-runtime.<region>.amazonaws.com[.cn]`). */
+const BEDROCK_RUNTIME_HOST = /^bedrock-runtime\.([a-z0-9-]+)\.(amazonaws\.com(?:\.cn)?)$/i;
+
+/** Amazon Bedrock Mantle regional host (`bedrock-mantle.<region>.api.aws`). */
+const BEDROCK_MANTLE_HOST = /^bedrock-mantle\.([a-z0-9-]+)\.api\.aws$/i;
+
+/** Bedrock model families that do not expose OpenAI Chat Completions or Responses APIs on `bedrock-runtime`. */
+const BEDROCK_NON_OPENAI_MODEL = /(?:^|\.)(?:(?:anthropic|ai21|cohere|stability|twelvelabs|luma)\.|amazon\.(?:nova|titan))/i;
+
+const BEDROCK_MAX_PAGES = 5;
+
+function stripCrisPrefix(id: string): string {
+  return id.replace(BEDROCK_CRIS_PREFIX, "");
+}
+
+/** Control-plane inference-profiles endpoint for a `bedrock-runtime` base URL, or null for any other host. */
+export function bedrockInferenceProfilesUrl(baseUrl: string): { readonly url: URL; readonly host: string; readonly region: string } | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  const match = BEDROCK_RUNTIME_HOST.exec(parsed.hostname);
+  if (!match) return null;
+  const region = match[1]!.toLowerCase();
+  const domain = match[2]!.toLowerCase();
+  const controlHost = `bedrock.${region}.${domain}`;
+  return {
+    region,
+    host: parsed.host,
+    url: new URL(`${parsed.protocol}//${controlHost}/inference-profiles?typeEquals=SYSTEM_DEFINED&maxResults=1000`),
+  };
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -118,6 +167,7 @@ function isNonChatModel(entry: Record<string, unknown>, id: string): boolean {
 /** Preferred models.dev provider IDs for well-known API hosts, searched before falling back across all providers. */
 function preferredProvidersForHost(host: string, apiFormat: HarnessApiFormat): readonly string[] {
   const lower = host.toLowerCase();
+  if (lower.includes("amazonaws.com") || lower.includes("bedrock-mantle")) return ["amazon-bedrock"];
   if (lower.includes("anthropic.com")) return ["anthropic"];
   if (lower.includes("openai.com")) return ["openai"];
   if (lower.includes("mistral.ai")) return ["mistral", "zhipuai", "zai", "deepseek"];
@@ -131,18 +181,25 @@ function preferredProvidersForHost(host: string, apiFormat: HarnessApiFormat): r
 function lookupCatalogModel(catalog: ModelsDevCatalog, id: string, preferredProviders: readonly string[]): ModelsDevModel | undefined {
   const lower = id.toLowerCase();
   const bare = lower.includes("/") ? lower.slice(lower.indexOf("/") + 1) : lower;
-  const match = (model: ModelsDevModel): boolean => {
+  const stripped = stripCrisPrefix(bare);
+  const exactMatch = (model: ModelsDevModel): boolean => {
     const candidate = model.id.toLowerCase();
     return candidate === lower || candidate === bare;
   };
-  for (const providerId of preferredProviders) {
-    const provider = catalog.find((entry) => entry.id.toLowerCase() === providerId);
-    const found = provider?.models.find(match);
-    if (found) return found;
-  }
-  for (const provider of catalog) {
-    const found = provider.models.find(match);
-    if (found) return found;
+  const crisMatch = (model: ModelsDevModel): boolean => {
+    const candidate = model.id.toLowerCase();
+    return candidate === stripped || stripCrisPrefix(candidate) === stripped;
+  };
+  for (const matcher of stripped !== bare ? [exactMatch, crisMatch] : [exactMatch]) {
+    for (const providerId of preferredProviders) {
+      const provider = catalog.find((entry) => entry.id.toLowerCase() === providerId);
+      const found = provider?.models.find(matcher);
+      if (found) return found;
+    }
+    for (const provider of catalog) {
+      const found = provider.models.find(matcher);
+      if (found) return found;
+    }
   }
   return undefined;
 }
@@ -153,7 +210,7 @@ export function enrichDiscoveredModel(
   context: { readonly host: string; readonly apiFormat: HarnessApiFormat; readonly catalog?: ModelsDevCatalog | undefined },
 ): DiscoveredModel {
   const lower = model.id.toLowerCase();
-  const known = KNOWN_MODEL_SPECS[lower];
+  const known = KNOWN_MODEL_SPECS[lower] ?? KNOWN_MODEL_SPECS[stripCrisPrefix(lower)];
   const catalogMatch = context.catalog && context.catalog.length > 0
     ? lookupCatalogModel(context.catalog, model.id, preferredProvidersForHost(context.host, context.apiFormat))
     : undefined;
@@ -175,10 +232,101 @@ export function enrichDiscoveredModel(
 }
 
 export function modelsUrl(baseUrl: string): string {
-  return `${baseUrl.trim().replace(/\/+$/, "").replace(/\/v\d+$/, "")}/v1/models`;
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  try {
+    const parsed = new URL(trimmed);
+    // On bedrock-mantle, model listing is always `/v1/models` even for `/openai/v1` or `/anthropic` inference routes.
+    if (BEDROCK_MANTLE_HOST.test(parsed.hostname)) {
+      return `${parsed.origin}/v1/models`;
+    }
+  } catch {
+    // Fall through so discoverModels reports its standard invalid-address error.
+  }
+  return `${trimmed.replace(/\/v\d+$/, "")}/v1/models`;
+}
+
+function bedrockMatchesFormat(id: string, apiFormat: HarnessApiFormat): boolean {
+  if (NON_CHAT_MODEL_ID.test(id)) return false;
+  if (apiFormat === "anthropic") return /(?:^|\.)anthropic\./i.test(id);
+  return !BEDROCK_NON_OPENAI_MODEL.test(id);
+}
+
+function compareBedrockProfileIds(a: string, b: string): number {
+  const aGlobal = /^global\./i.test(a) ? 0 : 1;
+  const bGlobal = /^global\./i.test(b) ? 0 : 1;
+  if (aGlobal !== bGlobal) return aGlobal - bGlobal;
+  return a.localeCompare(b);
+}
+
+async function discoverBedrockInferenceProfiles(
+  endpoint: { readonly url: URL; readonly host: string; readonly region: string },
+  options: DiscoverOptions,
+  key: string | undefined,
+): Promise<DiscoverResult> {
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (key) headers.authorization = `Bearer ${key}`;
+  const doFetch = options.fetch ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 8000;
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  let nextToken: string | undefined;
+
+  for (let page = 0; page < BEDROCK_MAX_PAGES; page += 1) {
+    const pageUrl = new URL(endpoint.url.toString());
+    if (nextToken) pageUrl.searchParams.set("nextToken", nextToken);
+    let response: Response;
+    try {
+      response = await doFetch(pageUrl, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    } catch (error) {
+      const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+      return { ok: false, host: endpoint.host, message: timedOut ? `${endpoint.host} did not answer in time. Check the region and network connection.` : `Could not reach ${endpoint.host}. Check the region and network connection.` };
+    }
+    if (response.status === 401 || response.status === 403) {
+      if (!key) {
+        const envName = options.apiKeyEnv ?? "AWS_BEARER_TOKEN_BEDROCK";
+        return { ok: false, host: endpoint.host, message: `${endpoint.host} wants a key (HTTP ${response.status}). Set ${envName} in the environment Moxen runs in, or save a key on the profile.` };
+      }
+      return { ok: false, host: endpoint.host, message: `${endpoint.host} refused model listing (HTTP ${response.status} — the Bedrock API key may lack bedrock:ListInferenceProfiles). Type a Global CRIS model ID (such as global.moonshotai.kimi-k3.1) instead.` };
+    }
+    if (!response.ok) {
+      return { ok: false, host: endpoint.host, message: `${endpoint.host} could not list inference profiles (HTTP ${response.status}). Type a Global CRIS model ID instead.` };
+    }
+    let json: unknown;
+    try {
+      json = await response.json();
+    } catch {
+      return { ok: false, host: endpoint.host, message: `${endpoint.host} answered, but not with an inference profile list. Type the model's name instead.` };
+    }
+    const body = asRecord(json);
+    const summaries = Array.isArray(body?.inferenceProfileSummaries) ? (body!.inferenceProfileSummaries as unknown[]) : [];
+    for (const raw of summaries) {
+      const entry = asRecord(raw);
+      const id = typeof entry?.inferenceProfileId === "string" ? entry.inferenceProfileId.trim() : "";
+      const status = typeof entry?.status === "string" ? entry.status.trim().toUpperCase() : "ACTIVE";
+      if (!id || seen.has(id) || status !== "ACTIVE") continue;
+      if (!bedrockMatchesFormat(id, options.apiFormat)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+    nextToken = typeof body?.nextToken === "string" && body.nextToken.trim() !== "" ? body.nextToken.trim() : undefined;
+    if (!nextToken) break;
+  }
+
+  ids.sort(compareBedrockProfileIds);
+  const catalog = options.catalog ?? (await loadLocalModelsDevCatalog());
+  const models = ids.map((id) => enrichDiscoveredModel({ id }, { host: endpoint.host, apiFormat: options.apiFormat, catalog }));
+  if (models.length === 0) {
+    return { ok: false, host: endpoint.host, message: `${endpoint.host} listed no matching inference profiles in ${endpoint.region}. Type a Global CRIS model ID (such as global.moonshotai.kimi-k3.1) instead.` };
+  }
+  return { ok: true, host: endpoint.host, models };
 }
 
 export async function discoverModels(options: DiscoverOptions): Promise<DiscoverResult> {
+  const env = options.env ?? process.env;
+  const key = options.apiKey?.trim() || (options.apiKeyEnv ? env[options.apiKeyEnv]?.trim() : undefined);
+  const bedrock = bedrockInferenceProfilesUrl(options.baseUrl);
+  if (bedrock !== null) return await discoverBedrockInferenceProfiles(bedrock, options, key);
+
   let url: URL;
   try {
     url = new URL(modelsUrl(options.baseUrl));
@@ -190,8 +338,6 @@ export async function discoverModels(options: DiscoverOptions): Promise<Discover
   }
   const host = url.host;
   const fetchUrl = options.apiFormat === "anthropic" ? new URL(`${url.toString()}?limit=100`) : url;
-  const env = options.env ?? process.env;
-  const key = options.apiKey?.trim() || (options.apiKeyEnv ? env[options.apiKeyEnv]?.trim() : undefined);
   const headers: Record<string, string> = { accept: "application/json" };
   if (options.apiFormat === "anthropic") {
     headers["anthropic-version"] = ANTHROPIC_VERSION;

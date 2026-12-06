@@ -22,7 +22,7 @@ import { validateToolArguments } from "./tools/index.js";
 import { ChatHttpError, retryDelayMs, type ChatRequest } from "./transport/chat.js";
 import type { ResponsesWsSession } from "./transport/responses-ws.js";
 import { conversationFields, streamModel } from "./transport/model.js";
-import type { HarnessApiFormat } from "../../types.js";
+import type { HarnessApiFormat, HarnessServiceTier } from "../../types.js";
 import type { ModelEvent, ModelUsage, ReasoningItem, ToolCall } from "./types.js";
 import type { ProviderImage } from "../spi.js";
 
@@ -67,6 +67,7 @@ export interface TurnConfig {
   readonly quirks: ModelQuirks;
   readonly sampling?: ChatRequest["sampling"];
   readonly effort?: string | undefined;
+  readonly serviceTier?: HarnessServiceTier | undefined;
   readonly maxOutput?: number | undefined;
   /** Stable per-session prompt cache key forwarded to OpenAI Responses (`prompt_cache_key`). */
   readonly promptCacheKey?: string | undefined;
@@ -242,6 +243,7 @@ export async function runTurn(
           sampling: config.sampling,
           maxTokens: config.maxOutput,
           effort: config.effort,
+          ...(config.serviceTier !== undefined ? { serviceTier: config.serviceTier } : {}),
           ...(config.promptCacheKey !== undefined ? { promptCacheKey: config.promptCacheKey } : {}),
           ...(config.responsesSession !== undefined ? { responsesSession: config.responsesSession } : {}),
           signal: attemptSignal,

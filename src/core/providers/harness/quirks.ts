@@ -119,7 +119,7 @@ export function detectQuirkFamily(modelId: string): QuirkFamily {
   if (/qwen\s*-?3|qwq/.test(id)) return "qwen3";
   if (/mistral|mixtral|magistral|devstral|codestral|ministral/.test(id)) return "mistral";
   if (/deepseek/.test(id)) return "deepseek";
-  if (/(?:^|[\s/_-])glm|chatglm/.test(id)) return "glm";
+  if (/(?:^|[\s/._-])glm|chatglm/.test(id)) return "glm";
   if (/kimi|moonshot/.test(id)) return "kimi";
   if (/claude/.test(id)) return "claude";
   return "generic";

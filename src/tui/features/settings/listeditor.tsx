@@ -16,7 +16,7 @@ import type { ListField, ListItemView, SettingDescriptor, SettingEnds } from "..
 import type { HarnessRun } from "./useSettings.js";
 import type { DiscoverResult, DiscoveredModel } from "../../../core/types.js";
 import { MCP_PRESETS, PROVIDER_PRESETS, freeName, mcpTarget, type McpRunner, type ProviderPreset } from "../../../core/providers/harness/presets.js";
-import { filterEntries, acpAgentDocument, discoveredModelDetail, mcpDocument, modelDocument, profileDocument } from "../../model/addwizard.js";
+import { crisDefaultCount, filterEntries, hasCrisProfiles, acpAgentDocument, discoveredModelDetail, mcpDocument, modelDocument, profileDocument } from "../../model/addwizard.js";
 import type { HarnessApiFormat } from "../../../core/types.js";
 import type { QueryResult } from "../../../server/protocol.js";
 
@@ -357,15 +357,16 @@ export function ListEditor({
     if (kind.type === "list" && kind.add === "mcp-server") return startAddMcp();
     if (kind.type === "list" && kind.add === "acp-agent") return startAddAcp();
     const taken = new Set(items.map((item) => item.id));
+    const presets = kind.type === "list" && kind.presets && kind.presets.length > 0 ? kind.presets : PROVIDER_PRESETS;
     setOverlay({
       type: "pick",
       title: t("le.addProvider"),
       description: t("le.addProviderHelp"),
-      options: PROVIDER_PRESETS.map((preset) => ({ value: preset.id, label: tx(preset.label), description: tx(preset.hint) })),
+      options: presets.map((preset) => ({ value: preset.id, label: tx(preset.label), description: tx(preset.hint) })),
       index: 0,
       key: "",
       custom: (option) => {
-        const preset = PROVIDER_PRESETS.find((entry) => entry.id === option.value);
+        const preset = presets.find((entry) => entry.id === option.value);
         if (preset !== undefined) askAddress(preset, taken);
       },
     });
@@ -432,10 +433,13 @@ export function ListEditor({
     void onDiscover(baseUrl, preset.apiFormat, keyEnv === "" ? undefined : keyEnv, apiKey ? { apiKey } : undefined).then((result) => {
       if (flow.current !== mine) return;
       if (result.ok) {
+        const cris = hasCrisProfiles(result.models);
         setOverlay({
           type: "multi",
           title: t("le.modelsOn", { host: result.host }),
-          description: t("le.modelsFound", { count: result.models.length }),
+          description: cris
+            ? t("le.modelsFoundCris", { global: crisDefaultCount(result.models), count: result.models.length })
+            : t("le.modelsFound", { count: result.models.length }),
           entries: result.models.map((model) => ({ id: model.id, label: model.id, detail: discoveredModelDetail(model) })),
           checked: [],
           filter: "",
@@ -490,10 +494,13 @@ export function ListEditor({
       if (!result.ok) return askManual(t("le.modelNameHelp", { message: result.message }));
       const available = result.models.filter((entry) => !existingIds.has(entry.id));
       if (available.length === 0) return askManual(t("le.allModelsAdded"));
+      const cris = hasCrisProfiles(available);
       setOverlay({
         type: "multi",
         title: t("le.modelsOn", { host: result.host }),
-        description: t("le.modelsFound", { count: available.length }),
+        description: cris
+          ? t("le.modelsFoundCris", { global: crisDefaultCount(available), count: available.length })
+          : t("le.modelsFound", { count: available.length }),
         entries: available.map((entry) => ({ id: entry.id, label: entry.id, detail: discoveredModelDetail(entry) })),
         checked: [],
         filter: "",

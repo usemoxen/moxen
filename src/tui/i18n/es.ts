@@ -563,6 +563,7 @@ export const es: Catalog = {
   "le.askingModels": "Preguntando a {url} qué modelos tiene. esc cancela.",
   "le.modelsOn": "Modelos en {host}",
   "le.modelsFound": "{count} encontrados. Espacio marca los que quieres añadir; si no marcas ninguno, intro añade el resaltado. Escribe para filtrar.",
+  "le.modelsFoundCris": "Mostrando {global} perfiles Global CRIS ({count} en total). Escribe un prefijo regional (us., eu., …) o un modelo para buscar en todos. Espacio marca; intro añade.",
   "le.modelName": "Nombre del modelo",
   "le.modelNameHelp": "{message}\nEscribe el nombre del modelo tal y como lo espera el servidor, o esc para cancelar y corregir la dirección.",
   "le.nameProvider": "Ponle nombre al proveedor",

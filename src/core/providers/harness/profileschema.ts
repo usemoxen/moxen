@@ -5,6 +5,7 @@
  * `profiles.ts`, and `normalizeConfig` runs every edit through it.
  */
 import type { ListField, SettingChoice, SettingDescriptor } from "../../configschema.js";
+import { PROVIDER_PRESETS } from "./presets.js";
 import { POSITIVE_PROFILE_INT_MIN, PROFILE_NUMBER_BOUNDS } from "./profiles.js";
 import { QUIRK_FAMILIES } from "./quirks.js";
 
@@ -25,6 +26,16 @@ export const HARNESS_EFFORT_CHOICES: readonly SettingChoice[] = [
   choice("high", "high", "Deeper reasoning for harder tasks."),
   choice("xhigh", "xhigh", "Extended reasoning, slower, more tokens."),
   choice("max", "max", "Deepest reasoning, slowest, most tokens."),
+];
+
+/** Request-level service tiers accepted by Amazon Bedrock and OpenAI endpoints. */
+export const HARNESS_SERVICE_TIER_CHOICES: readonly SettingChoice[] = [
+  choice("default", "Standard (default)", "Standard on-demand capacity and pricing."),
+  choice("flex", "Flex", "Discounted on-demand pricing in exchange for slower processing (Amazon Bedrock, OpenAI)."),
+  choice("priority", "Priority", "Faster response times for a price premium."),
+  choice("ultrafast", "Ultrafast", "Highest-speed tier where offered (Amazon Bedrock GPT-6 models)."),
+  choice("reserved", "Reserved", "Dedicated reserved capacity (Amazon Bedrock)."),
+  choice("auto", "Auto", "Let the server pick based on project defaults (OpenAI)."),
 ];
 
 const MODEL_FIELDS: readonly ListField[] = [
@@ -66,6 +77,14 @@ const MODEL_FIELDS: readonly ListField[] = [
     unset: { text: "none" },
     group: "Model",
     kind: { type: "words", separator: "comma", choices: HARNESS_EFFORT_CHOICES },
+  },
+  {
+    path: "serviceTier",
+    label: "Service tier",
+    description: "Overrides the profile's service tier for this model (sent as service_tier on OpenAI Responses and Chat Completions).",
+    unset: { text: "the profile's" },
+    group: "Model",
+    kind: { type: "enum", choices: HARNESS_SERVICE_TIER_CHOICES },
   },
 ];
 
@@ -254,6 +273,15 @@ export const HARNESS_PROFILE_FIELDS: readonly ListField[] = [
     kind: { type: "integer", min: POSITIVE_PROFILE_INT_MIN, presets: [1, 2, 3, 4, 6, 8, 12, 16], ends: { low: "Fewer", high: "More" } },
   },
   {
+    path: "serviceTier",
+    label: "Service tier",
+    description: "Default service tier sent as service_tier on OpenAI Responses and Chat Completions requests (such as Flex on Amazon Bedrock). Can be overridden per model.",
+    unset: { text: "the server's" },
+    group: "Endpoint",
+    visibleWhen: { path: "apiFormat", in: ["", "chat", "responses"] },
+    kind: { type: "enum", choices: HARNESS_SERVICE_TIER_CHOICES },
+  },
+  {
     path: "models",
     label: "Models",
     description: "The models this endpoint serves. Any other model name can still be sent.",
@@ -338,6 +366,6 @@ export const HARNESS_PROFILES_SETTING: SettingDescriptor = {
   description: "The endpoints the Moxen Harness talks to. Each is a server address, the models on it, and anything its chat template needs.",
   section: "provider:harness",
   group: "Model servers",
-  kind: { type: "list", noun: "profile", lowercaseIds: true, add: "harness-profile", fields: HARNESS_PROFILE_FIELDS, actions: ["duplicate", "test", "probe", "transfer"] },
+  kind: { type: "list", noun: "profile", lowercaseIds: true, add: "harness-profile", presets: PROVIDER_PRESETS, fields: HARNESS_PROFILE_FIELDS, actions: ["duplicate", "test", "probe", "transfer"] },
   defaultValue: undefined,
 };

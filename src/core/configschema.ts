@@ -41,6 +41,7 @@ import {
   type CompactionMode,
   type LongThreadKind,
 } from "./threads/longthreads.js";
+import type { ProviderPreset } from "./providers/harness/presets.js";
 import { isSecretRef } from "./secrets.js";
 import { formatPriceMap } from "./modelprices.js";
 import { MCP_RUNNER_SETTING, MCP_SERVERS_SETTING } from "./mcpschema.js";
@@ -226,6 +227,8 @@ export interface ListKind {
   readonly keyed?: boolean;
   /** How a client walks a user through adding one. */
   readonly add: "harness-profile" | "mcp-server" | "acp-agent";
+  /** Server-supplied endpoint presets for `add: "harness-profile"`, so every client shares one list. */
+  readonly presets?: readonly ProviderPreset[];
   readonly fields: readonly ListField[];
   readonly actions: readonly ("duplicate" | "test" | "probe" | "transfer")[];
 }

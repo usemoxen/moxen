@@ -35,6 +35,7 @@ export function responsesRequestBody(request: ChatRequest, replayReasoning = tru
     if (!quirks.parallelToolCalls) body.parallel_tool_calls = false;
   }
   if (!quirks.chatgptOAuth && request.maxTokens !== undefined) body.max_output_tokens = request.maxTokens;
+  if (!quirks.chatgptOAuth && request.serviceTier !== undefined) body.service_tier = request.serviceTier;
   if (quirks.sendReasoning) {
     body.reasoning = { summary: "auto", ...(request.effort ? { effort: request.effort } : {}) };
     // Without the server keeping the conversation, the only way to give its reasoning back is the encrypted form.

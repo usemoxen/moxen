@@ -42,6 +42,13 @@ async function collect(req: ChatRequest): Promise<ModelEvent[]> {
 const delta = (d: Record<string, unknown>, finish: string | null = null) => ({ choices: [{ index: 0, delta: d, finish_reason: finish }] });
 
 describe("streamChat", () => {
+  it("includes service_tier in chatRequestBody when configured", () => {
+    const withTier = chatRequestBody({ ...request(sseResponse([])), serviceTier: "flex" });
+    expect(withTier.service_tier).toBe("flex");
+    const withoutTier = chatRequestBody(request(sseResponse([])));
+    expect(withoutTier.service_tier).toBeUndefined();
+  });
+
   it("reads reasoning, text, a tool call whose arguments arrive in pieces, and usage, whatever the chunk boundaries", async () => {
     const events = [
       delta({ reasoning_content: "think " }),

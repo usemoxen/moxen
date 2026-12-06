@@ -67,7 +67,7 @@ import { CANCELLED_MESSAGE, classificationOf, declinedMessage, decidePermission,
 import { instructionsChangedReminder, instructionsIn, buildSystemPrompt, MCP_SECTION_HEADING, mcpSection } from "./prompt.js";
 import { openMcpPool, untrustedContext, type ConnectMcp, type McpPool } from "./mcp.js";
 import { discoverSkills, skillTool, type Skill } from "./skills.js";
-import { primeProfileKey, readProfileApiKey, resolveCompactionSettings, resolveHarnessTarget, summaryEffortFor, type ResolvedHarnessTarget } from "./profiles.js";
+import { effectiveServiceTier, primeProfileKey, readProfileApiKey, resolveCompactionSettings, resolveHarnessTarget, summaryEffortFor, type ResolvedHarnessTarget } from "./profiles.js";
 import { HarnessTranscript } from "./session.js";
 import { cleanTitle, settledPrefix, SIDE_QUESTION_INSTRUCTION, SIDE_QUESTION_NO_CONTEXT, TITLE_INSTRUCTION } from "./sidequery.js";
 import { askTool, SESSION_TOOL_NAMES, todoTool } from "./tools/index.js";
@@ -674,6 +674,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
       quirks: target.quirks,
       sampling: target.profile.sampling,
       effort: typeof effort?.value === "string" ? effort.value : undefined,
+      serviceTier: effectiveServiceTier(target.profile, target.model),
       maxOutput: target.model.maxOutput,
       promptCacheKey: session.sessionId,
       responsesSession: session.responsesSession,
@@ -1024,6 +1025,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
       quirks: target.quirks,
       sampling: target.profile.sampling,
       effort: this.sessionEffort(session),
+      serviceTier: effectiveServiceTier(target.profile, target.model),
       maxOutput: target.model.maxOutput,
       promptCacheKey: `${session.sessionId}:sub:${agentId}`,
       responsesSession: subagentResponsesSession,
@@ -1219,6 +1221,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
       sampling: target.profile.sampling,
       maxTokens: options.maxTokens ?? target.model.maxOutput,
       effort: options.effort,
+      serviceTier: effectiveServiceTier(target.profile, target.model),
       ...(session ? { promptCacheKey: session.sessionId } : {}),
       signal: options.signal,
     };
@@ -1304,6 +1307,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
       tools: [],
       quirks: target.quirks,
       sampling: target.profile.sampling,
+      serviceTier: effectiveServiceTier(target.profile, target.model),
       maxTokens: target.model.maxOutput,
       signal: input.signal,
     };
@@ -1455,6 +1459,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
         sampling: target.profile.sampling,
         maxTokens: target.model.maxOutput,
         effort: summaryEffortFor(target, settings.effort),
+        serviceTier: effectiveServiceTier(target.profile, target.model),
         promptCacheKey: session.sessionId,
         signal,
       };

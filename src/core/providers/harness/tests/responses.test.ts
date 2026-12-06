@@ -82,6 +82,30 @@ describe("buildResponsesInput", () => {
 });
 
 describe("responsesRequestBody", () => {
+  it("forwards service_tier for Harness profiles and omits it for ChatGPT OAuth", () => {
+    const transcript: TranscriptMessage[] = [{ role: "user", content: "hi" }];
+    const bedrock = responsesRequestBody({
+      baseUrl: "https://bedrock-runtime.eu-north-1.amazonaws.com/openai/v1",
+      model: "global.moonshotai.kimi-k3.1",
+      messages: [],
+      transcript,
+      tools: [],
+      quirks: quirks(),
+      serviceTier: "flex",
+    });
+    expect(bedrock.service_tier).toBe("flex");
+    const oauth = responsesRequestBody({
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+      model: "gpt-6.1-sol",
+      messages: [],
+      transcript,
+      tools: [],
+      quirks: quirks({ chatgptOAuth: true }),
+      serviceTier: "flex",
+    });
+    expect(oauth.service_tier).toBeUndefined();
+  });
+
   it("requests high detail for ChatGPT images above 30,000 patches, keeping in-limit images and other profiles unchanged", () => {
     // 175 × 209 patches reproduces the provider's 36,575-patch rejection.
     const oversized = pngHeader(5600, 6688);

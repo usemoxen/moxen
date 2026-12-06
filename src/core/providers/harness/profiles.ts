@@ -6,7 +6,7 @@
  */
 import { cachedSecret, isSecretRef, primeSecret } from "../../secrets.js";
 import { CliError } from "../../errors.js";
-import { parseAccountInstanceId, type HarnessModelConfig, type HarnessProbedConfig, type HarnessProfileConfig, type HarnessProviderConfig } from "../../types.js";
+import { parseAccountInstanceId, type HarnessModelConfig, type HarnessProbedConfig, type HarnessProfileConfig, type HarnessProviderConfig, type HarnessServiceTier } from "../../types.js";
 import { parseLine } from "../../threads/lines.js";
 import { autoCompactThreshold, DEFAULT_COMPACTION, type CompactionSettings } from "./compactsettings.js";
 import { detectQuirkFamily, parseQuirkOverrides, resolveQuirks, type ModelQuirks, type QuirkFamily, type ResolveQuirksInput } from "./quirks.js";
@@ -62,6 +62,23 @@ function optionalNumber(input: Record<string, unknown>, key: keyof typeof PROFIL
   return value;
 }
 
+export const HARNESS_SERVICE_TIERS = ["default", "flex", "priority", "ultrafast", "reserved", "auto"] as const satisfies readonly HarnessServiceTier[];
+
+function optionalServiceTier(input: Record<string, unknown>, label: string): HarnessServiceTier | undefined {
+  const raw = optionalString(input, "serviceTier", label);
+  if (raw === undefined) return undefined;
+  const lower = raw.toLowerCase();
+  if (!(HARNESS_SERVICE_TIERS as readonly string[]).includes(lower)) {
+    fail(`${label}.serviceTier`, `must be one of ${HARNESS_SERVICE_TIERS.join(", ")}.`);
+  }
+  return lower as HarnessServiceTier;
+}
+
+/** The service tier in force for a model on a profile: model override wins over profile default. */
+export function effectiveServiceTier(profile: HarnessProfileConfig, model: HarnessModelConfig): HarnessServiceTier | undefined {
+  return model.serviceTier ?? profile.serviceTier;
+}
+
 function parseModel(raw: unknown, label: string): HarnessModelConfig {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) fail(label, "must be an object.");
   const input = raw as Record<string, unknown>;
@@ -83,6 +100,8 @@ function parseModel(raw: unknown, label: string): HarnessModelConfig {
     const efforts = [...new Set((input.efforts as string[]).map((entry) => entry.trim()))];
     if (efforts.length > 0) model.efforts = efforts;
   }
+  const serviceTier = optionalServiceTier(input, label);
+  if (serviceTier !== undefined) model.serviceTier = serviceTier;
   if (input.probed !== undefined) model.probed = parseProbed(input.probed, `${label}.probed`);
   // A newer build's extra model fields stay in the file untouched.
   for (const [key, value] of Object.entries(input)) {
@@ -162,6 +181,8 @@ function parseProfile(raw: unknown, label: string): HarnessProfileConfig {
   }
   const slots = optionalPositiveInt(input, "slots", here);
   if (slots !== undefined) profile.slots = slots;
+  const serviceTier = optionalServiceTier(input, here);
+  if (serviceTier !== undefined) profile.serviceTier = serviceTier;
   if (input.preserveThinking !== undefined) {
     if (typeof input.preserveThinking !== "boolean") fail(`${here}.preserveThinking`, "must be true or false.");
     profile.preserveThinking = input.preserveThinking;
