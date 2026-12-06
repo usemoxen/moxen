@@ -269,7 +269,7 @@ fn escape(s: &mut State) -> bool {
     }
     // The settings window.
     if s.settings.open {
-        s.settings.close();
+        s.settings.close_with(s.source.server_mut());
         return true;
     }
     // The open thread's own layers get their say before the panels: a

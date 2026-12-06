@@ -797,14 +797,14 @@ fn an_open_threads_composer_shows_the_threads_own_values() {
     assert!(label(&rt, "chip-mode").contains(&crate::words::mode("orchestrate")));
     assert!(label(&rt, "chip-permission").contains(&crate::words::runtime_name("auto")));
     assert!(
-        label(&rt, "chip-model").contains("Sonnet 5.5"),
-        "the thread's own model: {}",
+        label(&rt, "chip-model").contains("Sonnet 5.5")
+            && label(&rt, "chip-model").contains("High"),
+        "the unified model chip carries both the thread's model and effort: {}",
         label(&rt, "chip-model")
     );
     assert!(
-        label(&rt, "chip-effort").contains("High"),
-        "and its own effort: {}",
-        label(&rt, "chip-effort")
+        rt.presented("chip-effort").is_none(),
+        "effort lives inside the unified model chip rather than a separate picker"
     );
     // Back to a draft: the composer's defaults again.
     rt.update(|s, tx| s.new_thread(tx));
@@ -1490,15 +1490,34 @@ fn providers_update_all_shows_feedback_and_add_account_uses_three_step_wizard() 
     );
     assert!(rt.presented("account-add-signin-steps").is_some());
 
+    // Clicking Check status before sign-in completes must NOT bypass Step 2.
     click(&mut rt, "account-add-finish-check");
     assert_eq!(
         rt.state.settings.accounts.wizard.as_ref().map(|w| w.step),
-        Some(crate::settings::providers::AddStep::Done)
+        Some(crate::settings::providers::AddStep::SignIn)
     );
-    assert!(rt.presented("account-add-receipt").is_some());
-    click(&mut rt, "account-add-done");
-    assert_eq!(rt.state.settings.page, "providers");
-    assert!(rt.state.settings.accounts.wizard.is_none());
+
+    // Cancelling an unfinished sign-in cleans up the unverified account so it
+    // is never left behind in the Accounts list.
+    click(&mut rt, "account-add-cancel-signin");
+    assert_eq!(
+        rt.state.settings.accounts.wizard.as_ref().map(|w| w.step),
+        Some(crate::settings::providers::AddStep::Details)
+    );
+    let left_behind = rt
+        .state
+        .source
+        .server()
+        .provider_accounts()
+        .is_some_and(|arc| {
+            arc.as_ref()
+                .as_ref()
+                .is_ok_and(|list| list.iter().any(|a| a.id == "studio"))
+        });
+    assert!(
+        !left_behind,
+        "cancelling an unfinished sign-in removes the pending account"
+    );
 }
 
 /// Editing a queued message restores both its text and its attached images

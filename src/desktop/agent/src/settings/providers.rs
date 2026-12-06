@@ -47,6 +47,9 @@ pub struct AddWizard {
     pub started_at: Option<std::time::Instant>,
     pub last_poll: Option<std::time::Instant>,
     pub instance_id: Option<String>,
+    /// Account `(kind, slug)` created for an in-flight sign-in; removed
+    /// automatically if the user cancels or leaves before sign-in completes.
+    pub pending_account: Option<(String, String)>,
 }
 
 impl AddWizard {
@@ -63,6 +66,7 @@ impl AddWizard {
             started_at: None,
             last_poll: None,
             instance_id: None,
+            pending_account: None,
         }
     }
 
@@ -1206,19 +1210,28 @@ fn submit_add_wizard_step1(s: &mut State) {
         return;
     }
     let label = wizard.resolved_name();
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "kind": wizard.kind,
         "id": slug,
         "label": label,
     });
+    if slug != "default" {
+        let managed = format!("~/.moxen/accounts/{}/{}", wizard.kind, slug);
+        if wizard.kind == "claude" {
+            payload["homePath"] = managed.into();
+        } else if wizard.kind == "chatgpt" {
+            payload["codexHomePath"] = managed.into();
+        }
+    }
     s.source.server_mut().save_provider_account(payload);
     start_login(s, &wizard.kind, &slug);
     let now = std::time::Instant::now();
-    wizard.id = TextEdit::new(slug);
+    wizard.id = TextEdit::new(slug.clone());
     wizard.name = TextEdit::new(label);
     wizard.error = None;
     wizard.suggestion = None;
     wizard.instance_id = Some(instance_id);
+    wizard.pending_account = Some((wizard.kind.clone(), slug));
     wizard.started_at = Some(now);
     wizard.last_poll = Some(now);
     wizard.step = AddStep::SignIn;
@@ -1355,15 +1368,11 @@ fn wizard_step_signin(s: &State, theme: Theme, wizard: &AddWizard) -> El {
                 t,
             )
             .on_press(|s: &mut State| {
-                if let Some(pending) = s.source.server_mut().pending_account_login() {
-                    s.source
-                        .server_mut()
-                        .cancel_account_login(&pending.session_id);
-                }
-                s.settings.accounts.login = None;
+                s.settings.abort_pending_wizard(s.source.server_mut());
                 if let Some(w) = s.settings.accounts.wizard.as_mut() {
                     w.step = AddStep::Details;
                     w.started_at = None;
+                    w.instance_id = None;
                 }
             })
             .child(
@@ -1387,17 +1396,14 @@ fn wizard_step_signin(s: &State, theme: Theme, wizard: &AddWizard) -> El {
             }),
         )
         .child(
-            field::primary_button(
+            field::secondary_button(
                 "account-add-finish-check",
-                language::desktop("Continue", "Continuar"),
-                t,
+                language::desktop("Check status", "Comprobar estado"),
+                theme,
             )
             .on_press(|s: &mut State| {
                 s.source.server_mut().read_provider_accounts();
                 s.source.server_mut().refresh_limits();
-                if let Some(w) = s.settings.accounts.wizard.as_mut() {
-                    w.step = AddStep::Done;
-                }
             }),
         );
 
@@ -1995,6 +2001,7 @@ pub(super) fn account_remove_row(s: &State, theme: Theme, account: &ProviderAcco
                 )
                 .radius(radius::SM)
                 .fill(t.state_fail)
+                .hover_fill(t.state_fail.alpha(0.84))
                 .on_press(move |s: &mut State| {
                     s.source.server_mut().remove_provider_account(&kind, &id);
                     s.settings.accounts.confirm_remove = None;

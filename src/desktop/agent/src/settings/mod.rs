@@ -244,6 +244,7 @@ impl Ui {
                 })
             {
                 wizard.step = providers::AddStep::Done;
+                wizard.pending_account = None;
                 self.accounts.login = None;
                 source.refresh_limits();
                 changed = true;
@@ -265,6 +266,21 @@ impl Ui {
         changed
     }
 
+    /// Cancels any unfinished Add Account sign-in and removes the unverified
+    /// account record so abandoned sign-ins never leave broken accounts behind.
+    pub fn abort_pending_wizard(&mut self, source: &mut dyn ThreadSource) {
+        if let Some(wizard) = self.accounts.wizard.as_mut()
+            && let Some((kind, id)) = wizard.pending_account.take()
+        {
+            if let Some(pending) = source.pending_account_login() {
+                source.cancel_account_login(&pending.session_id);
+            }
+            source.remove_provider_account(&kind, &id);
+            source.read_provider_accounts();
+            self.accounts.login = None;
+        }
+    }
+
     /// Open the window on a page, reading what that page needs.
     pub fn open_page(&mut self, source: &mut dyn ThreadSource, page: &str) {
         // Memory and its manager are one page now; a link to the old one
@@ -274,6 +290,10 @@ impl Ui {
         } else {
             page
         };
+        if self.page == "providers:add" && page != "providers:add" {
+            self.abort_pending_wizard(source);
+            self.accounts.wizard = None;
+        }
         self.page = page.to_string();
         self.accounts.confirm_remove = None;
         self.editor = None;
@@ -351,6 +371,12 @@ impl Ui {
         } else {
             self.notice = None;
         }
+    }
+
+    pub fn close_with(&mut self, source: &mut dyn ThreadSource) {
+        self.abort_pending_wizard(source);
+        self.accounts.wizard = None;
+        self.close();
     }
 
     pub fn close(&mut self) {
@@ -925,7 +951,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         "Close settings (Esc)",
         t,
     )
-    .on_press(|s: &mut State| s.settings.close())
+    .on_press(|s: &mut State| s.settings.close_with(s.source.server_mut()))
     .child(icon(&icons::CLOSE, 15.).color(t.ink_2));
     let hairline = rune::Live::new(0.);
     page = page.child(field::page_header(
@@ -995,7 +1021,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 if !s.settings.search.text.is_empty() {
                     s.settings.search = TextEdit::default();
                 } else {
-                    s.settings.close();
+                    s.settings.close_with(s.source.server_mut());
                 }
             })
             .child(rail)
@@ -1008,7 +1034,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         .w_full()
         .h_full()
         .fill(t.scrim)
-        .on_press(|s: &mut State| s.settings.close());
+        .on_press(|s: &mut State| s.settings.close_with(s.source.server_mut()));
     el().key("settings-overlay")
         .absolute(0., 0.)
         .w_full()

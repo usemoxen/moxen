@@ -329,6 +329,25 @@ describe("per-account runtime and cache isolation", () => {
         email: null,
       });
 
+      // A non-default Claude account without an explicit homePath must NEVER
+      // inherit the host's primary ~/.claude.json login or ambient API key.
+      fs.writeFileSync(
+        path.join(tmp, ".claude.json"),
+        JSON.stringify({ oauthAccount: { emailAddress: "main@example.com", accountUuid: "u-main" } }),
+        "utf8",
+      );
+      expect(probeClaudeAccountAuth({ id: "default" }, {}, tmp)).toEqual({
+        signedIn: true,
+        email: "main@example.com",
+      });
+      expect(probeClaudeAccountAuth({ id: "hey" }, { ANTHROPIC_API_KEY: "host-key" }, tmp)).toEqual({
+        signedIn: false,
+        email: null,
+      });
+      const resolvedHey = resolveClaudeAccount({ accounts: [{ id: "hey", label: "Hey" }] }, "claude/hey", { HOME: tmp });
+      expect(resolvedHey.settings.homePath).toBe("~/.moxen/accounts/claude/hey");
+      expect(resolvedHey.env.CLAUDE_CONFIG_DIR).toContain(path.join(".moxen", "accounts", "claude", "hey"));
+
       const agyHome = path.join(tmp, "agy-default");
       const agyDir = path.join(agyHome, ".gemini", "antigravity-cli");
       fs.mkdirSync(path.join(agyDir, "cache"), { recursive: true });

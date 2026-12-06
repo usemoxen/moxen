@@ -20,7 +20,6 @@ use rune::{Align, Color, El, Side, TextEdit, auto_grow, col, el, icon, row, text
 use crate::{glyphs, look, slash, state::State, words};
 
 pub const MODEL_CHIP: &str = "chip-model";
-pub const EFFORT_CHIP: &str = "chip-effort";
 pub const MODE_CHIP: &str = "chip-mode";
 pub const PERMISSION_CHIP: &str = "chip-permission";
 
@@ -302,19 +301,19 @@ fn inventory(
 
 impl Pickers {
     pub fn open(&mut self, kind: Kind) {
+        // Effort lives directly inside the Model picker footer, so there is
+        // one unified Model + Effort picker rather than two separate ones.
+        let kind = if kind == Kind::Effort {
+            Kind::Model
+        } else {
+            kind
+        };
         if kind == Kind::Model {
             self.model_provider = None;
         }
         self.cursor = match kind {
             Kind::Model => self.model_index(),
-            Kind::Effort => self
-                .current_effort()
-                .and_then(|current| {
-                    self.effort_choices()
-                        .iter()
-                        .position(|(id, _)| id == &current)
-                })
-                .unwrap_or(0),
+            Kind::Effort => 0,
             Kind::Mode => self.mode,
             Kind::Permission => self.permission,
         };
@@ -690,7 +689,7 @@ impl Pickers {
                 shown += 1;
             }
         }
-        if let Some(footer) = self.effort_footer(t) {
+        if let Some(footer) = self.effort_footer(t, show_rail) {
             menu = menu.footer(footer);
         }
         if shown == 0 {
@@ -718,9 +717,15 @@ impl Pickers {
             .map(|knob| knob.id.clone())
     }
 
-    /// Inline segmented effort pills shared by the model picker footer and the
-    /// standalone effort popover: 1-click selection with zero nested menus.
-    fn effort_segmented_strip(&self, t: Palette, close_on_pick: bool) -> Option<El> {
+    /// Inline segmented effort pills for the model picker footer: clean 1-click
+    /// selection aligned with the right model column so it never overhangs past
+    /// the provider rail divider.
+    fn effort_segmented_strip(
+        &self,
+        t: Palette,
+        close_on_pick: bool,
+        align_rail: bool,
+    ) -> Option<El> {
         let levels = self.effort_choices();
         let knob = self.effort_knob_id()?;
         if levels.is_empty() {
@@ -735,7 +740,7 @@ impl Pickers {
             .radius(radius::MD)
             .fill(t.overlay_hover)
             .border(1., t.line_1);
-        for (index, (id, label)) in levels.iter().enumerate() {
+        for (id, label) in &levels {
             let active = current.as_deref() == Some(id.as_str());
             let value = id.clone();
             let knob = knob.clone();
@@ -749,7 +754,7 @@ impl Pickers {
                 id
             );
             let mut btn = moxen_ui::controls::button(
-                row().h(24.).px(9.).gap(5.).items_center(),
+                row().h(24.).px(9.).items_center().justify_center(),
                 &key,
                 label,
                 t,
@@ -767,7 +772,6 @@ impl Pickers {
                 t.overlay_pressed
             })
             .border(1., if active { t.line_2 } else { Color::TRANSPARENT })
-            .child(meter(index + 1, levels.len(), t))
             .child(
                 text(label.clone())
                     .font(if active {
@@ -785,37 +789,37 @@ impl Pickers {
             };
             pills = pills.child(btn);
         }
-        Some(
-            row()
-                .key("effort-footer")
-                .w_full()
-                .items_center()
-                .gap(10.)
+        let mut bar = row().key("effort-footer").w_full().items_center().gap(8.);
+        if align_rail {
+            // Left rail is 158pt wide; panel footer has 8pt left padding, so a
+            // 150pt label slot lines the segmented control up flush with the
+            // right model list column (zero overhang past the rail divider).
+            bar = bar
+                .child(
+                    row()
+                        .w(150.)
+                        .min_w(150.)
+                        .items_center()
+                        .child(text(&title).font(type_::SMALL).color(t.ink_3)),
+                )
+                .child(pills);
+        } else {
+            bar = bar
                 .child(text(&title).font(type_::SMALL).color(t.ink_3))
                 .child(el().grow(1.))
-                .child(pills),
-        )
+                .child(pills);
+        }
+        Some(bar)
     }
 
     /// Direct segmented effort selector at the foot of the model list (no
     /// secondary popover).
-    fn effort_footer(&self, t: Palette) -> Option<El> {
-        self.effort_segmented_strip(t, false)
+    fn effort_footer(&self, t: Palette, show_rail: bool) -> Option<El> {
+        self.effort_segmented_strip(t, false, show_rail)
     }
 
     fn effort_menu(&self, theme: Theme) -> El {
-        let t = theme.palette();
-        let levels = self.effort_choices();
-        let title = words::effort_title();
-        let est_w = (levels.len() as f32 * 88. + 92.).clamp(260., 460.);
-        let mut menu = Menu::new("effort-picker", &title)
-            .width(est_w)
-            .anchor(EFFORT_CHIP, Side::Top, Align::Start, 8.)
-            .dismiss(|state: &mut State, _| state.pickers.close());
-        if let Some(strip) = self.effort_segmented_strip(t, true) {
-            menu = menu.header(row().w_full().px(6.).py(4.).child(strip));
-        }
-        menu.build(theme)
+        self.model_menu(theme)
     }
 
     fn mode_menu(&self, theme: Theme) -> El {
@@ -1218,61 +1222,46 @@ impl Pickers {
         .on_press(|state: &mut State| state.pickers.open(Kind::Mode))
     }
 
+    /// One unified Model + Effort chip (matching the desktop mockup): clicking
+    /// opens the model picker with inline segmented effort controls at its foot.
     fn model_chip(&self, t: Palette) -> El {
         let title = words::model_title();
-        let effort_title = words::effort_title();
         let model_ink = self.provider().map_or(t.ink_2, |provider| {
             look::provider_ink(&provider.driver, &provider.instance, t)
         });
         let effort = self.effort_label().unwrap_or_default();
-        row()
-            .h(28.)
-            .items_center()
-            .gap(2.)
-            .child(
-                moxen_ui::controls::button(
-                    row().h(28.).px(6.).items_center().gap(6.),
-                    MODEL_CHIP,
-                    &format!("{title} · {}", self.model_name()),
-                    t,
-                )
-                .fill(if self.open == Some(Kind::Model) {
-                    t.overlay_selected
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover_fill(t.overlay_hover)
-                .expanded(self.open == Some(Kind::Model))
-                .child(self.provider().map_or_else(
-                    || el().size(14., 14.),
-                    |provider| look::provider_tile(&provider.driver, t, 14.),
-                ))
-                .child(
-                    text(self.model_name())
-                        .font(type_::UI_MEDIUM)
-                        .color(model_ink),
-                )
-                .on_press(|state: &mut State| state.pickers.open(Kind::Model)),
-            )
-            .child(text("·").font(type_::UI).color(t.ink_3))
-            .child(
-                moxen_ui::controls::button(
-                    row().h(28.).px(6.).items_center().gap(6.),
-                    EFFORT_CHIP,
-                    &format!("{effort_title} · {effort}"),
-                    t,
-                )
-                .fill(if self.open == Some(Kind::Effort) {
-                    t.overlay_selected
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover_fill(t.overlay_hover)
-                .expanded(self.open == Some(Kind::Effort))
-                .child(text(effort).font(type_::UI_MEDIUM).color(t.effort))
-                .child(icon(&icons::DOWN, 12.).color(t.ink_3))
-                .on_press(|state: &mut State| state.pickers.open(Kind::Effort)),
-            )
+        let aria = if effort.is_empty() {
+            format!("{title} · {}", self.model_name())
+        } else {
+            format!("{title} · {} · {effort}", self.model_name())
+        };
+        let mut btn = moxen_ui::controls::button(
+            row().h(28.).px(8.).items_center().gap(6.),
+            MODEL_CHIP,
+            &aria,
+            t,
+        )
+        .fill(if self.open == Some(Kind::Model) {
+            t.overlay_selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(t.overlay_hover)
+        .expanded(self.open == Some(Kind::Model))
+        .child(self.provider().map_or_else(
+            || el().size(14., 14.),
+            |provider| look::provider_tile(&provider.driver, t, 14.),
+        ))
+        .child(
+            text(self.model_name())
+                .font(type_::UI_MEDIUM)
+                .color(model_ink),
+        );
+        if !effort.is_empty() {
+            btn = btn.child(text(effort).font(type_::SMALL).color(t.effort));
+        }
+        btn.child(icon(&icons::DOWN, 12.).color(t.ink_3))
+            .on_press(|state: &mut State| state.pickers.open(Kind::Model))
     }
 
     fn permission_chip(&self, t: Palette) -> El {
@@ -1401,22 +1390,6 @@ fn provider_header(provider: &Provider, t: Palette) -> El {
 /// The clock the usage rows read their resets from.
 fn now() -> i64 {
     jiff::Timestamp::now().as_millisecond()
-}
-
-/// The four bars of an effort level, in the tone the composer gives effort.
-fn meter(filled: usize, total: usize, t: Palette) -> El {
-    let total = total.max(1);
-    row()
-        .gap(2.)
-        .items_end()
-        .h(12.)
-        .children((0..total).map(move |step| {
-            let level = step as f32 / (total - 1).max(1) as f32;
-            el().w(2.5)
-                .h(4. + level * 7.)
-                .radius(1.)
-                .fill(if step < filled { t.effort } else { t.line_2 })
-        }))
 }
 
 fn context_size(model: &ModelInfo, selection: &Selection) -> Option<String> {

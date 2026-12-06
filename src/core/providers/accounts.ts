@@ -371,11 +371,22 @@ export function resolveClaudeAccount(
     : undefined;
   // Independent profile: when addressed as `claude/<id>`, use ONLY that profile's own settings
   // (sensible defaults when unset; never inherit a parent `providers.claude.*`).
-  const settings: ClaudeProviderConfig = account
+  // Non-default accounts (`id !== "default"`) ALWAYS get an isolated managed
+  // `CLAUDE_CONFIG_DIR` when no explicit `homePath` or per-account `CLAUDE_CONFIG_DIR`
+  // is set, so they never silently inherit the user's primary `~/.claude.json` login.
+  const baseSettings: ClaudeProviderConfig = account
     ? { ...account }
     : accountId !== null
       ? {}
       : { ...(config ?? {}) };
+  const needsIsolatedHome =
+    accountId !== null &&
+    accountId !== "default" &&
+    !baseSettings.homePath?.trim() &&
+    !account?.env?.CLAUDE_CONFIG_DIR?.trim();
+  const settings: ClaudeProviderConfig = needsIsolatedHome
+    ? { ...baseSettings, homePath: managedAccountHomeDisplayPath("claude", accountId) }
+    : baseSettings;
   // Always a snapshot: a driver that held the live process env would pick
   // up the temporary CLAUDE_CONFIG_DIR another account's SDK session call
   // runs under (`withClaudeConfigDir`) and spawn its CLI in that folder.
@@ -544,12 +555,20 @@ function expandAccountHome(raw: string, homeDir: string): string {
  * (or checks `ANTHROPIC_API_KEY` in env) without touching or returning tokens.
  */
 export function probeClaudeAccountAuth(
-  account: Pick<ClaudeAccountConfig, "homePath" | "env">,
+  account: Pick<ClaudeAccountConfig, "homePath" | "env"> & { readonly id?: string },
   baseEnv: NodeJS.ProcessEnv = process.env,
   homeDir: string = os.homedir(),
 ): AccountAuthProbe {
-  const configuredHome = account.homePath?.trim();
-  const envConfigDir = account.env?.CLAUDE_CONFIG_DIR?.trim() || baseEnv.CLAUDE_CONFIG_DIR?.trim();
+  const normalizedId = account.id?.trim().toLowerCase();
+  const isNonDefault = Boolean(normalizedId && normalizedId !== "default");
+  const configuredHome =
+    account.homePath?.trim() ||
+    (isNonDefault && !account.env?.CLAUDE_CONFIG_DIR?.trim()
+      ? managedAccountHomeDisplayPath("claude", normalizedId!)
+      : undefined);
+  const envConfigDir = isNonDefault
+    ? account.env?.CLAUDE_CONFIG_DIR?.trim()
+    : account.env?.CLAUDE_CONFIG_DIR?.trim() || baseEnv.CLAUDE_CONFIG_DIR?.trim();
   const claudeJsonPath = configuredHome
     ? path.join(path.resolve(expandAccountHome(configuredHome, homeDir)), ".claude.json")
     : envConfigDir
@@ -565,7 +584,9 @@ export function probeClaudeAccountAuth(
   if (email || accountUuid) {
     return { signedIn: true, email };
   }
-  const hasApiKey = Boolean(account.env?.ANTHROPIC_API_KEY?.trim() || baseEnv.ANTHROPIC_API_KEY?.trim());
+  const hasApiKey = isNonDefault
+    ? Boolean(account.env?.ANTHROPIC_API_KEY?.trim())
+    : Boolean(account.env?.ANTHROPIC_API_KEY?.trim() || baseEnv.ANTHROPIC_API_KEY?.trim());
   return { signedIn: hasApiKey, email: null };
 }
 
@@ -741,12 +762,18 @@ export function upsertProviderAccount(
         : input.launchArgs === null
           ? undefined
           : input.launchArgs;
+    const patchedHome = applyOptionalPatch(existing?.homePath, input.homePath);
+    const effectiveHome =
+      patchedHome ??
+      (normalizedId !== "default" && !existing?.env?.CLAUDE_CONFIG_DIR?.trim()
+        ? managedAccountHomeDisplayPath("claude", normalizedId)
+        : undefined);
     const raw: Record<string, unknown> = {
       ...(existing ?? {}),
       id: normalizedId,
       label: applyOptionalPatch(existing?.label, input.label),
       enabled: input.enabled !== undefined ? input.enabled : existing?.enabled,
-      homePath: applyOptionalPatch(existing?.homePath, input.homePath),
+      homePath: effectiveHome,
       binaryPath: applyOptionalPatch(existing?.binaryPath, input.binaryPath),
       launchArgs: launchArgsPatch,
       env: applyEnvPatch(existing?.env, input.env),

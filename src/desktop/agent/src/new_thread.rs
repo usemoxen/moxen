@@ -155,12 +155,28 @@ fn editor(s: &State, theme: Theme) -> El {
     let model_ink = pickers.provider().map_or(t.ink_2, |provider| {
         look::provider_ink(&provider.driver, &provider.instance, t)
     });
-    let model = controls::button(
-        row().h(26.).items_center().gap(6.).px(6.),
+    let effort_label = pickers.effort_label().unwrap_or_default();
+    let model_aria = if effort_label.is_empty() {
+        format!("{} · {}", words::model_title(), pickers.model_name())
+    } else {
+        format!(
+            "{} · {} · {effort_label}",
+            words::model_title(),
+            pickers.model_name()
+        )
+    };
+    let mut model = controls::button(
+        row().h(26.).items_center().gap(6.).px(8.),
         pickers::MODEL_CHIP,
-        &format!("{} · {}", words::model_title(), pickers.model_name()),
+        &model_aria,
         t,
     )
+    .fill(if pickers.open == Some(pickers::Kind::Model) {
+        t.overlay_selected
+    } else {
+        rune::Color::TRANSPARENT
+    })
+    .hover_fill(t.overlay_hover)
     .expanded(pickers.open == Some(pickers::Kind::Model))
     .child(look::provider_tile(
         &pickers
@@ -173,17 +189,13 @@ fn editor(s: &State, theme: Theme) -> El {
         text(pickers.model_name())
             .font(type_::UI_MEDIUM)
             .color(model_ink),
-    )
-    .on_press(|s: &mut State| s.pickers.open(pickers::Kind::Model));
-    let effort_label = pickers.effort_label().unwrap_or_default();
-    let effort = controls::picker_chip(
-        pickers::EFFORT_CHIP,
-        &format!("{} · {effort_label}", words::effort_title()),
-        text(effort_label).font(type_::UI_MEDIUM).color(t.effort),
-        t,
-        pickers.open == Some(pickers::Kind::Effort),
-    )
-    .on_press(|s: &mut State| s.pickers.open(pickers::Kind::Effort));
+    );
+    if !effort_label.is_empty() {
+        model = model.child(text(effort_label).font(type_::SMALL).color(t.effort));
+    }
+    let model = model
+        .child(icon(&icons::DOWN, 12.).color(t.ink_3))
+        .on_press(|s: &mut State| s.pickers.open(pickers::Kind::Model));
     let permission_id = pickers.permission_id();
     let access = controls::picker_chip(
         pickers::PERMISSION_CHIP,
@@ -213,8 +225,6 @@ fn editor(s: &State, theme: Theme) -> El {
         .child(mode)
         .child(sep())
         .child(model)
-        .child(sep())
-        .child(effort)
         .child(el().grow(1.))
         .child(access);
     let can_send = !s.edit.text.trim().is_empty() || !s.attachments.is_empty();
