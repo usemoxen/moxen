@@ -6,7 +6,7 @@ use moxen_agent_data::{
     catalog::CatalogState,
     language::{self, message},
     model::ThreadId,
-    usage::{CategoryKind, context_shares},
+    usage::{CategoryKind, context_shares, format_credits, plan_usage_groups},
 };
 use moxen_ui::{Palette, Theme, tokens::type_};
 use rune::{Color, El, col, el, row, text};
@@ -500,75 +500,112 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
         ));
     }
 
-    // The plan windows of the thread's own account: how much is used and
-    // when each resets.
+    // The plan windows and optional remaining credits of the thread's own
+    // account, grouped by model family when a provider reports multiple pools
+    // (such as Antigravity's Gemini and Claude & GPT) so labels stay legible.
     let limits = s.source.server().limits();
-    let windows = selection.as_ref().and_then(|selection| {
+    let provider_limits = selection.as_ref().and_then(|selection| {
         limits
             .as_ref()
             .and_then(|limits| limits.for_instance(&selection.instance))
-            .map(|limits| limits.windows.clone())
-            .filter(|windows| !windows.is_empty())
+            .filter(|limits| !limits.windows.is_empty() || limits.credits.is_some())
+            .cloned()
             .or_else(|| match s.source.server().catalog() {
                 CatalogState::Ready(catalog) => catalog
                     .provider(&selection.instance)
                     .and_then(|provider| provider.usage_limits.as_ref())
-                    .map(|limits| limits.windows.clone()),
+                    .filter(|limits| !limits.windows.is_empty() || limits.credits.is_some())
+                    .cloned(),
                 _ => None,
             })
     });
-    if let Some(windows) = windows.filter(|windows| !windows.is_empty()) {
-        let mut list = col().w_full().gap(8.);
-        for window in &windows {
-            let used = window.used_percent.clamp(0., 100.);
-            let color = if used >= 90. {
-                t.state_fail
-            } else if used >= 60. {
-                t.state_wait
-            } else {
-                t.accent
-            };
+    if let Some(provider_limits) = provider_limits {
+        let groups = plan_usage_groups(&provider_limits.windows);
+        let grouped = groups.iter().any(|group| group.title.is_some());
+        let label_w = if grouped { 54. } else { 72. };
+        let mut list = col().w_full().gap(10.);
+        for (group_idx, group) in groups.iter().enumerate() {
+            let mut block = col().w_full().gap(6.);
+            if let Some(title) = &group.title {
+                block = block.child(
+                    text(title.as_str())
+                        .key(format!("context-plan-group-{group_idx}"))
+                        .font(type_::SMALL)
+                        .color(t.ink_3),
+                );
+            }
+            for window in &group.rows {
+                let used = window.used_percent.clamp(0., 100.);
+                let color = if used >= 90. {
+                    t.state_fail
+                } else if used >= 60. {
+                    t.state_wait
+                } else {
+                    t.accent
+                };
+                block = block.child(
+                    row()
+                        .key(format!("context-plan-{}", window.id))
+                        .w_full()
+                        .items_center()
+                        .gap(10.)
+                        .child(
+                            text(window.label.trim())
+                                .font(type_::UI)
+                                .color(t.ink_2)
+                                .w(label_w)
+                                .truncate(),
+                        )
+                        .child(el().grow(1.).min_w(0.).child(weighted(
+                            &format!("context-plan-bar-{}", window.id),
+                            6.,
+                            vec![
+                                (used as f32, color),
+                                ((100. - used) as f32, Color::TRANSPARENT),
+                            ],
+                            t.overlay_pressed,
+                        )))
+                        .child(
+                            text(format!("{}%", used.round()))
+                                .font(type_::SMALL.features("'tnum' 1"))
+                                .color(t.ink_2)
+                                .w(36.)
+                                .align(rune::Align::End),
+                        )
+                        .child(
+                            text(
+                                window
+                                    .resets_at
+                                    .as_deref()
+                                    .map(|reset| format!("↻ {}", until(reset)))
+                                    .unwrap_or_default(),
+                            )
+                            .font(type_::SMALL.features("'tnum' 1"))
+                            .color(t.ink_3)
+                            .w(64.)
+                            .align(rune::Align::End),
+                        ),
+                );
+            }
+            list = list.child(block);
+        }
+        if let Some(credits) = provider_limits.credits {
             list = list.child(
                 row()
-                    .key(format!("context-plan-{}", window.id))
+                    .key("context-plan-credits")
                     .w_full()
                     .items_center()
-                    .gap(10.)
+                    .pt(2.)
                     .child(
-                        text(window.label.trim())
-                            .font(type_::UI)
-                            .color(t.ink_2)
-                            .w(72.)
-                            .truncate(),
+                        text(message("side.remaining_credits_9c4e"))
+                            .font(type_::SMALL)
+                            .color(t.ink_3)
+                            .grow(1.),
                     )
-                    .child(el().grow(1.).min_w(0.).child(weighted(
-                        &format!("context-plan-bar-{}", window.id),
-                        6.,
-                        vec![
-                            (used as f32, color),
-                            ((100. - used) as f32, Color::TRANSPARENT),
-                        ],
-                        t.overlay_pressed,
-                    )))
                     .child(
-                        text(format!("{}%", used.round()))
+                        text(format_credits(credits))
                             .font(type_::SMALL.features("'tnum' 1"))
-                            .color(t.ink_2)
-                            .w(36.)
-                            .align(rune::Align::End),
-                    )
-                    .child(
-                        text(
-                            window
-                                .resets_at
-                                .as_deref()
-                                .map(|reset| format!("↻ {}", until(reset)))
-                                .unwrap_or_default(),
-                        )
-                        .font(type_::SMALL.features("'tnum' 1"))
-                        .color(t.ink_3)
-                        .w(64.)
-                        .align(rune::Align::End),
+                            .color(t.ink_2),
                     ),
             );
         }

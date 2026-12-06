@@ -123,6 +123,36 @@ impl UsageWindow {
     }
 }
 
+/// Formats remaining provider credits cleanly (e.g. `0`, `1,250`, `12.5`).
+pub fn format_credits(credits: f64) -> String {
+    if !credits.is_finite() {
+        return "0".to_string();
+    }
+    let rounded = credits.round();
+    if (credits - rounded).abs() < 1e-6 {
+        let mut s = format!("{}", rounded as i64);
+        let neg = s.starts_with('-');
+        let digits: Vec<char> = if neg { &s[1..] } else { &s }.chars().collect();
+        let mut out = String::with_capacity(s.len() + digits.len() / 3);
+        if neg {
+            out.push('-');
+        }
+        for (i, ch) in digits.iter().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                out.push(',');
+            }
+            out.push(*ch);
+        }
+        s = out;
+        s
+    } else {
+        format!("{credits:.2}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
+}
+
 /// A provider's account limits, as `usage.limits` reports them: the windows,
 /// optional remaining credits (Antigravity), or why nothing can be reported
 /// (an API key account, or a failed probe).
@@ -2065,5 +2095,14 @@ mod tests {
             super::compact_usage_summary(legacy, 0),
             Some(("5h 95%".to_string(), "broken"))
         );
+    }
+
+    #[test]
+    fn formats_provider_credits_cleanly() {
+        assert_eq!(super::format_credits(0.0), "0");
+        assert_eq!(super::format_credits(42.0), "42");
+        assert_eq!(super::format_credits(1250.0), "1,250");
+        assert_eq!(super::format_credits(12.5), "12.5");
+        assert_eq!(super::format_credits(12.25), "12.25");
     }
 }

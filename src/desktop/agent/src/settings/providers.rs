@@ -8,7 +8,7 @@ use moxen_agent_data::{
     language::{self, message},
     model::ThreadSource,
     settings::{ProviderAccountSummary, Snapshot, UpdateState},
-    usage::{plan_usage_groups, provider_limits},
+    usage::{format_credits, plan_usage_groups, provider_limits},
 };
 use moxen_ui::{
     Theme,
@@ -996,76 +996,112 @@ fn account_usage_card(s: &State, theme: Theme, account: &ProviderAccountSummary)
         _ => None,
     };
     let provider = provider_limits(limits.as_deref(), catalog.as_deref(), &account.instance_id);
-    let mut windows = Vec::new();
-    if let Some(provider) = &provider {
-        for group in plan_usage_groups(&provider.windows) {
-            for usage_row in group.rows {
-                windows.push(usage_row);
-            }
-        }
-    }
-    let body = if !windows.is_empty() {
+    let groups = provider
+        .as_ref()
+        .map(|provider| plan_usage_groups(&provider.windows))
+        .unwrap_or_default();
+    let credits = provider.as_ref().and_then(|provider| provider.credits);
+    let body = if !groups.is_empty() || credits.is_some() {
         let big = rune::TextStyle::new(24., 600.).lh(30.).features("'tnum' 1");
-        let mut cols = row().w_full();
-        for (at, usage_row) in windows.into_iter().enumerate() {
-            if at > 0 {
-                cols = cols.child(el().w(1.).h_full().fill(t.line_1));
+        let mut stack = col().w_full();
+        for (group_idx, group) in groups.into_iter().enumerate() {
+            if group_idx > 0 {
+                stack = stack.child(el().w_full().h(1.).fill(t.line_1));
             }
-            let frac = (usage_row.used_percent.clamp(0., 100.) / 100.) as f32;
-            let (bar, ink) = if usage_row.used_percent >= 100. {
-                (t.state_fail, t.state_fail_ink)
-            } else if usage_row.used_percent >= 80. {
-                (t.state_wait, t.state_wait_ink)
-            } else {
-                (t.ink_2, t.ink_1)
-            };
-            let used_word = language::tr(language::desktop("used", "usado"));
-            let mut tile = col()
-                .grow(1.)
-                .min_w(0.)
-                .px(18.)
-                .py(16.)
-                .gap(8.)
-                .child(
-                    text(usage_row.label.clone())
-                        .font(type_::SMALL)
-                        .color(t.ink_3),
-                )
-                .child(
+            if let Some(title) = group.title {
+                stack = stack.child(
                     row()
-                        .items_end()
-                        .gap(6.)
-                        .child(
-                            text(format!("{}%", usage_row.used_percent.round()))
-                                .font(big)
-                                .color(ink),
-                        )
-                        .child(text(used_word).font(type_::SMALL).color(t.ink_3).pb(3.)),
-                )
-                .child(
-                    row()
+                        .key(format!("account-usage-group-{group_idx}"))
                         .w_full()
-                        .h(5.)
-                        .radius(radius::FULL)
-                        .fill(t.overlay_pressed)
-                        .children((frac > 0.).then(|| {
-                            el().h(5.)
-                                .grow(frac.max(0.02))
-                                .radius(radius::FULL)
-                                .fill(bar)
-                        }))
-                        .children((frac < 1.).then(|| el().h(5.).grow((1. - frac).max(0.)))),
-                );
-            if let Some(reset) = usage_row.resets_at.as_deref() {
-                tile = tile.child(
-                    text(reset_sentence(reset))
-                        .font(type_::SMALL)
-                        .color(t.ink_3),
+                        .px(18.)
+                        .pt(12.)
+                        .pb(2.)
+                        .child(text(title).font(type_::SMALL).color(t.ink_3)),
                 );
             }
-            cols = cols.child(tile);
+            let mut cols = row().w_full();
+            for (at, usage_row) in group.rows.into_iter().enumerate() {
+                if at > 0 {
+                    cols = cols.child(el().w(1.).h_full().fill(t.line_1));
+                }
+                let frac = (usage_row.used_percent.clamp(0., 100.) / 100.) as f32;
+                let (bar, ink) = if usage_row.used_percent >= 100. {
+                    (t.state_fail, t.state_fail_ink)
+                } else if usage_row.used_percent >= 80. {
+                    (t.state_wait, t.state_wait_ink)
+                } else {
+                    (t.ink_2, t.ink_1)
+                };
+                let used_word = language::tr(language::desktop("used", "usado"));
+                let mut tile = col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .px(18.)
+                    .py(14.)
+                    .gap(8.)
+                    .child(
+                        text(usage_row.label.clone())
+                            .font(type_::SMALL)
+                            .color(t.ink_3),
+                    )
+                    .child(
+                        row()
+                            .items_end()
+                            .gap(6.)
+                            .child(
+                                text(format!("{}%", usage_row.used_percent.round()))
+                                    .font(big)
+                                    .color(ink),
+                            )
+                            .child(text(used_word).font(type_::SMALL).color(t.ink_3).pb(3.)),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .h(5.)
+                            .radius(radius::FULL)
+                            .fill(t.overlay_pressed)
+                            .children((frac > 0.).then(|| {
+                                el().h(5.)
+                                    .grow(frac.max(0.02))
+                                    .radius(radius::FULL)
+                                    .fill(bar)
+                            }))
+                            .children((frac < 1.).then(|| el().h(5.).grow((1. - frac).max(0.)))),
+                    );
+                if let Some(reset) = usage_row.resets_at.as_deref() {
+                    tile = tile.child(
+                        text(reset_sentence(reset))
+                            .font(type_::SMALL)
+                            .color(t.ink_3),
+                    );
+                }
+                cols = cols.child(tile);
+            }
+            stack = stack.child(cols);
         }
-        cols
+        if let Some(credits) = credits {
+            stack = stack.child(el().w_full().h(1.).fill(t.line_1)).child(
+                row()
+                    .key("account-usage-credits")
+                    .w_full()
+                    .px(18.)
+                    .py(11.)
+                    .items_center()
+                    .child(
+                        text(message("side.remaining_credits_9c4e"))
+                            .font(type_::SMALL)
+                            .color(t.ink_3)
+                            .grow(1.),
+                    )
+                    .child(
+                        text(format_credits(credits))
+                            .font(type_::UI.features("'tnum' 1"))
+                            .color(t.ink_1),
+                    ),
+            );
+        }
+        stack
     } else if account.signed_in == Some(false) {
         let (kind, id) = (account.kind.clone(), account.id.clone());
         let again = language::tr(language::desktop("Sign in again", "Iniciar sesión"));
@@ -1433,7 +1469,15 @@ fn usage_windows(source: &dyn ThreadSource, theme: Theme, instance: &str) -> El 
         return out;
     };
     const TRACK: f32 = 120.;
-    for group in plan_usage_groups(&provider.windows) {
+    for (group_idx, group) in plan_usage_groups(&provider.windows).into_iter().enumerate() {
+        if let Some(title) = group.title {
+            out = out.child(
+                text(title)
+                    .font(type_::MICRO)
+                    .color(t.ink_3)
+                    .pt(if group_idx > 0 { 4. } else { 0. }),
+            );
+        }
         for usage_row in &group.rows {
             let percent = (usage_row.used_percent.clamp(0., 100.) / 100.) as f32;
             // The mockup's thresholds: amber from 80%, red when spent.
@@ -1486,6 +1530,24 @@ fn usage_windows(source: &dyn ThreadSource, theme: Theme, instance: &str) -> El 
                     })),
             );
         }
+    }
+    if let Some(credits) = provider.credits {
+        out = out.child(
+            row()
+                .items_center()
+                .gap(12.)
+                .pt(2.)
+                .child(
+                    text(message("side.remaining_credits_9c4e"))
+                        .font(type_::SMALL)
+                        .color(t.ink_3),
+                )
+                .child(
+                    text(format_credits(credits))
+                        .font(type_::SMALL.features("'tnum' 1"))
+                        .color(t.ink_2),
+                ),
+        );
     }
     if let Some(reason) = &provider.unavailable {
         out = out.child(text(reason.clone()).font(type_::SMALL).color(t.ink_3));
