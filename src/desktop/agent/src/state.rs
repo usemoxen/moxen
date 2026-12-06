@@ -142,8 +142,8 @@ pub struct State {
     pub still_backdrop: bool,
     pub edit: TextEdit,
     pub attachments: Vec<PathBuf>,
-    /// Attached image open in the full-size preview lightbox, if any.
-    pub preview_image: Option<PathBuf>,
+    /// Unified full-screen image viewer overlay, when open.
+    pub viewer: Option<crate::image_viewer::ImageViewer>,
     pub message: Option<String>,
     /// A line shown at the top of the window for a few seconds: what the
     /// server refused or failed at (a send that did not go out), or what a
@@ -280,7 +280,7 @@ impl State {
             still_backdrop: false,
             edit: TextEdit::default(),
             attachments: Vec::new(),
-            preview_image: None,
+            viewer: None,
             message: None,
             sidebar_open: None,
             settled_open: false,
@@ -553,8 +553,12 @@ impl State {
     pub fn detach(&mut self, at: usize) {
         if at < self.attachments.len() {
             let removed = self.attachments.remove(at);
-            if self.preview_image.as_ref() == Some(&removed) {
-                self.preview_image = None;
+            if self.viewer.as_ref().is_some_and(|v| {
+                v.current().is_some_and(|item| {
+                    item.source == crate::image_viewer::ImageSource::File(removed.clone())
+                })
+            }) {
+                self.viewer = None;
             }
         }
     }

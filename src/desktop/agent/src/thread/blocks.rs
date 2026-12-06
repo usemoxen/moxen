@@ -317,7 +317,7 @@ pub enum Block {
     User {
         key: String,
         text: String,
-        images: usize,
+        images: Vec<moxen_agent_data::attachments::Thumbnail>,
         at: String,
     },
     Assistant {
@@ -469,7 +469,7 @@ pub fn project(rows: &[Row], fixture: &Fixture) -> Vec<Block> {
             Message::User { text, images, .. } => Block::User {
                 key: row.key.clone(),
                 text: text.clone(),
-                images: images.len(),
+                images: images.clone(),
                 at: sent_at(fixture, &row.key),
             },
             // A reply carrying a research plan is not one paragraph: the
@@ -843,11 +843,11 @@ fn block_of(
             crate::research_run::plan_block(s, theme, plan, column)
         }
         Some(Block::User {
+            key,
             text: body,
             at,
             images,
-            ..
-        }) => user(theme, body, at, *images),
+        }) => user(s, theme, key, body, at, images),
         Some(Block::Assistant {
             text: body,
             at,
@@ -939,8 +939,16 @@ pub(super) fn without_image_markers(body: &str) -> String {
         .to_string()
 }
 
-/// A prompt, right-aligned in its own bubble, with its time under it.
-fn user(theme: Theme, body: &str, at: &str, images: usize) -> El {
+/// A prompt, right-aligned in its own bubble, with clickable thumbnails for
+/// uploaded images and its time under it.
+fn user(
+    s: &State,
+    theme: Theme,
+    key: &str,
+    body: &str,
+    at: &str,
+    images: &[moxen_agent_data::attachments::Thumbnail],
+) -> El {
     let t = theme.palette();
     let said = without_image_markers(body);
     let mut bubble = col()
@@ -948,6 +956,7 @@ fn user(theme: Theme, body: &str, at: &str, images: usize) -> El {
         .padding(10.)
         .px(16.)
         .pb(12.)
+        .gap(8.)
         .radius(18.)
         .fill(if matches!(theme, Theme::Light) {
             t.surface_raised_2
@@ -955,6 +964,65 @@ fn user(theme: Theme, body: &str, at: &str, images: usize) -> El {
             t.surface_sunk
         })
         .border(1., t.line_1);
+    if !images.is_empty() {
+        const THUMB: f32 = 72.;
+        let set: Vec<crate::image_viewer::ViewedImage> = images
+            .iter()
+            .map(|thumb| crate::image_viewer::ViewedImage {
+                label: crate::image_viewer::display_name(std::path::Path::new(&thumb.name)),
+                source: crate::image_viewer::ImageSource::Server(thumb.source.clone()),
+            })
+            .collect();
+        let mut strip = row()
+            .key(format!("user-images-{key}"))
+            .flex_wrap()
+            .items_center()
+            .gap(6.);
+        for (idx, thumb) in images.iter().enumerate() {
+            let label = crate::image_viewer::display_name(std::path::Path::new(&thumb.name));
+            let tile_key = format!("user-image-{key}-{idx}");
+            let set_clone = set.clone();
+            let content = match s.source.server().image(&thumb.source) {
+                Some(Ok(img)) => {
+                    if let Some((pixels, _, _, _)) =
+                        crate::image_viewer::decode_server_cached(&img, 240)
+                    {
+                        el().size(THUMB, THUMB)
+                            .pixels_fit(&pixels, rune::SurfaceFit::Fill)
+                    } else {
+                        row()
+                            .size(THUMB, THUMB)
+                            .center()
+                            .fill(t.surface_raised)
+                            .child(text("?").font(type_::SMALL).color(t.ink_3))
+                    }
+                }
+                _ => row()
+                    .size(THUMB, THUMB)
+                    .center()
+                    .fill(t.surface_raised)
+                    .child(text("…").font(type_::SMALL).color(t.ink_3)),
+            };
+            strip = strip.child(
+                controls::button(
+                    el().size(THUMB, THUMB)
+                        .radius(radius::MD)
+                        .border(1., t.line_1)
+                        .clip_rounded(radius::MD),
+                    &tile_key,
+                    &label,
+                    t,
+                )
+                .radius(radius::MD)
+                .help(label)
+                .on_press(move |s: &mut State| {
+                    s.viewer = crate::image_viewer::ImageViewer::open(set_clone.clone(), idx);
+                })
+                .child(content),
+            );
+        }
+        bubble = bubble.child(strip);
+    }
     if !said.is_empty() {
         bubble = bubble.child(
             text(&said)
@@ -963,13 +1031,6 @@ fn user(theme: Theme, body: &str, at: &str, images: usize) -> El {
                 .shrink()
                 .wrap_anywhere()
                 .selectable(true),
-        );
-    }
-    if images > 0 {
-        bubble = bubble.child(
-            text(words::attached(images))
-                .font(type_::SMALL)
-                .color(t.ink_3),
         );
     }
     col()
@@ -1034,8 +1095,132 @@ fn assistant(
             .child(el().grow(1.));
         block = block.child(header);
     }
-    block = block.child(super::markdown::prose(body, theme, column, streaming));
+    let segments = moxen_agent_data::attachments::reply_blocks(body);
+    let reply_images: Vec<crate::image_viewer::ViewedImage> = segments
+        .iter()
+        .filter_map(|seg| match seg {
+            moxen_agent_data::attachments::ReplyBlock::Image { label, path } => {
+                let caption = if label.trim().is_empty() {
+                    crate::image_viewer::display_name(std::path::Path::new(path))
+                } else {
+                    (*label).to_string()
+                };
+                Some(crate::image_viewer::ViewedImage {
+                    label: caption,
+                    source: crate::image_viewer::ImageSource::Server(
+                        moxen_agent_data::attachments::Picture::Reply {
+                            thread: s.thread.source_id,
+                            path: (*path).to_string(),
+                        },
+                    ),
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    let mut img_idx = 0usize;
+    let last = segments.len().saturating_sub(1);
+    for (seg_idx, seg) in segments.into_iter().enumerate() {
+        match seg {
+            moxen_agent_data::attachments::ReplyBlock::Text(part) => {
+                if !part.is_empty() {
+                    block = block.child(super::markdown::prose(
+                        &part,
+                        theme,
+                        column,
+                        streaming && seg_idx == last,
+                    ));
+                }
+            }
+            moxen_agent_data::attachments::ReplyBlock::Image { label, path } => {
+                let idx = img_idx;
+                img_idx += 1;
+                block = block.child(reply_image(
+                    s,
+                    theme,
+                    label,
+                    path,
+                    &reply_images,
+                    idx,
+                    column,
+                ));
+            }
+        }
+    }
     block.py(8.)
+}
+
+/// A standalone local image (`![caption](/path.png)`) inside an assistant
+/// reply, clickable to open in the full-screen image viewer.
+fn reply_image(
+    s: &State,
+    theme: Theme,
+    label: &str,
+    path: &str,
+    set: &[crate::image_viewer::ViewedImage],
+    index: usize,
+    column: f32,
+) -> El {
+    use moxen_agent_data::attachments::Picture;
+    let t = theme.palette();
+    let source = Picture::Reply {
+        thread: s.thread.source_id,
+        path: path.to_string(),
+    };
+    let max_w = (column - 8.).max(160.);
+    const MAX_H: f32 = 340.;
+    match s.source.server().image(&source) {
+        Some(Ok(img)) => {
+            if let Some((pixels, orig_w, orig_h, _)) =
+                crate::image_viewer::decode_server_cached(&img, 1600)
+            {
+                let scale = (max_w / orig_w.max(1) as f32)
+                    .min(MAX_H / orig_h.max(1) as f32)
+                    .min(1.);
+                let draw_w = (orig_w as f32 * scale).max(64.);
+                let draw_h = (orig_h as f32 * scale).max(48.);
+                let title = if label.trim().is_empty() {
+                    crate::image_viewer::display_name(std::path::Path::new(path))
+                } else {
+                    label.to_string()
+                };
+                let set_clone = set.to_vec();
+                let mut card = col().w_full().gap(4.).py(4.).child(
+                    controls::button(
+                        el().w(draw_w)
+                            .h(draw_h)
+                            .radius(radius::MD)
+                            .border(1., t.line_1)
+                            .clip_rounded(radius::MD),
+                        &format!("reply-image-{path}"),
+                        &title,
+                        t,
+                    )
+                    .radius(radius::MD)
+                    .on_press(move |s: &mut State| {
+                        s.viewer = crate::image_viewer::ImageViewer::open(set_clone.clone(), index);
+                    })
+                    .child(
+                        el().w(draw_w)
+                            .h(draw_h)
+                            .pixels_fit(&pixels, rune::SurfaceFit::Fit),
+                    ),
+                );
+                if !label.trim().is_empty() {
+                    card = card.child(text(label).font(type_::SMALL).color(t.ink_3));
+                }
+                card
+            } else {
+                text(words::picture_unreadable())
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+            }
+        }
+        Some(Err(why)) => text(why).font(type_::SMALL).color(t.ink_3),
+        None => text(words::picture_loading())
+            .font(type_::SMALL)
+            .color(t.ink_3),
+    }
 }
 
 /// A proposed plan, as markdown behind its own heading.

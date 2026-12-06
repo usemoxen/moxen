@@ -55,10 +55,23 @@ pub fn group(s: &State, theme: Theme, key: &str, steps: &[Step], column: f32) ->
         .gap(2.)
         .fold_glide(FOLD_SPRING)
         .child(head);
+    let image_set: Vec<crate::image_viewer::ViewedImage> = steps
+        .iter()
+        .filter_map(|step| step.image_path())
+        .map(|path| crate::image_viewer::ViewedImage {
+            label: crate::image_viewer::display_name(std::path::Path::new(path)),
+            source: crate::image_viewer::ImageSource::Server(
+                moxen_agent_data::attachments::Picture::Reply {
+                    thread: s.thread.source_id,
+                    path: path.to_string(),
+                },
+            ),
+        })
+        .collect();
     if let [step] = steps
         && let Some(path) = step.image_path()
     {
-        block = block.child(picture(s, theme, path));
+        block = block.child(picture(s, theme, path, &image_set, 0));
     }
     if open {
         match steps {
@@ -71,8 +84,16 @@ pub fn group(s: &State, theme: Theme, key: &str, steps: &[Step], column: f32) ->
             }
             _ => {
                 let mut list = col().w_full().gap(1.).pb(4.);
+                let mut img_idx = 0usize;
                 for step in steps {
-                    list = list.child(step_row(s, theme, step, column));
+                    let at = if step.image_path().is_some() {
+                        let i = img_idx;
+                        img_idx += 1;
+                        Some(i)
+                    } else {
+                        None
+                    };
+                    list = list.child(step_row(s, theme, step, column, &image_set, at));
                 }
                 block = block.child(list);
             }
@@ -169,7 +190,14 @@ fn head(theme: Theme, key: &str, steps: &[Step], open: bool, running: bool, fail
 }
 
 /// One call inside an open group: its row, and its detail if it is open.
-fn step_row(s: &State, theme: Theme, step: &Step, column: f32) -> El {
+fn step_row(
+    s: &State,
+    theme: Theme,
+    step: &Step,
+    column: f32,
+    image_set: &[crate::image_viewer::ViewedImage],
+    image_index: Option<usize>,
+) -> El {
     let t = theme.palette();
     let open = s.thread.is_open(&step.key);
     let has_detail = step.has_detail();
@@ -257,7 +285,7 @@ fn step_row(s: &State, theme: Theme, step: &Step, column: f32) -> El {
         block = block.child(detail(theme, step, column));
     }
     if let Some(path) = step.image_path() {
-        block = block.child(picture(s, theme, path));
+        block = block.child(picture(s, theme, path, image_set, image_index.unwrap_or(0)));
     }
     block
 }
@@ -267,7 +295,13 @@ const PICTURE_MAX_H: f32 = 240.;
 
 /// A picture the agent read, shown under its row: the server sends it once
 /// it is asked for (`crate::poll` asks), and until then the row says so.
-fn picture(s: &State, theme: Theme, path: &str) -> El {
+fn picture(
+    s: &State,
+    theme: Theme,
+    path: &str,
+    image_set: &[crate::image_viewer::ViewedImage],
+    index: usize,
+) -> El {
     use moxen_agent_data::attachments::Picture;
     let t = theme.palette();
     let source = Picture::Reply {
@@ -280,13 +314,28 @@ fn picture(s: &State, theme: Theme, path: &str) -> El {
             Some((pixels, w, h)) => {
                 let height = (h as f32).min(PICTURE_MAX_H);
                 let width = height * w as f32 / h.max(1) as f32;
+                let set = image_set.to_vec();
+                let label = crate::image_viewer::display_name(std::path::Path::new(path));
                 wrap(
-                    el().key(format!("picture-{path}"))
-                        .w(width)
-                        .h(height)
-                        .radius(radius::MD)
-                        .border(1., t.line_1)
-                        .pixels_fit(&pixels, rune::SurfaceFit::Fit),
+                    controls::button(
+                        el().w(width)
+                            .h(height)
+                            .radius(radius::MD)
+                            .border(1., t.line_1)
+                            .clip_rounded(radius::MD),
+                        &format!("picture-{path}"),
+                        &label,
+                        t,
+                    )
+                    .radius(radius::MD)
+                    .on_press(move |s: &mut State| {
+                        s.viewer = crate::image_viewer::ImageViewer::open(set.clone(), index);
+                    })
+                    .child(
+                        el().w(width)
+                            .h(height)
+                            .pixels_fit(&pixels, rune::SurfaceFit::Fit),
+                    ),
                 )
             }
             None => wrap(
@@ -688,7 +737,7 @@ mod tests {
             png(),
         )));
         fn view(s: &crate::State, _: &mut rune::Cx<crate::State>) -> rune::El {
-            super::picture(s, Theme::Dark, "/tmp/shot.png")
+            super::picture(s, Theme::Dark, "/tmp/shot.png", &[], 0)
         }
         let mut rt = Runtime::new(state, view, (600., 400.), Env::new(true, 2.));
         rt.text = TextSystem::new(moxen_ui::tokens::FONTS, moxen_ui::tokens::FAMILIES);

@@ -6,6 +6,7 @@ mod cross_cutting_tests;
 mod experience_view;
 mod fixtures;
 mod glyphs;
+mod image_viewer;
 mod inspector;
 mod live;
 mod live_check;
@@ -128,7 +129,7 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         return escape(s);
     }
-    if attachments_ui::key(s, ev) {
+    if image_viewer::key(s, ev) {
         return true;
     }
     // The open thread's question answers to the arrows, Enter and digits
@@ -208,8 +209,8 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// dismisses, without answering it.
 fn escape(s: &mut State) -> bool {
     // Popovers.
-    if s.preview_image.is_some() {
-        s.preview_image = None;
+    if s.viewer.is_some() {
+        s.viewer = None;
         return true;
     }
     if s.palette.open {
@@ -367,22 +368,42 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // lock.
     s.source.server_mut().focus(id);
     let changed = follow(&mut s.thread, s.source.server(), id) || streamed;
-    // The pictures the agent read are asked for once each: the source keeps
-    // what it was asked and does nothing for a path it already holds.
-    let pictures: Vec<String> = s
-        .thread
-        .blocks
-        .iter()
-        .flat_map(|block| match block {
-            thread::Block::Tools { steps, .. } => steps.as_slice(),
-            _ => &[],
-        })
-        .filter_map(|step| step.image_path().map(str::to_string))
-        .collect();
-    for path in pictures {
-        s.source
-            .server_mut()
-            .read_image(&moxen_agent_data::attachments::Picture::Reply { thread: id, path });
+    // Every image visible in the open thread (user uploads, Read-tool images,
+    // and standalone reply images) is requested once each; the source deduplicates
+    // requests it already holds.
+    let mut pictures: Vec<moxen_agent_data::attachments::Picture> = Vec::new();
+    for block in &s.thread.blocks {
+        match block {
+            thread::Block::User { images, .. } => {
+                for thumb in images {
+                    pictures.push(thumb.source.clone());
+                }
+            }
+            thread::Block::Tools { steps, .. } => {
+                for step in steps {
+                    if let Some(path) = step.image_path() {
+                        pictures.push(moxen_agent_data::attachments::Picture::Reply {
+                            thread: id,
+                            path: path.to_string(),
+                        });
+                    }
+                }
+            }
+            thread::Block::Assistant { text, .. } => {
+                for seg in moxen_agent_data::attachments::reply_blocks(text) {
+                    if let moxen_agent_data::attachments::ReplyBlock::Image { path, .. } = seg {
+                        pictures.push(moxen_agent_data::attachments::Picture::Reply {
+                            thread: id,
+                            path: path.to_string(),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for pic in pictures {
+        s.source.server_mut().read_image(&pic);
     }
     changed
 }
@@ -1018,8 +1039,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.palette.open {
         root = root.child(s.palette.view(s.source.server(), theme, w, h));
     }
-    if let Some(preview) = attachments_ui::lightbox(s, theme, w, h) {
-        root = root.child(preview);
+    if let Some(viewer) = image_viewer::view(s, theme, w, h) {
+        root = root.child(viewer);
     }
     if let Some(toast) = notice_toast(s, theme, w) {
         root = root.child(toast);

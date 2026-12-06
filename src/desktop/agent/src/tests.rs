@@ -925,30 +925,72 @@ fn image_attachments_preview_above_prompt_wrap_past_five_and_open_lightbox() {
         );
     }
 
-    // Clicking a thumbnail opens the lightbox; Right steps to the next image;
-    // Escape closes it.
+    // Clicking a thumbnail opens the full-screen viewer; zoom, pan, step,
+    // reset, and Escape match the TUI viewer.
     click(&mut rt, "attachment-0-preview");
     assert!(
-        rt.presented("image-preview-card").is_some(),
-        "clicking a thumbnail opens the preview lightbox"
+        rt.presented("image-viewer-layer").is_some(),
+        "clicking a thumbnail opens the full-screen image viewer"
     );
-    assert_eq!(rt.state.preview_image.as_ref(), Some(&paths[0]));
+    assert_eq!(
+        rt.state
+            .viewer
+            .as_ref()
+            .and_then(|v| v.current())
+            .map(|i| &i.source),
+        Some(&crate::image_viewer::ImageSource::File(paths[0].clone()))
+    );
+    // Zoom in with '+', pan with Shift+Right, reset with '0'.
+    press(&mut rt, Key::Text("+".into()), Mods::default());
+    press(&mut rt, Key::Text("+".into()), Mods::default());
+    press(&mut rt, Key::Text("+".into()), Mods::default());
+    let zoomed = rt.state.viewer.as_ref().unwrap().zoom;
+    assert!(zoomed > 1.5, "zoomed in: {zoomed}");
+    press(
+        &mut rt,
+        Key::Right,
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    assert!(
+        rt.state.viewer.as_ref().unwrap().pan_x > 0.0,
+        "Shift+Right pans while zoomed"
+    );
+    press(&mut rt, Key::Text("0".into()), Mods::default());
+    assert_eq!(rt.state.viewer.as_ref().unwrap().zoom, 1.0);
+    assert_eq!(rt.state.viewer.as_ref().unwrap().pan_x, 0.0);
+    // Step with Right -> advances to image 1 and resets zoom.
+    press(&mut rt, Key::Text("+".into()), Mods::default());
     press(&mut rt, Key::Right, Mods::default());
-    assert_eq!(rt.state.preview_image.as_ref(), Some(&paths[1]));
+    assert_eq!(
+        rt.state
+            .viewer
+            .as_ref()
+            .and_then(|v| v.current())
+            .map(|i| &i.source),
+        Some(&crate::image_viewer::ImageSource::File(paths[1].clone()))
+    );
+    assert_eq!(
+        rt.state.viewer.as_ref().unwrap().zoom,
+        1.0,
+        "stepping resets zoom to Fit"
+    );
     press(&mut rt, Key::Escape, Mods::default());
-    assert!(rt.state.preview_image.is_none());
+    assert!(rt.state.viewer.is_none());
     for _ in 0..30 {
         rt.frame(1. / 60.);
     }
     assert!(
-        rt.presented("image-preview-card").is_none(),
-        "preview card unmounts cleanly after Escape"
+        rt.presented("image-viewer-layer").is_none(),
+        "full-screen image viewer unmounts cleanly after Escape"
     );
 
-    // Clicking a tile's remove button detaches it without opening the lightbox.
+    // Clicking a tile's remove button detaches it without opening the viewer.
     click(&mut rt, "attachment-0-remove");
     assert_eq!(rt.state.attachments.len(), 5);
-    assert!(rt.state.preview_image.is_none());
+    assert!(rt.state.viewer.is_none());
 
     // New-thread composer also places attachments above the prompt.
     rt.update(|s, tx| s.new_thread(tx));
