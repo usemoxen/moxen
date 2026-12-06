@@ -70,7 +70,10 @@ impl Live {
     }
 
     /// The provider a row's mark draws, from the catalog's own instance:
-    /// `claudeAgent` is the `claude` mark.
+    /// `claudeAgent` is the `claude` mark. An instance the catalog does not
+    /// list (a provider since removed, or a catalog still loading) is read
+    /// from its own id, `<driver>` or `<driver>/<name>`, rather than left
+    /// blank; only a thread with no model at all draws no mark.
     fn provider_of(&self, id: ThreadId, catalog: Option<&Catalog>) -> String {
         let Some(selection) = self.server.selection(id) else {
             return String::new();
@@ -190,12 +193,15 @@ fn new_thread(draft: Draft, project: Option<String>) -> Result<NewThread, String
     })
 }
 
-/// The mark kind of a model instance, as the catalog lists it.
+/// The mark kind of a model instance: the catalog's driver when it lists
+/// the instance, else the id's own driver part. Claude's wire name
+/// `claudeAgent` and its instance `claude` both draw the `claude` mark.
 fn provider_kind(instance: &str, catalog: Option<&Catalog>) -> String {
-    catalog
+    let driver = catalog
         .and_then(|catalog| catalog.provider(instance))
-        .map(|provider| crate::look::provider_kind(&provider.driver).to_string())
-        .unwrap_or_default()
+        .map(|provider| provider.driver.as_str())
+        .unwrap_or_else(|| instance.split('/').next().unwrap_or(instance));
+    crate::look::provider_kind(driver).to_string()
 }
 
 /// The sidebar's own four states, from the source's six.
@@ -262,7 +268,7 @@ pub fn trouble(source: &dyn ThreadSource) -> Option<Connection> {
 
 #[cfg(test)]
 mod tests {
-    use super::new_thread;
+    use super::{new_thread, provider_kind};
     use crate::fixtures::Draft;
     use moxen_agent_data::catalog::Selection;
 
@@ -347,5 +353,24 @@ mod tests {
             "an unreadable file is refused, not dropped"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread's mark comes from its own instance when the catalog does not
+    /// list it (still loading, or a provider since removed). Left blank, the
+    /// row fell back to the spark, which is Claude's mark, on every thread.
+    #[test]
+    fn a_provider_the_catalog_does_not_list_is_read_from_its_instance() {
+        for (instance, kind) in [
+            ("claudeAgent", "claude"),
+            ("claude/default", "claude"),
+            ("codex", "codex"),
+            ("codex/default", "codex"),
+            ("opencode/opencode-go", "opencode"),
+            ("harness/local", "harness"),
+            ("vibe", "vibe"),
+            ("antigravity/default", "antigravity"),
+        ] {
+            assert_eq!(provider_kind(instance, None), kind, "{instance}");
+        }
     }
 }

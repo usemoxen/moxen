@@ -346,6 +346,15 @@ pub fn settle_thread() -> &'static str {
     message("app.settle_thread_7401")
 }
 
+/// The settle button's own word, beside its glyph on a sidebar row.
+pub fn settle() -> &'static str {
+    own("Settle", "Cerrar")
+}
+
+pub fn unsettle() -> &'static str {
+    own("Unsettle", "Reabrir")
+}
+
 pub fn unsettle_thread() -> &'static str {
     message("app.unsettle_thread_8bf3")
 }

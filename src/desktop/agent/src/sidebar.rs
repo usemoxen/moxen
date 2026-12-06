@@ -140,38 +140,60 @@ fn context_menu(s: &mut State, row: &str, at: rune::PointerPress, tx: &mut rune:
 }
 
 /// The control a row shows in place of its age while the pointer is on it:
-/// settle the thread, or bring a settled one back. The row is a hover group,
-/// so this rests invisible and takes no press until it shows.
+/// a "Settle" button with its glyph, or "Unsettle" for a settled thread. The
+/// row is a hover group, so this rests invisible and takes no press until it
+/// shows; its own fill covers the text it sits over.
 fn settle_button(thread: &Thread, t: Palette) -> El {
     let id = thread.id.clone();
     let settled = thread.settled;
-    let label = if settled {
-        words::unsettle_thread()
+    let (word, label) = if settled {
+        (words::unsettle(), words::unsettle_thread())
     } else {
-        words::settle_thread()
+        (words::settle(), words::settle_thread())
     };
     controls::button(
-        row().size(22., 22.).center(),
+        row().h(SETTLE_H).px(7.).gap(5.).items_center(),
         &format!("settle-{}", thread.id),
         label,
         t,
     )
+    .fill(t.surface_raised_2)
+    .border(1., t.line_2)
     .help(label)
     .hover_alone()
     .group_opacity(0., 1.)
-    .child(icon(&icons::ARCHIVE, 14.).color(t.ink_2))
+    .child(icon(&icons::ARCHIVE, 12.).color(t.ink_2))
+    .child(text(word).font(type_::SMALL).color(t.ink_1))
     .on_press(move |s: &mut State| s.set_settled(&id, !settled))
 }
 
+/// The settle button's height: a little taller than the 16 pt line it
+/// sits on, centred on it.
+const SETTLE_H: f32 = 22.;
+
 /// The row's age, or what it waits on, with the settle control laid over it:
-/// the text hides while the row is hovered and the control shows in its place.
+/// the text hides while the row is hovered and the control shows in its place,
+/// right-aligned and centred on the line. The slot is as tall as the line, so
+/// the button centres on the line even where the slot holds no text.
 fn meta_slot(text_el: El, thread: &Thread, t: Palette) -> El {
+    let lift = (SETTLE_H - LINE_H) / 2.;
     row()
+        .h(LINE_H)
         .items_center()
         .justify_end()
         .min_w(22.)
         .child(text_el.group_opacity(1., 0.))
-        .child(settle_button(thread, t).pin(None, Some(-3.), Some(-4.), None))
+        .child(settle_button(thread, t).pin(None, Some(-lift), Some(0.), None))
+}
+
+/// The height of a row's text lines, which `meta_slot` centres on.
+const LINE_H: f32 = 16.;
+
+/// The thread's provider as a small mark, or its monogram for a provider
+/// with no mark. A thread whose model is unknown draws none: the spark is
+/// Claude's own mark, so a fallback to it named every thread Claude.
+fn provider_mark(thread: &Thread, t: Palette) -> Option<El> {
+    (!thread.provider.is_empty()).then(|| crate::look::provider_tile(&thread.provider, t, 12.))
 }
 
 fn row_body(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El {
@@ -217,8 +239,8 @@ fn row_body(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El {
                 13.,
                 project_color(thread.project, t),
             ));
-        } else {
-            line = line.child(icon(&icons::PROVIDER, 12.).color(t.provider_claude));
+        } else if let Some(mark) = provider_mark(thread, t) {
+            line = line.child(mark);
         }
         line.child(
             text(&thread.detail)
@@ -317,25 +339,17 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette, strip: bool) -> El {
         // The settle control takes the mark's place, at the card's bottom
         // right, while the pointer is on the card.
         branch = branch.child(meta_slot(
-            icon(
-                marks::mark(&thread.provider).unwrap_or(&icons::PROVIDER),
-                12.,
-            )
-            .color(marks::color(&thread.provider, t)),
+            provider_mark(thread, t).unwrap_or_else(el),
             thread,
             t,
         ));
     } else {
         // No checkout to name: the provider's mark and the thread's own
         // summary line, never a mark standing alone on a line of its own.
+        if let Some(mark) = provider_mark(thread, t) {
+            branch = branch.child(mark);
+        }
         branch = branch
-            .child(
-                icon(
-                    marks::mark(&thread.provider).unwrap_or(&icons::PROVIDER),
-                    12.,
-                )
-                .color(marks::color(&thread.provider, t)),
-            )
             .child(
                 text(&thread.detail)
                     .font(type_::SMALL)
@@ -1216,6 +1230,8 @@ mod tests {
             .iter()
             .filter(|element| element.path.contains(row))
             .filter(|element| element.path.contains("branch-provider"))
+            // The settle button rests hidden on the line until hovered.
+            .filter(|element| !element.path.contains("settle-"))
             .filter_map(|element| element.text.clone())
             .collect()
     }
@@ -1253,6 +1269,51 @@ mod tests {
         // thread's own summary line instead.
         let rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::live())));
         assert_eq!(line(&rt, "thread-live-parent"), ["Done"]);
+    }
+
+    /// The settle control is a "Settle" button centred on the card's last
+    /// line at its right edge. On a card with no branch its slot held no
+    /// text and had no height, so the button hung below the "Done" line.
+    #[test]
+    fn the_settle_button_sits_on_the_last_line_of_a_card_with_no_branch() {
+        let rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::live())));
+        let elements = rt.elements();
+        let rect = |key: &str| {
+            elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .map(|element| element.rect)
+                .unwrap_or_else(|| panic!("{key} is drawn"))
+        };
+        let card = rect("thread-live-parent");
+        let button = rect("settle-live-parent");
+        let inside = |r: [f32; 4]| r[1] >= card[1] && r[1] + r[3] <= card[1] + card[3];
+        let done = elements
+            .iter()
+            .find(|element| element.text.as_deref() == Some("Done") && inside(element.rect))
+            .expect("the card's summary line")
+            .rect;
+        let centre = |r: [f32; 4]| r[1] + r[3] / 2.;
+        assert!(
+            (centre(button) - centre(done)).abs() <= 1.,
+            "button {button:?} centres on the Done line {done:?}"
+        );
+        assert!(
+            inside(button),
+            "button {button:?} stays inside the card {card:?}"
+        );
+        assert!(
+            (card[0] + card[2]) - (button[0] + button[2]) <= 12.,
+            "button {button:?} sits at the card's right edge {card:?}"
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|element| element.text.as_deref() == Some("Settle")
+                    && element.rect[0] >= button[0]
+                    && element.rect[0] < button[0] + button[2]),
+            "the button says Settle"
+        );
     }
 
     /// The footer's count is the one the TUI shows: the settled families the
