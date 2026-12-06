@@ -1150,24 +1150,33 @@ pub fn entry_view(
     field: &moxen_agent_data::settings::ListFieldValue,
 ) -> SettingView {
     let kind = match &schema.kind {
-        FieldKind::Text | FieldKind::Words => SettingKind::Text { multiline: false },
+        FieldKind::Text { multiline, .. } => SettingKind::Text {
+            multiline: *multiline,
+        },
+        FieldKind::Words { .. } => SettingKind::Text { multiline: false },
         FieldKind::Integer { min, max } => SettingKind::Integer {
             min: min.unwrap_or(0.),
             max: max.unwrap_or(f64::MAX),
             unit: None,
             binary: false,
         },
-        FieldKind::Number { min, max } => SettingKind::Integer {
-            min: min.unwrap_or(f64::MIN),
-            max: max.unwrap_or(f64::MAX),
-            unit: None,
-            binary: false,
-        },
+        FieldKind::Number { .. } => SettingKind::Text { multiline: false },
         FieldKind::Boolean => SettingKind::Boolean,
         FieldKind::Secret => SettingKind::Secret,
-        FieldKind::Enum(_) => SettingKind::Enum(field.choices.clone()),
+        FieldKind::Enum(choices) => SettingKind::Enum(if field.choices.is_empty() {
+            choices.clone()
+        } else {
+            field.choices.clone()
+        }),
+        FieldKind::Effort => {
+            if field.choices.is_empty() {
+                SettingKind::Text { multiline: false }
+            } else {
+                SettingKind::Enum(field.choices.clone())
+            }
+        }
         FieldKind::Pairs { .. } => SettingKind::Text { multiline: true },
-        FieldKind::NestedList { .. } | FieldKind::Effort => SettingKind::Other("list".into()),
+        FieldKind::NestedList { .. } => SettingKind::Other("list".into()),
         FieldKind::Other(other) => SettingKind::Other(other.clone()),
     };
     SettingView {

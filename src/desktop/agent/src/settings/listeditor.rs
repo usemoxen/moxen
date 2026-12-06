@@ -32,23 +32,14 @@ impl ListUi {
     }
 }
 
-/// The add flow a list is running. Each list has its own. The text drafts
-/// live in the shared draft map (`list-add-line`, `profile-add-url`,
-/// `profile-add-key`), so no field borrow ever crosses a state write.
+/// The add flow a list is running. Each list has its own. The text draft
+/// lives in the shared draft map (`list-add-line`), so no field borrow ever
+/// crosses a state write.
 pub enum Add {
     /// One line (an address or a command), for MCP servers and ACP agents.
     Line,
-    /// The guided Harness profile wizard.
-    Profile(ProfileWizard),
     /// The ACP registry, picking a preset agent.
     Acp,
-}
-
-/// The guided "add a Harness provider" flow.
-#[derive(Default)]
-pub struct ProfileWizard {
-    pub api_format: String,
-    pub models: Vec<(String, bool)>,
 }
 
 /// The field of a server entry that keeps it out of every provider.
@@ -56,8 +47,6 @@ pub const DISABLED: &str = "disabled";
 
 /// Where the add flows keep their typed text.
 pub const LINE_DRAFT: &str = "list-add-line";
-pub const URL_DRAFT: &str = "profile-add-url";
-pub const KEY_DRAFT: &str = "profile-add-key";
 
 /// The MCP page: one row per server, as the prototype lists them, each saying
 /// the state it is in and carrying the switch that gives it to every provider
@@ -409,7 +398,7 @@ fn back_row(theme: Theme) -> El {
         s.settings.list = None;
         s.settings.add = None;
     })
-    .child(icon(&icons::RIGHT, 12.).color(t.accent_ink).rotate(180.))
+    .child(icon(&icons::LEFT, 12.).color(t.accent_ink))
     .child(
         text(message("ui.back"))
             .font(type_::UI_MEDIUM)
@@ -613,14 +602,18 @@ fn actions_row(
     let id = item.id.clone();
     let mut row_el = row().items_center().gap(6.).flex_wrap();
     if schema.actions.iter().any(|action| action == "test") {
-        let id = id.clone();
+        let (key, id) = (key.clone(), id.clone());
         row_el = row_el.child(quiet(
             &format!("entry-{id}-test"),
             language::desktop("Test", "Probar"),
             t,
             t.ink_2,
             move |s: &mut State| {
-                s.source.server_mut().test_mcp(&id);
+                if key == "mcpServers" {
+                    s.source.server_mut().test_mcp(&id);
+                } else {
+                    s.source.server_mut().test_harness(&id, None);
+                }
             },
         ));
     }
@@ -703,7 +696,6 @@ fn add_row(view: &SettingView, theme: Theme, on_page: bool) -> El {
     let t = theme.palette();
     let is_mcp = view.key == "mcpServers";
     let is_acp = view.key.starts_with("providers.acp");
-    let is_profiles = view.key.contains("profiles");
     // The link button draws its own plus glyph, so the label keeps the
     // catalog's wording minus its leading '+', with the list's noun.
     let add = message("le.add").trim_start_matches("+ ").to_string();
@@ -732,8 +724,6 @@ fn add_row(view: &SettingView, theme: Theme, on_page: bool) -> El {
             Add::Line
         } else if is_acp {
             Add::Acp
-        } else if is_profiles {
-            Add::Profile(ProfileWizard::default())
         } else {
             Add::Line
         };
@@ -756,7 +746,7 @@ fn noun_of(view: &SettingView) -> String {
 }
 
 /// The add flow's body, under the list.
-fn add_body(s: &State, theme: Theme, snapshot: &Snapshot, view: &SettingView) -> Vec<El> {
+fn add_body(s: &State, theme: Theme, _snapshot: &Snapshot, view: &SettingView) -> Vec<El> {
     let ui = &s.settings;
     let t = theme.palette();
     let Some(add) = &ui.add else {
@@ -848,234 +838,8 @@ fn add_body(s: &State, theme: Theme, snapshot: &Snapshot, view: &SettingView) ->
             }
             vec![body]
         }
-        Add::Profile(wizard) => profile_wizard(s, theme, snapshot, view, wizard),
         Add::Acp => acp_registry(s, theme, view),
     }
-}
-
-/// The guided Harness profile wizard: address, format, key variable, models.
-fn profile_wizard(
-    s: &State,
-    theme: Theme,
-    snapshot: &Snapshot,
-    view: &SettingView,
-    wizard: &ProfileWizard,
-) -> Vec<El> {
-    let ui = &s.settings;
-    let base_url = ui.drafts.get(URL_DRAFT).cloned().unwrap_or_default();
-    let key_env = ui.drafts.get(KEY_DRAFT).cloned().unwrap_or_default();
-    let _ = snapshot;
-    let ui = &s.settings;
-    let t = theme.palette();
-    let _key = view.key.clone();
-    let mut body = col().key("list-add").gap(8.).w_full().px(12.).pb(12.);
-    body = body.child(
-        text(message("settings.providers.addTitle"))
-            .font(type_::UI_MEDIUM)
-            .color(t.ink_1),
-    );
-    body = body.child(
-        text_input(&base_url, type_::CODE_UI)
-            .key("profile-add-url")
-            .w_full()
-            .h(28.)
-            .single_line()
-            .label("Base URL")
-            .placeholder("http://localhost:8080", t.ink_3)
-            .caret(t.ink_1, t.accent_soft)
-            .fill(t.surface_sunk)
-            .radius(radius::SM)
-            .border_sides([1., 1., 1., 1.], t.line_2)
-            .on_edit(|s: &mut State| s.settings.drafts.entry(URL_DRAFT.to_string()).or_default()),
-    );
-    // API format: a segmented control over the three formats.
-    let formats = [
-        ("chat", "Chat Completions"),
-        ("responses", "OpenAI Responses"),
-        ("anthropic", "Anthropic Messages"),
-    ];
-    let mut segmented = row()
-        .gap(4.)
-        .padding(2.)
-        .radius(radius::SM)
-        .fill(t.surface_sunk);
-    for (value, label) in formats {
-        let chosen = wizard.api_format == value;
-        segmented = segmented.child(
-            button(
-                row().h(22.).px(8.).items_center().radius(radius::XS),
-                &format!("profile-add-format-{value}"),
-                label,
-                t,
-            )
-            .fill(if chosen {
-                t.surface_float
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .checked(chosen)
-            .on_press(move |s: &mut State| {
-                if let Some(Add::Profile(wizard)) = s.settings.add.as_mut() {
-                    wizard.api_format = value.to_string();
-                }
-            })
-            .child(
-                text(label)
-                    .font(type_::SMALL)
-                    .color(if chosen { t.ink_1 } else { t.ink_2 }),
-            ),
-        );
-    }
-    body = body.child(segmented);
-    body = body.child(
-        text_input(&key_env, type_::CODE_UI)
-            .key("profile-add-key")
-            .w(240.)
-            .h(28.)
-            .single_line()
-            .label("API key variable")
-            .placeholder("MY_API_KEY", t.ink_3)
-            .caret(t.ink_1, t.accent_soft)
-            .fill(t.surface_sunk)
-            .radius(radius::SM)
-            .border_sides([1., 1., 1., 1.], t.line_2)
-            .on_edit(|s: &mut State| s.settings.drafts.entry(KEY_DRAFT.to_string()).or_default()),
-    );
-    // Models: discovered ones to tick.
-    if !wizard.models.is_empty() {
-        let mut list = col().gap(4.);
-        for (id, on) in &wizard.models {
-            let chosen = *on;
-            let id_owned = id.clone();
-            list = list.child(
-                button(
-                    row()
-                        .items_center()
-                        .gap(8.)
-                        .px(8.)
-                        .py(4.)
-                        .radius(radius::SM),
-                    &format!("profile-add-model-{}", id.replace('/', "-")),
-                    id,
-                    t,
-                )
-                .on_press(move |s: &mut State| {
-                    if let Some(Add::Profile(wizard)) = s.settings.add.as_mut() {
-                        for (candidate, on) in wizard.models.iter_mut() {
-                            if candidate == &id_owned {
-                                *on = !*on;
-                            }
-                        }
-                    }
-                })
-                .child(
-                    el().size(14., 14.)
-                        .radius(3.)
-                        .fill(if chosen { t.accent } else { t.surface_sunk })
-                        .border_sides([1., 1., 1., 1.], t.line_2)
-                        .children((chosen).then(|| icon(&icons::CHECK, 10.).color(t.ink_inverse))),
-                )
-                .child(text(id.clone()).font(type_::CODE_UI).color(t.ink_1)),
-            );
-        }
-        body = body.child(list);
-    }
-    body = body.child(
-        row()
-            .gap(8.)
-            .child(
-                field::secondary_button(
-                    "profile-add-discover",
-                    language::desktop("Discover models", "Descubrir modelos"),
-                    theme,
-                )
-                .on_press(|s: &mut State| {
-                    let url = s
-                        .settings
-                        .drafts
-                        .get(URL_DRAFT)
-                        .map(|edit| edit.text.trim().to_string())
-                        .unwrap_or_default();
-                    s.source.server_mut().discover_models(&url, "chat", None);
-                    // The mock answers synchronously: pick the discovery up
-                    // into the wizard's model list.
-                    if let Some(discovery) = s.source.server_mut().take_discovered()
-                        && let Some(Add::Profile(wizard)) = s.settings.add.as_mut()
-                    {
-                        wizard.models = discovery
-                            .models
-                            .iter()
-                            .map(|model| (model.id.clone(), true))
-                            .collect();
-                    }
-                }),
-            )
-            .child(
-                field::primary_button(
-                    "profile-add-save",
-                    language::desktop("Add profile", "Añadir perfil"),
-                    t,
-                )
-                .on_press(move |s: &mut State| {
-                    let (Some(Add::Profile(wizard)), url, key) = (
-                        s.settings.add.as_ref(),
-                        s.settings
-                            .drafts
-                            .get(URL_DRAFT)
-                            .map(|edit| edit.text.trim().to_string())
-                            .unwrap_or_default(),
-                        s.settings
-                            .drafts
-                            .get(KEY_DRAFT)
-                            .map(|edit| edit.text.trim().to_string())
-                            .unwrap_or_default(),
-                    ) else {
-                        return;
-                    };
-                    let models: Vec<moxen_agent_data::settings::DiscoveredModel> = wizard
-                        .models
-                        .iter()
-                        .filter(|(_, on)| *on)
-                        .map(|(id, _)| moxen_agent_data::settings::DiscoveredModel {
-                            id: id.clone(),
-                            context_window: None,
-                        })
-                        .collect();
-                    match moxen_agent_data::settings::profile_document(
-                        &url,
-                        &wizard.api_format,
-                        &key,
-                        &models,
-                    ) {
-                        Ok(document) => {
-                            let id = slug(&url);
-                            s.settings.set(
-                                s.source.server_mut(),
-                                &format!("{key}[{id}]"),
-                                &document,
-                            );
-                            s.settings.add = None;
-                            s.settings.collect(s.source.server_mut());
-                        }
-                        Err(error) => {
-                            s.settings.errors.insert("list-add".into(), error);
-                        }
-                    }
-                }),
-            )
-            .child(
-                field::secondary_button(
-                    "profile-add-cancel",
-                    language::desktop("Cancel", "Cancelar"),
-                    theme,
-                )
-                .on_press(|s: &mut State| s.settings.add = None),
-            ),
-    );
-    if let Some(error) = ui.errors.get("list-add") {
-        body = body.child(field::inline_notice("list-add-error", error, true, t));
-    }
-    vec![body]
 }
 
 /// The ACP registry: the presets the server knows, one click to add.

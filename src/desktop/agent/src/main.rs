@@ -777,6 +777,60 @@ fn initial() -> State {
             }
             s.settings.accounts.wizard = Some(wizard);
         }
+        if p == "provider:harness" {
+            let snap = s
+                .settings
+                .snapshot(s.source.server())
+                .and_then(|arc| (*arc).as_ref().ok().cloned());
+            match tab.as_deref() {
+                Some("add") => {
+                    s.settings.servers.open_add_preset("bedrock", snap.as_ref());
+                    if let Some(settings::servers::ServerScreen::Add(add)) =
+                        s.settings.servers.screen.as_mut()
+                    {
+                        add.service_tier = "flex".into();
+                        let discovered = moxen_agent_data::mock_settings::discovery_fixture_for(
+                            &add.base_url.text,
+                            &add.api_format,
+                        );
+                        s.settings.servers.on_discovered(discovered);
+                        if let Some(settings::servers::ServerScreen::Add(add)) =
+                            s.settings.servers.screen.as_mut()
+                        {
+                            add.selected.insert("global.moonshotai.kimi-k3.1".into());
+                            add.selected.insert("global.zai.glm-5.4".into());
+                        }
+                    }
+                }
+                Some("edit") => {
+                    s.settings.servers.open_edit("office".into(), None);
+                }
+                Some("edit-add-model") => {
+                    s.settings.servers.open_edit("office".into(), None);
+                    if let Some(settings::servers::ServerScreen::Edit(edit)) =
+                        s.settings.servers.screen.as_mut()
+                    {
+                        edit.adding_models = true;
+                        let discovered = moxen_agent_data::mock_settings::discovery_fixture_for(
+                            "https://bedrock-runtime.eu-north-1.amazonaws.com/openai/v1",
+                            "responses",
+                        );
+                        s.settings.servers.on_discovered(discovered);
+                        if let Some(settings::servers::ServerScreen::Edit(edit)) =
+                            s.settings.servers.screen.as_mut()
+                        {
+                            edit.selected.insert("global.moonshotai.kimi-k3.1".into());
+                        }
+                    }
+                }
+                Some("edit-model") => {
+                    s.settings
+                        .servers
+                        .open_edit("office".into(), Some("qwen3.8-flash-next".into()));
+                }
+                _ => {}
+            }
+        }
         if let Some(editor) = editor {
             settings::open_editor(&mut s, &editor);
         }

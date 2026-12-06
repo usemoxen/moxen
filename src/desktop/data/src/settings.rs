@@ -308,12 +308,39 @@ impl WebToolEntry {
     }
 }
 
+/// One server-supplied endpoint preset for `providers.harness.profiles`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderPreset {
+    pub id: String,
+    pub label: String,
+    pub hint: String,
+    pub api_format: String,
+    pub base_url: String,
+    pub key_env: Option<String>,
+    pub profile_id: String,
+}
+
+impl ProviderPreset {
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            id: text(value, "id")?,
+            label: text(value, "label")?,
+            hint: text(value, "hint").unwrap_or_default(),
+            api_format: text(value, "apiFormat").unwrap_or_else(|| "chat".into()),
+            base_url: text(value, "baseUrl").unwrap_or_default(),
+            key_env: text(value, "keyEnv"),
+            profile_id: text(value, "profileId").unwrap_or_else(|| "server".into()),
+        })
+    }
+}
+
 /// The schema of a list setting (`providers.harness.profiles`, `mcpServers`),
 /// as the descriptor carries it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListSchema {
     pub noun: String,
     pub actions: Vec<String>,
+    pub presets: Vec<ProviderPreset>,
     pub fields: Vec<ListFieldSchema>,
 }
 
@@ -329,6 +356,16 @@ impl ListSchema {
                         .iter()
                         .filter_map(Value::as_str)
                         .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            presets: kind
+                .get("presets")
+                .and_then(Value::as_array)
+                .map(|presets| {
+                    presets
+                        .iter()
+                        .filter_map(ProviderPreset::from_json)
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -353,6 +390,7 @@ pub struct ListFieldSchema {
     pub label: String,
     pub description: String,
     pub group: String,
+    pub group_description: Option<String>,
     pub hidden: bool,
     pub kind: FieldKind,
     pub visible_when: Option<(String, Vec<String>)>,
@@ -365,6 +403,7 @@ impl ListFieldSchema {
             label: text(field, "label").unwrap_or_default(),
             description: text(field, "description").unwrap_or_default(),
             group: text(field, "group").unwrap_or_default(),
+            group_description: text(field, "groupDescription"),
             hidden: boolean(field, "hidden").unwrap_or(false),
             kind: FieldKind::from_json(field.get("kind")?),
             visible_when: field.get("visibleWhen").and_then(|rule| {
@@ -385,7 +424,10 @@ impl ListFieldSchema {
 /// A list field's editor kind, including any bounds the server describes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldKind {
-    Text,
+    Text {
+        multiline: bool,
+        placeholder: Option<String>,
+    },
     Integer {
         min: Option<f64>,
         max: Option<f64>,
@@ -397,7 +439,9 @@ pub enum FieldKind {
     Boolean,
     Secret,
     Enum(Vec<Choice>),
-    Words,
+    Words {
+        choices: Vec<Choice>,
+    },
     Pairs {
         secret: bool,
     },
@@ -412,7 +456,10 @@ pub enum FieldKind {
 impl FieldKind {
     fn from_json(kind: &Value) -> Self {
         match kind.get("type").and_then(Value::as_str).unwrap_or_default() {
-            "string" => Self::Text,
+            "string" => Self::Text {
+                multiline: boolean(kind, "multiline").unwrap_or(false),
+                placeholder: text(kind, "placeholder"),
+            },
             "integer" => Self::Integer {
                 min: number(kind, "min"),
                 max: number(kind, "max"),
@@ -424,7 +471,9 @@ impl FieldKind {
             "boolean" => Self::Boolean,
             "secret" => Self::Secret,
             "enum" => Self::Enum(choices(&kind["choices"])),
-            "words" => Self::Words,
+            "words" => Self::Words {
+                choices: choices(&kind["choices"]),
+            },
             "pairs" => Self::Pairs {
                 secret: boolean(kind, "secret").unwrap_or(false),
             },
@@ -1192,12 +1241,50 @@ pub fn normalize_field_value(kind: &FieldKind, text: &str) -> Result<String, Str
         FieldKind::NestedList { .. } | FieldKind::Effort => {
             Err("Change this where its entries are listed.".into())
         }
-        FieldKind::Text
-        | FieldKind::Words
+        FieldKind::Text { .. }
+        | FieldKind::Words { .. }
         | FieldKind::Secret
         | FieldKind::Pairs { .. }
         | FieldKind::Other(_) => Ok(trimmed.into()),
     }
+}
+
+fn model_json_object(model: &DiscoveredModel, include_id: bool) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    if include_id {
+        map.insert("id".into(), Value::String(model.id.clone()));
+    }
+    if let Some(tokens) = model.context_window {
+        map.insert("contextWindow".into(), tokens.into());
+    }
+    if let Some(tokens) = model.max_output {
+        map.insert("maxOutput".into(), tokens.into());
+    }
+    if let Some(vision) = model.vision {
+        map.insert("vision".into(), Value::Bool(vision));
+    }
+    if let Some(family) = model.family.as_deref().filter(|s| !s.is_empty()) {
+        map.insert("family".into(), Value::String(family.into()));
+    }
+    if !model.efforts.is_empty() {
+        map.insert(
+            "efforts".into(),
+            Value::Array(
+                model
+                    .efforts
+                    .iter()
+                    .map(|e| Value::String(e.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    map
+}
+
+/// One discovered model as the JSON `settings.set` takes for
+/// `providers.harness.profiles[<id>].models[<modelId>]`.
+pub fn model_document(model: &DiscoveredModel) -> String {
+    Value::Object(model_json_object(model, false)).to_string()
 }
 
 /// The guided "add a Harness provider" flow's document: the JSON
@@ -1207,6 +1294,18 @@ pub fn profile_document(
     base_url: &str,
     api_format: &str,
     key_env: &str,
+    models: &[DiscoveredModel],
+) -> Result<String, String> {
+    profile_document_with_options(base_url, api_format, key_env, None, None, models)
+}
+
+/// Full profile document builder supporting optional display name and service tier.
+pub fn profile_document_with_options(
+    base_url: &str,
+    api_format: &str,
+    key_env: &str,
+    label: Option<&str>,
+    service_tier: Option<&str>,
     models: &[DiscoveredModel],
 ) -> Result<String, String> {
     let base_url = base_url.trim();
@@ -1220,24 +1319,24 @@ pub fn profile_document(
         return Err("Add at least one model.".into());
     }
     let mut document = serde_json::Map::new();
+    if let Some(label) = label.map(str::trim).filter(|s| !s.is_empty()) {
+        document.insert("label".into(), Value::String(label.into()));
+    }
     document.insert("apiFormat".into(), Value::String(api_format.into()));
     document.insert("baseUrl".into(), Value::String(base_url.into()));
     let key_env = key_env.trim();
     if !key_env.is_empty() {
         document.insert("apiKeyEnv".into(), Value::String(key_env.into()));
     }
+    if let Some(tier) = service_tier.map(str::trim).filter(|s| !s.is_empty()) {
+        document.insert("serviceTier".into(), Value::String(tier.into()));
+    }
     document.insert(
         "models".into(),
         Value::Array(
             models
                 .iter()
-                .map(|model| {
-                    let mut value = serde_json::json!({"id": model.id});
-                    if let Some(tokens) = model.context_window {
-                        value["contextWindow"] = tokens.into();
-                    }
-                    value
-                })
+                .map(|model| Value::Object(model_json_object(model, true)))
                 .collect(),
         ),
     );
@@ -1556,11 +1655,78 @@ impl HarnessRun {
     }
 }
 
-/// A model id and the context size advertised by its server, if known.
-#[derive(Clone, Debug, PartialEq)]
+/// Parameters for `harness.models.discover`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiscoverRequest {
+    pub base_url: String,
+    pub api_format: String,
+    pub api_key_env: Option<String>,
+    pub api_key: Option<String>,
+    pub profile_id: Option<String>,
+}
+
+/// A model id and the capabilities advertised by its server or catalog, if known.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DiscoveredModel {
     pub id: String,
     pub context_window: Option<u64>,
+    pub max_output: Option<u64>,
+    pub vision: Option<bool>,
+    pub family: Option<String>,
+    pub efforts: Vec<String>,
+}
+
+impl DiscoveredModel {
+    pub fn bare(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Whether a model id carries a regional Bedrock CRIS prefix (`us.`, `eu.`, `ap.`, …).
+pub fn is_cris_regional(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    ["us-gov.", "us.", "eu.", "apac.", "ap.", "in.", "jp.", "au."]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+/// Whether a model list mixes Global CRIS (`global.*`) and regional CRIS profiles.
+pub fn has_cris_profiles(models: &[DiscoveredModel]) -> bool {
+    models
+        .iter()
+        .any(|m| m.id.to_ascii_lowercase().starts_with("global."))
+        && models.iter().any(|m| is_cris_regional(&m.id))
+}
+
+/// Filters discovered models by search words. When `query` is empty and
+/// `show_all_regions` is false on a mixed CRIS list, defaults to Global CRIS
+/// profiles while allowing any typed query to search regional profiles too.
+pub fn filter_discovered_models<'a>(
+    models: &'a [DiscoveredModel],
+    query: &str,
+    show_all_regions: bool,
+) -> Vec<&'a DiscoveredModel> {
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(|w| w.to_ascii_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        if !show_all_regions && has_cris_profiles(models) {
+            return models.iter().filter(|m| !is_cris_regional(&m.id)).collect();
+        }
+        return models.iter().collect();
+    }
+    models
+        .iter()
+        .filter(|m| {
+            let lower = m.id.to_ascii_lowercase();
+            words.iter().all(|w| lower.contains(w))
+        })
+        .collect()
 }
 
 /// A model discovery answer: the host's models, or why it failed.
@@ -1588,6 +1754,20 @@ impl Discovery {
                                     context_window: model
                                         .get("contextWindow")
                                         .and_then(Value::as_u64),
+                                    max_output: model.get("maxOutput").and_then(Value::as_u64),
+                                    vision: model.get("vision").and_then(Value::as_bool),
+                                    family: text(model, "family"),
+                                    efforts: model
+                                        .get("efforts")
+                                        .and_then(Value::as_array)
+                                        .map(|items| {
+                                            items
+                                                .iter()
+                                                .filter_map(Value::as_str)
+                                                .map(str::to_string)
+                                                .collect()
+                                        })
+                                        .unwrap_or_default(),
                                 })
                             })
                             .collect()
@@ -2180,11 +2360,12 @@ mod tests {
     use super::{
         DiscoveredModel, Discovery, Embeddings, FieldKind, HarnessRun, ListFieldValue, MemoryList,
         MemorySearch, ProviderAccountSummary, RemoteState, SettingKind, SettingValue, Snapshot,
-        UpdateState, display_field, display_value, mcp_document, normalize_field_value,
-        normalize_setting_value, profile_document, provider_update_all_line, provider_update_line,
-        section_label, section_order,
+        UpdateState, display_field, display_value, filter_discovered_models, has_cris_profiles,
+        mcp_document, model_document, normalize_field_value, normalize_setting_value,
+        profile_document, profile_document_with_options, provider_update_all_line,
+        provider_update_line, section_label, section_order,
     };
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[test]
     fn decodes_provider_account_summaries_and_update_all_lines() {
@@ -2358,7 +2539,16 @@ mod tests {
             )
             .is_err()
         );
-        assert!(normalize_field_value(&FieldKind::Text, " anything ").is_ok());
+        assert!(
+            normalize_field_value(
+                &FieldKind::Text {
+                    multiline: false,
+                    placeholder: None
+                },
+                " anything "
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -2396,15 +2586,45 @@ mod tests {
 
     #[test]
     fn add_documents_hold_ids_and_names_never_keys() {
-        let models = ["large", "small"].map(|id| DiscoveredModel {
-            id: id.into(),
-            context_window: None,
-        });
+        let models = ["large", "small"].map(DiscoveredModel::bare);
         let document = profile_document("https://models.example/v1", "chat", "MODELS_KEY", &models)
             .expect("profile");
         assert_eq!(
             document,
             r#"{"apiFormat":"chat","baseUrl":"https://models.example/v1","apiKeyEnv":"MODELS_KEY","models":[{"id":"large"},{"id":"small"}]}"#
+        );
+        let rich = profile_document_with_options(
+            "https://bedrock-runtime.eu-north-1.amazonaws.com/openai/v1",
+            "responses",
+            "",
+            Some("AWS Bedrock"),
+            Some("flex"),
+            &[DiscoveredModel {
+                id: "global.moonshotai.kimi-k3.1".into(),
+                context_window: Some(1_000_000),
+                max_output: Some(131_072),
+                vision: Some(true),
+                family: None,
+                efforts: vec!["low".into(), "high".into()],
+            }],
+        )
+        .expect("rich profile");
+        let parsed: Value = serde_json::from_str(&rich).expect("json");
+        assert_eq!(parsed["label"], "AWS Bedrock");
+        assert_eq!(parsed["serviceTier"], "flex");
+        assert_eq!(parsed["models"][0]["contextWindow"], 1_000_000);
+        assert_eq!(parsed["models"][0]["vision"], true);
+        assert_eq!(parsed["models"][0]["efforts"], json!(["low", "high"]));
+        assert_eq!(
+            model_document(&DiscoveredModel {
+                id: "global.moonshotai.kimi-k3.1".into(),
+                context_window: Some(1_000_000),
+                max_output: Some(131_072),
+                vision: Some(true),
+                family: None,
+                efforts: vec!["high".into()],
+            }),
+            r#"{"contextWindow":1000000,"maxOutput":131072,"vision":true,"efforts":["high"]}"#
         );
         assert!(profile_document("models.example/v1", "chat", "", &models).is_err());
         assert!(profile_document("https://x", "soap", "", &models).is_err());
@@ -2418,6 +2638,29 @@ mod tests {
             r#"{"type":"stdio","command":"npx","args":["-y","server","args"]}"#
         );
         assert!(mcp_document("   ").is_err());
+
+        let cris = [
+            "global.moonshotai.kimi-k3.1",
+            "global.zai.glm-5.4",
+            "us.moonshotai.kimi-k3.1",
+            "eu.zai.glm-5.4",
+        ]
+        .map(DiscoveredModel::bare);
+        assert!(has_cris_profiles(&cris));
+        let default_ids: Vec<&str> = filter_discovered_models(&cris, "", false)
+            .into_iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(
+            default_ids,
+            vec!["global.moonshotai.kimi-k3.1", "global.zai.glm-5.4"]
+        );
+        let regional_ids: Vec<&str> = filter_discovered_models(&cris, "us.", false)
+            .into_iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(regional_ids, vec!["us.moonshotai.kimi-k3.1"]);
+        assert_eq!(filter_discovered_models(&cris, "", true).len(), 4);
     }
 
     #[test]

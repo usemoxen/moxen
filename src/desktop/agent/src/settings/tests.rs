@@ -937,8 +937,128 @@ fn harness_servers_are_cards_with_their_models() {
     // A probed window reads as the value in force.
     assert!(said(&rt, "200K"));
     click(&mut rt, "harness-server-office-edit");
-    let list = rt.state.settings.list.as_ref().expect("the list editor");
-    assert_eq!(list.open.as_deref(), Some("office"));
+    assert!(matches!(
+        rt.state.settings.servers.screen,
+        Some(super::servers::ServerScreen::Edit(ref e)) if e.id == "office" && e.model.is_none()
+    ));
+    assert!(rt.find("server-edit-page").is_some());
+    // Test button runs harness test (not MCP test).
+    click(&mut rt, "server-edit-test");
+    assert!(matches!(
+        rt.state.source.server().harness_run(),
+        Some(moxen_agent_data::settings::HarnessRun::Done { ref scope, ok: true, .. }) if scope == "harness"
+    ));
+    // Clicking a model row opens its model settings with effort chips and service tier.
+    click(&mut rt, "harness-model-office-qwen3-8-flash-next");
+    assert!(rt.find("server-model-page").is_some());
+    assert!(rt.find("server-model-effort-xhigh").is_some());
+    click(&mut rt, "server-model-effort-xhigh");
+    assert!(said(&rt, "xhigh"));
+}
+
+#[test]
+fn harness_add_server_supports_bedrock_presets_flex_tier_cris_discovery_and_keychain() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "provider:harness");
+    click(&mut rt, "harness-add-server");
+    assert!(rt.find("server-add-page").is_some());
+    assert!(rt.find("server-preset-bedrock").is_some());
+    assert!(rt.find("server-preset-bedrock-anthropic").is_some());
+
+    // Pick Amazon Bedrock (OpenAI) and switch AWS region to eu-north-1.
+    click(&mut rt, "server-preset-bedrock");
+    rt.frame(0.4);
+    assert!(rt.find("server-add-region-eu-north-1").is_some());
+    click(&mut rt, "server-add-region-eu-north-1");
+    rt.frame(0.4);
+    if let Some(super::servers::ServerScreen::Add(ref add)) = rt.state.settings.servers.screen {
+        assert_eq!(
+            add.base_url.text,
+            "https://bedrock-runtime.eu-north-1.amazonaws.com/openai/v1"
+        );
+    }
+
+    // Scroll the settings page down to reach Service tier, Models, and Save.
+    let (sx, sy) = rt.find("settings-page-scroll").expect("page scroll");
+    rt.wheel(sx, sy, -520.);
+    rt.frame(1. / 60.);
+    click(&mut rt, "server-add-tier-flex");
+
+    // Discover models: defaults to Global CRIS profiles (3 global, hiding 2 regional until searched/toggled).
+    click(&mut rt, "server-add-discover");
+    rt.wheel(sx, sy, -300.);
+    rt.frame(1. / 60.);
+    assert!(
+        rt.find("server-add-pick-global-moonshotai-kimi-k3-1")
+            .is_some()
+    );
+    assert!(rt.find("server-add-pick-us-moonshotai-kimi-k3-1").is_none());
+
+    // Toggling All regions reveals regional CRIS profiles too.
+    click(&mut rt, "server-add-cris-scope-segment-all");
+    assert!(rt.find("server-add-pick-us-moonshotai-kimi-k3-1").is_some());
+
+    // Pick a Global CRIS model, supply a Keychain key, and save the server.
+    click(&mut rt, "server-add-pick-global-moonshotai-kimi-k3-1");
+    rt.update(|s, _| {
+        if let Some(super::servers::ServerScreen::Add(add)) = s.settings.servers.screen.as_mut() {
+            add.api_key = rune::TextEdit::new("bedrock-secret-token");
+        }
+    });
+    rt.frame(1. / 60.);
+    rt.wheel(sx, sy, -400.);
+    rt.frame(1. / 60.);
+    click(&mut rt, "server-add-save");
+    rt.frame(1. / 60.);
+
+    // Back on overview with the new Bedrock server card, Flex badge, Keychain key, and enriched model specs.
+    let snap = snapshot(&rt);
+    let profiles = snap
+        .as_ref()
+        .as_ref()
+        .expect("snapshot")
+        .find("providers.harness.profiles")
+        .expect("profiles");
+    let bedrock = profiles
+        .items
+        .iter()
+        .find(|item| item.id == "bedrock")
+        .expect("bedrock profile saved");
+    let base_url = bedrock
+        .fields
+        .iter()
+        .find(|f| f.path == "baseUrl")
+        .map(|f| f.value.wire())
+        .unwrap_or_default();
+    assert_eq!(
+        base_url,
+        "https://bedrock-runtime.eu-north-1.amazonaws.com/openai/v1"
+    );
+    let tier = bedrock
+        .fields
+        .iter()
+        .find(|f| f.path == "serviceTier")
+        .map(|f| f.value.wire())
+        .unwrap_or_default();
+    assert_eq!(tier, "flex");
+    let api_key = bedrock
+        .fields
+        .iter()
+        .find(|f| f.path == "apiKey")
+        .map(|f| f.value.wire())
+        .unwrap_or_default();
+    assert!(api_key.starts_with("keychain:"));
+    let models = &bedrock
+        .fields
+        .iter()
+        .find(|f| f.path == "models")
+        .expect("models")
+        .items;
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "global.moonshotai.kimi-k3.1");
+    assert!(rt.find("harness-server-bedrock").is_some());
+    assert!(said(&rt, "Flex"));
+    assert!(said(&rt, "global.moonshotai.kimi-k3.1"));
 }
 
 /// The palette's shortcut is the setting's chord: rebinding it moves the

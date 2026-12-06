@@ -83,6 +83,8 @@ pub struct Ui {
     pub expanded: std::collections::HashSet<String>,
     resetting: Vec<String>,
     reset_pending: bool,
+    pending_writes: std::collections::VecDeque<(String, String)>,
+    write_pending: bool,
     /// Text drafts, one per setting key (text, secret, multiline, pairs).
     pub drafts: HashMap<String, TextEdit>,
     /// Which select popup is open, by setting key.
@@ -99,6 +101,8 @@ pub struct Ui {
     pub list: Option<listeditor::ListUi>,
     /// The add flow a list or the providers page is running, if any.
     pub add: Option<listeditor::Add>,
+    /// The Model servers add/edit/model flow state.
+    pub servers: servers::ServersUi,
     /// The account flow the providers pages are running.
     pub accounts: providers::AccountsUi,
     /// The skills and memory pages' own state.
@@ -118,6 +122,8 @@ impl Default for Ui {
             expanded: Default::default(),
             resetting: Vec::new(),
             reset_pending: false,
+            pending_writes: std::collections::VecDeque::new(),
+            write_pending: false,
             drafts: HashMap::new(),
             select: None,
             reveal: std::collections::HashSet::new(),
@@ -126,6 +132,7 @@ impl Default for Ui {
             editor: None,
             list: None,
             add: None,
+            servers: servers::ServersUi::default(),
             accounts: providers::AccountsUi::default(),
             manager: manager::ManagerUi::default(),
         }
@@ -204,6 +211,45 @@ impl Ui {
         true
     }
 
+    /// Enqueues a sequence of settings writes so they dispatch one at a time
+    /// after each prior receipt (e.g. creating a profile then storing its OS
+    /// Keychain key, or adding several discovered models).
+    pub fn queue_writes(&mut self, source: &mut dyn ThreadSource, writes: Vec<(String, String)>) {
+        for entry in writes {
+            self.pending_writes.push_back(entry);
+        }
+        self.advance_writes(source);
+    }
+
+    pub fn advance_writes(&mut self, source: &mut dyn ThreadSource) -> bool {
+        let mut changed = false;
+        loop {
+            if self.write_pending {
+                match source.take_settings_write() {
+                    None => break,
+                    Some(Err(error)) => {
+                        self.write_pending = false;
+                        self.pending_writes.clear();
+                        self.notice = Some((error, true));
+                        changed = true;
+                        break;
+                    }
+                    Some(Ok(())) => {
+                        self.write_pending = false;
+                        changed = true;
+                    }
+                }
+            }
+            let Some((key, value)) = self.pending_writes.pop_front() else {
+                break;
+            };
+            self.set(source, &key, &value);
+            self.write_pending = true;
+            changed = true;
+        }
+        changed
+    }
+
     /// Pick up whatever the source wants to say after an action.
     pub fn collect(&mut self, source: &mut dyn ThreadSource) {
         if let Some(notice) = source.take_settings_notice() {
@@ -211,10 +257,20 @@ impl Ui {
         }
     }
 
-    /// True while background work inside Settings (provider updates or the Add
-    /// Account sign-in wait) needs periodic ticks to repaint live progress.
+    /// True while background work inside Settings (provider updates, model
+    /// discovery, harness test/probe, sequential writes, or Add Account sign-in)
+    /// needs periodic ticks to repaint live progress.
     pub fn needs_poll(&self, source: &dyn ThreadSource) -> bool {
         if source.provider_update_run().is_some_and(|r| r.running) {
+            return true;
+        }
+        if source.discovering_models() || self.write_pending || !self.pending_writes.is_empty() {
+            return true;
+        }
+        if matches!(
+            source.harness_run(),
+            Some(moxen_agent_data::settings::HarnessRun::Running { .. })
+        ) {
             return true;
         }
         self.accounts
@@ -223,10 +279,17 @@ impl Ui {
             .is_some_and(|w| w.step == providers::AddStep::SignIn)
     }
 
-    /// Polls live background Settings work (notices, update-all completion,
-    /// and auto-advancing the Add Account sign-in step once confirmed).
+    /// Polls live background Settings work (notices, discovery results, queued
+    /// writes, update-all completion, and Add Account sign-in).
     pub fn poll(&mut self, source: &mut dyn ThreadSource) -> bool {
         let mut changed = false;
+        if self.advance_writes(source) {
+            changed = true;
+        }
+        if let Some(discovery) = source.take_discovered() {
+            self.servers.on_discovered(discovery);
+            changed = true;
+        }
         if let Some(notice) = source.take_settings_notice() {
             self.notice = Some((notice.text, notice.error));
             changed = true;
@@ -298,6 +361,8 @@ impl Ui {
         self.accounts.confirm_remove = None;
         self.editor = None;
         self.list = None;
+        self.add = None;
+        self.servers.close();
         self.add = None;
         self.hit = None;
         self.select = None;
@@ -382,6 +447,7 @@ impl Ui {
     pub fn close(&mut self) {
         self.open = false;
         self.notice = None;
+        self.servers.close();
     }
 }
 
@@ -985,6 +1051,16 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         inner = inner.child(field::inline_notice("settings-error", &error, true, t));
     } else if let Some(editor) = &ui.editor {
         inner = inner.child(editors::view(s, theme, editor, page_width));
+    } else if ui.servers.is_open()
+        && let Some(snapshot) = snapshot_ref
+    {
+        inner = inner.child(servers::detail_view(
+            s,
+            theme,
+            snapshot,
+            page_width,
+            &mut popups,
+        ));
     } else if let Some(list) = &ui.list {
         inner = inner.child(listeditor::view(s, theme, list, page_width, &mut popups));
     } else {

@@ -2225,13 +2225,11 @@ impl ThreadSource for MockSource {
     fn harness_run(&self) -> Option<HarnessRun> {
         self.harness_run.clone()
     }
-    fn discover_models(
-        &mut self,
-        _base_url: &str,
-        _api_format: &str,
-        _api_key_env: Option<String>,
-    ) {
-        self.discovered = Some(crate::mock_settings::discovery_fixture());
+    fn discover_models(&mut self, request: crate::settings::DiscoverRequest) {
+        self.discovered = Some(crate::mock_settings::discovery_fixture_for(
+            &request.base_url,
+            &request.api_format,
+        ));
     }
     fn take_discovered(&mut self) -> Option<Discovery> {
         self.discovered.take()

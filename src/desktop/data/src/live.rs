@@ -3430,8 +3430,16 @@ impl ThreadSource for ServerSource {
             .harness_run
             .clone()
     }
-    fn discover_models(&mut self, base_url: &str, api_format: &str, api_key_env: Option<String>) {
-        run_discover(&self.shared, base_url, api_format, api_key_env);
+    fn discover_models(&mut self, request: crate::settings::DiscoverRequest) {
+        run_discover(&self.shared, request);
+    }
+    fn discovering_models(&self) -> bool {
+        self.shared
+            .state
+            .lock()
+            .expect("live state")
+            .settings_reads
+            .contains_key(&("harness.models.discover", None))
     }
     fn take_discovered(&mut self) -> Option<Discovery> {
         self.shared
@@ -5523,16 +5531,17 @@ fn run_settings_check(
     }
 }
 
-/// Which models a server lists, before a profile for it exists.
-fn run_discover(
-    shared: &Arc<Shared>,
-    base_url: &str,
-    api_format: &str,
-    api_key_env: Option<String>,
-) {
-    let mut fields = json!({"baseUrl": base_url, "apiFormat": api_format});
-    if let Some(env) = api_key_env {
+/// Which models a server lists, before a profile for it exists or while adding models to one.
+fn run_discover(shared: &Arc<Shared>, request: crate::settings::DiscoverRequest) {
+    let mut fields = json!({"baseUrl": request.base_url, "apiFormat": request.api_format});
+    if let Some(env) = request.api_key_env.filter(|s| !s.is_empty()) {
         fields["apiKeyEnv"] = json!(env);
+    }
+    if let Some(key) = request.api_key.filter(|s| !s.is_empty()) {
+        fields["apiKey"] = json!(key);
+    }
+    if let Some(profile_id) = request.profile_id.filter(|s| !s.is_empty()) {
+        fields["profileId"] = json!(profile_id);
     }
     settings_read(
         shared,
@@ -8644,7 +8653,13 @@ mod tests {
                 "search".to_string()
             ]
         );
-        source.discover_models("http://localhost:8080", "chat", Some("MODELS_KEY".into()));
+        source.discover_models(crate::settings::DiscoverRequest {
+            base_url: "http://localhost:8080".into(),
+            api_format: "chat".into(),
+            api_key_env: Some("MODELS_KEY".into()),
+            api_key: None,
+            profile_id: None,
+        });
         expect(
             json!({"type":"harness.models.discover","baseUrl":"http://localhost:8080",
             "apiFormat":"chat","apiKeyEnv":"MODELS_KEY"}),

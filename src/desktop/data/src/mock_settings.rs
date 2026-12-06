@@ -333,7 +333,22 @@ pub fn snapshot_fixture() -> Snapshot {
              "value": true, "explicit": true},
             {"descriptor": {"key": "providers.harness.profiles", "label": "Profiles", "description": "The endpoints the Moxen Harness talks to.",
                 "section": "provider:harness", "group": "Model servers",
-                "kind": {"type": "list", "noun": "profile", "actions": ["duplicate", "test", "probe", "transfer"], "fields": [
+                "kind": {"type": "list", "noun": "profile", "actions": ["duplicate", "test", "probe", "transfer"],
+                    "presets": [
+                        {"id": "ollama", "label": "Ollama", "hint": "localhost:11434", "apiFormat": "chat", "baseUrl": "http://localhost:11434", "keyEnv": null, "profileId": "ollama"},
+                        {"id": "lmstudio", "label": "LM Studio", "hint": "localhost:1234", "apiFormat": "chat", "baseUrl": "http://localhost:1234", "keyEnv": null, "profileId": "lmstudio"},
+                        {"id": "llamacpp", "label": "llama.cpp server", "hint": "localhost:8080", "apiFormat": "chat", "baseUrl": "http://localhost:8080", "keyEnv": null, "profileId": "llamacpp"},
+                        {"id": "vllm", "label": "vLLM", "hint": "localhost:8000", "apiFormat": "chat", "baseUrl": "http://localhost:8000", "keyEnv": null, "profileId": "vllm"},
+                        {"id": "anthropic", "label": "Anthropic", "hint": "api.anthropic.com", "apiFormat": "anthropic", "baseUrl": "https://api.anthropic.com", "keyEnv": "ANTHROPIC_API_KEY", "profileId": "anthropic"},
+                        {"id": "openai", "label": "OpenAI", "hint": "api.openai.com (Responses)", "apiFormat": "responses", "baseUrl": "https://api.openai.com/v1", "keyEnv": "OPENAI_API_KEY", "profileId": "openai"},
+                        {"id": "mistral", "label": "Mistral API", "hint": "api.mistral.ai", "apiFormat": "chat", "baseUrl": "https://api.mistral.ai/v1", "keyEnv": "MISTRAL_API_KEY", "profileId": "mistral"},
+                        {"id": "bedrock", "label": "Amazon Bedrock (OpenAI)", "hint": "bedrock-runtime (Responses / Chat)", "apiFormat": "responses", "baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1", "keyEnv": "AWS_BEARER_TOKEN_BEDROCK", "profileId": "bedrock"},
+                        {"id": "bedrock-anthropic", "label": "Amazon Bedrock (Anthropic)", "hint": "bedrock-runtime (Messages)", "apiFormat": "anthropic", "baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com/anthropic", "keyEnv": "AWS_BEARER_TOKEN_BEDROCK", "profileId": "bedrock-anthropic"},
+                        {"id": "openai-compatible", "label": "OpenAI-compatible, hosted", "hint": "address + key", "apiFormat": "chat", "baseUrl": "https://api.openai.com/v1", "keyEnv": "OPENAI_API_KEY", "profileId": "openai-compat"},
+                        {"id": "anthropic-compatible", "label": "Anthropic-compatible", "hint": "address + key", "apiFormat": "anthropic", "baseUrl": "", "keyEnv": "ANTHROPIC_API_KEY", "profileId": "anthropic-compat"},
+                        {"id": "other", "label": "Other server", "hint": "enter its address", "apiFormat": "chat", "baseUrl": "", "keyEnv": null, "profileId": "server"}
+                    ],
+                    "fields": [
                     {"path": "label", "label": "Name", "description": "How the profile is called.", "group": "Endpoint", "kind": {"type": "string"}},
                     {"path": "apiFormat", "label": "API format", "description": "Which API the server speaks.", "group": "Endpoint",
                      "kind": {"type": "enum", "choices": [
@@ -343,7 +358,49 @@ pub fn snapshot_fixture() -> Snapshot {
                     {"path": "baseUrl", "label": "Base URL", "description": "The server's address.", "group": "Endpoint", "kind": {"type": "string", "placeholder": "http://localhost:8080"}},
                     {"path": "apiKey", "label": "API key", "description": "Typed once and kept in the OS keychain; never on screen.", "group": "Endpoint", "kind": {"type": "secret"}},
                     {"path": "apiKeyEnv", "label": "API key variable", "description": "The NAME of an environment variable that holds the key.", "group": "Endpoint", "kind": {"type": "string", "placeholder": "MY_API_KEY"}},
-                    {"path": "slots", "label": "Requests at once", "description": "Requests this server runs at the same time.", "group": "Endpoint", "kind": {"type": "integer", "min": 1}}]}},
+                    {"path": "slots", "label": "Requests at once", "description": "Requests this server runs at the same time.", "group": "Endpoint", "kind": {"type": "integer", "min": 1}},
+                    {"path": "serviceTier", "label": "Service tier", "description": "Default service tier sent as service_tier on OpenAI Responses and Chat Completions requests.", "group": "Endpoint",
+                     "visibleWhen": {"path": "apiFormat", "in": ["", "chat", "responses"]},
+                     "kind": {"type": "enum", "choices": [
+                         {"value": "default", "label": "Standard (default)"},
+                         {"value": "flex", "label": "Flex"},
+                         {"value": "priority", "label": "Priority"},
+                         {"value": "ultrafast", "label": "Ultrafast"},
+                         {"value": "reserved", "label": "Reserved"},
+                         {"value": "auto", "label": "Auto"}]}},
+                    {"path": "models", "label": "Models", "description": "The models this endpoint serves.", "group": "Models",
+                     "kind": {"type": "list", "noun": "model", "fields": [
+                         {"path": "contextWindow", "label": "Context window", "description": "Tokens the model can hold.", "group": "Model", "kind": {"type": "integer", "min": 1}},
+                         {"path": "maxOutput", "label": "Longest reply", "description": "Most tokens one reply may run to.", "group": "Model", "kind": {"type": "integer", "min": 1}},
+                         {"path": "vision", "label": "Takes images", "description": "Whether to send this model images.", "group": "Model", "kind": {"type": "boolean"}},
+                         {"path": "family", "label": "Model family", "description": "Which model line this is.", "group": "Model",
+                          "kind": {"type": "enum", "choices": [
+                              {"value": "generic", "label": "Generic"},
+                              {"value": "qwen4", "label": "qwen4"},
+                              {"value": "qwen3", "label": "qwen3"},
+                              {"value": "mistral", "label": "mistral"},
+                              {"value": "deepseek", "label": "deepseek"},
+                              {"value": "glm", "label": "glm"},
+                              {"value": "kimi", "label": "kimi"},
+                              {"value": "claude", "label": "claude"}]}},
+                         {"path": "efforts", "label": "Reasoning efforts", "description": "Reasoning levels the model picker offers.", "group": "Model",
+                          "kind": {"type": "words", "separator": "comma", "choices": [
+                              {"value": "none", "label": "none"},
+                              {"value": "off", "label": "off"},
+                              {"value": "minimal", "label": "minimal"},
+                              {"value": "low", "label": "low"},
+                              {"value": "medium", "label": "medium"},
+                              {"value": "high", "label": "high"},
+                              {"value": "xhigh", "label": "xhigh"},
+                              {"value": "max", "label": "max"}]}},
+                         {"path": "serviceTier", "label": "Service tier", "description": "Overrides the profile's service tier for this model.", "group": "Model",
+                          "kind": {"type": "enum", "choices": [
+                              {"value": "default", "label": "Standard (default)"},
+                              {"value": "flex", "label": "Flex"},
+                              {"value": "priority", "label": "Priority"},
+                              {"value": "ultrafast", "label": "Ultrafast"},
+                              {"value": "reserved", "label": "Reserved"},
+                              {"value": "auto", "label": "Auto"}]}}]}}]}},
              "value": "", "explicit": true,
              "items": [{
                  "id": "office", "title": "office", "summary": "chat · http://localhost:8080",
@@ -356,15 +413,22 @@ pub fn snapshot_fixture() -> Snapshot {
                      {"path": "apiKeyEnv", "value": "", "explicit": false},
                      {"path": "slots", "value": 4, "explicit": false,
                       "effective": {"value": 4, "origin": "the Moxen Harness's own Requests at once"}},
+                     {"path": "serviceTier", "value": "", "explicit": false},
                      {"path": "models", "explicit": true, "items": [
                          {"id": "qwen3.8-flash-next", "title": "qwen3.8-flash-next", "summary": "131,072 tokens", "status": null, "resolved": [],
                           "fields": [{"path": "contextWindow", "value": 131072, "explicit": true},
                                      {"path": "maxOutput", "value": 16384, "explicit": true},
                                      {"path": "vision", "value": true, "explicit": true},
-                                     {"path": "efforts", "value": "low, medium, high", "explicit": true}]},
+                                     {"path": "family", "value": "", "explicit": false, "effective": {"value": "qwen3", "origin": "the model's name"}},
+                                     {"path": "efforts", "value": "low, medium, high", "explicit": true},
+                                     {"path": "serviceTier", "value": "", "explicit": false}]},
                          {"id": "glm-5.3", "title": "glm-5.3", "summary": "204,800 tokens", "status": null, "resolved": [],
                           "fields": [{"path": "contextWindow", "explicit": false, "effective": {"value": 204800, "origin": "the server, from a probe"}},
-                                     {"path": "maxOutput", "value": 32768, "explicit": true}]}]}],
+                                     {"path": "maxOutput", "value": 32768, "explicit": true},
+                                     {"path": "vision", "value": false, "explicit": false},
+                                     {"path": "family", "value": "", "explicit": false, "effective": {"value": "glm", "origin": "the model's name"}},
+                                     {"path": "efforts", "value": "", "explicit": false},
+                                     {"path": "serviceTier", "value": "", "explicit": false}]}]}],
                  "resolved": [
                      {"label": "large", "value": "ready", "origin": "the last probe"},
                      {"label": "small", "value": "not probed", "origin": "no probe yet"}]}]},
@@ -536,8 +600,41 @@ pub fn updates_fixture() -> UpdateState {
 pub fn discovery_fixture() -> Discovery {
     Discovery::from_json(&json!({
         "ok": true, "host": "localhost:8080",
-        "models": [{"id": "large", "contextWindow": 131072}, {"id": "small"}],
+        "models": [
+            {"id": "large", "contextWindow": 131072, "maxOutput": 32768, "vision": true, "efforts": ["low", "medium", "high"]},
+            {"id": "small", "contextWindow": 32768}
+        ],
     }))
+}
+
+pub fn discovery_fixture_for(base_url: &str, api_format: &str) -> Discovery {
+    let lower = base_url.to_ascii_lowercase();
+    if lower.contains("bedrock") {
+        if api_format == "anthropic" {
+            return Discovery::from_json(&json!({
+                "ok": true,
+                "host": "bedrock-runtime.us-east-1.amazonaws.com",
+                "models": [
+                    {"id": "global.anthropic.claude-opus-5-5", "contextWindow": 1000000, "maxOutput": 131072, "vision": true, "efforts": ["low", "medium", "high", "xhigh", "max"]},
+                    {"id": "global.anthropic.claude-sonnet-5-5", "contextWindow": 1000000, "maxOutput": 131072, "vision": true, "efforts": ["low", "medium", "high", "xhigh", "max"]},
+                    {"id": "eu.anthropic.claude-opus-5-5", "contextWindow": 1000000, "maxOutput": 131072, "vision": true, "efforts": ["low", "medium", "high", "xhigh", "max"]},
+                    {"id": "us.anthropic.claude-sonnet-5-5", "contextWindow": 1000000, "maxOutput": 131072, "vision": true, "efforts": ["low", "medium", "high", "xhigh", "max"]},
+                ]
+            }));
+        }
+        return Discovery::from_json(&json!({
+            "ok": true,
+            "host": "bedrock-runtime.eu-north-1.amazonaws.com",
+            "models": [
+                {"id": "global.moonshotai.kimi-k3.1", "contextWindow": 1000000, "maxOutput": 131072, "vision": true, "efforts": ["none", "low", "medium", "high", "xhigh", "max"]},
+                {"id": "global.zai.glm-5.4", "contextWindow": 1048576, "maxOutput": 131072, "vision": false, "efforts": ["low", "high", "highest"]},
+                {"id": "global.openai.gpt-6.1-sol", "contextWindow": 1000000, "maxOutput": 131072, "vision": true, "efforts": ["low", "medium", "high", "xhigh"]},
+                {"id": "us.moonshotai.kimi-k3.1", "contextWindow": 1000000, "maxOutput": 131072, "vision": true, "efforts": ["none", "low", "medium", "high", "xhigh", "max"]},
+                {"id": "us.zai.glm-5.4", "contextWindow": 1048576, "maxOutput": 131072, "vision": false, "efforts": ["low", "high", "highest"]},
+            ]
+        }));
+    }
+    discovery_fixture()
 }
 
 /// Applies a `settings.set` key to the mock snapshot: a top-level scalar, one
@@ -576,7 +673,12 @@ pub fn apply_set(snapshot: &mut Snapshot, key: &str, value: &str) {
         };
         let mut item = ListItem {
             id: id.into(),
-            title: id.into(),
+            title: document
+                .get("label")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id)
+                .into(),
             summary: "Added here.".into(),
             status: None,
             fields: vec![],
@@ -584,14 +686,31 @@ pub fn apply_set(snapshot: &mut Snapshot, key: &str, value: &str) {
         };
         if let Some(map) = document.as_object() {
             for (path, entry) in map {
-                item.fields.push(ListFieldValue {
-                    path: path.clone(),
-                    value: scalar(&entry_string(entry)),
-                    explicit: true,
-                    effective: None,
-                    choices: vec![],
-                    items: vec![],
-                });
+                if path == "models"
+                    && let Some(models) = entry.as_array()
+                {
+                    let items: Vec<ListItem> = models
+                        .iter()
+                        .filter_map(|m| mock_model_item(m.get("id")?.as_str()?, m))
+                        .collect();
+                    item.fields.push(ListFieldValue {
+                        path: "models".into(),
+                        value: SettingValue::Unset,
+                        explicit: !items.is_empty(),
+                        effective: None,
+                        choices: vec![],
+                        items,
+                    });
+                } else {
+                    item.fields.push(ListFieldValue {
+                        path: path.clone(),
+                        value: scalar(&entry_string(entry)),
+                        explicit: true,
+                        effective: None,
+                        choices: vec![],
+                        items: vec![],
+                    });
+                }
             }
         }
         if let Some(existing) = view.items.iter_mut().find(|item| item.id == id) {
@@ -604,20 +723,118 @@ pub fn apply_set(snapshot: &mut Snapshot, key: &str, value: &str) {
     let Some(item) = view.items.iter_mut().find(|item| item.id == id) else {
         return;
     };
+    if let Some(model_rest) = field.strip_prefix("models[")
+        && let Some((model_id, tail)) = model_rest.split_once(']')
+    {
+        let model_field = tail.strip_prefix('.').unwrap_or_default();
+        let models_entry = match item.fields.iter_mut().find(|entry| entry.path == "models") {
+            Some(entry) => entry,
+            None => {
+                item.fields.push(ListFieldValue {
+                    path: "models".into(),
+                    value: SettingValue::Unset,
+                    explicit: true,
+                    effective: None,
+                    choices: vec![],
+                    items: vec![],
+                });
+                item.fields.last_mut().expect("pushed models")
+            }
+        };
+        if model_field.is_empty() {
+            if value.trim().is_empty() {
+                models_entry.items.retain(|m| m.id != model_id);
+            } else if let Ok(doc) = serde_json::from_str::<Value>(value)
+                && let Some(next) = mock_model_item(model_id, &doc)
+            {
+                if let Some(existing) = models_entry.items.iter_mut().find(|m| m.id == model_id) {
+                    *existing = next;
+                } else {
+                    models_entry.items.push(next);
+                }
+            }
+            return;
+        }
+        if let Some(model) = models_entry.items.iter_mut().find(|m| m.id == model_id) {
+            match model
+                .fields
+                .iter_mut()
+                .find(|entry| entry.path == model_field)
+            {
+                Some(entry) => {
+                    entry.value = scalar(value);
+                    entry.explicit = !value.is_empty();
+                }
+                None => model.fields.push(ListFieldValue {
+                    path: model_field.into(),
+                    value: scalar(value),
+                    explicit: !value.is_empty(),
+                    effective: None,
+                    choices: vec![],
+                    items: vec![],
+                }),
+            }
+        }
+        return;
+    }
+    let stored = if field == "apiKey" && !value.is_empty() {
+        SettingValue::Text(format!("keychain:{head}[{id}].apiKey"))
+    } else {
+        scalar(value)
+    };
     match item.fields.iter_mut().find(|entry| entry.path == field) {
         Some(entry) => {
-            entry.value = scalar(value);
+            entry.value = stored;
             entry.explicit = !value.is_empty();
         }
         None => item.fields.push(ListFieldValue {
             path: field.into(),
-            value: scalar(value),
+            value: stored,
             explicit: !value.is_empty(),
             effective: None,
             choices: vec![],
             items: vec![],
         }),
     }
+}
+
+fn mock_model_item(id: &str, doc: &Value) -> Option<ListItem> {
+    let mut fields = Vec::new();
+    if let Some(map) = doc.as_object() {
+        for (path, entry) in map {
+            if path == "id" {
+                continue;
+            }
+            let val = if path == "efforts"
+                && let Some(arr) = entry.as_array()
+            {
+                SettingValue::Text(
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
+            } else {
+                scalar(&entry_string(entry))
+            };
+            fields.push(ListFieldValue {
+                path: path.clone(),
+                value: val,
+                explicit: true,
+                effective: None,
+                choices: vec![],
+                items: vec![],
+            });
+        }
+    }
+    Some(ListItem {
+        id: id.into(),
+        title: id.into(),
+        summary: String::new(),
+        status: None,
+        fields,
+        resolved: vec![],
+    })
 }
 
 fn scalar(value: &str) -> SettingValue {

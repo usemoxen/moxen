@@ -1173,13 +1173,11 @@ pub trait ThreadSource {
     fn harness_run(&self) -> Option<HarnessRun> {
         None
     }
-    /// Which models a server lists, before a profile for it exists.
-    fn discover_models(
-        &mut self,
-        _base_url: &str,
-        _api_format: &str,
-        _api_key_env: Option<String>,
-    ) {
+    /// Which models a server lists, before a profile for it exists or while adding models to one.
+    fn discover_models(&mut self, _request: crate::settings::DiscoverRequest) {}
+    /// Whether a model discovery request is currently in flight.
+    fn discovering_models(&self) -> bool {
+        false
     }
     /// Takes the last discovery answer.
     fn take_discovered(&mut self) -> Option<Discovery> {
