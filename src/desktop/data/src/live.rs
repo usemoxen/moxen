@@ -2112,8 +2112,16 @@ impl ThreadSource for ServerSource {
             })
             .clone()
     }
+    /// Called on every frame for the open thread, so it changes (and wakes
+    /// the window) only when the thread is a new one. An update here on
+    /// every call woke the window from its own poll: paced by the display
+    /// while it showed, and in a loop with no pacing once it was hidden,
+    /// which hung the app after switching away from it.
     fn focus(&mut self, id: ThreadId) {
-        self.shared.update(|state| state.focused = Some(id));
+        let same = self.shared.state.lock().expect("live state").focused == Some(id);
+        if !same {
+            self.shared.update(|state| state.focused = Some(id));
+        }
         follow(&self.shared);
     }
     fn queued(&self, id: ThreadId) -> Vec<Queued> {
@@ -2501,6 +2509,12 @@ impl ThreadSource for ServerSource {
         let Some(uuid) = self.uuid_of(id) else {
             return;
         };
+        // With no connection nothing is asked, and nothing changes: marking
+        // it loading and unmarking it again would wake the window from the
+        // Diff tab's own poll, on every frame, until the connection is back.
+        if self.shared.state.lock().expect("live state").wire.is_none() {
+            return;
+        }
         self.shared.update(|state| {
             state.patches.insert((id, turn), Patch::Loading);
         });
@@ -2534,6 +2548,12 @@ impl ThreadSource for ServerSource {
         let Some(uuid) = self.uuid_of(id) else {
             return;
         };
+        // With no connection nothing is asked, and nothing changes: marking
+        // it loading and unmarking it again would wake the window from the
+        // Diff tab's own poll, on every frame, until the connection is back.
+        if self.shared.state.lock().expect("live state").wire.is_none() {
+            return;
+        }
         let root = self.shared.update(|state| {
             state.trees.insert(id, Patch::Loading);
             state
@@ -7030,6 +7050,46 @@ mod tests {
             assert!(!state.context_reads.contains(&7));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The window tells the source which thread it shows on every frame.
+    /// That must not count as a change: each one woke the window again, and
+    /// a hidden window polls again at once on a wake, so it spun for good.
+    #[test]
+    fn focusing_the_same_thread_again_changes_nothing() {
+        let mut source = settings_source();
+        source.focus(3);
+        let after_first = source.revision();
+        for _ in 0..5 {
+            source.focus(3);
+        }
+        assert_eq!(
+            source.revision(),
+            after_first,
+            "the same thread again is no change"
+        );
+        source.focus(4);
+        assert!(source.revision() > after_first, "another thread is");
+    }
+
+    /// With no connection the Diff tab's reads ask nothing and change nothing,
+    /// so its per-frame poll cannot keep waking the window.
+    #[test]
+    fn diff_reads_without_a_connection_change_nothing() {
+        let mut source = settings_source();
+        source.shared.update(|state| {
+            state.apply(&json!({
+                "projects": [{"id": "p", "title": "moxen"}],
+                "threads": [
+                    {"id": "t1", "projectId": "p", "title": "Fix it", "archivedAt": null},
+                ],
+            }));
+        });
+        let before = source.revision();
+        source.read_tree_patch(0);
+        source.read_turn_patch(0, 1);
+        assert_eq!(source.revision(), before);
+        assert!(source.tree_patch(0).is_none(), "asked again once connected");
     }
 
     /// A server source with no connection, for the settings actions.
