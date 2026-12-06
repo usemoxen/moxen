@@ -565,6 +565,129 @@ fn follow(thread: &mut thread::Thread, source: &dyn Source, id: ThreadId) -> boo
     true
 }
 
+const MOXEN_UI_SHOWCASE: &str = r#"Here is the release readiness summary across Desktop and TUI:
+
+```moxen-ui
+{
+  "v": 1,
+  "root": {
+    "type": "column",
+    "gap": 2,
+    "children": [
+      {
+        "type": "metrics",
+        "title": "Render Performance",
+        "items": [
+          {"label": "Frame p50", "value": "3.8 ms", "delta": "-24%", "tone": "green", "spark": [5.4, 5.0, 4.7, 4.3, 4.1, 3.8]},
+          {"label": "Frame p95", "value": "7.2 ms", "delta": "-31%", "tone": "green", "spark": [11.2, 10.4, 9.1, 8.4, 7.6, 7.2]},
+          {"label": "Memory", "value": "142 MB", "delta": "+4%", "tone": "yellow", "spark": [132, 134, 136, 139, 141, 142]}
+        ]
+      },
+      {
+        "type": "row",
+        "gap": 2,
+        "children": [
+          {
+            "type": "chart",
+            "kind": "area",
+            "title": "Latency trend",
+            "unit": " ms",
+            "labels": ["09:00", "10:00", "11:00", "12:00"],
+            "series": [
+              {"label": "p95", "color": "blue", "values": [11.2, 9.6, 8.1, 7.2]},
+              {"label": "p50", "color": "green", "values": [5.4, 4.8, 4.2, 3.8]}
+            ]
+          },
+          {
+            "type": "chart",
+            "kind": "stacked",
+            "title": "Frame budget",
+            "unit": " ms",
+            "max": 16,
+            "bars": [
+              {"label": "Layout", "value": 2.4, "color": "blue"},
+              {"label": "Text", "value": 1.9, "color": "green"},
+              {"label": "Raster", "value": 2.9, "color": "yellow"}
+            ]
+          }
+        ]
+      },
+      {
+        "type": "callout",
+        "tone": "info",
+        "title": "Retrocompatible schema",
+        "text": "The same declarative moxen-ui block renders with GPU vectors on Desktop and aligned Unicode primitives in TUI."
+      },
+      {
+        "type": "card",
+        "title": "Rendering Pipeline",
+        "subtitle": "Interactive tabs, graph flow, and milestone rail",
+        "badge": {"label": "Passing", "state": "done"},
+        "children": [
+          {
+            "type": "tabs",
+            "active": 0,
+            "items": [
+              {
+                "label": "Architecture",
+                "content": {
+                  "type": "graph",
+                  "direction": "lr",
+                  "nodes": [
+                    {"id": "md", "label": "Markdown", "group": "Core", "tone": "blue"},
+                    {"id": "ast", "label": "UiBlock AST", "group": "Core", "tone": "yellow"},
+                    {"id": "rune", "label": "Rune GPU", "group": "Desktop", "tone": "green"},
+                    {"id": "tui", "label": "OpenTUI", "group": "TUI", "tone": "green"}
+                  ],
+                  "edges": [
+                    {"from": "md", "to": "ast", "label": "parse"},
+                    {"from": "ast", "to": "rune", "label": "native"},
+                    {"from": "ast", "to": "tui", "label": "retro"}
+                  ]
+                }
+              },
+              {
+                "label": "Timeline",
+                "content": {
+                  "type": "timeline",
+                  "items": [
+                    {"label": "Schema extended", "time": "11:40", "state": "done", "detail": "Added 8 retrocompatible primitives"},
+                    {"label": "TUI renderers", "time": "11:52", "state": "done", "detail": "Zero data dropped on terminal"},
+                    {"label": "Desktop Metal", "time": "12:04", "state": "live", "detail": "Interactive verification"}
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "collapse",
+        "title": "Model Benchmarks",
+        "summary": "3 entries · sortable",
+        "open": true,
+        "children": [
+          {
+            "type": "table",
+            "columns": [
+              {"key": "model", "label": "Model"},
+              {"key": "p95", "label": "p95", "align": "right", "bar": true, "unit": " ms"},
+              {"key": "status", "label": "Status", "align": "right"}
+            ],
+            "rows": [
+              {"model": "Gemini 4 Neon", "p95": 7.2, "status": {"label": "Live", "state": "done"}},
+              {"model": "Claude Sonnet 5.5", "p95": 9.4, "status": {"label": "Live", "state": "done"}},
+              {"model": "DeepSeek V4.1", "p95": 11.8, "status": {"label": "Held", "state": "held"}}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+"#;
+
 /// The state the app starts from, with the snapshot flags applied
 /// (`--screen settings --page <id>` renders that page headlessly).
 fn initial() -> State {
@@ -714,6 +837,23 @@ fn initial() -> State {
             when: rune::TextEdit::default(),
             thread: 0,
         });
+    }
+    if screen.as_deref() == Some("moxen-ui") {
+        s.open_overlay_thread(None);
+        s.open = None;
+        s.inspector.open = false;
+        s.thread.origin = thread::Origin::Fixture;
+        s.thread.fixture.permissions.clear();
+        s.thread.fixture.asks.clear();
+        s.thread.rows.clear();
+        s.thread.blocks = vec![thread::Block::Assistant {
+            key: "moxen-ui-showcase".into(),
+            text: MOXEN_UI_SHOWCASE.into(),
+            at: "12:04".into(),
+            head: true,
+            streaming: false,
+        }];
+        s.thread.relayout();
     }
     if screen.as_deref() == Some("inspector") {
         // The panel belongs to an open thread. The stills of the agents

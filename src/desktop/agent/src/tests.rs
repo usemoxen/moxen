@@ -1007,3 +1007,208 @@ fn image_attachments_preview_above_prompt_wrap_past_five_and_open_lightbox() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Every rich Phase B `moxen-ui` primitive renders natively in the desktop
+/// transcript and responds to interactive controls (tabs, collapse disclosure,
+/// and table column sorting) without losing any declarative data.
+#[test]
+fn rich_moxen_ui_primitives_render_and_respond_to_interactions() {
+    let reply = r#"Benchmark summary:
+
+```moxen-ui
+{
+  "v": 1,
+  "root": {
+    "type": "column",
+    "gap": 2,
+    "children": [
+      {
+        "type": "metrics",
+        "title": "Latency",
+        "items": [
+          {"label": "p50", "value": "14 ms", "delta": "-18%", "tone": "green", "spark": [20, 18, 16, 14]},
+          {"label": "p95", "value": "31 ms", "delta": "-31%", "tone": "green", "spark": [45, 41, 35, 31]}
+        ]
+      },
+      {
+        "type": "chart",
+        "kind": "stacked",
+        "title": "Frame budget",
+        "unit": "ms",
+        "bars": [
+          {"label": "Layout", "value": 4, "color": "blue"},
+          {"label": "Raster", "value": 6, "color": "green"}
+        ]
+      },
+      {
+        "type": "chart",
+        "kind": "area",
+        "title": "Trend",
+        "unit": "ms",
+        "labels": ["t1", "t2", "t3"],
+        "series": [{"label": "p95", "color": "blue", "values": [45, 38, 31]}]
+      },
+      {
+        "type": "callout",
+        "tone": "info",
+        "title": "Retrocompatible",
+        "text": "Both TUI and Desktop keep all data."
+      },
+      {
+        "type": "card",
+        "title": "Pipeline",
+        "subtitle": "Two views",
+        "badge": {"label": "Passing", "state": "done"},
+        "children": [
+          {
+            "type": "tabs",
+            "active": 0,
+            "items": [
+              {
+                "label": "Graph",
+                "content": {
+                  "type": "graph",
+                  "direction": "lr",
+                  "nodes": [
+                    {"id": "a", "label": "Client", "group": "UI", "tone": "blue"},
+                    {"id": "b", "label": "Server", "group": "Core", "tone": "green"}
+                  ],
+                  "edges": [{"from": "a", "to": "b", "label": "WS"}]
+                }
+              },
+              {
+                "label": "Timeline",
+                "content": {
+                  "type": "timeline",
+                  "items": [
+                    {"label": "Parsed", "time": "12:00", "state": "done", "detail": "Validated JSON"},
+                    {"label": "Rendered", "time": "12:01", "state": "live"}
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "collapse",
+        "title": "Details",
+        "summary": "1 table",
+        "open": false,
+        "children": [
+          {
+            "type": "table",
+            "title": "Models",
+            "columns": [
+              {"key": "name", "label": "Model"},
+              {"key": "ms", "label": "p95", "align": "right", "bar": true, "unit": "ms"},
+              {"key": "status", "label": "State"}
+            ],
+            "rows": [
+              {"name": "Beta", "ms": 48, "status": {"label": "Held", "state": "held"}},
+              {"name": "Alpha", "ms": 22, "status": {"label": "Live", "state": "done"}}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+"#;
+
+    let mut rt = Runtime::new(State::default(), view, (1440., 1500.), Env::new(true, 2.));
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::key);
+    rt.frame(0.);
+    rt.update(|s, _| {
+        s.open_server_thread(0);
+        s.open = None;
+        s.inspector.open = false;
+        s.thread.origin = crate::thread::Origin::Fixture;
+        s.thread.fixture.permissions.clear();
+        s.thread.fixture.asks.clear();
+        s.thread.rows.clear();
+        s.thread.blocks = vec![crate::thread::Block::Assistant {
+            key: "ui-rich".into(),
+            text: reply.into(),
+            at: "12:00".into(),
+            head: true,
+            streaming: false,
+        }];
+        s.thread.relayout();
+    });
+    for _ in 0..5 {
+        rt.frame(1. / 60.);
+    }
+
+    let block_key = "ui-rich-ui-1";
+    assert!(
+        rt.presented(&format!("moxen-ui-{block_key}")).is_some(),
+        "moxen-ui block renders natively"
+    );
+
+    // Switch tab 0 -> tab 1 inside the Card (child 4 of root column -> child 0 of card).
+    let tab_btn = format!("ui-tab-{block_key}-0.4.0-1");
+    assert!(
+        rt.presented(&tab_btn).is_some(),
+        "second tab button is rendered"
+    );
+    click(&mut rt, &tab_btn);
+    assert_eq!(
+        rt.state
+            .thread
+            .ui
+            .active_tab
+            .get(&format!("{block_key}:0.4.0"))
+            .copied(),
+        Some(1),
+        "clicking tab switches active tab state"
+    );
+
+    // Expand the Collapse disclosure (child 5 of root column) to reveal the sortable table.
+    let collapse_btn = format!("ui-collapse-{block_key}-0.5");
+    assert!(rt.presented(&collapse_btn).is_some());
+    click(&mut rt, &collapse_btn);
+    assert_eq!(
+        rt.state
+            .thread
+            .ui
+            .collapse_open
+            .get(&format!("{block_key}:0.5"))
+            .copied(),
+        Some(true),
+        "clicking collapse opens its body"
+    );
+
+    // Sort the revealed table by column 1 (ascending, then descending on second click).
+    let sort_btn = format!("ui-table-sort-{block_key}-0.5.0-1");
+    assert!(
+        rt.presented(&sort_btn).is_some(),
+        "table sort header appears once collapse opens"
+    );
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    click(&mut rt, &sort_btn);
+    assert_eq!(
+        rt.state
+            .thread
+            .ui
+            .table_sort
+            .get(&format!("{block_key}:0.5.0"))
+            .copied(),
+        Some((1, true))
+    );
+    click(&mut rt, &sort_btn);
+    assert_eq!(
+        rt.state
+            .thread
+            .ui
+            .table_sort
+            .get(&format!("{block_key}:0.5.0"))
+            .copied(),
+        Some((1, false))
+    );
+}

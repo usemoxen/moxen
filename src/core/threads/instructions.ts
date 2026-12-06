@@ -162,25 +162,34 @@ export const UI_BLOCK_EXAMPLE = JSON.stringify({
  * every session, like the image guidance it follows.
  */
 export const UI_BLOCK_GUIDANCE =
-  `When a reply is better as a layout than as markdown, put a fenced block tagged ${UI_BLOCK_LANGUAGE} in it, holding JSON; Moxen draws it in the theme's colours. ` +
-  "Use it only for what markdown cannot say: images side by side or compared, a part of a picture picked out, a chart, progress, a list of states. " +
-  "A single picture, a table and plain facts stay markdown. Keep the JSON exact: if it is not valid, or breaks a limit, the user sees it as code.\n\n" +
-  `{"v":${UI_BLOCK_VERSION},"root":NODE}. NODE is one of the following. In a row or column a node may carry "weight" (its share of the width), in a grid "span" (its columns).\n` +
-  `- {"type":"row"|"column","gap":0-4,"children":[NODE,...]}: a row shares the width and stacks when the pane is narrow.\n` +
+  `When a reply is better as a visual layout than as markdown, put a fenced block tagged ${UI_BLOCK_LANGUAGE} in it, holding JSON; Moxen renders it natively on both desktop and terminal without dropping information. ` +
+  "Use it only for what markdown cannot express well: image comparisons/annotations, charts, KPI metrics, structured diagrams, timelines, tabbed or collapsible summaries, or typed tables with bars/badges. " +
+  "A single picture, a plain table and plain prose stay markdown. Keep the JSON exact: if it is not valid, or breaks a limit, the user sees it as code.\n\n" +
+  `{"v":${UI_BLOCK_VERSION},"root":NODE}. NODE is one of the following. In a row or column a node may carry "weight", in a grid "span".\n` +
+  `- {"type":"row"|"column","gap":0-4,"children":[NODE,...]}: a row shares width and stacks when narrow.\n` +
   `- {"type":"grid","columns":1-${UI_BLOCK_LIMITS.columns},"children":[NODE,...]}\n` +
+  '- {"type":"card","title":"...","subtitle":"...","badge":{"label":"...","state":"done"},"children":[NODE,...]}\n' +
+  '- {"type":"callout","tone":"info|warn|danger|success","title":"...","text":"..."}\n' +
+  '- {"type":"tabs","active":0,"items":[{"label":"...","content":NODE},...]}\n' +
+  '- {"type":"collapse","title":"...","summary":"...","open":false,"children":[NODE,...]}\n' +
   '- {"type":"image","src":"/absolute/path.png","caption":"...","ops":[OP,...]}\n' +
-  '- {"type":"blend","mode":"overlay"|"difference","opacity":0-1,"a":IMAGE,"b":IMAGE,"caption":"..."}: b over a, or what differs between them.\n' +
+  '- {"type":"blend","mode":"overlay"|"difference"|"wipe","opacity":0-1,"a":IMAGE,"b":IMAGE,"caption":"..."}: overlay, diff, or interactive before/after wipe.\n' +
   '- {"type":"text","text":"..."} and {"type":"caption","text":"..."}\n' +
-  '- {"type":"chart","kind":"bar","title":"...","unit":"k","max":100,"bars":[{"label":"...","value":12,"color":"blue"},...]}\n' +
+  '- {"type":"chart","kind":"bar"|"stacked","title":"...","unit":"k","max":100,"bars":[{"label":"...","value":12,"color":"blue"},...]}\n' +
+  '- {"type":"chart","kind":"line"|"area","title":"...","unit":"ms","labels":["t1","t2"],"series":[{"label":"p95","color":"blue","values":[40,32]}]}\n' +
+  '- {"type":"metrics","title":"...","items":[{"label":"p95","value":"32 ms","delta":"-20%","tone":"green","spark":[48,41,36,32]}]}\n' +
   '- {"type":"progress","label":"Tests","value":0.42,"text":"38 of 90","color":"green"}: value is 0 to 1.\n' +
   '- {"type":"keyvalue","title":"...","rows":[{"key":"branch","value":"main"},...]}\n' +
-  `- {"type":"status","title":"...","rows":[{"label":"build","state":"${UI_STATES.join("|")}","note":"..."},...]}\n\n` +
+  `- {"type":"status","title":"...","rows":[{"label":"build","state":"${UI_STATES.join("|")}","note":"..."},...]}\n` +
+  `- {"type":"timeline","title":"...","items":[{"label":"Deploy","time":"12:04","state":"done","detail":"..."}]}\n` +
+  '- {"type":"graph","title":"...","direction":"lr|tb","nodes":[{"id":"a","label":"Client","group":"Edge","tone":"blue"}],"edges":[{"from":"a","to":"b","label":"WS"}]}\n' +
+  '- {"type":"table","title":"...","columns":[{"key":"name","label":"Model"},{"key":"ms","label":"p95","align":"right","bar":true,"unit":"ms"}],"rows":[{"name":"Neon","ms":42}]}\n\n' +
   "OP, in the order they apply, each reading the image as the one before left it, positions as fractions (0 to 1) of that image:\n" +
   '- {"op":"crop","x":0.5,"y":0,"w":0.5,"h":0.5}: also how you zoom in.\n' +
   '- {"op":"pad","aspect":1.5}: pads to a width over height, so pictures of different shapes line up.\n' +
   '- {"op":"annotate","shapes":[{"shape":"box"|"highlight","x":0,"y":0,"w":0.3,"h":0.2,"color":"red"},{"shape":"arrow","x1":0.9,"y1":0.9,"x2":0.6,"y2":0.6}]}\n' +
   `Colours: ${UI_COLORS.join(", ")} (red when left out).\n\n` +
-  `Limits: ${UI_BLOCK_LIMITS.images} images, ${UI_BLOCK_LIMITS.depth} levels of nesting, ${UI_BLOCK_LIMITS.children} children in a container, ${UI_BLOCK_LIMITS.bars} bars, ${UI_BLOCK_LIMITS.rows} rows, ${UI_BLOCK_LIMITS.shapes} shapes, ${UI_BLOCK_LIMITS.ops} operations per image. ` +
+  `Limits: ${UI_BLOCK_LIMITS.images} images, ${UI_BLOCK_LIMITS.depth} levels of nesting, ${UI_BLOCK_LIMITS.nodes} nodes, ${UI_BLOCK_LIMITS.children} children in a container, ${UI_BLOCK_LIMITS.bars} bars, ${UI_BLOCK_LIMITS.rows} rows, ${UI_BLOCK_LIMITS.shapes} shapes, ${UI_BLOCK_LIMITS.ops} operations per image. ` +
   "Images are files on this machine (png, jpg, gif or webp), written before you name them; no URLs. There is no text inside a picture: use captions. Example:\n" +
   `\`\`\`${UI_BLOCK_LANGUAGE}\n${UI_BLOCK_EXAMPLE}\n\`\`\``;
 

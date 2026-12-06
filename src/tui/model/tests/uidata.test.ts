@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { barCells, chartLayout, fit, formatValue, keyValueLayout, progressLayout, STATE_GLYPH, statusLayout } from "../uidata.js";
+import { barCells, chartLayout, fit, formatValue, graphLayers, keyValueLayout, progressLayout, sparkline, STATE_GLYPH, statusLayout } from "../uidata.js";
 
 describe("barCells", () => {
   it.each([
@@ -130,5 +130,35 @@ describe("statusLayout", () => {
   it("marks each of the five states with one cell, the marks the sidebar and the tasks panel use", () => {
     expect(Object.values(STATE_GLYPH).map((glyph) => [...glyph].length)).toEqual([1, 1, 1, 1, 1]);
     expect(STATE_GLYPH).toEqual({ live: "●", held: "○", broken: "!", next: "☐", done: "✓" });
+  });
+});
+
+describe("sparkline and graphLayers", () => {
+  it("maps numeric series to Unicode sparkline glyphs and handles flat series", () => {
+    expect(sparkline([0, 50, 100], 3)).toBe("▁▅█");
+    expect(sparkline([42, 42, 42], 3)).toBe("▄▄▄");
+    expect(sparkline([1, 2, 3, 4, 5, 6], 3)).toHaveLength(3);
+  });
+
+  it("layers directed graphs topologically and terminates on cycles", () => {
+    const layers = graphLayers(
+      [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }],
+      [
+        { from: "a", to: "b" },
+        { from: "a", to: "c" },
+        { from: "b", to: "d" },
+        { from: "c", to: "d" },
+      ],
+    );
+    expect(layers.map((layer) => layer.map((n) => n.id))).toEqual([["a"], ["b", "c"], ["d"]]);
+
+    const cyclic = graphLayers(
+      [{ id: "x" }, { id: "y" }],
+      [
+        { from: "x", to: "y" },
+        { from: "y", to: "x" },
+      ],
+    );
+    expect(cyclic.flat().map((n) => n.id).sort()).toEqual(["x", "y"]);
   });
 });

@@ -1717,4 +1717,6 @@ export const es: Catalog = {
   "research.picker.start": "Empezar",
   "research.picker.single": "Un solo investigador",
   "research.picker.keys": "←→ cambiar · ↑↓ fila · intro empieza · esc un solo investigador",
+  "uiblock.before": "Antes",
+  "uiblock.after": "Después",
 };

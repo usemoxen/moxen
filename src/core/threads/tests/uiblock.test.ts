@@ -214,3 +214,40 @@ describe("splitUiBlocks", () => {
     expect(splitUiBlocks(text)).toEqual([{ kind: "markdown", text }]);
   });
 });
+
+describe("rich retrocompatible moxen-ui primitives", () => {
+  it("parses stacked/line/area charts, metrics, wipe blend, card, callout, tabs, collapse, timeline, graph, and typed table", () => {
+    const rich = parseUiBlock(
+      block({
+        type: "column",
+        children: [
+          { type: "chart", kind: "stacked", title: "Context", unit: "k", bars: [{ label: "Tools", value: 98, color: "blue" }, { label: "System", value: 108, color: "green" }] },
+          { type: "chart", kind: "area", title: "Latency", unit: "ms", labels: ["t1", "t2", "t3"], series: [{ label: "p95", color: "blue", values: [42, 36, 29] }] },
+          { type: "metrics", title: "KPIs", items: [{ label: "p95", value: "29 ms", delta: "-31%", tone: "green", spark: [42, 36, 29] }] },
+          { type: "blend", mode: "wipe", a: image("/a.png"), b: image("/b.png"), caption: "Before vs after" },
+          { type: "callout", tone: "warn", title: "Heads up", text: "Cache cold on first frame." },
+          { type: "card", title: "Release", subtitle: "v0.3", badge: { label: "Ready", state: "done" }, children: [{ type: "text", text: "All checks green." }] },
+          { type: "tabs", active: 1, items: [{ label: "A", content: { type: "text", text: "one" } }, { label: "B", content: { type: "text", text: "two" } }] },
+          { type: "collapse", title: "Details", summary: "2 items", open: false, children: [{ type: "caption", text: "Hidden until opened" }] },
+          { type: "timeline", title: "Pipeline", items: [{ label: "Build", time: "12:00", state: "done", detail: "42s" }] },
+          { type: "graph", title: "Flow", direction: "lr", nodes: [{ id: "a", label: "Client", group: "UI", tone: "blue" }, { id: "b", label: "Server" }], edges: [{ from: "a", to: "b", label: "WS" }] },
+          {
+            type: "table",
+            title: "Benchmarks",
+            columns: [{ key: "name", label: "Model" }, { key: "ms", label: "p95", align: "right", bar: true, unit: "ms" }, { key: "st", label: "State" }],
+            rows: [{ name: "Neon", ms: 29, st: { label: "Live", state: "live" } }],
+          },
+        ],
+      }),
+    );
+    expect(rich).not.toBeNull();
+    expect(rich?.root.type).toBe("column");
+  });
+
+  it("rejects malformed rich primitives (dangling graph edge, invalid callout tone, bad tab index, short series)", () => {
+    expect(parseUiBlock(block({ type: "graph", nodes: [{ id: "a", label: "A" }], edges: [{ from: "a", to: "missing" }] }))).toBeNull();
+    expect(parseUiBlock(block({ type: "callout", tone: "purple", text: "nope" }))).toBeNull();
+    expect(parseUiBlock(block({ type: "tabs", active: 3, items: [{ label: "A", content: { type: "text", text: "x" } }] }))).toBeNull();
+    expect(parseUiBlock(block({ type: "chart", kind: "line", series: [{ label: "p95", values: [1] }] }))).toBeNull();
+  });
+});

@@ -1723,6 +1723,8 @@ export const en = {
   "research.picker.start": "Start",
   "research.picker.single": "One researcher instead",
   "research.picker.keys": "←→ change · ↑↓ row · enter start · esc one researcher",
+  "uiblock.before": "Before",
+  "uiblock.after": "After",
 } as const;
 
 export type Catalog = { readonly [K in keyof typeof en]: string };

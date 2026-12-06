@@ -145,3 +145,51 @@ export function statusLayout(labels: readonly string[], columns: number): Status
   const noteWidth = columns - 2 - labelWidth - 2;
   return { labelWidth, noteWidth: noteWidth >= 8 ? noteWidth : 0 };
 }
+
+const SPARK = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+
+/** Renders a sequence of numbers as a Unicode block sparkline, resampled to at most `width` cells. */
+export function sparkline(values: readonly number[], width = values.length, minBound?: number, maxBound?: number): string {
+  if (values.length === 0 || width < 1) return "";
+  const count = Math.min(values.length, width);
+  const sampled: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const idx = count === 1 ? 0 : Math.round((i * (values.length - 1)) / (count - 1));
+    sampled.push(values[idx]!);
+  }
+  const lo = minBound ?? Math.min(...sampled);
+  const hi = maxBound ?? Math.max(...sampled);
+  const span = hi - lo;
+  return sampled
+    .map((v) => {
+      if (!(span > 0)) return SPARK[3]!;
+      const norm = Math.max(0, Math.min(1, (v - lo) / span));
+      return SPARK[Math.round(norm * (SPARK.length - 1))]!;
+    })
+    .join("");
+}
+
+/** Topological rank layers for a directed graph (handles cycles gracefully via bounded longest-path relaxation). */
+export function graphLayers<N extends { id: string }>(nodes: readonly N[], edges: readonly { from: string; to: string }[]): N[][] {
+  const rank = new Map<string, number>();
+  for (const n of nodes) rank.set(n.id, 0);
+  const maxRank = Math.max(0, nodes.length - 1);
+  for (let pass = 0; pass < nodes.length; pass++) {
+    let changed = false;
+    for (const e of edges) {
+      const next = Math.min(maxRank, (rank.get(e.from) ?? 0) + 1);
+      if (next > (rank.get(e.to) ?? 0)) {
+        rank.set(e.to, next);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  const layers: N[][] = [];
+  for (const n of nodes) {
+    const r = rank.get(n.id) ?? 0;
+    while (layers.length <= r) layers.push([]);
+    layers[r]!.push(n);
+  }
+  return layers.filter((layer) => layer.length > 0);
+}

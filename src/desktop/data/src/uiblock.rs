@@ -1,7 +1,11 @@
-//! Pure, total parser and image-operation pipeline for `moxen-ui` blocks,
-//! matching `src/core/threads/uiblock.ts` and `src/tui/model/imageops.ts`.
+//! Pure, total parser, image-operation pipeline, and vector chart/sparkline
+//! rasterizers for `moxen-ui` blocks, matching `src/core/threads/uiblock.ts`
+//! and `src/tui/model/imageops.ts`.
 
-use std::io::Cursor;
+use std::{
+    collections::{HashMap, HashSet},
+    io::Cursor,
+};
 
 use serde_json::Value;
 
@@ -19,7 +23,15 @@ pub const MAX_COLUMNS: usize = 6;
 pub const MAX_OPS: usize = 8;
 pub const MAX_SHAPES: usize = 12;
 pub const MAX_BARS: usize = 16;
+pub const MAX_SERIES: usize = 6;
+pub const MAX_POINTS: usize = 60;
 pub const MAX_ROWS: usize = 30;
+pub const MAX_TABLE_COLUMNS: usize = 8;
+pub const MAX_TABS: usize = 8;
+pub const MAX_METRICS: usize = 12;
+pub const MAX_SPARK: usize = 32;
+pub const MAX_GRAPH_NODES: usize = 20;
+pub const MAX_GRAPH_EDGES: usize = 40;
 pub const MAX_LABEL: usize = 160;
 pub const MAX_TEXT: usize = 2_000;
 
@@ -83,6 +95,26 @@ impl UiState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UiCalloutTone {
+    Info,
+    Warn,
+    Danger,
+    Success,
+}
+
+impl UiCalloutTone {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "info" => Some(Self::Info),
+            "warn" => Some(Self::Warn),
+            "danger" => Some(Self::Danger),
+            "success" => Some(Self::Success),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiShape {
     Box {
@@ -134,6 +166,7 @@ pub struct UiImage {
 pub enum BlendMode {
     Overlay,
     Difference,
+    Wipe,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +174,85 @@ pub struct UiBar {
     pub label: String,
     pub value: f64,
     pub color: Option<UiColor>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiSeries {
+    pub label: String,
+    pub values: Vec<f64>,
+    pub color: Option<UiColor>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiMetric {
+    pub label: String,
+    pub value: String,
+    pub delta: Option<String>,
+    pub tone: Option<UiColor>,
+    pub spark: Option<Vec<f64>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiBadge {
+    pub label: String,
+    pub state: UiState,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiTabItem {
+    pub label: String,
+    pub content: UiNode,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiTimelineItem {
+    pub label: String,
+    pub state: UiState,
+    pub time: Option<String>,
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphDirection {
+    Lr,
+    Tb,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiGraphNode {
+    pub id: String,
+    pub label: String,
+    pub group: Option<String>,
+    pub tone: Option<UiColor>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiGraphEdge {
+    pub from: String,
+    pub to: String,
+    pub label: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableAlign {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiTableColumn {
+    pub key: String,
+    pub label: String,
+    pub align: TableAlign,
+    pub bar: bool,
+    pub unit: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiTableCell {
+    Text(String),
+    Number(f64),
+    Badge(UiBadge),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -193,10 +305,21 @@ pub enum UiNode {
     },
     ChartBar {
         base: UiBase,
+        stacked: bool,
         title: Option<String>,
         unit: Option<String>,
         max: Option<f64>,
         bars: Vec<UiBar>,
+    },
+    ChartSeries {
+        base: UiBase,
+        area: bool,
+        title: Option<String>,
+        unit: Option<String>,
+        min: Option<f64>,
+        max: Option<f64>,
+        labels: Option<Vec<String>>,
+        series: Vec<UiSeries>,
     },
     Progress {
         base: UiBase,
@@ -215,6 +338,54 @@ pub enum UiNode {
         title: Option<String>,
         rows: Vec<UiStatusRow>,
     },
+    Metrics {
+        base: UiBase,
+        title: Option<String>,
+        items: Vec<UiMetric>,
+    },
+    Card {
+        base: UiBase,
+        title: Option<String>,
+        subtitle: Option<String>,
+        badge: Option<UiBadge>,
+        children: Vec<UiNode>,
+    },
+    Callout {
+        base: UiBase,
+        tone: UiCalloutTone,
+        title: Option<String>,
+        text: String,
+    },
+    Tabs {
+        base: UiBase,
+        active: usize,
+        items: Vec<UiTabItem>,
+    },
+    Collapse {
+        base: UiBase,
+        title: String,
+        summary: Option<String>,
+        open: bool,
+        children: Vec<UiNode>,
+    },
+    Timeline {
+        base: UiBase,
+        title: Option<String>,
+        items: Vec<UiTimelineItem>,
+    },
+    Graph {
+        base: UiBase,
+        title: Option<String>,
+        direction: GraphDirection,
+        nodes: Vec<UiGraphNode>,
+        edges: Vec<UiGraphEdge>,
+    },
+    Table {
+        base: UiBase,
+        title: Option<String>,
+        columns: Vec<UiTableColumn>,
+        rows: Vec<HashMap<String, UiTableCell>>,
+    },
 }
 
 impl UiNode {
@@ -227,9 +398,18 @@ impl UiNode {
             | Self::Text { base, .. }
             | Self::Caption { base, .. }
             | Self::ChartBar { base, .. }
+            | Self::ChartSeries { base, .. }
             | Self::Progress { base, .. }
             | Self::KeyValue { base, .. }
-            | Self::Status { base, .. } => *base,
+            | Self::Status { base, .. }
+            | Self::Metrics { base, .. }
+            | Self::Card { base, .. }
+            | Self::Callout { base, .. }
+            | Self::Tabs { base, .. }
+            | Self::Collapse { base, .. }
+            | Self::Timeline { base, .. }
+            | Self::Graph { base, .. }
+            | Self::Table { base, .. } => *base,
             Self::Image(img) => img.base,
         }
     }
@@ -334,12 +514,22 @@ fn parse_fraction(value: Option<&Value>) -> Option<f64> {
     Some(n)
 }
 
-fn parse_amount(value: Option<&Value>) -> Option<f64> {
+fn parse_finite(value: Option<&Value>) -> Option<f64> {
     let n = value?.as_f64()?;
-    if !n.is_finite() || n < 0.0 {
+    n.is_finite().then_some(n)
+}
+
+fn parse_amount(value: Option<&Value>) -> Option<f64> {
+    let n = parse_finite(value)?;
+    (n >= 0.0).then_some(n)
+}
+
+fn parse_number_series(value: Option<&Value>, min_len: usize, max_len: usize) -> Option<Vec<f64>> {
+    let arr = value?.as_array()?;
+    if arr.len() < min_len || arr.len() > max_len {
         return None;
     }
-    Some(n)
+    arr.iter().map(|v| parse_finite(Some(v))).collect()
 }
 
 fn parse_color(value: Option<&Value>) -> Option<UiColor> {
@@ -354,6 +544,34 @@ fn parse_optional_color(value: Option<&Value>) -> Option<Option<UiColor>> {
         None => Some(None),
         Some(v) => Some(Some(UiColor::parse(v.as_str()?)?)),
     }
+}
+
+fn parse_badge(value: Option<&Value>) -> Option<Option<UiBadge>> {
+    let Some(v) = value else {
+        return Some(None);
+    };
+    let obj = v.as_object()?;
+    Some(Some(UiBadge {
+        label: parse_label(obj.get("label"), true)?,
+        state: UiState::parse(obj.get("state")?.as_str()?)?,
+    }))
+}
+
+fn parse_table_cell(value: &Value) -> Option<UiTableCell> {
+    if let Some(s) = value.as_str() {
+        if s.chars().count() > MAX_TEXT {
+            return None;
+        }
+        return Some(UiTableCell::Text(s.to_string()));
+    }
+    if let Some(n) = value.as_f64() {
+        return n.is_finite().then_some(UiTableCell::Number(n));
+    }
+    let obj = value.as_object()?;
+    Some(UiTableCell::Badge(UiBadge {
+        label: parse_label(obj.get("label"), true)?,
+        state: UiState::parse(obj.get("state")?.as_str()?)?,
+    }))
 }
 
 fn parse_shape(value: &Value) -> Option<UiShape> {
@@ -525,6 +743,7 @@ fn parse_node(value: &Value, depth: usize, count: &mut Count) -> Option<UiNode> 
             let mode = match obj.get("mode")?.as_str()? {
                 "overlay" => BlendMode::Overlay,
                 "difference" => BlendMode::Difference,
+                "wipe" => BlendMode::Wipe,
                 _ => return None,
             };
             let opacity = match obj.get("opacity") {
@@ -558,41 +777,96 @@ fn parse_node(value: &Value, depth: usize, count: &mut Count) -> Option<UiNode> 
             base,
             text: parse_text(obj.get("text"), true)?,
         }),
-        "chart" => {
-            if obj.get("kind")?.as_str()? != "bar" {
-                return None;
-            }
-            let arr = obj.get("bars")?.as_array()?;
-            if arr.is_empty() || arr.len() > MAX_BARS {
-                return None;
-            }
-            let mut bars = Vec::with_capacity(arr.len());
-            for entry in arr {
-                let row = entry.as_object()?;
-                bars.push(UiBar {
-                    label: parse_label(row.get("label"), true)?,
-                    value: parse_amount(row.get("value"))?,
-                    color: parse_optional_color(row.get("color"))?,
-                });
-            }
-            let max = match obj.get("max") {
-                None => None,
-                Some(v) => {
-                    let n = parse_amount(Some(v))?;
-                    if n <= 0.0 {
-                        return None;
-                    }
-                    Some(n)
+        "chart" => match obj.get("kind")?.as_str()? {
+            "bar" | "stacked" => {
+                let stacked = obj.get("kind")?.as_str()? == "stacked";
+                let arr = obj.get("bars")?.as_array()?;
+                if arr.is_empty() || arr.len() > MAX_BARS {
+                    return None;
                 }
-            };
-            Some(UiNode::ChartBar {
-                base,
-                title: parse_optional_label(obj.get("title"))?,
-                unit: parse_optional_label(obj.get("unit"))?,
-                max,
-                bars,
-            })
-        }
+                let mut bars = Vec::with_capacity(arr.len());
+                for entry in arr {
+                    let row = entry.as_object()?;
+                    bars.push(UiBar {
+                        label: parse_label(row.get("label"), true)?,
+                        value: parse_amount(row.get("value"))?,
+                        color: parse_optional_color(row.get("color"))?,
+                    });
+                }
+                let max = match obj.get("max") {
+                    None => None,
+                    Some(v) => {
+                        let n = parse_amount(Some(v))?;
+                        if n <= 0.0 {
+                            return None;
+                        }
+                        Some(n)
+                    }
+                };
+                Some(UiNode::ChartBar {
+                    base,
+                    stacked,
+                    title: parse_optional_label(obj.get("title"))?,
+                    unit: parse_optional_label(obj.get("unit"))?,
+                    max,
+                    bars,
+                })
+            }
+            "line" | "area" => {
+                let area = obj.get("kind")?.as_str()? == "area";
+                let arr = obj.get("series")?.as_array()?;
+                if arr.is_empty() || arr.len() > MAX_SERIES {
+                    return None;
+                }
+                let mut series = Vec::with_capacity(arr.len());
+                for entry in arr {
+                    let row = entry.as_object()?;
+                    series.push(UiSeries {
+                        label: parse_label(row.get("label"), true)?,
+                        values: parse_number_series(row.get("values"), 2, MAX_POINTS)?,
+                        color: parse_optional_color(row.get("color"))?,
+                    });
+                }
+                let labels = match obj.get("labels") {
+                    None => None,
+                    Some(v) => {
+                        let arr = v.as_array()?;
+                        if arr.len() > MAX_POINTS {
+                            return None;
+                        }
+                        let mut out = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            out.push(parse_label(Some(item), true)?);
+                        }
+                        Some(out)
+                    }
+                };
+                let min = match obj.get("min") {
+                    None => None,
+                    Some(v) => Some(parse_finite(Some(v))?),
+                };
+                let max = match obj.get("max") {
+                    None => None,
+                    Some(v) => Some(parse_finite(Some(v))?),
+                };
+                if let (Some(lo), Some(hi)) = (min, max)
+                    && hi <= lo
+                {
+                    return None;
+                }
+                Some(UiNode::ChartSeries {
+                    base,
+                    area,
+                    title: parse_optional_label(obj.get("title"))?,
+                    unit: parse_optional_label(obj.get("unit"))?,
+                    min,
+                    max,
+                    labels,
+                    series,
+                })
+            }
+            _ => None,
+        },
         "progress" => Some(UiNode::Progress {
             base,
             label: parse_label(obj.get("label"), true)?,
@@ -636,6 +910,220 @@ fn parse_node(value: &Value, depth: usize, count: &mut Count) -> Option<UiNode> 
             Some(UiNode::Status {
                 base,
                 title: parse_optional_label(obj.get("title"))?,
+                rows,
+            })
+        }
+        "metrics" => {
+            let arr = obj.get("items")?.as_array()?;
+            if arr.is_empty() || arr.len() > MAX_METRICS {
+                return None;
+            }
+            let mut items = Vec::with_capacity(arr.len());
+            for entry in arr {
+                let row = entry.as_object()?;
+                let spark = match row.get("spark") {
+                    None => None,
+                    Some(v) => Some(parse_number_series(Some(v), 2, MAX_SPARK)?),
+                };
+                items.push(UiMetric {
+                    label: parse_label(row.get("label"), true)?,
+                    value: parse_label(row.get("value"), true)?,
+                    delta: parse_optional_label(row.get("delta"))?,
+                    tone: parse_optional_color(row.get("tone"))?,
+                    spark,
+                });
+            }
+            Some(UiNode::Metrics {
+                base,
+                title: parse_optional_label(obj.get("title"))?,
+                items,
+            })
+        }
+        "card" => Some(UiNode::Card {
+            base,
+            title: parse_optional_label(obj.get("title"))?,
+            subtitle: parse_optional_label(obj.get("subtitle"))?,
+            badge: parse_badge(obj.get("badge"))?,
+            children: parse_children(obj, depth, count)?,
+        }),
+        "callout" => Some(UiNode::Callout {
+            base,
+            tone: UiCalloutTone::parse(obj.get("tone")?.as_str()?)?,
+            title: parse_optional_label(obj.get("title"))?,
+            text: parse_text(obj.get("text"), true)?,
+        }),
+        "tabs" => {
+            if depth >= MAX_DEPTH {
+                return None;
+            }
+            let arr = obj.get("items")?.as_array()?;
+            if arr.is_empty() || arr.len() > MAX_TABS {
+                return None;
+            }
+            let mut items = Vec::with_capacity(arr.len());
+            for entry in arr {
+                let row = entry.as_object()?;
+                items.push(UiTabItem {
+                    label: parse_label(row.get("label"), true)?,
+                    content: parse_node(row.get("content")?, depth + 1, count)?,
+                });
+            }
+            let active = parse_whole(obj.get("active"), 0, items.len() - 1, 0)?;
+            Some(UiNode::Tabs {
+                base,
+                active,
+                items,
+            })
+        }
+        "collapse" => {
+            let open = match obj.get("open") {
+                None => false,
+                Some(v) => v.as_bool()?,
+            };
+            Some(UiNode::Collapse {
+                base,
+                title: parse_label(obj.get("title"), true)?,
+                summary: parse_optional_label(obj.get("summary"))?,
+                open,
+                children: parse_children(obj, depth, count)?,
+            })
+        }
+        "timeline" => {
+            let arr = obj.get("items")?.as_array()?;
+            if arr.is_empty() || arr.len() > MAX_ROWS {
+                return None;
+            }
+            let mut items = Vec::with_capacity(arr.len());
+            for entry in arr {
+                let row = entry.as_object()?;
+                let detail = match row.get("detail") {
+                    None => None,
+                    Some(v) => {
+                        let s = parse_text(Some(v), true)?;
+                        if s.is_empty() { None } else { Some(s) }
+                    }
+                };
+                items.push(UiTimelineItem {
+                    label: parse_label(row.get("label"), true)?,
+                    state: UiState::parse(row.get("state")?.as_str()?)?,
+                    time: parse_optional_label(row.get("time"))?,
+                    detail,
+                });
+            }
+            Some(UiNode::Timeline {
+                base,
+                title: parse_optional_label(obj.get("title"))?,
+                items,
+            })
+        }
+        "graph" => {
+            let direction = match obj.get("direction") {
+                None => GraphDirection::Lr,
+                Some(v) => match v.as_str()? {
+                    "lr" => GraphDirection::Lr,
+                    "tb" => GraphDirection::Tb,
+                    _ => return None,
+                },
+            };
+            let arr = obj.get("nodes")?.as_array()?;
+            if arr.is_empty() || arr.len() > MAX_GRAPH_NODES {
+                return None;
+            }
+            let mut ids = HashSet::new();
+            let mut nodes = Vec::with_capacity(arr.len());
+            for entry in arr {
+                let row = entry.as_object()?;
+                let id = parse_label(row.get("id"), true)?;
+                if !ids.insert(id.clone()) {
+                    return None;
+                }
+                nodes.push(UiGraphNode {
+                    id,
+                    label: parse_label(row.get("label"), true)?,
+                    group: parse_optional_label(row.get("group"))?,
+                    tone: parse_optional_color(row.get("tone"))?,
+                });
+            }
+            let mut edges = Vec::new();
+            if let Some(raw_edges) = obj.get("edges") {
+                let arr = raw_edges.as_array()?;
+                if arr.len() > MAX_GRAPH_EDGES {
+                    return None;
+                }
+                for entry in arr {
+                    let row = entry.as_object()?;
+                    let from = parse_label(row.get("from"), true)?;
+                    let to = parse_label(row.get("to"), true)?;
+                    if !ids.contains(&from) || !ids.contains(&to) {
+                        return None;
+                    }
+                    edges.push(UiGraphEdge {
+                        from,
+                        to,
+                        label: parse_optional_label(row.get("label"))?,
+                    });
+                }
+            }
+            Some(UiNode::Graph {
+                base,
+                title: parse_optional_label(obj.get("title"))?,
+                direction,
+                nodes,
+                edges,
+            })
+        }
+        "table" => {
+            let col_arr = obj.get("columns")?.as_array()?;
+            if col_arr.is_empty() || col_arr.len() > MAX_TABLE_COLUMNS {
+                return None;
+            }
+            let mut seen = HashSet::new();
+            let mut columns = Vec::with_capacity(col_arr.len());
+            for entry in col_arr {
+                let row = entry.as_object()?;
+                let key = parse_label(row.get("key"), true)?;
+                if !seen.insert(key.clone()) {
+                    return None;
+                }
+                let align = match row.get("align") {
+                    None => TableAlign::Left,
+                    Some(v) => match v.as_str()? {
+                        "left" => TableAlign::Left,
+                        "right" => TableAlign::Right,
+                        _ => return None,
+                    },
+                };
+                let bar = match row.get("bar") {
+                    None => false,
+                    Some(v) => v.as_bool()?,
+                };
+                columns.push(UiTableColumn {
+                    key,
+                    label: parse_label(row.get("label"), true)?,
+                    align,
+                    bar,
+                    unit: parse_optional_label(row.get("unit"))?,
+                });
+            }
+            let row_arr = obj.get("rows")?.as_array()?;
+            if row_arr.is_empty() || row_arr.len() > MAX_ROWS {
+                return None;
+            }
+            let mut rows = Vec::with_capacity(row_arr.len());
+            for entry in row_arr {
+                let obj = entry.as_object()?;
+                let mut cells = HashMap::new();
+                for col in &columns {
+                    if let Some(v) = obj.get(&col.key) {
+                        cells.insert(col.key.clone(), parse_table_cell(v)?);
+                    }
+                }
+                rows.push(cells);
+            }
+            Some(UiNode::Table {
+                base,
+                title: parse_optional_label(obj.get("title"))?,
+                columns,
                 rows,
             })
         }
@@ -691,7 +1179,6 @@ fn is_closing_fence(line: &str, ch: char, min_len: usize) -> bool {
 }
 
 /// Splits a reply into markdown segments and valid `moxen-ui` blocks in order.
-/// Invalid or unclosed fences remain markdown verbatim.
 pub fn split_ui_blocks(source: &str) -> Vec<UiSegment> {
     if !source.contains(UI_BLOCK_LANGUAGE) {
         return vec![UiSegment::Markdown(source.to_string())];
@@ -736,15 +1223,22 @@ pub fn split_ui_blocks(source: &str) -> Vec<UiSegment> {
     segments
 }
 
-/// Collects every local image path referenced inside a `moxen-ui` block.
+/// Collects every local image path referenced anywhere inside a `moxen-ui` block.
 pub fn collect_image_paths(block: &UiBlock) -> Vec<String> {
     fn walk(node: &UiNode, out: &mut Vec<String>) {
         match node {
             UiNode::Row { children, .. }
             | UiNode::Column { children, .. }
-            | UiNode::Grid { children, .. } => {
+            | UiNode::Grid { children, .. }
+            | UiNode::Card { children, .. }
+            | UiNode::Collapse { children, .. } => {
                 for child in children {
                     walk(child, out);
+                }
+            }
+            UiNode::Tabs { items, .. } => {
+                for tab in items {
+                    walk(&tab.content, out);
                 }
             }
             UiNode::Image(img) => out.push(img.src.clone()),
@@ -760,7 +1254,39 @@ pub fn collect_image_paths(block: &UiBlock) -> Vec<String> {
     out
 }
 
-/// Processed RGBA image output from `apply_ops` / `blend_images`.
+/// Topological rank layers for a directed graph (handles cycles via bounded
+/// longest-path relaxation, matching `src/tui/model/uidata.ts:graphLayers`).
+pub fn graph_layers(nodes: &[UiGraphNode], edges: &[UiGraphEdge]) -> Vec<Vec<usize>> {
+    let mut rank: HashMap<&str, usize> = nodes.iter().map(|n| (n.id.as_str(), 0)).collect();
+    let max_rank = nodes.len().saturating_sub(1);
+    for _ in 0..nodes.len() {
+        let mut changed = false;
+        for edge in edges {
+            let next = (rank.get(edge.from.as_str()).copied().unwrap_or(0) + 1).min(max_rank);
+            if let Some(slot) = rank.get_mut(edge.to.as_str())
+                && next > *slot
+            {
+                *slot = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut layers: Vec<Vec<usize>> = Vec::new();
+    for (idx, node) in nodes.iter().enumerate() {
+        let r = rank.get(node.id.as_str()).copied().unwrap_or(0);
+        if layers.len() <= r {
+            layers.resize_with(r + 1, Vec::new);
+        }
+        layers[r].push(idx);
+    }
+    layers.into_iter().filter(|l| !l.is_empty()).collect()
+}
+
+/// Processed RGBA image output from `apply_ops`, `blend_images`, `wipe_images`,
+/// or chart/sparkline rasterizers.
 #[derive(Clone, Debug)]
 pub struct ProcessedImage {
     pub width: u32,
@@ -953,12 +1479,12 @@ pub fn apply_ops(image: &Image, ops: &[UiOp]) -> Option<ProcessedImage> {
     })
 }
 
-/// Blends two processed images (`Overlay` or `Difference`, matching TUI `blendLoaded`).
+/// Blends two processed images (`Overlay`, `Difference`, or `Wipe` at `split`).
 pub fn blend_images(
     a: &ProcessedImage,
     b: &ProcessedImage,
     mode: BlendMode,
-    opacity: f64,
+    param: f64,
 ) -> Option<ProcessedImage> {
     let img_a = ::image::RgbaImage::from_raw(a.width, a.height, a.rgba.clone())?;
     let img_b_raw = ::image::RgbaImage::from_raw(b.width, b.height, b.rgba.clone())?;
@@ -973,26 +1499,37 @@ pub fn blend_images(
         img_b_raw
     };
     let mut out = img_a;
-    let alpha = opacity.clamp(0.0, 1.0) as f32;
-    for (pa, pb) in out.pixels_mut().zip(img_b.pixels()) {
-        match mode {
-            BlendMode::Overlay => {
-                let over = (pb[3] as f32 / 255.0) * alpha;
-                let below = pa[3] as f32 / 255.0;
-                let out_a = over + below * (1.0 - over);
-                if out_a > 0.0 {
-                    for c in 0..3 {
-                        let v = (pb[c] as f32 * over + pa[c] as f32 * below * (1.0 - over)) / out_a;
-                        pa[c] = v.round().clamp(0.0, 255.0) as u8;
+    let w = out.width();
+    let split_x = ((param.clamp(0.0, 1.0) * w as f64).round() as u32).min(w);
+    let alpha = param.clamp(0.0, 1.0) as f32;
+    for (y, row_b) in img_b.rows().enumerate() {
+        for (x, pb) in row_b.enumerate() {
+            let pa = out.get_pixel_mut(x as u32, y as u32);
+            match mode {
+                BlendMode::Overlay => {
+                    let over = (pb[3] as f32 / 255.0) * alpha;
+                    let below = pa[3] as f32 / 255.0;
+                    let out_a = over + below * (1.0 - over);
+                    if out_a > 0.0 {
+                        for c in 0..3 {
+                            let v =
+                                (pb[c] as f32 * over + pa[c] as f32 * below * (1.0 - over)) / out_a;
+                            pa[c] = v.round().clamp(0.0, 255.0) as u8;
+                        }
+                        pa[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
                     }
-                    pa[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
                 }
-            }
-            BlendMode::Difference => {
-                for c in 0..3 {
-                    pa[c] = pa[c].abs_diff(pb[c]);
+                BlendMode::Difference => {
+                    for c in 0..3 {
+                        pa[c] = pa[c].abs_diff(pb[c]);
+                    }
+                    pa[3] = 255;
                 }
-                pa[3] = 255;
+                BlendMode::Wipe => {
+                    if x as u32 >= split_x {
+                        *pa = *pb;
+                    }
+                }
             }
         }
     }
@@ -1002,6 +1539,196 @@ pub fn blend_images(
         height: out.height(),
         rgba: out.into_raw(),
     })
+}
+
+fn draw_aa_segment(
+    img: &mut ::image::RgbaImage,
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    radius: f32,
+    rgb: [u8; 3],
+) {
+    let min_x = (ax.min(bx) - radius - 1.0).floor().max(0.0) as i32;
+    let max_x = (ax.max(bx) + radius + 1.0)
+        .ceil()
+        .min(img.width() as f32 - 1.0) as i32;
+    let min_y = (ay.min(by) - radius - 1.0).floor().max(0.0) as i32;
+    let max_y = (ay.max(by) + radius + 1.0)
+        .ceil()
+        .min(img.height() as f32 - 1.0) as i32;
+    let dx = bx - ax;
+    let dy = by - ay;
+    let len2 = dx * dx + dy * dy;
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let t = if len2 > 1e-6 {
+                (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let cx = ax + dx * t;
+            let cy = ay + dy * t;
+            let dist = (px - cx).hypot(py - cy);
+            let cov = (radius + 0.75 - dist).clamp(0.0, 1.0);
+            if cov > 0.01 {
+                composite_over(img, x, y, rgb, (cov * 255.0).round() as u8);
+            }
+        }
+    }
+}
+
+fn draw_aa_disc(img: &mut ::image::RgbaImage, cx: f32, cy: f32, radius: f32, rgb: [u8; 3]) {
+    let min_x = (cx - radius - 1.0).floor().max(0.0) as i32;
+    let max_x = (cx + radius + 1.0).ceil().min(img.width() as f32 - 1.0) as i32;
+    let min_y = (cy - radius - 1.0).floor().max(0.0) as i32;
+    let max_y = (cy + radius + 1.0).ceil().min(img.height() as f32 - 1.0) as i32;
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let dist = ((x as f32 + 0.5) - cx).hypot((y as f32 + 0.5) - cy);
+            let cov = (radius + 0.75 - dist).clamp(0.0, 1.0);
+            if cov > 0.01 {
+                composite_over(img, x, y, rgb, (cov * 255.0).round() as u8);
+            }
+        }
+    }
+}
+
+/// Renders an antialiased multi-series line/area chart into an RGBA buffer.
+pub fn raster_series_chart(
+    width: u32,
+    height: u32,
+    series: &[([u8; 3], &[f64])],
+    area: bool,
+    min: f64,
+    max: f64,
+    grid_rgb: [u8; 3],
+) -> ProcessedImage {
+    let w = width.max(64);
+    let h = height.max(48);
+    let mut img = ::image::RgbaImage::from_pixel(w, h, ::image::Rgba([0, 0, 0, 0]));
+    let pad_x = 12.0_f32;
+    let pad_y = 14.0_f32;
+    let plot_w = (w as f32 - pad_x * 2.0).max(1.0);
+    let plot_h = (h as f32 - pad_y * 2.0).max(1.0);
+    let bottom = pad_y + plot_h;
+    // Four crisp horizontal gridlines.
+    for step in 0..=3 {
+        let gy = (pad_y + plot_h * (step as f32 / 3.0)).round() as i32;
+        for x in (pad_x as i32)..((pad_x + plot_w) as i32) {
+            composite_over(&mut img, x, gy, grid_rgb, 36);
+        }
+    }
+    let span = (max - min).max(1e-9);
+    for &(rgb, values) in series {
+        if values.len() < 2 {
+            continue;
+        }
+        let pts: Vec<(f32, f32)> = values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                let x = pad_x + plot_w * (i as f32 / (values.len() - 1) as f32);
+                let norm = ((v - min) / span).clamp(0.0, 1.0) as f32;
+                let y = bottom - norm * plot_h;
+                (x, y)
+            })
+            .collect();
+        if area {
+            for seg in pts.windows(2) {
+                let (x0, y0) = seg[0];
+                let (x1, y1) = seg[1];
+                let xi0 = x0.floor().max(0.0) as i32;
+                let xi1 = x1.ceil().min(w as f32 - 1.0) as i32;
+                for x in xi0..=xi1 {
+                    let t = if (x1 - x0).abs() > 1e-4 {
+                        ((x as f32 - x0) / (x1 - x0)).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let top_y = (y0 + (y1 - y0) * t).round() as i32;
+                    let bot_y = bottom.round() as i32;
+                    let total_h = (bot_y - top_y).max(1) as f32;
+                    for y in top_y.max(0)..bot_y.min(h as i32) {
+                        let fade = 1.0 - ((y - top_y) as f32 / total_h);
+                        let alpha = (fade * 58.0 + 10.0).round() as u8;
+                        composite_over(&mut img, x, y, rgb, alpha);
+                    }
+                }
+            }
+        }
+        for seg in pts.windows(2) {
+            draw_aa_segment(&mut img, seg[0].0, seg[0].1, seg[1].0, seg[1].1, 2.2, rgb);
+        }
+        if pts.len() <= 24 {
+            for &(px, py) in &pts {
+                draw_aa_disc(&mut img, px, py, 3.6, rgb);
+            }
+        }
+    }
+    ProcessedImage {
+        width: w,
+        height: h,
+        rgba: img.into_raw(),
+    }
+}
+
+/// Renders an antialiased mini sparkline curve with subtle translucent fill.
+pub fn raster_sparkline(width: u32, height: u32, values: &[f64], rgb: [u8; 3]) -> ProcessedImage {
+    let w = width.max(24);
+    let h = height.max(16);
+    let mut img = ::image::RgbaImage::from_pixel(w, h, ::image::Rgba([0, 0, 0, 0]));
+    if values.len() < 2 {
+        return ProcessedImage {
+            width: w,
+            height: h,
+            rgba: img.into_raw(),
+        };
+    }
+    let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let span = (hi - lo).max(1e-9);
+    let pad = 4.0_f32;
+    let pw = (w as f32 - pad * 2.0).max(1.0);
+    let ph = (h as f32 - pad * 2.0).max(1.0);
+    let bottom = pad + ph;
+    let pts: Vec<(f32, f32)> = values
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            let x = pad + pw * (i as f32 / (values.len() - 1) as f32);
+            let norm = if (hi - lo).abs() < 1e-9 {
+                0.5
+            } else {
+                ((v - lo) / span).clamp(0.0, 1.0) as f32
+            };
+            (x, bottom - norm * ph)
+        })
+        .collect();
+    for seg in pts.windows(2) {
+        let (x0, y0) = seg[0];
+        let (x1, y1) = seg[1];
+        for x in (x0.floor().max(0.0) as i32)..=(x1.ceil().min(w as f32 - 1.0) as i32) {
+            let t = if (x1 - x0).abs() > 1e-4 {
+                ((x as f32 - x0) / (x1 - x0)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let top_y = (y0 + (y1 - y0) * t).round() as i32;
+            for y in top_y.max(0)..(bottom.round() as i32).min(h as i32) {
+                composite_over(&mut img, x, y, rgb, 32);
+            }
+        }
+        draw_aa_segment(&mut img, x0, y0, x1, y1, 1.8, rgb);
+    }
+    ProcessedImage {
+        width: w,
+        height: h,
+        rgba: img.into_raw(),
+    }
 }
 
 #[cfg(test)]
@@ -1027,21 +1754,54 @@ After."#;
     }
 
     #[test]
+    fn parses_all_rich_retrocompatible_primitives_and_collects_nested_images() {
+        let json = r#"{
+          "v": 1,
+          "root": {
+            "type": "column",
+            "children": [
+              {"type":"chart","kind":"stacked","title":"Budget","bars":[{"label":"A","value":60,"color":"blue"},{"label":"B","value":40,"color":"green"}]},
+              {"type":"chart","kind":"area","title":"Latency","unit":"ms","labels":["t1","t2","t3"],"series":[{"label":"p95","color":"blue","values":[45,38,31]}]},
+              {"type":"metrics","items":[{"label":"p95","value":"31 ms","delta":"-31%","tone":"green","spark":[45,38,31]}]},
+              {"type":"blend","mode":"wipe","a":{"type":"image","src":"/tmp/a.png"},"b":{"type":"image","src":"/tmp/b.png"}},
+              {"type":"callout","tone":"info","title":"Note","text":"Rendered natively on both clients."},
+              {"type":"card","title":"Summary","badge":{"label":"OK","state":"done"},"children":[{"type":"tabs","items":[{"label":"Tab 1","content":{"type":"image","src":"/tmp/c.png"}}]}]},
+              {"type":"collapse","title":"More","children":[{"type":"timeline","items":[{"label":"Step 1","time":"12:00","state":"done","detail":"Passed"}]}]},
+              {"type":"graph","direction":"lr","nodes":[{"id":"a","label":"Client"},{"id":"b","label":"Server"}],"edges":[{"from":"a","to":"b","label":"WS"}]},
+              {"type":"table","columns":[{"key":"m","label":"Model"},{"key":"ms","label":"p95","align":"right","bar":true,"unit":"ms"}],"rows":[{"m":"Neon","ms":31}]}
+            ]
+          }
+        }"#;
+        let block = parse_ui_block(json).expect("rich block parses");
+        assert_eq!(
+            collect_image_paths(&block),
+            vec!["/tmp/a.png", "/tmp/b.png", "/tmp/c.png"]
+        );
+    }
+
+    #[test]
     fn keeps_invalid_or_url_blocks_as_markdown() {
         let bad = "```moxen-ui\n{\"v\":1,\"root\":{\"type\":\"image\",\"src\":\"https://example.com/a.png\"}}\n```";
         assert_eq!(split_ui_blocks(bad), vec![UiSegment::Markdown(bad.into())]);
     }
 
     #[test]
-    fn applies_crop_pad_annotate_and_difference_blend() {
+    fn applies_crop_pad_annotate_difference_wipe_and_rasterizes_charts() {
         let mut png_a = Cursor::new(Vec::new());
         let red: Vec<u8> = std::iter::repeat_n([255u8, 0, 0, 255], 40 * 20)
             .flatten()
             .collect();
         encode_png_for_tests(40, 20, &red, &mut png_a);
-        let img = Image::from_bytes(ImageFormat::Png, png_a.into_inner());
-        let cropped = apply_ops(
-            &img,
+        let img_a = Image::from_bytes(ImageFormat::Png, png_a.into_inner());
+        let mut png_b = Cursor::new(Vec::new());
+        let blue: Vec<u8> = std::iter::repeat_n([0u8, 0, 255, 255], 40 * 20)
+            .flatten()
+            .collect();
+        encode_png_for_tests(40, 20, &blue, &mut png_b);
+        let img_b = Image::from_bytes(ImageFormat::Png, png_b.into_inner());
+
+        let pa = apply_ops(
+            &img_a,
             &[
                 UiOp::Crop {
                     x: 0.0,
@@ -1061,10 +1821,27 @@ After."#;
                 },
             ],
         )
-        .expect("processed");
-        assert_eq!(cropped.width, 40);
-        assert_eq!(cropped.height, 20);
-        let diff = blend_images(&cropped, &cropped, BlendMode::Difference, 1.0).expect("diff");
+        .expect("processed a");
+        let pb = apply_ops(&img_b, &[]).expect("processed b");
+        let diff = blend_images(&pa, &pa, BlendMode::Difference, 1.0).expect("diff");
         assert_eq!(&diff.rgba[0..4], &[0, 0, 0, 255]);
+        let wiped = blend_images(&pa, &pb, BlendMode::Wipe, 0.5).expect("wipe");
+        assert_eq!(
+            wiped.rgba[((10 * 40 + 35) * 4) + 2],
+            255,
+            "right side shows B"
+        );
+        let chart = raster_series_chart(
+            200,
+            100,
+            &[([60, 140, 240], &[10.0, 20.0, 15.0])],
+            true,
+            0.0,
+            25.0,
+            [200, 200, 200],
+        );
+        assert_eq!((chart.width, chart.height), (200, 100));
+        let spark = raster_sparkline(80, 24, &[1.0, 3.0, 2.0, 5.0], [60, 190, 90]);
+        assert_eq!((spark.width, spark.height), (80, 24));
     }
 }

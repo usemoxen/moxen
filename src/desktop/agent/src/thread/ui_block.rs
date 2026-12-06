@@ -1,11 +1,14 @@
 //! Native Rune renderer for `moxen-ui` blocks in the desktop transcript.
 //!
-//! Renders every node natively using theme palette tokens, crisp tabular
-//! figures, rounded progress/bar tracks, interactive blend mode toggles, and
-//! click-to-open integration with the unified full-screen image viewer.
+//! Renders every declarative `moxen-ui` node natively using theme palette
+//! tokens, crisp tabular figures, antialiased HiDPI curves/sparklines,
+//! interactive draggable before/after wipe curtains, interactive tabs,
+//! disclosures, sortable tables, layered graphs, and click-to-open integration
+//! with the unified full-screen image viewer.
 
 use std::{
     cell::RefCell,
+    cmp::Ordering,
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     path::Path,
@@ -14,16 +17,20 @@ use std::{
 
 use moxen_agent_data::{
     attachments::Picture,
+    language,
     uiblock::{
-        BlendMode, ProcessedImage, UiBar, UiBlock, UiColor, UiImage, UiKeyValueRow, UiNode, UiOp,
-        UiState, UiStatusRow, apply_ops, blend_images,
+        BlendMode, GraphDirection, ProcessedImage, TableAlign, UiBadge, UiBar, UiBlock,
+        UiCalloutTone, UiColor, UiGraphEdge, UiGraphNode, UiImage, UiKeyValueRow, UiMetric, UiNode,
+        UiOp, UiSeries, UiState, UiStatusRow, UiTabItem, UiTableCell, UiTableColumn,
+        UiTimelineItem, apply_ops, blend_images, graph_layers, raster_series_chart,
+        raster_sparkline,
     },
 };
 use moxen_ui::{
-    Palette, Theme, controls,
+    Palette, Theme, controls, icons,
     tokens::{radius, type_},
 };
-use rune::{Color, El, col, el, row, text};
+use rune::{Color, Drag, El, Phase, Tx, col, el, icon, row, text};
 
 use crate::{
     image_viewer::{self, ImageSource, ImageViewer, ViewedImage},
@@ -31,19 +38,33 @@ use crate::{
 };
 
 /// Per-thread interactive state for `moxen-ui` widgets (blend mode overrides,
-/// tabs, disclosures, wipe positions, table sorting).
+/// wipe split positions, active tabs, disclosures, and table sort state).
 #[derive(Clone, Debug, Default)]
 pub struct UiBlockState {
     pub blend_override: HashMap<String, BlendView>,
+    pub wipe_split: HashMap<String, f32>,
+    pub active_tab: HashMap<String, usize>,
+    pub collapse_open: HashMap<String, bool>,
+    pub table_sort: HashMap<String, (usize, bool)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlendView {
+    Wipe,
     Overlay,
     Difference,
     A,
     B,
 }
+
+const SERIES_PALETTE: [UiColor; 6] = [
+    UiColor::Blue,
+    UiColor::Green,
+    UiColor::Yellow,
+    UiColor::Red,
+    UiColor::White,
+    UiColor::Black,
+];
 
 fn color_of(color: Option<UiColor>, t: Palette) -> Color {
     match color {
@@ -56,6 +77,24 @@ fn color_of(color: Option<UiColor>, t: Palette) -> Color {
     }
 }
 
+fn linear_to_srgb_u8(v: f32) -> u8 {
+    let c = v.clamp(0.0, 1.0);
+    let enc = if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (enc * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn color_to_rgb(c: Color) -> [u8; 3] {
+    [
+        linear_to_srgb_u8(c.r),
+        linear_to_srgb_u8(c.g),
+        linear_to_srgb_u8(c.b),
+    ]
+}
+
 fn state_visual(state: UiState, t: Palette) -> (&'static str, Color) {
     match state {
         UiState::Live => ("●", t.accent),
@@ -63,6 +102,15 @@ fn state_visual(state: UiState, t: Palette) -> (&'static str, Color) {
         UiState::Broken => ("!", t.state_fail),
         UiState::Next => ("☐", t.ink_3),
         UiState::Done => ("✓", t.diff_add),
+    }
+}
+
+fn callout_visual(tone: UiCalloutTone, t: Palette) -> (&'static str, Color) {
+    match tone {
+        UiCalloutTone::Info => ("ℹ", t.accent),
+        UiCalloutTone::Warn => ("⚠", t.state_wait),
+        UiCalloutTone::Danger => ("✕", t.state_fail),
+        UiCalloutTone::Success => ("✓", t.diff_add),
     }
 }
 
@@ -134,7 +182,7 @@ fn processed_blend_cached(
     a: &UiImage,
     b: &UiImage,
     mode: BlendMode,
-    opacity: f64,
+    param: f64,
 ) -> Option<RenderedPixels> {
     let src_a = Picture::Reply {
         thread: s.thread.source_id,
@@ -153,7 +201,7 @@ fn processed_blend_cached(
         hash_ops(&a.ops),
         hash_ops(&b.ops),
         mode,
-        opacity.to_bits(),
+        (param * 1000.0).round() as i64,
     )
         .hash(&mut h);
     let key = h.finish();
@@ -167,7 +215,7 @@ fn processed_blend_cached(
             .or_insert_with(|| {
                 let (_, pa) = processed_raw(s, a)?;
                 let (_, pb) = processed_raw(s, b)?;
-                let out = blend_images(&pa, &pb, mode, opacity)?;
+                let out = blend_images(&pa, &pb, mode, param)?;
                 let png = out.to_png().map(Arc::new);
                 let pixels = rune::Pixels::from_rgba(out.width, out.height, out.rgba);
                 Some((pixels, out.width, out.height, png))
@@ -175,6 +223,74 @@ fn processed_blend_cached(
             .clone()
     })?;
     Some((key, res.0, res.1, res.2, res.3))
+}
+
+fn cached_series_pixels(
+    width: u32,
+    height: u32,
+    series: &[([u8; 3], &[f64])],
+    area: bool,
+    min: f64,
+    max: f64,
+    grid_rgb: [u8; 3],
+) -> rune::Pixels {
+    let mut h = DefaultHasher::new();
+    (width, height, area, min.to_bits(), max.to_bits(), grid_rgb).hash(&mut h);
+    for (rgb, vals) in series {
+        rgb.hash(&mut h);
+        vals.len().hash(&mut h);
+        for v in *vals {
+            v.to_bits().hash(&mut h);
+        }
+    }
+    let key = h.finish();
+    thread_local! {
+        static SERIES_CACHE: RefCell<HashMap<u64, rune::Pixels>> = RefCell::new(HashMap::new());
+    }
+    SERIES_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() > 128 {
+            map.clear();
+        }
+        map.entry(key)
+            .or_insert_with(|| {
+                let out = raster_series_chart(width, height, series, area, min, max, grid_rgb);
+                rune::Pixels::from_rgba(out.width, out.height, out.rgba)
+            })
+            .clone()
+    })
+}
+
+fn cached_spark_pixels(width: u32, height: u32, values: &[f64], rgb: [u8; 3]) -> rune::Pixels {
+    let mut h = DefaultHasher::new();
+    (width, height, rgb, values.len()).hash(&mut h);
+    for v in values {
+        v.to_bits().hash(&mut h);
+    }
+    let key = h.finish();
+    thread_local! {
+        static SPARK_CACHE: RefCell<HashMap<u64, rune::Pixels>> = RefCell::new(HashMap::new());
+    }
+    SPARK_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() > 256 {
+            map.clear();
+        }
+        map.entry(key)
+            .or_insert_with(|| {
+                let out = raster_sparkline(width, height, values, rgb);
+                rune::Pixels::from_rgba(out.width, out.height, out.rgba)
+            })
+            .clone()
+    })
+}
+
+fn default_blend_view(mode: BlendMode) -> BlendView {
+    match mode {
+        BlendMode::Wipe => BlendView::Wipe,
+        BlendMode::Overlay => BlendView::Overlay,
+        BlendMode::Difference => BlendView::Difference,
+    }
 }
 
 /// Builds the full-screen viewer set for every image/blend in a `moxen-ui` block.
@@ -188,9 +304,16 @@ fn collect_viewer_set(
     match node {
         UiNode::Row { children, .. }
         | UiNode::Column { children, .. }
-        | UiNode::Grid { children, .. } => {
+        | UiNode::Grid { children, .. }
+        | UiNode::Card { children, .. }
+        | UiNode::Collapse { children, .. } => {
             for (idx, child) in children.iter().enumerate() {
                 collect_viewer_set(s, block_key, child, &format!("{path}.{idx}"), out);
+            }
+        }
+        UiNode::Tabs { items, .. } => {
+            for (idx, tab) in items.iter().enumerate() {
+                collect_viewer_set(s, block_key, &tab.content, &format!("{path}.t{idx}"), out);
             }
         }
         UiNode::Image(img) => {
@@ -239,21 +362,27 @@ fn collect_viewer_set(
                 .blend_override
                 .get(&state_key)
                 .copied()
-                .unwrap_or(match mode {
-                    BlendMode::Overlay => BlendView::Overlay,
-                    BlendMode::Difference => BlendView::Difference,
-                });
+                .unwrap_or_else(|| default_blend_view(*mode));
+            let split = s.thread.ui.wipe_split.get(&state_key).copied().unwrap_or(
+                if *mode == BlendMode::Wipe {
+                    (*opacity as f32).clamp(0.05, 0.95)
+                } else {
+                    0.5
+                },
+            );
             let label = caption
                 .as_deref()
                 .filter(|c| !c.trim().is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| match active {
+                    BlendView::Wipe => "Wipe".to_string(),
                     BlendView::Overlay => "Overlay".to_string(),
                     BlendView::Difference => "Difference".to_string(),
                     BlendView::A => image_viewer::display_name(Path::new(&a.src)),
                     BlendView::B => image_viewer::display_name(Path::new(&b.src)),
                 });
             let rendered = match active {
+                BlendView::Wipe => processed_blend_cached(s, a, b, BlendMode::Wipe, split as f64),
                 BlendView::Overlay => processed_blend_cached(s, a, b, BlendMode::Overlay, *opacity),
                 BlendView::Difference => {
                     processed_blend_cached(s, a, b, BlendMode::Difference, *opacity)
@@ -416,12 +545,39 @@ fn render_node(ctx: &RenderCtx<'_>, node: &UiNode, pos: &str, width: f32) -> El 
             ..
         } => render_blend(ctx, *mode, *opacity, a, b, caption.as_deref(), pos, width),
         UiNode::ChartBar {
+            stacked,
             title,
             unit,
             max,
             bars,
             ..
-        } => render_bar_chart(ctx.theme, title.as_deref(), unit.as_deref(), *max, bars),
+        } => {
+            if *stacked {
+                render_stacked_chart(ctx.theme, title.as_deref(), unit.as_deref(), *max, bars)
+            } else {
+                render_bar_chart(ctx.theme, title.as_deref(), unit.as_deref(), *max, bars)
+            }
+        }
+        UiNode::ChartSeries {
+            area,
+            title,
+            unit,
+            min,
+            max,
+            labels,
+            series,
+            ..
+        } => render_series_chart(
+            ctx.theme,
+            *area,
+            title.as_deref(),
+            unit.as_deref(),
+            *min,
+            *max,
+            labels.as_deref(),
+            series,
+            width,
+        ),
         UiNode::Progress {
             label,
             value,
@@ -431,7 +587,68 @@ fn render_node(ctx: &RenderCtx<'_>, node: &UiNode, pos: &str, width: f32) -> El 
         } => render_progress(ctx.theme, label, *value, right.as_deref(), *color),
         UiNode::KeyValue { title, rows, .. } => render_keyvalue(ctx.theme, title.as_deref(), rows),
         UiNode::Status { title, rows, .. } => render_status(ctx.theme, title.as_deref(), rows),
+        UiNode::Metrics { title, items, .. } => {
+            render_metrics(ctx.theme, title.as_deref(), items, width)
+        }
+        UiNode::Card {
+            title,
+            subtitle,
+            badge,
+            children,
+            ..
+        } => render_card(
+            ctx,
+            title.as_deref(),
+            subtitle.as_deref(),
+            badge.as_ref(),
+            children,
+            pos,
+            width,
+        ),
+        UiNode::Callout {
+            tone,
+            title,
+            text: body,
+            ..
+        } => render_callout(ctx.theme, *tone, title.as_deref(), body),
+        UiNode::Tabs { active, items, .. } => render_tabs(ctx, *active, items, pos, width),
+        UiNode::Collapse {
+            title,
+            summary,
+            open,
+            children,
+            ..
+        } => render_collapse(ctx, title, summary.as_deref(), *open, children, pos, width),
+        UiNode::Timeline { title, items, .. } => {
+            render_timeline(ctx.theme, title.as_deref(), items)
+        }
+        UiNode::Graph {
+            title,
+            direction,
+            nodes,
+            edges,
+            ..
+        } => render_graph(ctx.theme, title.as_deref(), *direction, nodes, edges, width),
+        UiNode::Table {
+            title,
+            columns,
+            rows,
+            ..
+        } => render_table(ctx, title.as_deref(), columns, rows, pos),
     }
+}
+
+fn render_badge_pill(badge: &UiBadge, t: Palette) -> El {
+    let (glyph, ink) = state_visual(badge.state, t);
+    row()
+        .h(20.)
+        .px(7.)
+        .items_center()
+        .gap(4.)
+        .radius(radius::FULL)
+        .fill(ink.alpha(0.14))
+        .child(text(glyph).font(type_::MICRO).color(ink).nowrap())
+        .child(text(&badge.label).font(type_::MICRO).color(ink).nowrap())
 }
 
 fn render_image(ctx: &RenderCtx<'_>, img: &UiImage, pos: &str, width: f32) -> El {
@@ -521,12 +738,23 @@ fn render_blend(
         .blend_override
         .get(&state_key)
         .copied()
-        .unwrap_or(match mode {
-            BlendMode::Overlay => BlendView::Overlay,
-            BlendMode::Difference => BlendView::Difference,
+        .unwrap_or_else(|| default_blend_view(mode));
+    let split = ctx
+        .s
+        .thread
+        .ui
+        .wipe_split
+        .get(&state_key)
+        .copied()
+        .unwrap_or(if mode == BlendMode::Wipe {
+            (opacity as f32).clamp(0.05, 0.95)
+        } else {
+            0.5
         });
+
     let mut bar = row().w_full().items_center().gap(4.);
     for (view_kind, lbl) in [
+        (BlendView::Wipe, "Wipe"),
         (BlendView::Overlay, "Overlay"),
         (BlendView::Difference, "Diff"),
         (BlendView::A, "A"),
@@ -561,62 +789,213 @@ fn render_blend(
         );
     }
 
-    let rendered = match active {
-        BlendView::Overlay => processed_blend_cached(ctx.s, a, b, BlendMode::Overlay, opacity),
-        BlendView::Difference => {
-            processed_blend_cached(ctx.s, a, b, BlendMode::Difference, opacity)
-        }
-        BlendView::A => processed_image_cached(ctx.s, a),
-        BlendView::B => processed_image_cached(ctx.s, b),
-    };
+    let set_open = ctx.viewer_set.to_vec();
+    let open_idx = ctx.positions.get(pos).copied().unwrap_or(0);
+    bar = bar.child(el().grow(1.)).child(
+        controls::button(
+            row().h(22.).px(8.).center().radius(radius::FULL),
+            &format!("ui-blend-open-{}-{pos}", ctx.block_key),
+            language::desktop("Open full screen", "Abrir a pantalla completa"),
+            t,
+        )
+        .radius(radius::FULL)
+        .fill(t.overlay_hover)
+        .on_press(move |s: &mut State| {
+            s.viewer = ImageViewer::open(set_open.clone(), open_idx);
+        })
+        .child(
+            text(language::desktop("Expand", "Ampliar"))
+                .font(type_::MICRO)
+                .color(t.ink_2),
+        ),
+    );
+
     let max_w = (width - 2.).max(80.);
     const MAX_H: f32 = 340.;
     let mut out = col().w_full().gap(6.).child(bar);
-    if let Some((_, pixels, orig_w, orig_h, _)) = rendered {
-        let scale = (max_w / orig_w.max(1) as f32)
-            .min(MAX_H / orig_h.max(1) as f32)
-            .min(1.);
-        let draw_w = (orig_w as f32 * scale).max(60.);
-        let draw_h = (orig_h as f32 * scale).max(40.);
-        let set = ctx.viewer_set.to_vec();
-        let open_idx = ctx.positions.get(pos).copied().unwrap_or(0);
-        let label = caption.unwrap_or("Comparison").to_string();
-        out = out.child(
-            controls::button(
-                el().w(draw_w)
-                    .h(draw_h)
-                    .radius(radius::MD)
-                    .border(1., t.line_1)
-                    .clip_rounded(radius::MD),
-                &format!("ui-blend-img-{}-{pos}", ctx.block_key),
-                &label,
-                t,
-            )
-            .radius(radius::MD)
-            .on_press(move |s: &mut State| {
-                s.viewer = ImageViewer::open(set.clone(), open_idx);
-            })
-            .child(
-                el().w(draw_w)
-                    .h(draw_h)
-                    .pixels_fit(&pixels, rune::SurfaceFit::Fit),
-            ),
-        );
-    } else {
-        out = out.child(
-            row()
-                .w_full()
-                .h(64.)
-                .center()
+
+    if active == BlendView::Wipe {
+        if let (Some((_, pix_a, orig_w, orig_h, _)), Some((_, pix_b, _, _, _))) = (
+            processed_image_cached(ctx.s, a),
+            processed_image_cached(ctx.s, b),
+        ) {
+            let scale = (max_w / orig_w.max(1) as f32)
+                .min(MAX_H / orig_h.max(1) as f32)
+                .min(1.);
+            let draw_w = (orig_w as f32 * scale).max(80.);
+            let draw_h = (orig_h as f32 * scale).max(48.);
+            let split_x = (draw_w * split.clamp(0.04, 0.96)).round();
+            let before_tag = a
+                .caption
+                .as_deref()
+                .filter(|c| !c.trim().is_empty())
+                .unwrap_or_else(|| language::desktop("Before", "Antes"));
+            let after_tag = b
+                .caption
+                .as_deref()
+                .filter(|c| !c.trim().is_empty())
+                .unwrap_or_else(|| language::desktop("After", "Después"));
+            let drag_key = state_key.clone();
+            let set_dbl = ctx.viewer_set.to_vec();
+            let wipe_box = el()
+                .key(format!("ui-wipe-{}-{pos}", ctx.block_key))
+                .w(draw_w)
+                .h(draw_h)
                 .radius(radius::MD)
-                .fill(t.surface_raised)
                 .border(1., t.line_1)
+                .clip_rounded(radius::MD)
+                .on_drag(
+                    move |s: &mut State, drag: &mut Drag, _tx: &mut Tx| match drag.phase {
+                        Phase::Down if drag.clicks >= 2 => {
+                            s.viewer = ImageViewer::open(set_dbl.clone(), open_idx);
+                        }
+                        Phase::Down | Phase::Move => {
+                            let frac = (drag.x / drag.w.max(1.)).clamp(0.04, 0.96);
+                            s.thread.ui.wipe_split.insert(drag_key.clone(), frac);
+                        }
+                        Phase::Up => {}
+                    },
+                )
+                // Image B on the right (base layer).
                 .child(
-                    text(super::words::picture_loading())
-                        .font(type_::SMALL)
-                        .color(t.ink_3),
+                    el().absolute(0., 0.)
+                        .size(draw_w, draw_h)
+                        .pixels_fit(&pix_b, rune::SurfaceFit::Fit),
+                )
+                // Image A clipped to the left of `split_x`.
+                .child(
+                    el().absolute(0., 0.)
+                        .size(split_x, draw_h)
+                        .clip_rounded(0.)
+                        .child(
+                            el().absolute(0., 0.)
+                                .size(draw_w, draw_h)
+                                .pixels_fit(&pix_a, rune::SurfaceFit::Fit),
+                        ),
+                )
+                // Crisp vertical wipe divider line.
+                .child(
+                    el().absolute((split_x - 1.).max(0.), 0.)
+                        .size(2., draw_h)
+                        .fill(Color::WHITE.alpha(0.9)),
+                )
+                // Centered grab handle.
+                .child(
+                    row()
+                        .absolute(
+                            (split_x - 12.).clamp(2., (draw_w - 26.).max(2.)),
+                            (draw_h * 0.5 - 12.).max(2.),
+                        )
+                        .size(24., 24.)
+                        .center()
+                        .radius(radius::FULL)
+                        .fill(Color::BLACK.alpha(0.72))
+                        .border(1.5, Color::WHITE.alpha(0.9))
+                        .child(text("↔").font(type_::MICRO).color(Color::WHITE).nowrap()),
+                )
+                // Corner labels.
+                .child(
+                    row()
+                        .absolute(8., 8.)
+                        .h(18.)
+                        .px(6.)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(Color::BLACK.alpha(0.58))
+                        .child(
+                            text(before_tag)
+                                .font(type_::MICRO)
+                                .color(Color::WHITE)
+                                .nowrap(),
+                        ),
+                )
+                .child(
+                    row()
+                        .absolute((draw_w - 54.).max(64.), 8.)
+                        .h(18.)
+                        .px(6.)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(Color::BLACK.alpha(0.58))
+                        .child(
+                            text(after_tag)
+                                .font(type_::MICRO)
+                                .color(Color::WHITE)
+                                .nowrap(),
+                        ),
+                );
+            out = out.child(wipe_box);
+        } else {
+            out = out.child(
+                row()
+                    .w_full()
+                    .h(64.)
+                    .center()
+                    .radius(radius::MD)
+                    .fill(t.surface_raised)
+                    .border(1., t.line_1)
+                    .child(
+                        text(super::words::picture_loading())
+                            .font(type_::SMALL)
+                            .color(t.ink_3),
+                    ),
+            );
+        }
+    } else {
+        let rendered = match active {
+            BlendView::Overlay => processed_blend_cached(ctx.s, a, b, BlendMode::Overlay, opacity),
+            BlendView::Difference => {
+                processed_blend_cached(ctx.s, a, b, BlendMode::Difference, opacity)
+            }
+            BlendView::A => processed_image_cached(ctx.s, a),
+            BlendView::B => processed_image_cached(ctx.s, b),
+            BlendView::Wipe => unreachable!(),
+        };
+        if let Some((_, pixels, orig_w, orig_h, _)) = rendered {
+            let scale = (max_w / orig_w.max(1) as f32)
+                .min(MAX_H / orig_h.max(1) as f32)
+                .min(1.);
+            let draw_w = (orig_w as f32 * scale).max(60.);
+            let draw_h = (orig_h as f32 * scale).max(40.);
+            let set = ctx.viewer_set.to_vec();
+            let label = caption.unwrap_or("Comparison").to_string();
+            out = out.child(
+                controls::button(
+                    el().w(draw_w)
+                        .h(draw_h)
+                        .radius(radius::MD)
+                        .border(1., t.line_1)
+                        .clip_rounded(radius::MD),
+                    &format!("ui-blend-img-{}-{pos}", ctx.block_key),
+                    &label,
+                    t,
+                )
+                .radius(radius::MD)
+                .on_press(move |s: &mut State| {
+                    s.viewer = ImageViewer::open(set.clone(), open_idx);
+                })
+                .child(
+                    el().w(draw_w)
+                        .h(draw_h)
+                        .pixels_fit(&pixels, rune::SurfaceFit::Fit),
                 ),
-        );
+            );
+        } else {
+            out = out.child(
+                row()
+                    .w_full()
+                    .h(64.)
+                    .center()
+                    .radius(radius::MD)
+                    .fill(t.surface_raised)
+                    .border(1., t.line_1)
+                    .child(
+                        text(super::words::picture_loading())
+                            .font(type_::SMALL)
+                            .color(t.ink_3),
+                    ),
+            );
+        }
     }
     if let Some(caption) = caption
         && !caption.trim().is_empty()
@@ -684,12 +1063,292 @@ fn render_bar_chart(
                     text(value_str)
                         .font(type_::SMALL.features("'tnum' 1"))
                         .color(t.ink_1)
-                        .w(56.)
+                        .w(64.)
                         .align(rune::Align::End)
                         .nowrap(),
                 ),
         );
     }
+    card
+}
+
+fn render_stacked_chart(
+    theme: Theme,
+    title: Option<&str>,
+    unit: Option<&str>,
+    max: Option<f64>,
+    bars: &[UiBar],
+) -> El {
+    let t = theme.palette();
+    let total: f64 = bars.iter().map(|b| b.value).sum();
+    let denom = max.unwrap_or(total).max(total).max(1e-9);
+    let unit = unit.unwrap_or("");
+    let mut card = col()
+        .w_full()
+        .padding(12.)
+        .gap(10.)
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1);
+    if let Some(title) = title {
+        card = card.child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.)
+                .child(
+                    text(title)
+                        .font(type_::SECTION)
+                        .color(t.ink_1)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(
+                    text(format!("{}{unit}", format_value(total)))
+                        .font(type_::SMALL.features("'tnum' 1"))
+                        .color(t.ink_3)
+                        .nowrap(),
+                ),
+        );
+    }
+    let mut track = row()
+        .w_full()
+        .h(12.)
+        .gap(2.)
+        .radius(radius::FULL)
+        .fill(t.overlay_pressed)
+        .clip_rounded(radius::FULL);
+    for (idx, bar) in bars.iter().enumerate() {
+        if bar.value <= 0.0 {
+            continue;
+        }
+        let color = color_of(
+            bar.color
+                .or(Some(SERIES_PALETTE[idx % SERIES_PALETTE.len()])),
+            t,
+        );
+        let frac = (bar.value / denom).clamp(0.0, 1.0) as f32;
+        track = track.child(el().h(12.).grow(frac.max(0.015)).fill(color));
+    }
+    let spare = ((denom - total) / denom).clamp(0.0, 1.0) as f32;
+    if spare > 0.005 {
+        track = track.child(el().h(12.).grow(spare));
+    }
+    card = card.child(track);
+
+    let mut legend = col().w_full().gap(5.);
+    for (idx, bar) in bars.iter().enumerate() {
+        let color = color_of(
+            bar.color
+                .or(Some(SERIES_PALETTE[idx % SERIES_PALETTE.len()])),
+            t,
+        );
+        let pct = if total > 0.0 {
+            ((bar.value / total) * 100.0).round() as i32
+        } else {
+            0
+        };
+        legend = legend.child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.)
+                .child(el().size(8., 8.).radius(radius::FULL).fill(color))
+                .child(
+                    text(&bar.label)
+                        .font(type_::SMALL)
+                        .color(t.ink_1)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(
+                    text(format!("{}{unit}", format_value(bar.value)))
+                        .font(type_::SMALL.features("'tnum' 1"))
+                        .color(t.ink_1)
+                        .nowrap(),
+                )
+                .child(
+                    text(format!("{pct}%"))
+                        .font(type_::MICRO.features("'tnum' 1"))
+                        .color(t.ink_3)
+                        .w(36.)
+                        .align(rune::Align::End)
+                        .nowrap(),
+                ),
+        );
+    }
+    card.child(legend)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_series_chart(
+    theme: Theme,
+    area: bool,
+    title: Option<&str>,
+    unit: Option<&str>,
+    min: Option<f64>,
+    max: Option<f64>,
+    labels: Option<&[String]>,
+    series: &[UiSeries],
+    width: f32,
+) -> El {
+    let t = theme.palette();
+    let unit = unit.unwrap_or("");
+    let lo = min.unwrap_or_else(|| {
+        series
+            .iter()
+            .flat_map(|s| s.values.iter().copied())
+            .fold(f64::INFINITY, f64::min)
+    });
+    let hi = max.unwrap_or_else(|| {
+        series
+            .iter()
+            .flat_map(|s| s.values.iter().copied())
+            .fold(f64::NEG_INFINITY, f64::max)
+    });
+    let (lo, hi) = if (hi - lo).abs() < 1e-9 {
+        (lo - 1.0, hi + 1.0)
+    } else {
+        (lo, hi)
+    };
+    let mid = (lo + hi) * 0.5;
+
+    let plot_w = (width - 80.).clamp(140., 760.);
+    let plot_h = 152.0_f32;
+    let rgb_series: Vec<([u8; 3], &[f64])> = series
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| {
+            let c = color_of(
+                s.color.or(Some(SERIES_PALETTE[idx % SERIES_PALETTE.len()])),
+                t,
+            );
+            (color_to_rgb(c), s.values.as_slice())
+        })
+        .collect();
+    let grid_rgb = color_to_rgb(t.ink_3);
+    let pixels = cached_series_pixels(
+        (plot_w * 2.0).round() as u32,
+        (plot_h * 2.0).round() as u32,
+        &rgb_series,
+        area,
+        lo,
+        hi,
+        grid_rgb,
+    );
+
+    let mut card = col()
+        .w_full()
+        .padding(12.)
+        .gap(8.)
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1);
+
+    let mut header = row().w_full().items_center().gap(10.);
+    if let Some(title) = title {
+        header = header.child(
+            text(title)
+                .font(type_::SECTION)
+                .color(t.ink_1)
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+        );
+    } else {
+        header = header.child(el().grow(1.));
+    }
+    let mut legend = row().items_center().gap(10.);
+    for (idx, s) in series.iter().enumerate() {
+        let c = color_of(
+            s.color.or(Some(SERIES_PALETTE[idx % SERIES_PALETTE.len()])),
+            t,
+        );
+        let last = s.values.last().copied().unwrap_or(0.0);
+        legend = legend.child(
+            row()
+                .items_center()
+                .gap(5.)
+                .child(el().size(7., 7.).radius(radius::FULL).fill(c))
+                .child(text(&s.label).font(type_::MICRO).color(t.ink_2).nowrap())
+                .child(
+                    text(format!("{}{unit}", format_value(last)))
+                        .font(type_::MICRO.features("'tnum' 1"))
+                        .color(t.ink_1)
+                        .nowrap(),
+                ),
+        );
+    }
+    card = card.child(header.child(legend));
+
+    let y_axis = col()
+        .w(48.)
+        .h(plot_h)
+        .justify_between()
+        .items_end()
+        .py(4.)
+        .child(
+            text(format!("{}{unit}", format_value(hi)))
+                .font(type_::MICRO.features("'tnum' 1"))
+                .color(t.ink_3)
+                .nowrap(),
+        )
+        .child(
+            text(format!("{}{unit}", format_value(mid)))
+                .font(type_::MICRO.features("'tnum' 1"))
+                .color(t.ink_3)
+                .nowrap(),
+        )
+        .child(
+            text(format!("{}{unit}", format_value(lo)))
+                .font(type_::MICRO.features("'tnum' 1"))
+                .color(t.ink_3)
+                .nowrap(),
+        );
+
+    card = card.child(
+        row().w_full().items_start().gap(8.).child(y_axis).child(
+            el().grow(1.)
+                .min_w(0.)
+                .h(plot_h)
+                .radius(radius::MD)
+                .fill(t.surface_sunk.alpha(0.5))
+                .border(1., t.line_1)
+                .clip_rounded(radius::MD)
+                .child(
+                    el().w_full()
+                        .h(plot_h)
+                        .pixels_fit(&pixels, rune::SurfaceFit::Fit),
+                ),
+        ),
+    );
+
+    if let Some(labels) = labels
+        && !labels.is_empty()
+    {
+        let mut x_row = row().w_full().pl(56.).items_center().justify_between();
+        x_row = x_row.child(text(&labels[0]).font(type_::MICRO).color(t.ink_3).nowrap());
+        if labels.len() >= 3 {
+            x_row = x_row.child(
+                text(&labels[labels.len() / 2])
+                    .font(type_::MICRO)
+                    .color(t.ink_3)
+                    .nowrap(),
+            );
+        }
+        if labels.len() >= 2 {
+            x_row = x_row.child(
+                text(labels.last().unwrap())
+                    .font(type_::MICRO)
+                    .color(t.ink_3)
+                    .nowrap(),
+            );
+        }
+        card = card.child(x_row);
+    }
+
     card
 }
 
@@ -830,5 +1489,723 @@ fn render_status(theme: Theme, title: Option<&str>, rows: &[UiStatusRow]) -> El 
         }
         card = card.child(line);
     }
+    card
+}
+
+fn render_metrics(theme: Theme, title: Option<&str>, items: &[UiMetric], width: f32) -> El {
+    let t = theme.palette();
+    let cols = ((width / 155.).floor() as usize)
+        .clamp(1, 4)
+        .min(items.len().max(1));
+    let mut wrap = col().w_full().gap(8.);
+    if let Some(title) = title {
+        wrap = wrap.child(text(title).font(type_::SECTION).color(t.ink_1));
+    }
+    for chunk in items.chunks(cols) {
+        let mut line = row().w_full().items_stretch().gap(8.);
+        for item in chunk {
+            let tone = color_of(item.tone, t);
+            let mut tile = col()
+                .grow(1.)
+                .min_w(0.)
+                .padding(12.)
+                .gap(6.)
+                .radius(radius::LG)
+                .fill(t.surface_raised)
+                .border(1., t.line_1)
+                .child(
+                    text(&item.label)
+                        .font(type_::SMALL)
+                        .color(t.ink_3)
+                        .truncate(),
+                );
+            let mut val_row = row().w_full().items_center().gap(6.).child(
+                text(&item.value)
+                    .font(type_::PAGE_TITLE.features("'tnum' 1"))
+                    .color(t.ink_1)
+                    .shrink()
+                    .truncate(),
+            );
+            if let Some(delta) = &item.delta {
+                val_row = val_row.child(
+                    row()
+                        .h(20.)
+                        .px(6.)
+                        .center()
+                        .radius(radius::FULL)
+                        .fill(tone.alpha(0.14))
+                        .child(
+                            text(delta)
+                                .font(type_::MICRO.features("'tnum' 1"))
+                                .color(tone)
+                                .nowrap(),
+                        ),
+                );
+            }
+            tile = tile.child(val_row);
+            if let Some(spark) = &item.spark {
+                let card_w = ((width - cols.saturating_sub(1) as f32 * 8.) / cols as f32 - 24.)
+                    .clamp(80., 360.);
+                let pixels = cached_spark_pixels(
+                    (card_w * 2.0).round() as u32,
+                    52,
+                    spark,
+                    color_to_rgb(tone),
+                );
+                tile = tile.child(
+                    el().w_full()
+                        .h(26.)
+                        .pixels_fit(&pixels, rune::SurfaceFit::Fit),
+                );
+            }
+            line = line.child(tile);
+        }
+        if chunk.len() < cols {
+            line = line.child(el().grow((cols - chunk.len()) as f32).min_w(0.));
+        }
+        wrap = wrap.child(line);
+    }
+    wrap
+}
+
+fn render_card(
+    ctx: &RenderCtx<'_>,
+    title: Option<&str>,
+    subtitle: Option<&str>,
+    badge: Option<&UiBadge>,
+    children: &[UiNode],
+    pos: &str,
+    width: f32,
+) -> El {
+    let t = ctx.theme.palette();
+    let mut card = col()
+        .w_full()
+        .padding(14.)
+        .gap(10.)
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1);
+    if title.is_some() || badge.is_some() || subtitle.is_some() {
+        let mut head_col = col().w_full().gap(2.);
+        if title.is_some() || badge.is_some() {
+            let mut top = row().w_full().items_center().gap(8.);
+            if let Some(title) = title {
+                top = top.child(
+                    text(title)
+                        .font(type_::TITLE)
+                        .color(t.ink_1)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                );
+            } else {
+                top = top.child(el().grow(1.));
+            }
+            if let Some(badge) = badge {
+                top = top.child(render_badge_pill(badge, t));
+            }
+            head_col = head_col.child(top);
+        }
+        if let Some(subtitle) = subtitle {
+            head_col = head_col.child(text(subtitle).font(type_::SMALL).color(t.ink_3).wrap());
+        }
+        card = card.child(head_col);
+    }
+    let inner_w = (width - 28.).max(120.);
+    for (idx, child) in children.iter().enumerate() {
+        card = card.child(render_node(ctx, child, &format!("{pos}.{idx}"), inner_w));
+    }
+    card
+}
+
+fn render_callout(theme: Theme, tone: UiCalloutTone, title: Option<&str>, body: &str) -> El {
+    let t = theme.palette();
+    let (glyph, accent) = callout_visual(tone, t);
+    let mut content = col().grow(1.).min_w(0.).gap(3.);
+    if let Some(title) = title {
+        content = content.child(text(title).font(type_::UI_MEDIUM).color(t.ink_1).wrap());
+    }
+    content = content.child(
+        text(body)
+            .font(type_::SMALL)
+            .color(t.ink_2)
+            .w_full()
+            .wrap()
+            .selectable(true),
+    );
+    row()
+        .w_full()
+        .items_start()
+        .gap(10.)
+        .padding(12.)
+        .radius(radius::LG)
+        .fill(accent.alpha(0.08))
+        .border(1., accent.alpha(0.24))
+        .border_sides([0., 0., 0., 3.], accent)
+        .child(text(glyph).font(type_::UI_MEDIUM).color(accent).w(16.))
+        .child(content)
+}
+
+fn render_tabs(
+    ctx: &RenderCtx<'_>,
+    initial: usize,
+    items: &[UiTabItem],
+    pos: &str,
+    width: f32,
+) -> El {
+    let t = ctx.theme.palette();
+    let state_key = format!("{}:{pos}", ctx.block_key);
+    let active = ctx
+        .s
+        .thread
+        .ui
+        .active_tab
+        .get(&state_key)
+        .copied()
+        .unwrap_or(initial)
+        .min(items.len().saturating_sub(1));
+
+    let mut strip = row()
+        .w_full()
+        .items_center()
+        .gap(4.)
+        .padding(3.)
+        .radius(radius::MD)
+        .fill(t.surface_sunk)
+        .border(1., t.line_1);
+    for (idx, item) in items.iter().enumerate() {
+        let on = idx == active;
+        let key_clone = state_key.clone();
+        let mut tab_btn = controls::button(
+            row().h(26.).px(10.).center().radius(radius::SM),
+            &format!("ui-tab-{}-{pos}-{idx}", ctx.block_key),
+            &item.label,
+            t,
+        )
+        .radius(radius::SM)
+        .on_press(move |s: &mut State| {
+            s.thread.ui.active_tab.insert(key_clone.clone(), idx);
+        })
+        .child(
+            text(&item.label)
+                .font(if on {
+                    rune::tok::TextStyle {
+                        weight: 500.,
+                        ..type_::SMALL
+                    }
+                } else {
+                    type_::SMALL
+                })
+                .color(if on { t.ink_1 } else { t.ink_3 })
+                .nowrap(),
+        );
+        if on {
+            tab_btn = tab_btn.fill(t.surface_raised).border(1., t.line_1);
+        }
+        strip = strip.child(tab_btn);
+    }
+
+    let mut out = col().w_full().gap(8.).child(strip);
+    if let Some(current) = items.get(active) {
+        out = out.child(
+            col()
+                .w_full()
+                .fold_glide(rune::Spring::new(0.22, 0.0))
+                .child(render_node(
+                    ctx,
+                    &current.content,
+                    &format!("{pos}.t{active}"),
+                    width,
+                )),
+        );
+    }
+    out
+}
+
+fn render_collapse(
+    ctx: &RenderCtx<'_>,
+    title: &str,
+    summary: Option<&str>,
+    initial_open: bool,
+    children: &[UiNode],
+    pos: &str,
+    width: f32,
+) -> El {
+    let t = ctx.theme.palette();
+    let state_key = format!("{}:{pos}", ctx.block_key);
+    let open = ctx
+        .s
+        .thread
+        .ui
+        .collapse_open
+        .get(&state_key)
+        .copied()
+        .unwrap_or(initial_open);
+
+    let key_clone = state_key.clone();
+    let mut header = controls::button(
+        row().w_full().items_center().gap(8.).px(12.).py(10.),
+        &format!("ui-collapse-{}-{pos}", ctx.block_key),
+        title,
+        t,
+    )
+    .radius(radius::LG)
+    .on_press(move |s: &mut State| {
+        let now = s
+            .thread
+            .ui
+            .collapse_open
+            .get(&key_clone)
+            .copied()
+            .unwrap_or(initial_open);
+        s.thread.ui.collapse_open.insert(key_clone.clone(), !now);
+    })
+    .child(icon(if open { &icons::DOWN } else { &icons::RIGHT }, 12.).color(t.ink_3))
+    .child(
+        text(title)
+            .font(type_::UI_MEDIUM)
+            .color(t.ink_1)
+            .grow(1.)
+            .min_w(0.)
+            .truncate(),
+    );
+    if let Some(summary) = summary {
+        header = header.child(text(summary).font(type_::SMALL).color(t.ink_3).nowrap());
+    }
+
+    let mut card = col()
+        .w_full()
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1)
+        .fold_glide(rune::Spring::new(0.22, 0.0))
+        .child(header);
+    if open {
+        let mut body = col()
+            .w_full()
+            .px(12.)
+            .pb(12.)
+            .pt(8.)
+            .gap(8.)
+            .border_sides([1., 0., 0., 0.], t.line_1);
+        let inner_w = (width - 24.).max(120.);
+        for (idx, child) in children.iter().enumerate() {
+            body = body.child(render_node(ctx, child, &format!("{pos}.{idx}"), inner_w));
+        }
+        card = card.child(body);
+    }
+    card
+}
+
+fn render_timeline(theme: Theme, title: Option<&str>, items: &[UiTimelineItem]) -> El {
+    let t = theme.palette();
+    let mut card = col()
+        .w_full()
+        .padding(12.)
+        .gap(0.)
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1);
+    if let Some(title) = title {
+        card = card.child(text(title).font(type_::SECTION).color(t.ink_1).pb(8.));
+    }
+    for (idx, item) in items.iter().enumerate() {
+        let last = idx + 1 == items.len();
+        let (glyph, ink) = state_visual(item.state, t);
+        let mut rail = col().w(18.).items_center().child(
+            row()
+                .size(18., 18.)
+                .center()
+                .radius(radius::FULL)
+                .fill(ink.alpha(0.15))
+                .child(text(glyph).font(type_::MICRO).color(ink).nowrap()),
+        );
+        if !last {
+            rail = rail.child(el().w(1.5).grow(1.).min_h(16.).fill(t.line_2));
+        }
+        let mut head = row().w_full().items_center().gap(8.).child(
+            text(&item.label)
+                .font(type_::UI_MEDIUM)
+                .color(t.ink_1)
+                .grow(1.)
+                .min_w(0.)
+                .wrap(),
+        );
+        if let Some(time) = &item.time {
+            head = head.child(
+                text(time)
+                    .font(type_::MICRO.features("'tnum' 1"))
+                    .color(t.ink_3)
+                    .nowrap(),
+            );
+        }
+        let mut content = col()
+            .grow(1.)
+            .min_w(0.)
+            .pb(if last { 0. } else { 12. })
+            .gap(2.)
+            .child(head);
+        if let Some(detail) = &item.detail {
+            content = content.child(
+                text(detail)
+                    .font(type_::SMALL)
+                    .color(t.ink_2)
+                    .w_full()
+                    .wrap()
+                    .selectable(true),
+            );
+        }
+        card = card.child(
+            row()
+                .w_full()
+                .items_stretch()
+                .gap(10.)
+                .child(rail)
+                .child(content),
+        );
+    }
+    card
+}
+
+fn render_graph(
+    theme: Theme,
+    title: Option<&str>,
+    direction: GraphDirection,
+    nodes: &[UiGraphNode],
+    edges: &[UiGraphEdge],
+    width: f32,
+) -> El {
+    let t = theme.palette();
+    let layers = graph_layers(nodes, edges);
+    let by_id: HashMap<&str, &UiGraphNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let horizontal = direction == GraphDirection::Lr && layers.len() <= 5 && width >= 360.;
+
+    let mut card = col()
+        .w_full()
+        .padding(12.)
+        .gap(10.)
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1);
+    if let Some(title) = title {
+        card = card.child(text(title).font(type_::SECTION).color(t.ink_1));
+    }
+
+    let render_node_box = |n: &UiGraphNode| -> El {
+        let accent = color_of(n.tone, t);
+        let mut box_el = col()
+            .px(10.)
+            .py(7.)
+            .gap(2.)
+            .radius(radius::MD)
+            .fill(t.surface_raised_2)
+            .border(1., t.line_2)
+            .border_sides([0., 0., 0., 3.], accent);
+        if let Some(group) = &n.group {
+            box_el = box_el.child(text(group).font(type_::MICRO).color(t.ink_3).nowrap());
+        }
+        box_el.child(text(&n.label).font(type_::UI_MEDIUM).color(t.ink_1).wrap())
+    };
+
+    if horizontal {
+        let mut flow = row().w_full().items_center().gap(8.);
+        for (l_idx, layer) in layers.iter().enumerate() {
+            let mut column = col().grow(1.).min_w(0.).gap(6.);
+            for &n_idx in layer {
+                column = column.child(render_node_box(&nodes[n_idx]));
+            }
+            flow = flow.child(column);
+            if l_idx + 1 < layers.len() {
+                flow = flow.child(text("→").font(type_::UI_MEDIUM).color(t.ink_3).nowrap());
+            }
+        }
+        card = card.child(flow);
+    } else {
+        let mut flow = col().w_full().gap(6.);
+        for (l_idx, layer) in layers.iter().enumerate() {
+            let mut line = row().w_full().items_stretch().gap(8.);
+            for &n_idx in layer {
+                line = line.child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .child(render_node_box(&nodes[n_idx])),
+                );
+            }
+            flow = flow.child(line);
+            if l_idx + 1 < layers.len() {
+                flow = flow.child(
+                    row()
+                        .w_full()
+                        .center()
+                        .child(text("↓").font(type_::UI_MEDIUM).color(t.ink_3).nowrap()),
+                );
+            }
+        }
+        card = card.child(flow);
+    }
+
+    if !edges.is_empty() {
+        let mut edge_list = col()
+            .w_full()
+            .pt(6.)
+            .gap(4.)
+            .border_sides([1., 0., 0., 0.], t.line_1);
+        for e in edges {
+            let from_lbl = by_id
+                .get(e.from.as_str())
+                .map_or(e.from.as_str(), |n| n.label.as_str());
+            let to_lbl = by_id
+                .get(e.to.as_str())
+                .map_or(e.to.as_str(), |n| n.label.as_str());
+            let mut line = row().w_full().items_center().gap(6.).child(
+                text(from_lbl)
+                    .font(type_::SMALL)
+                    .color(t.ink_1)
+                    .shrink()
+                    .truncate(),
+            );
+            if let Some(lbl) = &e.label {
+                line = line
+                    .child(text("—").font(type_::MICRO).color(t.ink_3).nowrap())
+                    .child(
+                        row()
+                            .h(18.)
+                            .px(6.)
+                            .center()
+                            .radius(radius::FULL)
+                            .fill(t.overlay_hover)
+                            .child(text(lbl).font(type_::MICRO).color(t.ink_2).nowrap()),
+                    )
+                    .child(text("→").font(type_::MICRO).color(t.ink_3).nowrap());
+            } else {
+                line = line.child(text("→").font(type_::MICRO).color(t.ink_3).nowrap());
+            }
+            line = line.child(
+                text(to_lbl)
+                    .font(type_::SMALL)
+                    .color(t.ink_1)
+                    .shrink()
+                    .truncate(),
+            );
+            edge_list = edge_list.child(line);
+        }
+        card = card.child(edge_list);
+    }
+
+    card
+}
+
+fn compare_cells(a: Option<&UiTableCell>, b: Option<&UiTableCell>) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(UiTableCell::Number(x)), Some(UiTableCell::Number(y))) => {
+            x.partial_cmp(y).unwrap_or(Ordering::Equal)
+        }
+        (Some(a), Some(b)) => {
+            let sa = cell_sort_text(a);
+            let sb = cell_sort_text(b);
+            sa.to_lowercase().cmp(&sb.to_lowercase())
+        }
+    }
+}
+
+fn cell_sort_text(cell: &UiTableCell) -> String {
+    match cell {
+        UiTableCell::Text(s) => s.clone(),
+        UiTableCell::Number(n) => format_value(*n),
+        UiTableCell::Badge(b) => b.label.clone(),
+    }
+}
+
+fn render_table(
+    ctx: &RenderCtx<'_>,
+    title: Option<&str>,
+    columns: &[UiTableColumn],
+    rows: &[HashMap<String, UiTableCell>],
+    pos: &str,
+) -> El {
+    let t = ctx.theme.palette();
+    let state_key = format!("{}:{pos}", ctx.block_key);
+    let active_sort = ctx.s.thread.ui.table_sort.get(&state_key).copied();
+
+    let mut max_by_col: HashMap<&str, f64> = HashMap::new();
+    for col in columns {
+        if !col.bar {
+            continue;
+        }
+        let hi = rows
+            .iter()
+            .filter_map(|r| match r.get(&col.key) {
+                Some(UiTableCell::Number(n)) => Some(*n),
+                _ => None,
+            })
+            .fold(0.0_f64, f64::max);
+        max_by_col.insert(col.key.as_str(), hi);
+    }
+
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    if let Some((col_idx, asc)) = active_sort
+        && let Some(sort_col) = columns.get(col_idx)
+    {
+        order.sort_by(|&i, &j| {
+            let ord = compare_cells(rows[i].get(&sort_col.key), rows[j].get(&sort_col.key));
+            if asc { ord } else { ord.reverse() }
+        });
+    }
+
+    let mut card = col()
+        .w_full()
+        .padding(12.)
+        .gap(4.)
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1);
+    if let Some(title) = title {
+        card = card.child(text(title).font(type_::SECTION).color(t.ink_1).pb(4.));
+    }
+
+    // Sortable header row.
+    let mut header = row()
+        .w_full()
+        .items_center()
+        .gap(10.)
+        .pb(6.)
+        .border_sides([0., 0., 1., 0.], t.line_1);
+    for (col_idx, c) in columns.iter().enumerate() {
+        let sort_mark = match active_sort {
+            Some((idx, true)) if idx == col_idx => " ↑",
+            Some((idx, false)) if idx == col_idx => " ↓",
+            _ => "",
+        };
+        let label = format!("{}{sort_mark}", c.label);
+        let key_clone = state_key.clone();
+        let align_right = c.align == TableAlign::Right;
+        let btn_inner = if align_right {
+            row().justify_end().items_center()
+        } else {
+            row().items_center()
+        };
+        header = header.child(
+            controls::button(
+                btn_inner.grow(1.).min_w(0.).py(4.),
+                &format!("ui-table-sort-{}-{pos}-{col_idx}", ctx.block_key),
+                &c.label,
+                t,
+            )
+            .radius(radius::XS)
+            .on_press(move |s: &mut State| {
+                let next = match s.thread.ui.table_sort.get(&key_clone).copied() {
+                    Some((idx, true)) if idx == col_idx => (col_idx, false),
+                    _ => (col_idx, true),
+                };
+                s.thread.ui.table_sort.insert(key_clone.clone(), next);
+            })
+            .child(
+                text(label)
+                    .font(type_::MICRO)
+                    .color(if sort_mark.is_empty() {
+                        t.ink_3
+                    } else {
+                        t.ink_1
+                    })
+                    .truncate(),
+            ),
+        );
+    }
+    card = card.child(header);
+
+    for (display_idx, &row_idx) in order.iter().enumerate() {
+        let data_row = &rows[row_idx];
+        let mut line = row().w_full().items_center().gap(10.).py(5.);
+        if display_idx > 0 {
+            line = line.border_sides([1., 0., 0., 0.], t.line_1);
+        }
+        for c in columns {
+            let align_right = c.align == TableAlign::Right;
+            let cell_el = match data_row.get(&c.key) {
+                None => el().grow(1.).min_w(0.),
+                Some(UiTableCell::Text(s)) => text(s)
+                    .font(type_::SMALL)
+                    .color(t.ink_1)
+                    .grow(1.)
+                    .min_w(0.)
+                    .align(if align_right {
+                        rune::Align::End
+                    } else {
+                        rune::Align::Start
+                    })
+                    .wrap()
+                    .selectable(true),
+                Some(UiTableCell::Number(n)) => {
+                    let val_str =
+                        format!("{}{}", format_value(*n), c.unit.as_deref().unwrap_or(""));
+                    if c.bar {
+                        let hi = max_by_col.get(c.key.as_str()).copied().unwrap_or(0.0);
+                        let frac = if hi > 0.0 {
+                            (*n / hi).clamp(0.0, 1.0) as f32
+                        } else {
+                            0.0
+                        };
+                        row()
+                            .grow(1.)
+                            .min_w(0.)
+                            .items_center()
+                            .gap(6.)
+                            .child(
+                                row()
+                                    .grow(1.)
+                                    .min_w(24.)
+                                    .h(6.)
+                                    .radius(radius::FULL)
+                                    .fill(t.overlay_pressed)
+                                    .clip_rounded(radius::FULL)
+                                    .children((frac > 0.0).then(|| {
+                                        el().h(6.)
+                                            .grow(frac.max(0.04))
+                                            .radius(radius::FULL)
+                                            .fill(t.accent)
+                                    }))
+                                    .children(
+                                        (frac < 1.0)
+                                            .then(|| el().h(6.).grow((1.0 - frac).max(0.0))),
+                                    ),
+                            )
+                            .child(
+                                text(val_str)
+                                    .font(type_::SMALL.features("'tnum' 1"))
+                                    .color(t.ink_1)
+                                    .nowrap(),
+                            )
+                    } else {
+                        text(val_str)
+                            .font(type_::SMALL.features("'tnum' 1"))
+                            .color(t.ink_1)
+                            .grow(1.)
+                            .min_w(0.)
+                            .align(if align_right {
+                                rune::Align::End
+                            } else {
+                                rune::Align::Start
+                            })
+                            .nowrap()
+                    }
+                }
+                Some(UiTableCell::Badge(b)) => {
+                    let container = if align_right {
+                        row().grow(1.).min_w(0.).justify_end()
+                    } else {
+                        row().grow(1.).min_w(0.)
+                    };
+                    container.child(render_badge_pill(b, t))
+                }
+            };
+            line = line.child(cell_el);
+        }
+        card = card.child(line);
+    }
+
     card
 }

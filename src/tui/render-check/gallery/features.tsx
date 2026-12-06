@@ -15,7 +15,7 @@ import { ImagePreviewLayer } from "../../features/timeline/imagepreview.js";
 import { BlendedImage, ReplyImage, ReplyImageReaderContext } from "../../features/timeline/replyimage.js";
 import { Placeholder, UndrawableLine } from "../../features/timeline/imagefallback.js";
 import { UiBlockView } from "../../features/timeline/uiblockview.js";
-import { ChartView, KeyValueView, ProgressView, StatusView } from "../../features/timeline/uidataview.js";
+import { CalloutView, ChartView, GraphView, KeyValueView, MetricsView, ProgressView, SeriesChartView, StackedChartView, StatusView, TableView, TimelineView } from "../../features/timeline/uidataview.js";
 import { parseUiBlock, type UiBlock } from "../../../core/threads/uiblock.js";
 import { encodeRgbaPng } from "../../model/imageshrink.js";
 import { MessageBody, Timeline } from "../../features/timeline/timeline.js";
@@ -1301,6 +1301,24 @@ export const FEATURE_GALLERY: GalleryEntry[] = [
     element: () => (
       <Stage width={50} height={6}>
         <StatusView rows={[{ label: "live", state: "live", note: "running now" }, { label: "held", state: "held", note: "waiting on you" }, { label: "broken", state: "broken", note: "failed after 3 tries" }, { label: "next", state: "next" }, { label: "done", state: "done", note: "38s" }]} columns={50} />
+      </Stage>
+    ),
+  },
+  {
+    id: "uiblock-rich-views",
+    group: "timeline",
+    title: "Rich moxen-ui primitives (stacked, series, metrics, callout, timeline, graph, table)",
+    width: 64,
+    height: 36,
+    element: () => (
+      <Stage width={64} height={36}>
+        <StackedChartView title="Budget" unit=" ms" max={16} bars={[{ label: "Layout", value: 4, color: "blue" }, { label: "Raster", value: 6, color: "green" }]} columns={64} />
+        <SeriesChartView title="Latency" unit=" ms" labels={["09:00", "12:00"]} series={[{ label: "p95", color: "blue", values: [45, 38, 31] }]} columns={64} />
+        <MetricsView title="KPIs" items={[{ label: "p95", value: "31 ms", delta: "-31%", tone: "green", spark: [45, 38, 31] }]} columns={64} />
+        <CalloutView tone="info" title="Note" text="Retrocompatible on TUI and Desktop." />
+        <TimelineView title="Milestones" items={[{ label: "Parsed", time: "12:00", state: "done", detail: "Validated JSON" }, { label: "Rendered", time: "12:01", state: "live" }]} />
+        <GraphView title="Flow" nodes={[{ id: "a", label: "Client", group: "UI", tone: "blue" }, { id: "b", label: "Server", tone: "green" }]} edges={[{ from: "a", to: "b", label: "WS" }]} />
+        <TableView title="Models" columns={[{ key: "m", label: "Model" }, { key: "ms", label: "p95", align: "right", bar: true, unit: " ms" }]} rows={[{ m: "Neon", ms: 31 }]} width={64} />
       </Stage>
     ),
   },

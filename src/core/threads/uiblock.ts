@@ -1,8 +1,8 @@
 /**
- * The `moxen-ui` block a reply can carry: a fenced block of JSON that lays
- * images (and a little text) out as rows, columns and grids. The model fills
- * in this schema and nothing in it is evaluated. Pure and total, so the
- * TUI and the desktop app read the same blocks and a bad one never throws.
+ * The `moxen-ui` block a reply can carry: a fenced block of declarative,
+ * semantic JSON that renders rich UI natively on Desktop and retrocompatibly
+ * in the TUI without dropping any information. Nothing in it is evaluated.
+ * Pure and total, so both clients read the same blocks and a bad one never throws.
  *
  * A block that is not valid, not understood (a newer `v`, an unknown node
  * type) or over a cap is not a block: `splitUiBlocks` leaves its fence in
@@ -10,15 +10,34 @@
  * reply that is streaming) stays code the same way until it closes.
  *
  * Unknown *fields* are ignored, so a later version can add a field without
- * breaking a client that has not learned it. The pixel cap lives where an
- * image's size is known (the layout), not here.
+ * breaking a client that has not learned it.
  */
 
 export const UI_BLOCK_LANGUAGE = "moxen-ui";
 export const UI_BLOCK_VERSION = 1;
 
 /** The node types and image operations a block may use, for what describes them to a model. */
-export const UI_NODE_TYPES = ["row", "column", "grid", "image", "blend", "text", "caption", "chart", "progress", "keyvalue", "status"] as const;
+export const UI_NODE_TYPES = [
+  "row",
+  "column",
+  "grid",
+  "image",
+  "blend",
+  "text",
+  "caption",
+  "chart",
+  "progress",
+  "keyvalue",
+  "status",
+  "metrics",
+  "card",
+  "callout",
+  "tabs",
+  "collapse",
+  "timeline",
+  "graph",
+  "table",
+] as const;
 export const UI_OP_NAMES = ["crop", "pad", "annotate"] as const;
 
 /** What a block may hold, so a reply cannot ask the client to draw without limit. */
@@ -38,17 +57,39 @@ export const UI_BLOCK_LIMITS = {
   shapes: 12,
   /** Bars in a chart. */
   bars: 16,
-  /** Rows of a key-value list or a status grid. */
+  /** Series in a line/area chart. */
+  series: 6,
+  /** Points per series in a line/area chart. */
+  points: 60,
+  /** Rows of a key-value list, status grid, or table. */
   rows: 30,
+  /** Columns in a typed table. */
+  tableColumns: 8,
+  /** Tabs in a tabs container. */
+  tabs: 8,
+  /** Metric items in a metrics strip. */
+  metrics: 12,
+  /** Points in an inline sparkline. */
+  spark: 32,
+  /** Nodes and edges in a graph diagram. */
+  graphNodes: 20,
+  graphEdges: 40,
   /** Characters of a label, a key or a unit. */
   label: 160,
   /** Characters of one text, caption, alt or path. */
   text: 2_000,
 } as const;
 
-/** The colours an annotation can take: named, so a model never has to pick a hex that vanishes on its image. */
+/** The colours a node or annotation can take: named, so a model never has to pick a hex that vanishes on its theme. */
 export const UI_COLORS = ["red", "yellow", "green", "blue", "white", "black"] as const;
 export type UiColor = (typeof UI_COLORS)[number];
+
+/** The five states, as the rest of Moxen draws them: running, waiting on someone, failed, up next, done. */
+export const UI_STATES = ["live", "held", "broken", "next", "done"] as const;
+export type UiState = (typeof UI_STATES)[number];
+
+export const UI_CALLOUT_TONES = ["info", "warn", "danger", "success"] as const;
+export type UiCalloutTone = (typeof UI_CALLOUT_TONES)[number];
 
 /** A mark drawn on an image. Coordinates are fractions (0 to 1) of the image as it is at that step. */
 export type UiShape =
@@ -78,24 +119,85 @@ export interface UiBar {
   color?: UiColor;
 }
 
-/** The five states, as the rest of Moxen draws them: running, waiting on someone, failed, up next, done. */
-export const UI_STATES = ["live", "held", "broken", "next", "done"] as const;
-export type UiState = (typeof UI_STATES)[number];
+export interface UiSeries {
+  label: string;
+  values: number[];
+  color?: UiColor;
+}
+
+export interface UiMetric {
+  label: string;
+  value: string;
+  delta?: string;
+  tone?: UiColor;
+  spark?: number[];
+}
+
+export interface UiBadge {
+  label: string;
+  state: UiState;
+}
+
+export interface UiTabItem {
+  label: string;
+  content: UiNode;
+}
+
+export interface UiTimelineItem {
+  label: string;
+  state: UiState;
+  time?: string;
+  detail?: string;
+}
+
+export interface UiGraphNode {
+  id: string;
+  label: string;
+  group?: string;
+  tone?: UiColor;
+}
+
+export interface UiGraphEdge {
+  from: string;
+  to: string;
+  label?: string;
+}
+
+export interface UiTableColumn {
+  key: string;
+  label: string;
+  align?: "left" | "right";
+  bar?: boolean;
+  unit?: string;
+}
+
+export type UiTableCell = string | number | UiBadge;
 
 export type UiImage = UiBase & { type: "image"; src: string; alt: string; caption?: string; ops: UiOp[] };
+
+export type UiChartNode =
+  | (UiBase & { type: "chart"; kind: "bar" | "stacked"; title?: string; unit?: string; max?: number; bars: UiBar[] })
+  | (UiBase & { type: "chart"; kind: "line" | "area"; title?: string; unit?: string; min?: number; max?: number; labels?: string[]; series: UiSeries[] });
 
 export type UiNode =
   | (UiBase & { type: "row" | "column"; gap: number; children: UiNode[] })
   | (UiBase & { type: "grid"; columns: number; gap: number; children: UiNode[] })
   | UiImage
-  /** Two images in one: `overlay` lays `b` over `a` at `opacity`; `difference` shows where they differ. */
-  | (UiBase & { type: "blend"; mode: "overlay" | "difference"; opacity: number; a: UiImage; b: UiImage; caption?: string })
+  /** Two images in one: `overlay` lays `b` over `a` at `opacity`; `difference` shows where they differ; `wipe` scrubs between `a` and `b`. */
+  | (UiBase & { type: "blend"; mode: "overlay" | "difference" | "wipe"; opacity: number; a: UiImage; b: UiImage; caption?: string })
   | (UiBase & { type: "text" | "caption"; text: string })
-  /** Horizontal bars, scaled to `max` (default: the largest value). */
-  | (UiBase & { type: "chart"; kind: "bar"; title?: string; unit?: string; max?: number; bars: UiBar[] })
+  | UiChartNode
   | (UiBase & { type: "progress"; label: string; value: number; text?: string; color?: UiColor })
   | (UiBase & { type: "keyvalue"; title?: string; rows: { key: string; value: string }[] })
-  | (UiBase & { type: "status"; title?: string; rows: { label: string; state: UiState; note?: string }[] });
+  | (UiBase & { type: "status"; title?: string; rows: { label: string; state: UiState; note?: string }[] })
+  | (UiBase & { type: "metrics"; title?: string; items: UiMetric[] })
+  | (UiBase & { type: "card"; title?: string; subtitle?: string; badge?: UiBadge; children: UiNode[] })
+  | (UiBase & { type: "callout"; tone: UiCalloutTone; title?: string; text: string })
+  | (UiBase & { type: "tabs"; active: number; items: UiTabItem[] })
+  | (UiBase & { type: "collapse"; title: string; summary?: string; open: boolean; children: UiNode[] })
+  | (UiBase & { type: "timeline"; title?: string; items: UiTimelineItem[] })
+  | (UiBase & { type: "graph"; title?: string; direction: "lr" | "tb"; nodes: UiGraphNode[]; edges: UiGraphEdge[] })
+  | (UiBase & { type: "table"; title?: string; columns: UiTableColumn[]; rows: Record<string, UiTableCell>[] });
 
 export interface UiBlock {
   v: typeof UI_BLOCK_VERSION;
@@ -135,6 +237,39 @@ function whole(value: unknown, min: number, max: number, fallback: number): numb
   return value;
 }
 
+function finite(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) reject();
+  return value;
+}
+
+function stateValue(value: unknown): UiState {
+  if (typeof value !== "string" || !(UI_STATES as readonly string[]).includes(value)) reject();
+  return value as UiState;
+}
+
+function badge(value: unknown): UiBadge | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) reject();
+  return { label: label(value.label, true), state: stateValue(value.state) };
+}
+
+function numberSeries(value: unknown, minLen: number, maxLen: number): number[] {
+  if (!Array.isArray(value) || value.length < minLen || value.length > maxLen) reject();
+  return value.map(finite);
+}
+
+function tableCell(value: unknown): UiTableCell {
+  if (typeof value === "string") {
+    if (value.length > UI_BLOCK_LIMITS.text) reject();
+    return value;
+  }
+  if (typeof value === "number") return finite(value);
+  if (isRecord(value) && typeof value.label === "string" && typeof value.state === "string") {
+    return { label: label(value.label, true), state: stateValue(value.state) };
+  }
+  return reject();
+}
+
 function node(value: unknown, depth: number, count: Count): UiNode {
   if (!isRecord(value)) reject();
   if (++count.nodes > UI_BLOCK_LIMITS.nodes) reject();
@@ -158,9 +293,10 @@ function node(value: unknown, depth: number, count: Count): UiNode {
       return image(value, base, count);
     case "blend": {
       const mode = value.mode;
-      if (mode !== "overlay" && mode !== "difference") reject();
+      if (mode !== "overlay" && mode !== "difference" && mode !== "wipe") reject();
       const opacity = value.opacity === undefined ? 0.5 : fraction(value.opacity);
       count.nodes += 2;
+      if (count.nodes > UI_BLOCK_LIMITS.nodes) reject();
       const caption = value.caption === undefined ? undefined : text(value.caption, true);
       return { ...base, type: "blend", mode, opacity, a: image(value.a, {}, count), b: image(value.b, {}, count), ...(caption === undefined ? {} : { caption }) };
     }
@@ -168,14 +304,45 @@ function node(value: unknown, depth: number, count: Count): UiNode {
     case "caption":
       return { ...base, type: value.type, text: text(value.text, true) };
     case "chart": {
-      if (value.kind !== "bar") reject();
-      const bars = list(value.bars, UI_BLOCK_LIMITS.bars).map((bar): UiBar => {
-        if (!isRecord(bar)) reject();
-        return { label: label(bar.label, true), value: amount(bar.value), ...optional("color", bar.color === undefined ? undefined : color(bar.color)) };
-      });
-      const max = value.max === undefined ? undefined : amount(value.max);
-      if (max !== undefined && !(max > 0)) reject();
-      return { ...base, type: "chart", kind: "bar", bars, ...optional("title", optionalLabel(value.title)), ...optional("unit", optionalLabel(value.unit)), ...optional("max", max) };
+      if (value.kind === "bar" || value.kind === "stacked") {
+        const bars = list(value.bars, UI_BLOCK_LIMITS.bars).map((bar): UiBar => {
+          if (!isRecord(bar)) reject();
+          return { label: label(bar.label, true), value: amount(bar.value), ...optional("color", bar.color === undefined ? undefined : color(bar.color)) };
+        });
+        const max = value.max === undefined ? undefined : amount(value.max);
+        if (max !== undefined && !(max > 0)) reject();
+        return { ...base, type: "chart", kind: value.kind, bars, ...optional("title", optionalLabel(value.title)), ...optional("unit", optionalLabel(value.unit)), ...optional("max", max) };
+      }
+      if (value.kind === "line" || value.kind === "area") {
+        const series = list(value.series, UI_BLOCK_LIMITS.series).map((entry): UiSeries => {
+          if (!isRecord(entry)) reject();
+          return {
+            label: label(entry.label, true),
+            values: numberSeries(entry.values, 2, UI_BLOCK_LIMITS.points),
+            ...optional("color", entry.color === undefined ? undefined : color(entry.color)),
+          };
+        });
+        let labels: string[] | undefined;
+        if (value.labels !== undefined) {
+          if (!Array.isArray(value.labels) || value.labels.length > UI_BLOCK_LIMITS.points) reject();
+          labels = value.labels.map((item) => label(item, true));
+        }
+        const min = value.min === undefined ? undefined : finite(value.min);
+        const max = value.max === undefined ? undefined : finite(value.max);
+        if (min !== undefined && max !== undefined && !(max > min)) reject();
+        return {
+          ...base,
+          type: "chart",
+          kind: value.kind,
+          series,
+          ...optional("labels", labels),
+          ...optional("title", optionalLabel(value.title)),
+          ...optional("unit", optionalLabel(value.unit)),
+          ...optional("min", min),
+          ...optional("max", max),
+        };
+      }
+      return reject();
     }
     case "progress":
       return {
@@ -201,12 +368,137 @@ function node(value: unknown, depth: number, count: Count): UiNode {
         ...base,
         type: "status",
         rows: list(value.rows, UI_BLOCK_LIMITS.rows).map((row) => {
-          if (!isRecord(row) || typeof row.state !== "string" || !(UI_STATES as readonly string[]).includes(row.state)) reject();
+          if (!isRecord(row)) reject();
           const note = optionalLabel(row.note);
-          return { label: label(row.label, true), state: row.state as UiState, ...optional("note", note) };
+          return { label: label(row.label, true), state: stateValue(row.state), ...optional("note", note) };
         }),
         ...optional("title", optionalLabel(value.title)),
       };
+    case "metrics":
+      return {
+        ...base,
+        type: "metrics",
+        items: list(value.items, UI_BLOCK_LIMITS.metrics).map((entry): UiMetric => {
+          if (!isRecord(entry)) reject();
+          return {
+            label: label(entry.label, true),
+            value: label(entry.value, true),
+            ...optional("delta", optionalLabel(entry.delta)),
+            ...optional("tone", entry.tone === undefined ? undefined : color(entry.tone)),
+            ...optional("spark", entry.spark === undefined ? undefined : numberSeries(entry.spark, 2, UI_BLOCK_LIMITS.spark)),
+          };
+        }),
+        ...optional("title", optionalLabel(value.title)),
+      };
+    case "card":
+      return {
+        ...base,
+        type: "card",
+        children: children(value, depth, count),
+        ...optional("title", optionalLabel(value.title)),
+        ...optional("subtitle", optionalLabel(value.subtitle)),
+        ...optional("badge", badge(value.badge)),
+      };
+    case "callout": {
+      const tone = value.tone;
+      if (typeof tone !== "string" || !(UI_CALLOUT_TONES as readonly string[]).includes(tone)) reject();
+      return {
+        ...base,
+        type: "callout",
+        tone: tone as UiCalloutTone,
+        text: text(value.text, true),
+        ...optional("title", optionalLabel(value.title)),
+      };
+    }
+    case "tabs": {
+      if (depth >= UI_BLOCK_LIMITS.depth) reject();
+      const items = list(value.items, UI_BLOCK_LIMITS.tabs).map((entry): UiTabItem => {
+        if (!isRecord(entry)) reject();
+        return { label: label(entry.label, true), content: node(entry.content, depth + 1, count) };
+      });
+      const active = whole(value.active, 0, items.length - 1, 0);
+      return { ...base, type: "tabs", active, items };
+    }
+    case "collapse": {
+      const open = value.open === undefined ? false : typeof value.open === "boolean" ? value.open : reject();
+      return {
+        ...base,
+        type: "collapse",
+        title: label(value.title, true),
+        open,
+        children: children(value, depth, count),
+        ...optional("summary", optionalLabel(value.summary)),
+      };
+    }
+    case "timeline":
+      return {
+        ...base,
+        type: "timeline",
+        items: list(value.items, UI_BLOCK_LIMITS.rows).map((entry): UiTimelineItem => {
+          if (!isRecord(entry)) reject();
+          const detail = entry.detail === undefined || entry.detail === "" ? undefined : text(entry.detail, true);
+          return {
+            label: label(entry.label, true),
+            state: stateValue(entry.state),
+            ...optional("time", optionalLabel(entry.time)),
+            ...optional("detail", detail),
+          };
+        }),
+        ...optional("title", optionalLabel(value.title)),
+      };
+    case "graph": {
+      const direction = value.direction === undefined ? "lr" : value.direction === "lr" || value.direction === "tb" ? value.direction : reject();
+      const ids = new Set<string>();
+      const nodes = list(value.nodes, UI_BLOCK_LIMITS.graphNodes).map((entry): UiGraphNode => {
+        if (!isRecord(entry)) reject();
+        const id = label(entry.id, true);
+        if (ids.has(id)) reject();
+        ids.add(id);
+        return {
+          id,
+          label: label(entry.label, true),
+          ...optional("group", optionalLabel(entry.group)),
+          ...optional("tone", entry.tone === undefined ? undefined : color(entry.tone)),
+        };
+      });
+      const rawEdges = value.edges === undefined ? [] : Array.isArray(value.edges) && value.edges.length <= UI_BLOCK_LIMITS.graphEdges ? value.edges : reject();
+      const edges = rawEdges.map((entry): UiGraphEdge => {
+        if (!isRecord(entry)) reject();
+        const from = label(entry.from, true);
+        const to = label(entry.to, true);
+        if (!ids.has(from) || !ids.has(to)) reject();
+        return { from, to, ...optional("label", optionalLabel(entry.label)) };
+      });
+      return { ...base, type: "graph", direction, nodes, edges, ...optional("title", optionalLabel(value.title)) };
+    }
+    case "table": {
+      const seen = new Set<string>();
+      const columns = list(value.columns, UI_BLOCK_LIMITS.tableColumns).map((entry): UiTableColumn => {
+        if (!isRecord(entry)) reject();
+        const key = label(entry.key, true);
+        if (seen.has(key)) reject();
+        seen.add(key);
+        const align: "left" | "right" | undefined =
+          entry.align === undefined ? undefined : entry.align === "left" || entry.align === "right" ? entry.align : reject();
+        const bar = entry.bar === undefined ? undefined : typeof entry.bar === "boolean" ? entry.bar : reject();
+        return {
+          key,
+          label: label(entry.label, true),
+          ...optional("align", align),
+          ...optional("bar", bar),
+          ...optional("unit", optionalLabel(entry.unit)),
+        };
+      });
+      const rows = list(value.rows, UI_BLOCK_LIMITS.rows).map((entry): Record<string, UiTableCell> => {
+        if (!isRecord(entry)) reject();
+        const out: Record<string, UiTableCell> = {};
+        for (const col of columns) {
+          if (entry[col.key] !== undefined) out[col.key] = tableCell(entry[col.key]);
+        }
+        return out;
+      });
+      return { ...base, type: "table", columns, rows, ...optional("title", optionalLabel(value.title)) };
+    }
     default:
       return reject();
   }
