@@ -81,16 +81,17 @@ impl Live {
         provider_kind(&selection.instance, catalog)
     }
 
-    /// The branch a row shows, when a read of the thread's Git has answered:
-    /// the rows never wait on it, and a thread with no checkout keeps the
-    /// line out.
+    /// The branch a row shows: Git overview's checked-out branch first, then
+    /// the thread's own branch from the shell snapshot so sidebar rows always
+    /// display their branch without waiting for the Git tab to open.
     fn branch_of(&self, id: ThreadId) -> String {
         let git = self.server.git(id);
         git.overview
             .as_ref()
             .and_then(|overview| overview.checked_out())
+            .map(str::to_string)
+            .or_else(|| self.server.thread_branch(id))
             .unwrap_or_default()
-            .to_string()
     }
 
     /// Rebuilds the rows from what the source holds now. `revision` is read
@@ -153,7 +154,7 @@ impl Live {
                 age: thread.activity.clone(),
                 status: status(thread.status),
                 branch: self.branch_of(id),
-                worktree: false,
+                worktree: self.server.thread_worktree(id),
                 provider: self.provider_of(id, catalog.as_deref()),
                 parent: self
                     .server

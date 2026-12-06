@@ -249,18 +249,6 @@ pub fn filter_threads() -> &'static str {
     own("Filter threads", "Filtrar hilos")
 }
 
-pub fn any_project() -> &'static str {
-    own("All projects", "Todos los proyectos")
-}
-
-pub fn any_status() -> &'static str {
-    own("Any status", "Cualquier estado")
-}
-
-pub fn any_provider() -> &'static str {
-    own("Any provider", "Cualquier proveedor")
-}
-
 pub fn status_label() -> &'static str {
     own("Status", "Estado")
 }

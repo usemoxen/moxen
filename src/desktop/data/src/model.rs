@@ -885,6 +885,12 @@ pub trait ThreadSource {
     fn thread_uuid(&self, _: ThreadId) -> Option<String> {
         None
     }
+    fn thread_branch(&self, _: ThreadId) -> Option<String> {
+        None
+    }
+    fn thread_worktree(&self, _: ThreadId) -> bool {
+        false
+    }
     fn thread_at_uuid(&self, _uuid: &str) -> Option<ThreadId> {
         None
     }

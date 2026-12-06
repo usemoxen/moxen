@@ -627,6 +627,43 @@ fn fact_fixture(source: &dyn ThreadSource, id: ThreadId) -> Fixture {
         .and_then(|overview| overview.status.as_ref())
         .map(|status| (status.staged + status.unstaged + status.untracked) as usize)
         .unwrap_or(0);
+    let meters = {
+        let selection = source.selection(id);
+        let limits = source.limits();
+        let catalog = match source.catalog() {
+            moxen_agent_data::catalog::CatalogState::Ready(catalog) => Some(catalog),
+            _ => None,
+        };
+        let provider_limits = selection.as_ref().and_then(|sel| {
+            limits
+                .as_deref()
+                .and_then(|all| all.for_instance(&sel.instance))
+                .or_else(|| {
+                    catalog
+                        .as_deref()
+                        .and_then(|cat| cat.provider(&sel.instance))
+                        .and_then(|p| p.usage_limits.as_ref())
+                })
+        });
+        moxen_agent_data::usage::plan_gauges(provider_limits)
+            .into_iter()
+            .take(3)
+            .map(|g| {
+                let pct = g.percent.round() as i64;
+                moxen_agent_data::thread_fixtures::Meter {
+                    key: std::borrow::Cow::Owned(g.short),
+                    percent: pct,
+                    tone: if pct >= 90 {
+                        "danger"
+                    } else if pct >= 70 {
+                        "warn"
+                    } else {
+                        ""
+                    },
+                }
+            })
+            .collect()
+    };
     Fixture {
         project: thread
             .map(|thread| thread.project.clone())
@@ -636,8 +673,9 @@ fn fact_fixture(source: &dyn ThreadSource, id: ThreadId) -> Fixture {
             .unwrap_or_default(),
         branch: overview
             .and_then(|overview| overview.checked_out())
-            .unwrap_or_default()
-            .to_string(),
+            .map(str::to_string)
+            .or_else(|| source.thread_branch(id))
+            .unwrap_or_default(),
         model: thread
             .map(|thread| thread.model.clone())
             .unwrap_or_default(),
@@ -649,7 +687,7 @@ fn fact_fixture(source: &dyn ThreadSource, id: ThreadId) -> Fixture {
                 .started_at
                 .map(|started| started.elapsed().as_millis() as i64)
         }),
-        meters: vec![],
+        meters,
         context_percent: usage
             .as_ref()
             .and_then(|usage| {

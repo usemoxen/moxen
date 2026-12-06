@@ -279,13 +279,14 @@ fn editing_queued_bar(theme: Theme) -> El {
 pub fn status(s: &State, theme: Theme, column: f32) -> El {
     let t = theme.palette();
     let fixture = &s.thread.fixture;
+    let has_meters = !fixture.meters.is_empty();
     let mut meters = row().items_center().gap(10.);
     for meter in &fixture.meters {
         meters = meters.child(
             row()
                 .items_center()
                 .gap(4.)
-                .child(text(meter.key).font(type_::SMALL).color(t.ink_3))
+                .child(text(meter.key.as_ref()).font(type_::SMALL).color(t.ink_3))
                 .child(
                     text(format!("{}%", meter.percent))
                         .font(type_::SMALL.features("'tnum' 1"))
@@ -308,14 +309,14 @@ pub fn status(s: &State, theme: Theme, column: f32) -> El {
             .child(
                 text(&s.thread.fixture.branch)
                     .font(type_::CODE_UI)
-                    .color(t.ink_3),
+                    .color(t.ink_2),
             );
     }
     if uncommitted > 0 {
         branch = branch.child(
-            text(format!("· {}", words::uncommitted(uncommitted)))
-                .font(type_::SMALL)
-                .color(t.ink_3),
+            text(words::uncommitted(uncommitted))
+                .font(type_::SMALL.features("'tnum' 1"))
+                .color(t.state_wait_ink),
         );
     }
     let running = s.thread.running();
@@ -333,6 +334,39 @@ pub fn status(s: &State, theme: Theme, column: f32) -> El {
         );
     }
     let checkout = !s.thread.fixture.branch.is_empty() || uncommitted > 0 || running;
+    let has_context = fixture.context_size > 0 || fixture.context_used > 0;
+    let context_block = has_context.then(|| {
+        let mut ctx = row()
+            .items_center()
+            .gap(6.)
+            .role("status")
+            .label(words::context_share());
+        if fixture.context_size > 0 {
+            ctx = ctx
+                .child(context_bar(theme, fixture.context_percent))
+                .child(
+                    text(format!("{}%", fixture.context_percent))
+                        .font(type_::SMALL.features("'tnum' 1"))
+                        .color(t.ink_1),
+                )
+                .child(
+                    text(format!(
+                        "{}/{}",
+                        tokens(fixture.context_used),
+                        tokens(fixture.context_size)
+                    ))
+                    .font(type_::SMALL.features("'tnum' 1"))
+                    .color(t.ink_3),
+                );
+        } else {
+            ctx = ctx.child(
+                text(words::tokens_in_context(&tokens(fixture.context_used)))
+                    .font(type_::SMALL.features("'tnum' 1"))
+                    .color(t.ink_3),
+            );
+        }
+        ctx
+    });
     row()
         .key("thread-status")
         .w(column)
@@ -340,75 +374,65 @@ pub fn status(s: &State, theme: Theme, column: f32) -> El {
         .pt(6.)
         .px(4.)
         .items_center()
-        .gap(12.)
+        .gap(10.)
         .children(checkout.then_some(branch))
         .child(el().grow(1.))
-        .child(meters)
-        // The window's own reading: a share needs the size the server reports
-        // for the model, so a thread with no size yet reads its tokens alone
-        // and one with no reading at all shows none.
-        .children((fixture.context_size > 0).then(|| el().w(1.).h(14.).fill(t.line_2)))
-        .children((fixture.context_size > 0).then(|| {
-            row()
-                .items_center()
-                .gap(6.)
-                .role("status")
-                .label(words::context_share())
-                .child(context_ring(theme, fixture.context_percent))
-                .child(
-                    text(format!("{}%", fixture.context_percent))
-                        .font(type_::SMALL.features("'tnum' 1"))
-                        .color(t.ink_2),
-                )
-        }))
-        .children(
-            match (fixture.context_size, fixture.context_used) {
-                (size, used) if size > 0 => Some(format!("· {}/{}", tokens(used), tokens(size))),
-                (_, used) if used > 0 => {
-                    Some(format!("· {}", words::tokens_in_context(&tokens(used))))
-                }
-                _ => None,
-            }
-            .map(|reading| {
-                text(reading)
-                    .font(type_::SMALL.features("'tnum' 1"))
-                    .color(t.ink_3)
-            }),
-        )
+        .children(context_block)
+        .children((has_context && has_meters).then(|| el().w(1.).h(12.).fill(t.line_2)))
+        .children(has_meters.then_some(meters))
 }
 
-/// `310k`, `1M`: a token count as the status line reads it.
+/// `97k`, `200k`, `1M`: a token count as the status line reads it. Binary MiB
+/// windows like Gemini's `1,048,576` display cleanly as `1M` rather than `1048k`.
 pub fn tokens(count: i64) -> String {
-    if count >= 1_000_000 && count % 1_000_000 == 0 {
-        format!("{}M", count / 1_000_000)
-    } else {
+    if count >= 1_000_000 {
+        let m = count as f64 / 1_000_000.0;
+        let rounded = m.round();
+        if count % 1_000_000 == 0 || count % 1_048_576 == 0 || (m - rounded).abs() < 0.06 {
+            format!("{}M", rounded as i64)
+        } else {
+            format!("{m:.1}M")
+        }
+    } else if count >= 1_000 {
         format!("{}k", count / 1_000)
+    } else {
+        count.to_string()
     }
 }
 
-/// The small ring that stands for the context window's share.
-fn context_ring(theme: Theme, percent: i64) -> El {
+/// The compact context-window bar from the desktop design mockup.
+fn context_bar(theme: Theme, percent: i64) -> El {
     let t = theme.palette();
     let ink = if percent >= 95 {
         t.state_fail
     } else if percent >= 80 {
         t.state_wait
     } else {
-        t.ink_3
+        t.accent
     };
-    let cell = 12.;
-    let filled = (percent.clamp(0, 100) as f64 / 100. * 360.).round();
-    el().size(cell, cell)
-        .center()
+    let frac = (percent.clamp(0, 100) as f32) / 100.0;
+    let fill_w = (36. * frac).clamp(if percent > 0 { 2. } else { 0. }, 36.);
+    row()
+        .w(36.)
+        .h(4.)
         .radius(radius::FULL)
-        .border(1.5, t.line_2)
-        .child(
-            el().size(cell - 5., cell - 5.)
-                .radius(radius::FULL)
-                .fill(if filled > 180. {
-                    ink.alpha(0.9)
-                } else {
-                    ink.alpha(0.35)
-                }),
-        )
+        .fill(t.line_2)
+        .clip_rounded(radius::FULL)
+        .children((fill_w > 0.).then(|| el().w(fill_w).h(4.).radius(radius::FULL).fill(ink)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_formats_binary_mib_windows_as_clean_megabytes() {
+        assert_eq!(tokens(1_048_576), "1M");
+        assert_eq!(tokens(1_000_000), "1M");
+        assert_eq!(tokens(2_097_152), "2M");
+        assert_eq!(tokens(1_500_000), "1.5M");
+        assert_eq!(tokens(200_000), "200k");
+        assert_eq!(tokens(97_000), "97k");
+        assert_eq!(tokens(512), "512");
+    }
 }

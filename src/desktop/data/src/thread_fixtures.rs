@@ -18,8 +18,8 @@ pub const NAMES: &[&str] = &[
 
 /// One usage window as the composer's status bar shows it.
 pub struct Meter {
-    /// `5h`, `wk`.
-    pub key: &'static str,
+    /// `5h`, `wk`, `mo`, etc.
+    pub key: std::borrow::Cow<'static, str>,
     pub percent: i64,
     /// `warn`, `danger`, or empty.
     pub tone: &'static str,
@@ -568,12 +568,12 @@ fn meters(five: i64, week: i64) -> Vec<Meter> {
     };
     vec![
         Meter {
-            key: "5h",
+            key: std::borrow::Cow::Borrowed("5h"),
             percent: five,
             tone: tone(five),
         },
         Meter {
-            key: "wk",
+            key: std::borrow::Cow::Borrowed("wk"),
             percent: week,
             tone: tone(week),
         },

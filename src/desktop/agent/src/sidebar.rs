@@ -270,21 +270,68 @@ fn row_body(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El {
     .on_secondary_press(move |s: &mut State, at, tx| context_menu(s, &row_id, at, tx))
 }
 
-/// The family's card: project, title and branch. `strip` says whether the
-/// delegated strip hangs under it, which squares its bottom corners so the
-/// two read as one piece.
+/// Specific top-right attention badge for a thread card: distinguishes why a
+/// thread needs attention (Permission, Question, Usage limit, Error) from
+/// active work or a quiet relative age.
+fn attention_meta<'a>(
+    s: &State,
+    thread: &'a Thread,
+    t: Palette,
+) -> (Cow<'a, str>, Color, Option<El>) {
+    if let Some(id) = s.source.thread_of(&thread.id) {
+        let srv = s.source.server();
+        if srv.permission(id).is_some() {
+            return (
+                Cow::Borrowed(language::desktop("Permission", "Permiso")),
+                t.state_wait_ink,
+                Some(Status::Waiting.glyph(12., t)),
+            );
+        }
+        if srv.ask(id).is_some() {
+            return (
+                Cow::Borrowed(language::desktop("Question", "Pregunta")),
+                t.state_wait_ink,
+                Some(Status::Waiting.glyph(12., t)),
+            );
+        }
+        if srv.usage_limit(id).is_some() {
+            return (
+                Cow::Borrowed(language::desktop("Usage limit", "Límite")),
+                t.state_wait_ink,
+                Some(Status::Waiting.glyph(12., t)),
+            );
+        }
+    }
+    match thread.status {
+        Status::Waiting => (
+            Cow::Borrowed(words::needs_you()),
+            t.state_wait_ink,
+            Some(Status::Waiting.glyph(12., t)),
+        ),
+        Status::Failed => (
+            Cow::Borrowed(language::desktop("Error", "Error")),
+            t.state_fail_ink,
+            Some(Status::Failed.glyph(12., t)),
+        ),
+        Status::Running => (
+            Cow::Borrowed(thread.age.as_str()),
+            t.accent_ink,
+            Some(Status::Running.glyph(12., t)),
+        ),
+        Status::Done => (Cow::Borrowed(thread.age.as_str()), t.ink_3, None),
+    }
+}
+
+/// The family's card: project + attention state on top, title in the middle,
+/// branch on bottom-left, and `[status text] [provider logo]` on bottom-right
+/// (swapped cleanly for the `Settle` / `Unsettle` button on hover).
 fn rich_thread(s: &State, thread: &Thread, t: Palette, strip: bool) -> El {
     let project = &s.source.snapshot().projects[thread.project];
     let active = thread.status != Status::Done;
+    let (meta, ink, glyph) = attention_meta(s, thread, t);
     let mut status = row().items_center().gap(4.);
-    let (meta, ink) = match thread.status {
-        Status::Waiting => (words::needs_you(), t.state_wait_ink),
-        Status::Failed => (words::stopped(), t.state_fail_ink),
-        Status::Running => (thread.age.as_str(), t.accent_ink),
-        Status::Done => (thread.age.as_str(), t.ink_3),
-    };
-    if active {
-        status = status.child(thread.status.glyph(12., t));
+    if let Some(glyph) = glyph {
+        status = status.child(glyph);
     }
     let header = row()
         .key("project-state")
@@ -307,20 +354,36 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette, strip: bool) -> El {
         )
         .child(
             status.child(
-                text(meta)
+                text(meta.as_ref())
                     .font(type_::SMALL.features("'tnum' 1"))
                     .color(ink),
             ),
         );
+    // Bottom-right at rest: concise status text to the left of the provider
+    // logo. On hover over the card, `meta_slot` hides both and reveals Settle.
+    let status_word = if !thread.detail.is_empty() && thread.detail.chars().count() <= 14 {
+        thread.detail.as_str()
+    } else {
+        match thread.status {
+            Status::Running => words::running_label(),
+            Status::Waiting => words::needs_you_label(),
+            Status::Failed => words::stopped(),
+            Status::Done => words::done_label(),
+        }
+    };
+    let mut provider_status = row()
+        .items_center()
+        .gap(5.)
+        .child(text(status_word).font(type_::SMALL).color(t.ink_3).nowrap());
+    if let Some(mark) = provider_mark(thread, t) {
+        provider_status = provider_status.child(mark);
+    }
     let mut branch = row()
         .key("branch-provider")
         .w_full()
         .h(16.)
         .items_center()
         .gap(5.);
-    // A live thread's checkout is read on request, and a thread with no
-    // checkout never has one: the row then says nothing rather than drawing a
-    // branch glyph with an empty name beside it.
     if !thread.branch.is_empty() {
         branch = branch
             .child(
@@ -342,30 +405,10 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette, strip: bool) -> El {
                     .shrink()
                     .truncate(),
             );
-        // The settle control takes the mark's place, at the card's bottom
-        // right, while the pointer is on the card.
-        branch = branch.child(meta_slot(
-            provider_mark(thread, t).unwrap_or_else(el),
-            thread,
-            t,
-        ));
     } else {
-        // No checkout to name: the provider's mark and the thread's own
-        // summary line, never a mark standing alone on a line of its own.
-        if let Some(mark) = provider_mark(thread, t) {
-            branch = branch.child(mark);
-        }
-        branch = branch
-            .child(
-                text(&thread.detail)
-                    .font(type_::SMALL)
-                    .color(t.ink_3)
-                    .grow(1.)
-                    .shrink()
-                    .truncate(),
-            )
-            .child(meta_slot(el(), thread, t));
+        branch = branch.child(el().grow(1.));
     }
+    branch = branch.child(meta_slot(provider_status, thread, t));
     let key = format!("thread-{}", thread.id);
     let id = thread.id.clone();
     let row_id = thread.id.clone();
@@ -633,21 +676,8 @@ fn provider_name(kind: &str) -> String {
     }
 }
 
-/// A section's small heading inside the filter popover.
-fn filter_heading(label: &str, t: Palette) -> El {
-    text(label)
-        .font(type_::MICRO)
-        .color(t.ink_3)
-        .px(8.)
-        .pt(12.)
-        .pb(4.)
-}
-
-/// One pickable row of the filter popover: a leading glyph in a fixed slot
-/// (so every label starts on one edge), the name, how many threads it holds,
-/// and a check when it is the one chosen. The check and the brighter name
-/// are the only sign of the choice.
-fn filter_row(
+/// Compact selectable pill used inside the Threads filter popover.
+fn filter_chip(
     key: &str,
     label: &str,
     lead: Option<El>,
@@ -655,47 +685,43 @@ fn filter_row(
     chosen: bool,
     t: Palette,
 ) -> El {
-    let mut row_el = controls::button(
-        row()
-            .w_full()
-            .h(28.)
-            .px(8.)
-            .gap(8.)
-            .items_center()
-            .radius(radius::SM),
-        key,
-        label,
-        t,
-    )
-    .checked(chosen)
-    .fill(Color::TRANSPARENT)
-    .hover_fill(t.overlay_hover)
-    .child(row().size(16., 16.).center().child(lead.unwrap_or_else(el)))
-    .child(
+    let mut inner = row().h(28.).px(8.).gap(6.).items_center().min_w(0.);
+    if let Some(lead) = lead {
+        inner = inner.child(lead);
+    }
+    inner = inner.child(
         text(label)
-            .font(type_::UI)
-            .color(if chosen { t.ink_1 } else { t.ink_2 })
-            .grow(1.)
+            .font(type_::SMALL)
+            .color(if chosen { t.accent_ink } else { t.ink_2 })
             .shrink()
+            .min_w(0.)
             .truncate(),
     );
     if let Some(count) = count {
-        row_el = row_el.child(
+        inner = inner.child(
             text(count.to_string())
-                .font(type_::SMALL.features("'tnum' 1"))
-                .color(t.ink_3),
+                .font(type_::MICRO.features("'tnum' 1"))
+                .color(if chosen { t.accent_ink } else { t.ink_3 }),
         );
     }
-    row_el.child(if chosen {
-        icon(&icons::CHECK, 14.).color(t.accent_ink)
-    } else {
-        el().size(14., 14.)
-    })
+    controls::button(inner, key, label, t)
+        .radius(radius::SM)
+        .checked(chosen)
+        .fill(if chosen {
+            t.accent_soft
+        } else {
+            t.overlay_hover
+        })
+        .hover_fill(if chosen {
+            t.accent_soft
+        } else {
+            t.overlay_pressed
+        })
+        .border(1., if chosen { t.accent } else { t.line_1 })
 }
 
-/// The funnel's popover: group by project, then filter by state, project
-/// and provider, each a list to pick one from, and a way to clear them all.
-/// It hangs under the funnel and closes on a click outside or Escape.
+/// The funnel's popover: header with live reset, compact project-grouping
+/// toggle, a 2x2 status pill grid, and wrapping project/provider filter chips.
 pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
     use crate::state::StatusFilter;
     if !s.filter_open {
@@ -703,88 +729,154 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
     }
     let t = theme.palette();
     let snap = s.source.snapshot();
-    const WIDTH: f32 = 248.;
+    const WIDTH: f32 = 276.;
     let [fx, fy, fw, fh] = s.filter_anchor;
     let x = (fx + fw - WIDTH).max(8.);
     let y = fy + fh + 6.;
     let group = s.filter == View::Projects;
-    let mut panel = col()
-        .key("filter-popover")
-        .absolute(x, y)
-        .w(WIDTH)
-        .max_h(560.)
-        .padding(4.)
-        .radius(radius::MD)
-        .fill(t.surface_float)
-        .border(1., t.line_2)
-        .role("dialog")
-        .label(words::filter_threads())
-        .scroll(ScrollSpec::default())
+    let has_filters =
+        s.filter_project.is_some() || s.filter_status.is_some() || s.filter_provider.is_some();
+
+    let mut header = row().w_full().items_center().gap(6.).px(2.).pb(6.).child(
+        text(words::filter_threads())
+            .font(type_::UI_MEDIUM)
+            .color(t.ink_1)
+            .grow(1.),
+    );
+    if has_filters {
+        header = header.child(
+            controls::button(
+                row().h(22.).px(8.).center().radius(radius::FULL),
+                "filter-clear",
+                words::clear_filters(),
+                t,
+            )
+            .fill(t.accent_soft)
+            .hover_fill(t.overlay_pressed)
+            .child(
+                text(language::desktop("Reset", "Restablecer"))
+                    .font(type_::MICRO)
+                    .color(t.accent_ink),
+            )
+            .on_press(|s: &mut State| {
+                s.filter_project = None;
+                s.filter_status = None;
+                s.filter_provider = None;
+            }),
+        );
+    }
+
+    let group_card = row()
+        .w_full()
+        .h(34.)
+        .px(10.)
+        .items_center()
+        .radius(radius::SM)
+        .fill(t.overlay_hover)
+        .border(1., t.line_1)
         .child(
-            row()
-                .w_full()
-                .h(34.)
-                .px(8.)
-                .items_center()
-                .child(
-                    text(words::group_by_project())
-                        .font(type_::UI)
-                        .color(t.ink_1)
-                        .grow(1.),
-                )
-                .child(
-                    rune_kit::Switch::new(group)
-                        .hide_label()
-                        .label(words::group_by_project())
-                        .on_toggle(move |s: &mut State| {
-                            s.filter = if group { View::All } else { View::Projects };
-                        })
-                        .build(&moxen_ui::kit::kit(theme)),
-                ),
+            text(words::group_by_project())
+                .font(type_::SMALL)
+                .color(t.ink_1)
+                .grow(1.),
         )
-        .child(el().w_full().h(1.).my(4.).fill(t.line_1))
-        .child(filter_heading(words::status_label(), t));
-    // What each choice holds: the live threads at the top of the list.
+        .child(
+            rune_kit::Switch::new(group)
+                .hide_label()
+                .label(words::group_by_project())
+                .on_toggle(move |s: &mut State| {
+                    s.filter = if group { View::All } else { View::Projects };
+                })
+                .build(&moxen_ui::kit::kit(theme)),
+        );
+
     let live: Vec<&Thread> = snap
         .threads
         .iter()
         .filter(|th| th.parent.is_none() && !th.settled)
         .collect();
-    for (filter, key, label) in [
-        (None, "status-any", words::any_status()),
+
+    let status_items = [
+        (None, "status-any", language::desktop("All", "Todos"), None),
         (
             Some(StatusFilter::Running),
             "status-running",
             words::running_label(),
+            Some(Status::Running.glyph(12., t)),
         ),
         (
             Some(StatusFilter::Waiting),
             "status-waiting",
             words::needs_you_label(),
+            Some(Status::Waiting.glyph(12., t)),
         ),
-        (Some(StatusFilter::Done), "status-done", words::done_label()),
-    ] {
-        let lead = filter.map(|filter| match filter {
-            StatusFilter::Running => Status::Running.glyph(13., t),
-            StatusFilter::Waiting => Status::Waiting.glyph(13., t),
-            StatusFilter::Done => Status::Done.glyph(13., t),
+        (
+            Some(StatusFilter::Done),
+            "status-done",
+            words::done_label(),
+            Some(Status::Done.glyph(12., t)),
+        ),
+    ];
+    let mut status_row_1 = row().w_full().gap(6.);
+    let mut status_row_2 = row().w_full().gap(6.);
+    for (idx, (filter, key, label, lead)) in status_items.into_iter().enumerate() {
+        let count = match filter {
+            None => Some(live.len()),
+            Some(f) => Some(live.iter().filter(|th| f.holds(th.status)).count()),
+        };
+        let chip = filter_chip(
+            &format!("filter-{key}"),
+            label,
+            lead,
+            count,
+            s.filter_status == filter,
+            t,
+        )
+        .w(0.)
+        .grow(1.)
+        .on_press(move |s: &mut State| {
+            s.filter_status = if s.filter_status == filter {
+                None
+            } else {
+                filter
+            };
         });
-        let count = filter.map(|f| live.iter().filter(|th| f.holds(th.status)).count());
-        panel = panel.child(
-            filter_row(
-                &format!("filter-{key}"),
-                label,
-                lead,
-                count,
-                s.filter_status == filter,
-                t,
-            )
-            .on_press(move |s: &mut State| s.filter_status = filter),
-        );
+        if idx < 2 {
+            status_row_1 = status_row_1.child(chip);
+        } else {
+            status_row_2 = status_row_2.child(chip);
+        }
     }
-    // A list with one choice has nothing to choose: Project and Provider
-    // show only when the live threads span more than one, or a filter on
-    // them is already set and needs its way back.
+
+    let mut panel = col()
+        .key("filter-popover")
+        .absolute(x, y)
+        .w(WIDTH)
+        .max_h(520.)
+        .padding(10.)
+        .gap(10.)
+        .radius(radius::LG)
+        .fill(t.surface_float)
+        .border(1., t.line_2)
+        .role("dialog")
+        .label(words::filter_threads())
+        .scroll(ScrollSpec::default())
+        .child(header)
+        .child(group_card)
+        .child(
+            col()
+                .w_full()
+                .gap(6.)
+                .child(
+                    text(words::status_label())
+                        .font(type_::MICRO)
+                        .color(t.ink_3)
+                        .px(2.),
+                )
+                .child(status_row_1)
+                .child(status_row_2),
+        );
+
     let projects: Vec<(usize, &str)> = snap
         .projects
         .iter()
@@ -793,34 +885,48 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
         .map(|(i, project)| (i, project.name.as_str()))
         .collect();
     if projects.len() > 1 || s.filter_project.is_some() {
-        panel = panel
-            .child(filter_heading(words::project_label(), t))
-            .child(
-                filter_row(
-                    "filter-project-any",
-                    words::any_project(),
-                    None,
-                    None,
-                    s.filter_project.is_none(),
-                    t,
-                )
-                .on_press(|s: &mut State| s.filter_project = None),
-            );
+        let mut chips = row().w_full().flex_wrap().gap(6.).child(
+            filter_chip(
+                "filter-project-any",
+                language::desktop("All", "Todos"),
+                None,
+                None,
+                s.filter_project.is_none(),
+                t,
+            )
+            .on_press(|s: &mut State| s.filter_project = None),
+        );
         for (i, name) in projects {
             let count = live.iter().filter(|th| th.project == i).count();
-            panel = panel.child(
-                filter_row(
+            let chosen = s.filter_project == Some(i);
+            chips = chips.child(
+                filter_chip(
                     &format!("filter-project-{i}"),
                     name,
-                    Some(controls::project_badge(name, 14., project_color(i, t))),
+                    Some(controls::project_badge(name, 13., project_color(i, t))),
                     Some(count),
-                    s.filter_project == Some(i),
+                    chosen,
                     t,
                 )
-                .on_press(move |s: &mut State| s.filter_project = Some(i)),
+                .on_press(move |s: &mut State| {
+                    s.filter_project = if chosen { None } else { Some(i) };
+                }),
             );
         }
+        panel = panel.child(
+            col()
+                .w_full()
+                .gap(6.)
+                .child(
+                    text(words::project_label())
+                        .font(type_::MICRO)
+                        .color(t.ink_3)
+                        .px(2.),
+                )
+                .child(chips),
+        );
     }
+
     let mut names: Vec<String> = live
         .iter()
         .filter(|th| !th.provider.is_empty())
@@ -829,26 +935,24 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
     names.sort_unstable();
     names.dedup();
     if names.len() > 1 || s.filter_provider.is_some() {
-        panel = panel
-            .child(filter_heading(words::provider_label(), t))
-            .child(
-                filter_row(
-                    "filter-provider-any",
-                    words::any_provider(),
-                    None,
-                    None,
-                    s.filter_provider.is_none(),
-                    t,
-                )
-                .on_press(|s: &mut State| s.filter_provider = None),
-            );
+        let mut chips = row().w_full().flex_wrap().gap(6.).child(
+            filter_chip(
+                "filter-provider-any",
+                language::desktop("All", "Todos"),
+                None,
+                None,
+                s.filter_provider.is_none(),
+                t,
+            )
+            .on_press(|s: &mut State| s.filter_provider = None),
+        );
         for name in names {
             let chosen = s.filter_provider.as_deref() == Some(name.as_str());
             let count = live.iter().filter(|th| th.provider == name).count();
-            let lead = crate::look::provider_tile(&name, t, 14.);
+            let lead = crate::look::provider_tile(&name, t, 13.);
             let label = provider_name(&name);
-            panel = panel.child(
-                filter_row(
+            chips = chips.child(
+                filter_chip(
                     &format!("filter-provider-{name}"),
                     &label,
                     Some(lead),
@@ -856,39 +960,25 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
                     chosen,
                     t,
                 )
-                .on_press(move |s: &mut State| s.filter_provider = Some(name.clone())),
-            );
-        }
-    }
-    if s.filter_project.is_some() || s.filter_status.is_some() || s.filter_provider.is_some() {
-        panel = panel
-            .child(el().w_full().h(1.).my(4.).fill(t.line_1))
-            .child(
-                controls::button(
-                    row()
-                        .w_full()
-                        .h(30.)
-                        .px(10.)
-                        .items_center()
-                        .radius(radius::SM),
-                    "filter-clear",
-                    words::clear_filters(),
-                    t,
-                )
-                .fill(Color::TRANSPARENT)
-                .hover_fill(t.overlay_hover)
-                .child(
-                    text(words::clear_filters())
-                        .font(type_::UI)
-                        .color(t.accent_ink),
-                )
-                .on_press(|s: &mut State| {
-                    s.filter_project = None;
-                    s.filter_status = None;
-                    s.filter_provider = None;
+                .on_press(move |s: &mut State| {
+                    s.filter_provider = if chosen { None } else { Some(name.clone()) };
                 }),
             );
+        }
+        panel = panel.child(
+            col()
+                .w_full()
+                .gap(6.)
+                .child(
+                    text(words::provider_label())
+                        .font(type_::MICRO)
+                        .color(t.ink_3)
+                        .px(2.),
+                )
+                .child(chips),
+        );
     }
+
     let scrim = el()
         .key("filter-scrim")
         .absolute(0., 0.)
@@ -1191,6 +1281,10 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         .key("sidebar")
         .w(SIDEBAR)
         .h_full()
+        // Only `sidebar-slot` springs the open/close width slide; every child
+        // inside the sidebar stays rigid so the top `Moxen Agent` bar and the
+        // thread list never drift apart at different speeds.
+        .motion(Spring::NONE)
         .fill(t.surface_sidebar)
         .border_sides([0., 1., 0., 0.], t.line_1)
         .child(
@@ -1206,18 +1300,21 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                 .pr(10.)
                 .gap(6.)
                 .items_center()
+                .motion(Spring::NONE)
                 .window_drag()
                 .child(icon(&icons::MARK, 16.).color(t.ink_1))
                 .child(
                     row()
                         .key("sidebar-brand")
                         .gap(4.)
+                        .motion(Spring::NONE)
                         .child(text("Moxen").font(type_::UI_MEDIUM).color(t.ink_1))
                         .child(text("Agent").font(type_::UI_MEDIUM).color(t.ink_3)),
                 ),
         )
         .child(
             col()
+                .motion(Spring::NONE)
                 .px(10.)
                 .pt(4.)
                 .child(
@@ -1317,11 +1414,12 @@ mod tests {
     /// drew the provider's glyph alone under its title.
     #[test]
     fn a_row_with_no_branch_names_its_provider_and_summary() {
-        // The fixture's rows all name their branch.
+        // The fixture's rows name their branch on the bottom-left and their
+        // concise status beside the provider mark on the bottom-right.
         let rt = runtime(State::default());
-        assert_eq!(line(&rt, "thread-retry"), ["retry-backoff"]);
-        // A thread with no branch read carries the provider's mark and the
-        // thread's own summary line instead.
+        assert_eq!(line(&rt, "thread-retry"), ["retry-backoff", "Needs you"]);
+        // A thread with no branch read still carries its status beside the
+        // provider mark at the bottom-right (replaced by Settle on hover).
         let rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::live())));
         assert_eq!(line(&rt, "thread-live-parent"), ["Done"]);
     }

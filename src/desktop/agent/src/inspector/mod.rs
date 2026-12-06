@@ -255,6 +255,7 @@ pub fn view(s: &State, theme: Theme, height: f32) -> El {
         .w(WIDTH)
         .min_w(WIDTH)
         .h_full()
+        .motion(rune::Spring::NONE)
         .fill(t.surface_panel)
         // The hairline that parts the panel from the transcript.
         .border_sides([0., 0., 0., 1.], t.line_1)
@@ -264,6 +265,7 @@ pub fn view(s: &State, theme: Theme, height: f32) -> El {
                 .w_full()
                 .grow(1.)
                 .min_h(0.)
+                .motion(rune::Spring::NONE)
                 .scroll(ScrollSpec::default())
                 .scroll_edge_fade(8.)
                 .child(

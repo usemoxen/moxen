@@ -2291,6 +2291,24 @@ impl ThreadSource for ServerSource {
             .get(id)
             .map(|slot| slot.uuid.clone())
     }
+    fn thread_branch(&self, id: ThreadId) -> Option<String> {
+        self.shared
+            .state
+            .lock()
+            .expect("live state")
+            .slots
+            .get(id)
+            .and_then(|slot| slot.branch.clone())
+    }
+    fn thread_worktree(&self, id: ThreadId) -> bool {
+        self.shared
+            .state
+            .lock()
+            .expect("live state")
+            .slots
+            .get(id)
+            .is_some_and(|slot| slot.worktree.is_some())
+    }
     fn thread_at_uuid(&self, uuid: &str) -> Option<ThreadId> {
         self.shared
             .state

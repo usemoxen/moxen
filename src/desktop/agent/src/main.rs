@@ -1158,20 +1158,36 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .screen(theme, w - if open { SIDEBAR } else { 0. }, h - TITLEBAR)
     } else if s.screen == state::Screen::Thread {
         let main_w = w - if open { SIDEBAR } else { 0. };
-        if s.inspector.open {
-            row()
-                .grow(1.)
-                .min_w(0.)
-                .child(col().grow(1.).min_w(0.).child(thread::view(
-                    s,
-                    theme,
-                    main_w - inspector::WIDTH,
-                    h - TITLEBAR,
-                )))
-                .child(inspector::view(s, theme, h - TITLEBAR))
-        } else {
-            thread::view(s, theme, main_w, h - TITLEBAR)
-        }
+        let pane_w = main_w
+            - if s.inspector.open {
+                inspector::WIDTH
+            } else {
+                0.
+            };
+        row()
+            .key("thread-with-inspector")
+            .grow(1.)
+            .min_w(0.)
+            .child(
+                col()
+                    .key("thread-slot")
+                    .grow(1.)
+                    .min_w(0.)
+                    .child(thread::view(s, theme, pane_w, h - TITLEBAR)),
+            )
+            .child(
+                row()
+                    .key("inspector-slot")
+                    .w(if s.inspector.open {
+                        inspector::WIDTH
+                    } else {
+                        0.
+                    })
+                    .h_full()
+                    .clip_rounded(0.)
+                    .motion(rune::Spring::new(0.14, 0.0))
+                    .child(inspector::view(s, theme, h - TITLEBAR)),
+            )
     } else {
         match title {
             None => new_thread::view(
