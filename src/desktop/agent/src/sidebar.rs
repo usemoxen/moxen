@@ -140,48 +140,55 @@ fn context_menu(s: &mut State, row: &str, at: rune::PointerPress, tx: &mut rune:
 }
 
 /// The control a row shows in place of its age while the pointer is on it:
-/// a "Settle" button with its glyph, or "Unsettle" for a settled thread. The
-/// row is a hover group, so this rests invisible and takes no press until it
-/// shows; its own fill covers the text it sits over.
+/// a quiet "Settle" button with a checkmark, or "Unsettle" for a settled
+/// thread. The row is a hover group, so this rests invisible and takes no
+/// press until it shows; hovering it keeps the card's own hover, so card and
+/// button light together. The context menu carries the same action, for a
+/// pointer that never hovers.
 fn settle_button(thread: &Thread, t: Palette) -> El {
     let id = thread.id.clone();
     let settled = thread.settled;
-    let (word, label) = if settled {
-        (words::unsettle(), words::unsettle_thread())
+    let (word, label, glyph) = if settled {
+        (words::unsettle(), words::unsettle_thread(), &icons::REFRESH)
     } else {
-        (words::settle(), words::settle_thread())
+        (words::settle(), words::settle_thread(), &icons::CHECK)
     };
     controls::button(
-        row().h(SETTLE_H).px(7.).gap(5.).items_center(),
+        row().h(SETTLE_H).w(settle_w(settled)).gap(4.).center(),
         &format!("settle-{}", thread.id),
         label,
         t,
     )
-    .fill(t.surface_raised_2)
-    .border(1., t.line_2)
-    .help(label)
-    .hover_alone()
+    .fill(Color::TRANSPARENT)
     .group_opacity(0., 1.)
-    .child(icon(&icons::ARCHIVE, 12.).color(t.ink_2))
-    .child(text(word).font(type_::SMALL).color(t.ink_1))
+    .child(icon(glyph, 13.).color(t.ink_2))
+    .child(text(word).font(type_::SMALL).color(t.ink_2))
     .on_press(move |s: &mut State| s.set_settled(&id, !settled))
+}
+
+/// The settle button's width: room for its glyph and word, "Settle" or the
+/// longer "Unsettle", in either language. The slot it sits in is never
+/// narrower, so the button has its own room on the line.
+fn settle_w(settled: bool) -> f32 {
+    if settled { 82. } else { 66. }
 }
 
 /// The settle button's height: a little taller than the 16 pt line it
 /// sits on, centred on it.
 const SETTLE_H: f32 = 22.;
 
-/// The row's age, or what it waits on, with the settle control laid over it:
-/// the text hides while the row is hovered and the control shows in its place,
-/// right-aligned and centred on the line. The slot is as tall as the line, so
-/// the button centres on the line even where the slot holds no text.
+/// The row's age, or what it waits on, with the settle control in the same
+/// place: the text shows at rest and the button while the row is hovered.
+/// The slot is at least as wide as the button, so the line keeps its room
+/// and the button never draws over the title or the branch, and as tall as
+/// the line, so the button centres on it even where the slot holds no text.
 fn meta_slot(text_el: El, thread: &Thread, t: Palette) -> El {
     let lift = (SETTLE_H - LINE_H) / 2.;
     row()
         .h(LINE_H)
+        .min_w(settle_w(thread.settled))
         .items_center()
         .justify_end()
-        .min_w(22.)
         .child(text_el.group_opacity(1., 0.))
         .child(settle_button(thread, t).pin(None, Some(-lift), Some(0.), None))
 }
