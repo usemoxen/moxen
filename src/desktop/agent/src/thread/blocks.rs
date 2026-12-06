@@ -105,7 +105,14 @@ impl Step {
     /// Whether opening the step shows anything: what it printed, or the
     /// whole of what it was asked.
     pub fn has_detail(&self) -> bool {
-        !self.output.is_empty() || !self.asked.is_empty()
+        self.image_path().is_none() && (!self.output.is_empty() || !self.asked.is_empty())
+    }
+
+    /// The picture a read opened, by its whole path: the row shows it under
+    /// itself instead of a detail to open.
+    pub fn image_path(&self) -> Option<&str> {
+        (self.kind == Kind::Read && moxen_agent_data::transcript::is_image_path(&self.asked))
+            .then_some(self.asked.as_str())
     }
 
     /// What the row reads as its verb, and what it acts on. A harness step's

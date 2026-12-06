@@ -44,6 +44,11 @@ pub fn group(s: &State, theme: Theme, key: &str, steps: &[Step], column: f32) ->
     let failed = steps.iter().any(|step| step.failed);
     let head = head(theme, key, steps, open, running, failed);
     let mut block = col().key(key).w_full().py(6.).gap(2.).child(head);
+    if let [step] = steps
+        && let Some(path) = step.image_path()
+    {
+        block = block.child(picture(s, theme, path));
+    }
     if open {
         match steps {
             // A group of one call has no list of its own: its head is its row,
@@ -234,7 +239,74 @@ fn step_row(s: &State, theme: Theme, step: &Step, column: f32) -> El {
     if open && has_detail {
         block = block.child(detail(theme, step, column));
     }
+    if let Some(path) = step.image_path() {
+        block = block.child(picture(s, theme, path));
+    }
     block
+}
+
+/// The tallest a picture a read opened is drawn in the transcript.
+const PICTURE_MAX_H: f32 = 240.;
+
+/// A picture the agent read, shown under its row: the server sends it once
+/// it is asked for (`crate::poll` asks), and until then the row says so.
+fn picture(s: &State, theme: Theme, path: &str) -> El {
+    use moxen_agent_data::attachments::Picture;
+    let t = theme.palette();
+    let source = Picture::Reply {
+        thread: s.thread.source_id,
+        path: path.to_string(),
+    };
+    let wrap = |inner: El| row().w_full().pl(28.).pr(2.).pb(6.).child(inner);
+    match s.source.server().image(&source) {
+        Some(Ok(image)) => match pixels(&image) {
+            Some((pixels, w, h)) => {
+                let height = (h as f32).min(PICTURE_MAX_H);
+                let width = height * w as f32 / h.max(1) as f32;
+                wrap(
+                    el().key(format!("picture-{path}"))
+                        .w(width)
+                        .h(height)
+                        .radius(radius::MD)
+                        .border(1., t.line_1)
+                        .pixels_fit(&pixels, rune::SurfaceFit::Fit),
+                )
+            }
+            None => wrap(
+                text(words::picture_unreadable())
+                    .font(type_::SMALL)
+                    .color(t.ink_3),
+            ),
+        },
+        Some(Err(why)) => wrap(text(why).font(type_::SMALL).color(t.ink_3)),
+        None => wrap(
+            text(words::picture_loading())
+                .font(type_::SMALL)
+                .color(t.ink_3),
+        ),
+    }
+}
+
+/// Decoded pixels and their size.
+type Decoded = Option<(rune::Pixels, u32, u32)>;
+
+/// An image's pixels, decoded once per image and kept while it is drawn.
+fn pixels(image: &std::sync::Arc<moxen_agent_data::attachments::Image>) -> Decoded {
+    use std::{cell::RefCell, collections::HashMap};
+    thread_local! {
+        static DECODED: RefCell<HashMap<u64, Decoded>> = RefCell::new(HashMap::new());
+    }
+    DECODED.with(|cache| {
+        cache
+            .borrow_mut()
+            .entry(image.id)
+            .or_insert_with(|| {
+                image
+                    .rgba(1600)
+                    .map(|(w, h, rgba)| (rune::Pixels::from_rgba(w, h, rgba), w, h))
+            })
+            .clone()
+    })
 }
 
 /// What a step produced: a diff, a thought, or plain output.
@@ -531,4 +603,47 @@ fn diffstat(meta: &str) -> Option<(usize, usize)> {
     let (added, rest) = rest.split_once(' ')?;
     let removed = rest.trim_start_matches('−').trim_start_matches('-');
     Some((added.parse().ok()?, removed.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use moxen_agent_data::attachments::{Image, ImageFormat};
+    use moxen_ui::Theme;
+    use rune::{Env, Runtime, text::TextSystem};
+
+    /// A 4×2 PNG, red.
+    fn png() -> Image {
+        let mut bytes = std::io::Cursor::new(vec![]);
+        image_png(&mut bytes);
+        Image::from_bytes(ImageFormat::Png, bytes.into_inner())
+    }
+
+    fn image_png(out: &mut std::io::Cursor<Vec<u8>>) {
+        // The smallest valid PNG the data crate's decoder takes, written by
+        // hand would be noise; the data crate encodes one for us.
+        let rgba = [255u8, 0, 0, 255].repeat(8);
+        moxen_agent_data::attachments::encode_png_for_tests(4, 2, &rgba, out);
+    }
+
+    /// A picture the agent read is drawn under its row, at its own
+    /// proportions, once the server has sent it; the row read "0 lines".
+    #[test]
+    fn a_read_picture_is_drawn_under_its_row() {
+        let state = crate::State::over(Box::new(crate::fixtures::Fixtures::with_picture(
+            0,
+            "/tmp/shot.png",
+            png(),
+        )));
+        fn view(s: &crate::State, _: &mut rune::Cx<crate::State>) -> rune::El {
+            super::picture(s, Theme::Dark, "/tmp/shot.png")
+        }
+        let mut rt = Runtime::new(state, view, (600., 400.), Env::new(true, 2.));
+        rt.text = TextSystem::new(moxen_ui::tokens::FONTS, moxen_ui::tokens::FAMILIES);
+        rt.frame(0.);
+        let (rect, ..) = rt.presented("picture-/tmp/shot.png").expect("the picture");
+        assert!(
+            rect[3] > 0. && (rect[2] / rect[3] - 2.).abs() < 0.01,
+            "2:1 as drawn: {rect:?}"
+        );
+    }
 }

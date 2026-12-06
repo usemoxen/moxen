@@ -358,7 +358,25 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // one, and it is idempotent, so a frame that changes nothing costs one
     // lock.
     s.source.server_mut().focus(id);
-    follow(&mut s.thread, s.source.server(), id) || streamed
+    let changed = follow(&mut s.thread, s.source.server(), id) || streamed;
+    // The pictures the agent read are asked for once each: the source keeps
+    // what it was asked and does nothing for a path it already holds.
+    let pictures: Vec<String> = s
+        .thread
+        .blocks
+        .iter()
+        .flat_map(|block| match block {
+            thread::Block::Tools { steps, .. } => steps.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|step| step.image_path().map(str::to_string))
+        .collect();
+    for path in pictures {
+        s.source
+            .server_mut()
+            .read_image(&moxen_agent_data::attachments::Picture::Reply { thread: id, path });
+    }
+    changed
 }
 
 /// How long a notice stays on screen before it leaves on its own.

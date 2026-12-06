@@ -60,6 +60,19 @@ impl PartialEq for Image {
 }
 
 impl Image {
+    /// The image decoded to straight RGBA, at most `edge` pixels on its
+    /// longer side, for a view to draw; `None` when its bytes do not decode.
+    pub fn rgba(&self, edge: u32) -> Option<(u32, u32, Vec<u8>)> {
+        let decoded = ::image::load_from_memory(&self.bytes).ok()?;
+        let decoded = if decoded.width().max(decoded.height()) > edge {
+            decoded.thumbnail(edge, edge)
+        } else {
+            decoded
+        };
+        let rgba = decoded.to_rgba8();
+        Some((rgba.width(), rgba.height(), rgba.into_raw()))
+    }
+
     pub fn from_bytes(format: ImageFormat, bytes: Vec<u8>) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self {
@@ -414,6 +427,20 @@ pub const SAMPLE: &str = concat!(
     "data:image/png;base64,",
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jv2sAAAAASUVORK5CYII="
 );
+
+/// Encodes straight RGBA as PNG, for tests that need a real picture.
+#[doc(hidden)]
+pub fn encode_png_for_tests(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    out: &mut std::io::Cursor<Vec<u8>>,
+) {
+    ::image::RgbaImage::from_raw(width, height, rgba.to_vec())
+        .expect("rgba of the size given")
+        .write_to(out, ::image::ImageFormat::Png)
+        .expect("png");
+}
 
 #[cfg(test)]
 mod tests {

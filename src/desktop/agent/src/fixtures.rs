@@ -347,6 +347,25 @@ impl Default for Fixtures {
 
 impl Fixtures {
     /// The live-shaped fixture (`--fixture live`), for the stills and the
+    /// The default fixtures, with the server holding `image` as the picture
+    /// the open thread read at `path`.
+    #[cfg(test)]
+    pub fn with_picture(
+        thread: usize,
+        path: &str,
+        image: moxen_agent_data::attachments::Image,
+    ) -> Self {
+        let mut fixtures = Self::default();
+        fixtures.server.put_image(
+            moxen_agent_data::attachments::Picture::Reply {
+                thread,
+                path: path.to_string(),
+            },
+            image,
+        );
+        fixtures
+    }
+
     /// tests that pin what live data exposed: a parent with 26 delegated
     /// children, no plan, no live context breakdown, and a row with no
     /// branch under a title too long for it.

@@ -869,6 +869,12 @@ impl Default for MockSource {
 }
 
 impl MockSource {
+    /// Holds `image` as the picture `picture` names, as a server that had
+    /// sent it: tests and stills draw a picture without a connection.
+    pub fn put_image(&mut self, picture: Picture, image: Image) {
+        self.images.insert(picture, Arc::new(image));
+    }
+
     #[cfg(all(test, feature = "render-harness"))]
     pub fn with_project_title(mut self, id: &str, title: &str) -> Self {
         self.renamed_projects.insert(id.into(), title.into());

@@ -436,3 +436,16 @@ fn translate(english: String, spanish: String) -> String {
         english
     }
 }
+
+/// A picture the agent read, before the server has sent it.
+pub fn picture_loading() -> &'static str {
+    crate::words::own("Loading the picture…", "Cargando la imagen…")
+}
+
+/// A picture whose bytes did not decode.
+pub fn picture_unreadable() -> &'static str {
+    crate::words::own(
+        "The picture could not be shown.",
+        "No se pudo mostrar la imagen.",
+    )
+}

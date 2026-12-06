@@ -664,6 +664,22 @@ fn call_step(call: &Call) -> Message {
                     .or_else(|| text(input, &["TargetFile"]))
                     .or_else(|| p.pointer("/data/files/0/path").and_then(Value::as_str))
                     .unwrap_or("file");
+                // An image has no lines to count: the row says so, and keeps
+                // the whole path so the transcript can show the picture.
+                if is_image_path(path) {
+                    let mut row = step(
+                        "read",
+                        short_path(path),
+                        String::new(),
+                        meta("image".to_string()),
+                        failed,
+                        running,
+                    );
+                    if let Message::Tool { asked, .. } = &mut row {
+                        *asked = path.to_string();
+                    }
+                    return row;
+                }
                 let lines = output.lines().count();
                 let header = format!("{lines} lines · {path}");
                 step(
@@ -1176,6 +1192,15 @@ fn key_words(key: &str) -> String {
     out
 }
 
+/// Whether a path names a picture the transcript can show: the formats the
+/// server's `image.read` answers with.
+pub fn is_image_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
 fn compact(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
@@ -1683,6 +1708,27 @@ mod tests {
                 activity("a7", "tool-call.started", "2026-11-16T10:00:25.000Z", json!({"itemType": "dynamic_tool_call", "status": "inProgress", "toolCallId": "c3", "title": "mcp__linear__get_issue", "data": {"tool": "mcp__linear__get_issue", "state": {"input": {"id": "MXN-30"}}}})),
             ],
         })
+    }
+
+    /// Reading a picture has no lines: the row said "0 lines". It now says
+    /// "image" and keeps the whole path, so the transcript can show it.
+    #[test]
+    fn reading_a_picture_keeps_its_path_for_the_transcript() {
+        let mut t = thread();
+        t["activities"].as_array_mut().unwrap().push(activity("i1", "tool-call.completed", "2026-11-16T10:00:26.000Z", json!({"itemType": "dynamic_tool_call", "status": "completed", "toolCallId": "i1", "title": "Read", "data": {"tool": "Read", "state": {"input": {"file_path": "/tmp/shots/f12.png"}, "output": ""}}})));
+        let rows = project(&t);
+        let Some(Message::Tool {
+            asked, meta, summary, ..
+        }) = rows
+            .iter()
+            .map(|r| &r.message)
+            .find(|m| matches!(m, Message::Tool { name, asked, .. } if name == "read" && !asked.is_empty()))
+        else {
+            panic!("a picture read");
+        };
+        assert_eq!(asked, "/tmp/shots/f12.png");
+        assert_eq!(meta, "image");
+        assert!(summary.ends_with("f12.png"));
     }
 
     /// A command's row shows its first line, and the row keeps the command
