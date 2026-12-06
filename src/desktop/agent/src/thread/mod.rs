@@ -21,6 +21,7 @@ pub mod question;
 #[cfg(test)]
 mod tests;
 mod tools;
+pub mod ui_block;
 pub mod words;
 
 use std::collections::HashSet;
@@ -102,6 +103,8 @@ pub struct Thread {
     /// Tool groups the reader closed by hand. A group still running stands
     /// open on its own; this keeps one closed that was closed while it ran.
     pub closed: HashSet<String>,
+    /// Interactive state for rendered `moxen-ui` blocks in this thread.
+    pub ui: ui_block::UiBlockState,
 }
 
 impl Default for Thread {
@@ -147,6 +150,7 @@ impl Thread {
             opened: None,
             shown: vec![],
             closed: HashSet::new(),
+            ui: ui_block::UiBlockState::default(),
         }
         .relaid()
     }
@@ -181,6 +185,7 @@ impl Thread {
             opened: None,
             shown: vec![],
             closed: HashSet::new(),
+            ui: ui_block::UiBlockState::default(),
         }
         .relaid()
     }
@@ -291,6 +296,7 @@ impl Thread {
             opened: None,
             shown: vec![],
             closed: HashSet::new(),
+            ui: ui_block::UiBlockState::default(),
         }
         .relaid()
     }

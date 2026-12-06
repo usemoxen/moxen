@@ -24,10 +24,10 @@ export const UI_OP_NAMES = ["crop", "pad", "annotate"] as const;
 /** What a block may hold, so a reply cannot ask the client to draw without limit. */
 export const UI_BLOCK_LIMITS = {
   /** Characters of JSON. */
-  bytes: 16_000,
+  bytes: 32_000,
   /** Containers inside containers; the root is depth 1. */
-  depth: 4,
-  nodes: 40,
+  depth: 6,
+  nodes: 80,
   images: 8,
   /** Children of one container. */
   children: 12,
@@ -37,11 +37,11 @@ export const UI_BLOCK_LIMITS = {
   ops: 8,
   shapes: 12,
   /** Bars in a chart. */
-  bars: 12,
+  bars: 16,
   /** Rows of a key-value list or a status grid. */
-  rows: 20,
+  rows: 30,
   /** Characters of a label, a key or a unit. */
-  label: 80,
+  label: 160,
   /** Characters of one text, caption, alt or path. */
   text: 2_000,
 } as const;

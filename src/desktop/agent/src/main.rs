@@ -390,12 +390,30 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
                 }
             }
             thread::Block::Assistant { text, .. } => {
-                for seg in moxen_agent_data::attachments::reply_blocks(text) {
-                    if let moxen_agent_data::attachments::ReplyBlock::Image { path, .. } = seg {
-                        pictures.push(moxen_agent_data::attachments::Picture::Reply {
-                            thread: id,
-                            path: path.to_string(),
-                        });
+                for ui_seg in moxen_agent_data::uiblock::split_ui_blocks(text) {
+                    match ui_seg {
+                        moxen_agent_data::uiblock::UiSegment::Ui(block) => {
+                            for path in moxen_agent_data::uiblock::collect_image_paths(&block) {
+                                pictures.push(moxen_agent_data::attachments::Picture::Reply {
+                                    thread: id,
+                                    path,
+                                });
+                            }
+                        }
+                        moxen_agent_data::uiblock::UiSegment::Markdown(md) => {
+                            for seg in moxen_agent_data::attachments::reply_blocks(&md) {
+                                if let moxen_agent_data::attachments::ReplyBlock::Image {
+                                    path,
+                                    ..
+                                } = seg
+                                {
+                                    pictures.push(moxen_agent_data::attachments::Picture::Reply {
+                                        thread: id,
+                                        path: path.to_string(),
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
             }

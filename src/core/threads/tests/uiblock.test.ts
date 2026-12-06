@@ -157,7 +157,8 @@ describe("parseUiBlock", () => {
       // Two rows of eight images pass the node cap but not the image cap; a tall tree of texts is the node cap.
       expect(parseUiBlock(many(UI_BLOCK_LIMITS.images))).toBeNull();
       const texts = Array.from({ length: UI_BLOCK_LIMITS.nodes }, () => ({ type: "text", text: "x" }));
-      const chunks = [0, 1, 2, 3].map((at) => row(texts.slice(at * 10, at * 10 + 10)));
+      const chunkCount = Math.ceil(UI_BLOCK_LIMITS.nodes / 10);
+      const chunks = Array.from({ length: chunkCount }, (_, at) => row(texts.slice(at * 10, at * 10 + 10)));
       expect(parseUiBlock(block({ type: "column", children: chunks }))).toBeNull();
     });
 

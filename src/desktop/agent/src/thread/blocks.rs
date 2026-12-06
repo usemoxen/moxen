@@ -849,12 +849,21 @@ fn block_of(
             images,
         }) => user(s, theme, key, body, at, images),
         Some(Block::Assistant {
+            key,
             text: body,
             at,
             head,
             streaming,
-            ..
-        }) => assistant(s, theme, body, at, *head || head_over, *streaming, column),
+        }) => assistant(
+            s,
+            theme,
+            key,
+            body,
+            at,
+            *head || head_over,
+            *streaming,
+            column,
+        ),
         Some(Block::Plan {
             text: body,
             implemented,
@@ -1048,10 +1057,13 @@ fn user(
         )
 }
 
-/// An assistant reply: its model and time, then the prose as markdown.
+/// An assistant reply: its model and time, then the prose, `moxen-ui` blocks,
+/// and standalone local images.
+#[allow(clippy::too_many_arguments)]
 fn assistant(
     s: &State,
     theme: Theme,
+    key: &str,
     body: &str,
     at: &str,
     head: bool,
@@ -1095,55 +1107,75 @@ fn assistant(
             .child(el().grow(1.));
         block = block.child(header);
     }
-    let segments = moxen_agent_data::attachments::reply_blocks(body);
-    let reply_images: Vec<crate::image_viewer::ViewedImage> = segments
+    let ui_segments = moxen_agent_data::uiblock::split_ui_blocks(body);
+    let reply_images: Vec<crate::image_viewer::ViewedImage> = ui_segments
         .iter()
-        .filter_map(|seg| match seg {
-            moxen_agent_data::attachments::ReplyBlock::Image { label, path } => {
-                let caption = if label.trim().is_empty() {
-                    crate::image_viewer::display_name(std::path::Path::new(path))
-                } else {
-                    (*label).to_string()
-                };
-                Some(crate::image_viewer::ViewedImage {
-                    label: caption,
-                    source: crate::image_viewer::ImageSource::Server(
-                        moxen_agent_data::attachments::Picture::Reply {
-                            thread: s.thread.source_id,
-                            path: (*path).to_string(),
-                        },
-                    ),
-                })
+        .flat_map(|seg| match seg {
+            moxen_agent_data::uiblock::UiSegment::Markdown(md) => {
+                moxen_agent_data::attachments::reply_blocks(md)
+                    .into_iter()
+                    .filter_map(|part| match part {
+                        moxen_agent_data::attachments::ReplyBlock::Image { label, path } => {
+                            let caption = if label.trim().is_empty() {
+                                crate::image_viewer::display_name(std::path::Path::new(path))
+                            } else {
+                                label.to_string()
+                            };
+                            Some(crate::image_viewer::ViewedImage {
+                                label: caption,
+                                source: crate::image_viewer::ImageSource::Server(
+                                    moxen_agent_data::attachments::Picture::Reply {
+                                        thread: s.thread.source_id,
+                                        path: path.to_string(),
+                                    },
+                                ),
+                            })
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
             }
-            _ => None,
+            moxen_agent_data::uiblock::UiSegment::Ui(_) => Vec::new(),
         })
         .collect();
     let mut img_idx = 0usize;
-    let last = segments.len().saturating_sub(1);
-    for (seg_idx, seg) in segments.into_iter().enumerate() {
-        match seg {
-            moxen_agent_data::attachments::ReplyBlock::Text(part) => {
-                if !part.is_empty() {
-                    block = block.child(super::markdown::prose(
-                        &part,
-                        theme,
-                        column,
-                        streaming && seg_idx == last,
-                    ));
-                }
+    let last_ui = ui_segments.len().saturating_sub(1);
+    for (ui_idx, ui_seg) in ui_segments.into_iter().enumerate() {
+        match ui_seg {
+            moxen_agent_data::uiblock::UiSegment::Ui(ui) => {
+                let ui_key = format!("{key}-ui-{ui_idx}");
+                block = block.child(super::ui_block::view(s, theme, &ui_key, &ui, column));
             }
-            moxen_agent_data::attachments::ReplyBlock::Image { label, path } => {
-                let idx = img_idx;
-                img_idx += 1;
-                block = block.child(reply_image(
-                    s,
-                    theme,
-                    label,
-                    path,
-                    &reply_images,
-                    idx,
-                    column,
-                ));
+            moxen_agent_data::uiblock::UiSegment::Markdown(md) => {
+                let segments = moxen_agent_data::attachments::reply_blocks(&md);
+                let last = segments.len().saturating_sub(1);
+                for (seg_idx, seg) in segments.into_iter().enumerate() {
+                    match seg {
+                        moxen_agent_data::attachments::ReplyBlock::Text(part) => {
+                            if !part.is_empty() {
+                                block = block.child(super::markdown::prose(
+                                    &part,
+                                    theme,
+                                    column,
+                                    streaming && ui_idx == last_ui && seg_idx == last,
+                                ));
+                            }
+                        }
+                        moxen_agent_data::attachments::ReplyBlock::Image { label, path } => {
+                            let idx = img_idx;
+                            img_idx += 1;
+                            block = block.child(reply_image(
+                                s,
+                                theme,
+                                label,
+                                path,
+                                &reply_images,
+                                idx,
+                                column,
+                            ));
+                        }
+                    }
+                }
             }
         }
     }

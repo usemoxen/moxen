@@ -34,6 +34,7 @@ pub mod settings;
 pub mod stats;
 pub mod thread_fixtures;
 pub mod transcript;
+pub mod uiblock;
 pub mod usage;
 pub mod wire;
 pub mod work;
