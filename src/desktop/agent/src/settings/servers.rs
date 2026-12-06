@@ -733,14 +733,34 @@ fn model_table_row(
         .filter(|f| f.explicit)
         .map(|f| f.value.wire())
         .filter(|s| !s.is_empty());
+    let custom_label = value(&model.fields, "label")
+        .map(|v| v.wire())
+        .filter(|s| !s.is_empty() && s != &model.id);
     let sid = server_id.to_string();
     let mid = model.id.clone();
-    let mut name_col = row().grow(1.).min_w(0.).items_center().gap(8.).child(
-        text(model.id.clone())
-            .font(type_::CODE_UI)
-            .color(t.ink_1)
-            .truncate(),
-    );
+    let mut name_col = row().grow(1.).min_w(0.).items_center().gap(8.);
+    if let Some(label) = &custom_label {
+        name_col = name_col
+            .child(
+                text(label.clone())
+                    .font(type_::UI_MEDIUM)
+                    .color(t.ink_1)
+                    .truncate(),
+            )
+            .child(
+                text(model.id.clone())
+                    .font(type_::CODE_UI)
+                    .color(t.ink_3)
+                    .truncate(),
+            );
+    } else {
+        name_col = name_col.child(
+            text(model.id.clone())
+                .font(type_::CODE_UI)
+                .color(t.ink_1)
+                .truncate(),
+        );
+    }
     if let Some(tier) = own_tier {
         name_col = name_col.child(pill(tier_label(&tier), t.accent_soft, t.accent_ink));
     }
@@ -2337,17 +2357,28 @@ fn edit_model_view(
         );
     }
 
+    let model_label = value(&model.fields, "label")
+        .map(|v| v.wire())
+        .filter(|s| !s.is_empty() && s != &model.id);
+    let mut header_title = row().items_center().gap(10.).flex_wrap();
+    if let Some(label) = model_label {
+        header_title = header_title
+            .child(page_title(&label).color(t.ink_1))
+            .child(text(model.id.clone()).font(type_::CODE_UI).color(t.ink_3));
+    } else {
+        header_title = header_title.child(
+            text(model.id.clone())
+                .font(rune::tok::TextStyle::new(16., 600.).lh(22.).mono())
+                .color(t.ink_1),
+        );
+    }
     out = out.child(
         row()
             .w_full()
             .items_center()
             .gap(12.)
             .flex_wrap()
-            .child(
-                text(model.id.clone())
-                    .font(rune::tok::TextStyle::new(16., 600.).lh(22.).mono())
-                    .color(t.ink_1),
-            )
+            .child(header_title)
             .child(el().grow(1.))
             .child(actions),
     );

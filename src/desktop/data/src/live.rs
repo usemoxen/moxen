@@ -5380,6 +5380,7 @@ fn write_settings(shared: &Arc<Shared>, key: &str, command: &'static str, fields
     });
     let Some(wire) = wire else { return };
     let refresh_remote = key.starts_with("remote.");
+    let refresh_catalog = key.starts_with("providers.") || command == "harness.profile.import";
     let worker = shared.clone();
     let spawned = std::thread::Builder::new()
         .name("moxen-settings-write".into())
@@ -5421,6 +5422,9 @@ fn write_settings(shared: &Arc<Shared>, key: &str, command: &'static str, fields
             });
             if accepted && refresh_remote {
                 read_remote_state(&worker);
+            }
+            if accepted && refresh_catalog {
+                load_catalog(&worker, &wire);
             }
         });
     if let Err(error) = spawned {
@@ -5520,6 +5524,7 @@ fn run_settings_check(
             });
             if current && refresh {
                 read_settings_snapshot(&worker);
+                load_catalog(&worker, &wire);
             }
         });
     if let Err(error) = spawned {
@@ -7745,6 +7750,28 @@ mod tests {
         source.set_setting("ui.theme", "dark");
         wait_for("the accepted retry", || source.settings_saving().is_none());
         assert_eq!(source.take_settings_write(), Some(Ok(())));
+        std::fs::remove_dir_all(dir).expect("remove test socket");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provider_settings_write_refreshes_the_catalog() {
+        let (mut source, dir) = connect_settings_test("settings-refresh-catalog");
+        assert!(matches!(source.catalog(), CatalogState::Loading));
+        source.set_setting("ui.theme", "dark");
+        wait_for("the non-provider write", || {
+            source.settings_saving().is_none()
+        });
+        assert!(matches!(source.catalog(), CatalogState::Loading));
+        source.set_setting(
+            "providers.harness.profiles[office].models[large].efforts",
+            "low, high",
+        );
+        wait_for("the provider write", || source.settings_saving().is_none());
+        assert_eq!(source.take_settings_write(), Some(Ok(())));
+        wait_for("the catalog reload after provider write", || {
+            matches!(source.catalog(), CatalogState::Ready(_))
+        });
         std::fs::remove_dir_all(dir).expect("remove test socket");
     }
 

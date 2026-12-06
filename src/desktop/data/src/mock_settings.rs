@@ -370,6 +370,7 @@ pub fn snapshot_fixture() -> Snapshot {
                          {"value": "auto", "label": "Auto"}]}},
                     {"path": "models", "label": "Models", "description": "The models this endpoint serves.", "group": "Models",
                      "kind": {"type": "list", "noun": "model", "fields": [
+                         {"path": "label", "label": "Name", "description": "How this model is shown in pickers and threads. Defaults to its model ID.", "group": "Model", "kind": {"type": "string", "placeholder": "e.g. Kimi K3.1"}},
                          {"path": "contextWindow", "label": "Context window", "description": "Tokens the model can hold.", "group": "Model", "kind": {"type": "integer", "min": 1}},
                          {"path": "maxOutput", "label": "Longest reply", "description": "Most tokens one reply may run to.", "group": "Model", "kind": {"type": "integer", "min": 1}},
                          {"path": "vision", "label": "Takes images", "description": "Whether to send this model images.", "group": "Model", "kind": {"type": "boolean"}},
@@ -756,6 +757,13 @@ pub fn apply_set(snapshot: &mut Snapshot, key: &str, value: &str) {
             return;
         }
         if let Some(model) = models_entry.items.iter_mut().find(|m| m.id == model_id) {
+            if model_field == "label" {
+                model.title = if value.trim().is_empty() {
+                    model.id.clone()
+                } else {
+                    value.trim().to_string()
+                };
+            }
             match model
                 .fields
                 .iter_mut()
@@ -827,9 +835,16 @@ fn mock_model_item(id: &str, doc: &Value) -> Option<ListItem> {
             });
         }
     }
+    let title = doc
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id)
+        .to_string();
     Some(ListItem {
         id: id.into(),
-        title: id.into(),
+        title,
         summary: String::new(),
         status: None,
         fields,

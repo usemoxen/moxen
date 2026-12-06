@@ -176,6 +176,12 @@ impl Pickers {
             };
             if !offered(&self.selection) {
                 self.selection = first_choice(source, &self.catalog);
+            } else {
+                self.selection = self.catalog.rebase(
+                    Some(&self.selection),
+                    &self.selection.instance,
+                    &self.selection.model,
+                );
             }
             self.slash = slash::Slash::new(inventory(source, &self.selection));
             moved = true;
@@ -531,6 +537,7 @@ impl Pickers {
                 .filter(|model| {
                     query.is_empty()
                         || model.name.to_lowercase().contains(&query)
+                        || model.slug.to_lowercase().contains(&query)
                         || provider.name.to_lowercase().contains(&query)
                 })
                 .collect();
