@@ -299,3 +299,38 @@ fn the_panel_follows_the_open_thread() {
     assert_eq!(super::thread_id(&s), 3);
     assert_eq!(s.inspector.asked, Some((3, Tab::Git)));
 }
+
+/// With no patch the Diff tab drew a bare "none yet", where Agents and
+/// Background draw a card saying what will show there. It now says the same
+/// for each state: being read, nothing changed, or why it could not be read.
+#[test]
+fn the_diff_tab_without_a_patch_says_what_will_show_there() {
+    use moxen_agent_data::git::Patch;
+    for (patch, title) in [
+        (None, "Reading the changes"),
+        (Some(Patch::Loading), "Reading the changes"),
+        (Some(Patch::Missing), "No changes yet"),
+        (Some(Patch::Ready(vec![])), "No changes yet"),
+        (
+            Some(Patch::Failed("no checkout".into())),
+            "Couldn't read the changes",
+        ),
+    ] {
+        let failed = matches!(patch, Some(Patch::Failed(_)));
+        fn view(patch: &Option<Patch>, _: &mut rune::Cx<Option<Patch>>) -> rune::El {
+            super::diff::empty(Theme::Dark, patch.clone())
+        }
+        let mut rt = Runtime::new(patch, view, (360., 400.), Env::new(true, 2.));
+        rt.text = TextSystem::new(moxen_ui::tokens::FONTS, moxen_ui::tokens::FAMILIES);
+        rt.frame(0.);
+        let drawn: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(drawn.iter().any(|t| t == title), "{title}: {drawn:?}");
+        assert!(!drawn.iter().any(|t| t.contains("none yet")), "{drawn:?}");
+        if failed {
+            assert!(
+                drawn.iter().any(|t| t == "no checkout"),
+                "says why: {drawn:?}"
+            );
+        }
+    }
+}

@@ -51,12 +51,9 @@ fn patch_text(files: &[PatchFile]) -> String {
 pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
     let files = match s.source.server().tree_patch(id) {
-        Some(Patch::Ready(files)) => files,
-        _ => vec![],
+        Some(Patch::Ready(files)) if !files.is_empty() => files,
+        patch => return empty(theme, patch),
     };
-    if files.is_empty() {
-        return super::tasks::empty(theme);
-    }
     let (added, deleted) = files.iter().fold((0, 0), |(a, d), file| {
         (a + file.additions, d + file.deletions)
     });
@@ -132,6 +129,34 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
                 .min_h(200.)
                 .max_h(560.),
         )
+}
+
+/// The tab with no patch to show, in the card Agents and Background use:
+/// what will show here, or that it is being read, or why it could not be.
+pub(super) fn empty(theme: Theme, patch: Option<Patch>) -> El {
+    use crate::words::{message, own};
+    let (title, body) = match &patch {
+        None | Some(Patch::Loading) => (
+            own("Reading the changes", "Leyendo los cambios"),
+            own(
+                "The files this thread changed, against where it started.",
+                "Los archivos que cambió este hilo, frente a donde empezó.",
+            )
+            .to_string(),
+        ),
+        Some(Patch::Failed(why)) => (
+            own(
+                "Couldn't read the changes",
+                "No se pudieron leer los cambios",
+            ),
+            why.clone(),
+        ),
+        Some(Patch::Missing | Patch::Ready(_)) => (
+            own("No changes yet", "Todavía no hay cambios"),
+            message("side.turns_that_change_files_aded").to_string(),
+        ),
+    };
+    super::tasks::empty_state(theme, "diff-empty", &moxen_ui::icons::EDIT, title, &body)
 }
 
 fn message_files(count: usize) -> &'static str {
