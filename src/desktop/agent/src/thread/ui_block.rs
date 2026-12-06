@@ -125,6 +125,36 @@ fn format_value(value: f64) -> String {
     }
 }
 
+/// Compact axis tick label: avoids awkward decimals like `948.5ms` on large
+/// scales while preserving precision for small ranges (`0.05`..`9.9`).
+fn format_axis_value(value: f64, span: f64) -> String {
+    if span >= 20.0 || value.abs() >= 100.0 || value.fract().abs() < 1e-6 {
+        format_with_commas(value.round() as i64)
+    } else {
+        format!("{value:.1}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
+}
+
+fn format_with_commas(n: i64) -> String {
+    let neg = n < 0;
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + usize::from(neg));
+    if neg {
+        out.push('-');
+    }
+    let len = digits.len();
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn hash_ops(ops: &[UiOp]) -> u64 {
     let mut h = DefaultHasher::new();
     format!("{ops:?}").hash(&mut h);
@@ -471,7 +501,7 @@ fn render_node(ctx: &RenderCtx<'_>, node: &UiNode, pos: &str, width: f32) -> El 
                 }
                 out
             } else {
-                let mut out = row().w_full().items_start().gap(gap_px);
+                let mut out = row().w_full().items_stretch().gap(gap_px);
                 for (idx, child) in children.iter().enumerate() {
                     let w_share = child.base().weight.unwrap_or(1.0);
                     let child_w = (usable * (w_share / total_w.max(1e-6)) as f32).max(60.);
@@ -1085,6 +1115,7 @@ fn render_stacked_chart(
     let unit = unit.unwrap_or("");
     let mut card = col()
         .w_full()
+        .grow(1.)
         .padding(12.)
         .gap(10.)
         .radius(radius::LG)
@@ -1213,9 +1244,16 @@ fn render_series_chart(
     } else {
         (lo, hi)
     };
+    let span = hi - lo;
     let mid = (lo + hi) * 0.5;
 
-    let plot_w = (width - 80.).clamp(140., 760.);
+    let y_hi = format!("{}{unit}", format_axis_value(hi, span));
+    let y_mid = format!("{}{unit}", format_axis_value(mid, span));
+    let y_lo = format!("{}{unit}", format_axis_value(lo, span));
+    let y_chars = y_hi.len().max(y_mid.len()).max(y_lo.len());
+    let y_axis_w = ((y_chars as f32) * 6.8 + 8.).clamp(48., 78.);
+
+    let plot_w = (width - y_axis_w - 36.).clamp(140., 760.);
     let plot_h = 152.0_f32;
     let rgb_series: Vec<([u8; 3], &[f64])> = series
         .iter()
@@ -1241,26 +1279,23 @@ fn render_series_chart(
 
     let mut card = col()
         .w_full()
+        .grow(1.)
         .padding(12.)
         .gap(8.)
         .radius(radius::LG)
         .fill(t.surface_raised)
         .border(1., t.line_1);
 
-    let mut header = row().w_full().items_center().gap(10.);
     if let Some(title) = title {
-        header = header.child(
+        card = card.child(
             text(title)
                 .font(type_::SECTION)
                 .color(t.ink_1)
-                .grow(1.)
-                .min_w(0.)
-                .truncate(),
+                .w_full()
+                .wrap(),
         );
-    } else {
-        header = header.child(el().grow(1.));
     }
-    let mut legend = row().items_center().gap(10.);
+    let mut legend = row().w_full().flex_wrap().items_center().gap(12.);
     for (idx, s) in series.iter().enumerate() {
         let c = color_of(
             s.color.or(Some(SERIES_PALETTE[idx % SERIES_PALETTE.len()])),
@@ -1281,28 +1316,28 @@ fn render_series_chart(
                 ),
         );
     }
-    card = card.child(header.child(legend));
+    card = card.child(legend);
 
     let y_axis = col()
-        .w(48.)
+        .w(y_axis_w)
         .h(plot_h)
         .justify_between()
         .items_end()
         .py(4.)
         .child(
-            text(format!("{}{unit}", format_value(hi)))
+            text(y_hi)
                 .font(type_::MICRO.features("'tnum' 1"))
                 .color(t.ink_3)
                 .nowrap(),
         )
         .child(
-            text(format!("{}{unit}", format_value(mid)))
+            text(y_mid)
                 .font(type_::MICRO.features("'tnum' 1"))
                 .color(t.ink_3)
                 .nowrap(),
         )
         .child(
-            text(format!("{}{unit}", format_value(lo)))
+            text(y_lo)
                 .font(type_::MICRO.features("'tnum' 1"))
                 .color(t.ink_3)
                 .nowrap(),
@@ -1328,7 +1363,11 @@ fn render_series_chart(
     if let Some(labels) = labels
         && !labels.is_empty()
     {
-        let mut x_row = row().w_full().pl(56.).items_center().justify_between();
+        let mut x_row = row()
+            .w_full()
+            .pl(y_axis_w + 8.)
+            .items_center()
+            .justify_between();
         x_row = x_row.child(text(&labels[0]).font(type_::MICRO).color(t.ink_3).nowrap());
         if labels.len() >= 3 {
             x_row = x_row.child(
@@ -1413,39 +1452,52 @@ fn render_progress(
 
 fn render_keyvalue(theme: Theme, title: Option<&str>, rows: &[UiKeyValueRow]) -> El {
     let t = theme.palette();
+    let max_key_chars = rows
+        .iter()
+        .map(|r| r.key.chars().count())
+        .max()
+        .unwrap_or(8);
+    let key_w = ((max_key_chars as f32) * 7.4 + 14.).clamp(112., 240.);
+    let mono_keys = rows
+        .iter()
+        .any(|r| r.key.contains('.') || r.key.contains('_'));
     let mut card = col()
         .w_full()
         .padding(12.)
-        .gap(6.)
+        .gap(0.)
         .radius(radius::LG)
         .fill(t.surface_raised)
         .border(1., t.line_1);
     if let Some(title) = title {
-        card = card.child(text(title).font(type_::SECTION).color(t.ink_1).pb(2.));
+        card = card.child(text(title).font(type_::SECTION).color(t.ink_1).pb(6.));
     }
-    for item in rows {
+    for (idx, item) in rows.iter().enumerate() {
+        let mut line = row().w_full().items_start().gap(14.).py(5.);
+        if idx > 0 {
+            line = line.border_sides([1., 0., 0., 0.], t.line_1);
+        }
         card = card.child(
-            row()
-                .w_full()
-                .items_start()
-                .gap(12.)
-                .child(
-                    text(&item.key)
-                        .font(type_::SMALL)
-                        .color(t.ink_3)
-                        .w(128.)
-                        .min_w(96.)
-                        .truncate(),
-                )
-                .child(
-                    text(&item.value)
-                        .font(type_::UI)
-                        .color(t.ink_1)
-                        .grow(1.)
-                        .min_w(0.)
-                        .wrap()
-                        .selectable(true),
-                ),
+            line.child(
+                text(&item.key)
+                    .font(if mono_keys {
+                        type_::CODE_UI
+                    } else {
+                        type_::SMALL
+                    })
+                    .color(t.ink_3)
+                    .w(key_w)
+                    .min_w(key_w)
+                    .truncate(),
+            )
+            .child(
+                text(&item.value)
+                    .font(type_::UI)
+                    .color(t.ink_1)
+                    .grow(1.)
+                    .min_w(0.)
+                    .wrap()
+                    .selectable(true),
+            ),
         );
     }
     card
@@ -1519,13 +1571,13 @@ fn render_metrics(theme: Theme, title: Option<&str>, items: &[UiMetric], width: 
                         .color(t.ink_3)
                         .truncate(),
                 );
-            let mut val_row = row().w_full().items_center().gap(6.).child(
-                text(&item.value)
-                    .font(type_::PAGE_TITLE.features("'tnum' 1"))
-                    .color(t.ink_1)
-                    .shrink()
-                    .truncate(),
-            );
+            let val_style = rune::TextStyle::new(18., 600.).lh(24.).features("'tnum' 1");
+            let mut val_row = row()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap(6.)
+                .child(text(&item.value).font(val_style).color(t.ink_1).nowrap());
             if let Some(delta) = &item.delta {
                 val_row = val_row.child(
                     row()
@@ -1705,11 +1757,12 @@ fn render_tabs(
         strip = strip.child(tab_btn);
     }
 
-    let mut out = col().w_full().gap(8.).child(strip);
+    let mut out = col().w_full().grow(1.).gap(8.).child(strip);
     if let Some(current) = items.get(active) {
         out = out.child(
             col()
                 .w_full()
+                .grow(1.)
                 .fold_glide(rune::Spring::new(0.22, 0.0))
                 .child(render_node(
                     ctx,
@@ -1801,6 +1854,7 @@ fn render_timeline(theme: Theme, title: Option<&str>, items: &[UiTimelineItem]) 
     let t = theme.palette();
     let mut card = col()
         .w_full()
+        .grow(1.)
         .padding(12.)
         .gap(0.)
         .radius(radius::LG)
@@ -1878,10 +1932,23 @@ fn render_graph(
     let t = theme.palette();
     let layers = graph_layers(nodes, edges);
     let by_id: HashMap<&str, &UiGraphNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let horizontal = direction == GraphDirection::Lr && layers.len() <= 5 && width >= 360.;
+    let layer_of: HashMap<&str, usize> = layers
+        .iter()
+        .enumerate()
+        .flat_map(|(l_idx, layer)| {
+            layer
+                .iter()
+                .map(move |&n_idx| (nodes[n_idx].id.as_str(), l_idx))
+        })
+        .collect();
+    let simple_chain = layers.iter().all(|l| l.len() == 1);
+    let horizontal = direction == GraphDirection::Lr
+        && layers.len() <= 5
+        && width >= if simple_chain { 520. } else { 420. };
 
     let mut card = col()
         .w_full()
+        .grow(1.)
         .padding(12.)
         .gap(10.)
         .radius(radius::LG)
@@ -1891,67 +1958,142 @@ fn render_graph(
         card = card.child(text(title).font(type_::SECTION).color(t.ink_1));
     }
 
-    let render_node_box = |n: &UiGraphNode| -> El {
+    let single_row_chain = layers.iter().all(|l| l.len() == 1);
+    let render_node_box = |n: &UiGraphNode, stretch: bool| -> El {
         let accent = color_of(n.tone, t);
         let mut box_el = col()
+            .min_w(0.)
             .px(10.)
-            .py(7.)
+            .py(8.)
             .gap(2.)
+            .justify_center()
             .radius(radius::MD)
             .fill(t.surface_raised_2)
             .border(1., t.line_2)
             .border_sides([0., 0., 0., 3.], accent);
+        if stretch {
+            box_el = box_el.grow(1.);
+        }
         if let Some(group) = &n.group {
-            box_el = box_el.child(text(group).font(type_::MICRO).color(t.ink_3).nowrap());
+            box_el = box_el.child(text(group).font(type_::MICRO).color(t.ink_3).truncate());
         }
         box_el.child(text(&n.label).font(type_::UI_MEDIUM).color(t.ink_1).wrap())
     };
 
+    // Track which edges are rendered directly inline between adjacent layers so
+    // we never repeat them redundantly in a second table underneath.
+    let mut inline_edges: Vec<usize> = Vec::new();
+    let between_label =
+        |from_layer: usize, to_layer: usize, inline_edges: &mut Vec<usize>| -> Option<String> {
+            let matching: Vec<(usize, &UiGraphEdge)> = edges
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| {
+                    layer_of.get(e.from.as_str()) == Some(&from_layer)
+                        && layer_of.get(e.to.as_str()) == Some(&to_layer)
+                })
+                .collect();
+            if matching.len() == 1 && layers[from_layer].len() == 1 && layers[to_layer].len() == 1 {
+                inline_edges.push(matching[0].0);
+                matching[0].1.label.clone()
+            } else {
+                None
+            }
+        };
+
     if horizontal {
-        let mut flow = row().w_full().items_center().gap(8.);
+        let mut flow = row().w_full().items_stretch().gap(6.);
         for (l_idx, layer) in layers.iter().enumerate() {
-            let mut column = col().grow(1.).min_w(0.).gap(6.);
+            let mut column = col().w(0.).grow(1.).min_w(0.).justify_center().gap(6.);
             for &n_idx in layer {
-                column = column.child(render_node_box(&nodes[n_idx]));
+                column = column.child(render_node_box(&nodes[n_idx], single_row_chain));
             }
             flow = flow.child(column);
             if l_idx + 1 < layers.len() {
-                flow = flow.child(text("→").font(type_::UI_MEDIUM).color(t.ink_3).nowrap());
+                let lbl = between_label(l_idx, l_idx + 1, &mut inline_edges);
+                let mut connector = col().justify_center().items_center().gap(2.).px(2.);
+                if let Some(lbl) = lbl {
+                    connector = connector.child(
+                        row()
+                            .h(18.)
+                            .px(6.)
+                            .center()
+                            .radius(radius::FULL)
+                            .fill(t.overlay_hover)
+                            .border(1., t.line_1)
+                            .child(
+                                text(lbl)
+                                    .font(type_::MICRO.features("'tnum' 1"))
+                                    .color(t.ink_2)
+                                    .nowrap(),
+                            ),
+                    );
+                }
+                connector = connector.child(
+                    row()
+                        .items_center()
+                        .gap(1.)
+                        .child(el().w(14.).h(1.5).fill(t.line_2))
+                        .child(text("→").font(type_::MICRO).color(t.ink_3).nowrap()),
+                );
+                flow = flow.child(connector);
             }
         }
         card = card.child(flow);
     } else {
-        let mut flow = col().w_full().gap(6.);
+        let mut flow = col().w_full().gap(4.);
         for (l_idx, layer) in layers.iter().enumerate() {
             let mut line = row().w_full().items_stretch().gap(8.);
             for &n_idx in layer {
                 line = line.child(
                     col()
+                        .w(0.)
                         .grow(1.)
                         .min_w(0.)
-                        .child(render_node_box(&nodes[n_idx])),
+                        .child(render_node_box(&nodes[n_idx], true)),
                 );
             }
             flow = flow.child(line);
             if l_idx + 1 < layers.len() {
-                flow = flow.child(
-                    row()
-                        .w_full()
-                        .center()
-                        .child(text("↓").font(type_::UI_MEDIUM).color(t.ink_3).nowrap()),
-                );
+                let lbl = between_label(l_idx, l_idx + 1, &mut inline_edges);
+                let mut step = row().w_full().pl(16.).items_center().gap(8.).py(2.);
+                step = step.child(text("↓").font(type_::UI_MEDIUM).color(t.ink_3).nowrap());
+                if let Some(lbl) = lbl {
+                    step = step.child(
+                        row()
+                            .h(18.)
+                            .px(6.)
+                            .center()
+                            .radius(radius::FULL)
+                            .fill(t.overlay_hover)
+                            .border(1., t.line_1)
+                            .child(
+                                text(lbl)
+                                    .font(type_::MICRO.features("'tnum' 1"))
+                                    .color(t.ink_2)
+                                    .nowrap(),
+                            ),
+                    );
+                }
+                flow = flow.child(step);
             }
         }
         card = card.child(flow);
     }
 
-    if !edges.is_empty() {
+    let remaining: Vec<&UiGraphEdge> = edges
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| !inline_edges.contains(idx))
+        .map(|(_, e)| e)
+        .collect();
+    if !remaining.is_empty() {
         let mut edge_list = col()
             .w_full()
             .pt(6.)
             .gap(4.)
             .border_sides([1., 0., 0., 0.], t.line_1);
-        for e in edges {
+        for e in remaining {
             let from_lbl = by_id
                 .get(e.from.as_str())
                 .map_or(e.from.as_str(), |n| n.label.as_str());
@@ -2058,6 +2200,7 @@ fn render_table(
 
     let mut card = col()
         .w_full()
+        .grow(1.)
         .padding(12.)
         .gap(4.)
         .radius(radius::LG)
@@ -2067,6 +2210,23 @@ fn render_table(
         card = card.child(text(title).font(type_::SECTION).color(t.ink_1).pb(4.));
     }
 
+    let col_weights: Vec<f32> = columns
+        .iter()
+        .map(|c| {
+            if c.bar {
+                1.4
+            } else if !rows.is_empty()
+                && rows
+                    .iter()
+                    .all(|r| matches!(r.get(&c.key), Some(UiTableCell::Badge(_)) | None))
+            {
+                0.75
+            } else {
+                1.0
+            }
+        })
+        .collect();
+
     // Sortable header row.
     let mut header = row()
         .w_full()
@@ -2075,6 +2235,7 @@ fn render_table(
         .pb(6.)
         .border_sides([0., 0., 1., 0.], t.line_1);
     for (col_idx, c) in columns.iter().enumerate() {
+        let weight = col_weights[col_idx];
         let sort_mark = match active_sort {
             Some((idx, true)) if idx == col_idx => " ↑",
             Some((idx, false)) if idx == col_idx => " ↓",
@@ -2090,7 +2251,7 @@ fn render_table(
         };
         header = header.child(
             controls::button(
-                btn_inner.grow(1.).min_w(0.).py(4.),
+                btn_inner.w(0.).grow(weight).min_w(0.).py(4.),
                 &format!("ui-table-sort-{}-{pos}-{col_idx}", ctx.block_key),
                 &c.label,
                 t,
@@ -2123,14 +2284,16 @@ fn render_table(
         if display_idx > 0 {
             line = line.border_sides([1., 0., 0., 0.], t.line_1);
         }
-        for c in columns {
+        for (col_idx, c) in columns.iter().enumerate() {
+            let weight = col_weights[col_idx];
             let align_right = c.align == TableAlign::Right;
             let cell_el = match data_row.get(&c.key) {
-                None => el().grow(1.).min_w(0.),
+                None => el().w(0.).grow(weight).min_w(0.),
                 Some(UiTableCell::Text(s)) => text(s)
                     .font(type_::SMALL)
                     .color(t.ink_1)
-                    .grow(1.)
+                    .w(0.)
+                    .grow(weight)
                     .min_w(0.)
                     .align(if align_right {
                         rune::Align::End
@@ -2150,21 +2313,23 @@ fn render_table(
                             0.0
                         };
                         row()
-                            .grow(1.)
+                            .w(0.)
+                            .grow(weight)
                             .min_w(0.)
                             .items_center()
-                            .gap(6.)
+                            .gap(8.)
                             .child(
                                 row()
+                                    .w(0.)
                                     .grow(1.)
-                                    .min_w(24.)
+                                    .min_w(36.)
                                     .h(6.)
                                     .radius(radius::FULL)
                                     .fill(t.overlay_pressed)
                                     .clip_rounded(radius::FULL)
                                     .children((frac > 0.0).then(|| {
                                         el().h(6.)
-                                            .grow(frac.max(0.04))
+                                            .grow(frac.max(0.05))
                                             .radius(radius::FULL)
                                             .fill(t.accent)
                                     }))
@@ -2177,13 +2342,16 @@ fn render_table(
                                 text(val_str)
                                     .font(type_::SMALL.features("'tnum' 1"))
                                     .color(t.ink_1)
+                                    .w(54.)
+                                    .align(rune::Align::End)
                                     .nowrap(),
                             )
                     } else {
                         text(val_str)
                             .font(type_::SMALL.features("'tnum' 1"))
                             .color(t.ink_1)
-                            .grow(1.)
+                            .w(0.)
+                            .grow(weight)
                             .min_w(0.)
                             .align(if align_right {
                                 rune::Align::End
@@ -2195,9 +2363,9 @@ fn render_table(
                 }
                 Some(UiTableCell::Badge(b)) => {
                     let container = if align_right {
-                        row().grow(1.).min_w(0.).justify_end()
+                        row().w(0.).grow(weight).min_w(0.).justify_end()
                     } else {
-                        row().grow(1.).min_w(0.)
+                        row().w(0.).grow(weight).min_w(0.)
                     };
                     container.child(render_badge_pill(b, t))
                 }
@@ -2208,4 +2376,19 @@ fn render_table(
     }
 
     card
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_axis_value_rounds_large_scales_and_keeps_small_precision() {
+        assert_eq!(format_axis_value(1840.0, 1783.0), "1,840");
+        assert_eq!(format_axis_value(948.5, 1783.0), "949");
+        assert_eq!(format_axis_value(57.0, 1783.0), "57");
+        assert_eq!(format_axis_value(7.5, 7.4), "7.5");
+        assert_eq!(format_axis_value(11.2, 7.4), "11.2");
+        assert_eq!(format_axis_value(-1234.0, 2000.0), "-1,234");
+    }
 }

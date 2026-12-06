@@ -30,6 +30,175 @@ export function formatValue(value: number): string {
   return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
 }
 
+/** Compact axis tick label: avoids awkward `.5` decimals on large ranges while preserving precision on small ones. */
+export function formatAxisValue(value: number, span: number): string {
+  if (span >= 20 || Math.abs(value) >= 100) {
+    return Math.round(value).toLocaleString("en-US");
+  }
+  return Number.isInteger(value) ? value.toLocaleString("en-US") : String(Number(value.toFixed(1)));
+}
+
+/** One contiguous color run in a Braille chart row. */
+export interface BrailleRun {
+  /** Series index (`-1` for empty/grid cells). */
+  series: number;
+  text: string;
+}
+
+/**
+ * Braille dot bit positions inside a 2×4 terminal cell (Unicode U+2800..U+28FF):
+ * col 0: rows 0..3 -> bits 0, 1, 2, 6
+ * col 1: rows 0..3 -> bits 3, 4, 5, 7
+ */
+const BRAILLE_BIT: readonly (readonly number[])[] = [
+  [0x01, 0x08],
+  [0x02, 0x10],
+  [0x04, 0x20],
+  [0x40, 0x80],
+];
+
+/**
+ * Renders one or more numeric series into a multi-row 2×4 sub-pixel Unicode
+ * Braille plot (`plotCols × plotRows` terminal cells), returning color-grouped
+ * runs per row for crisp, high-resolution terminal charts.
+ */
+export function brailleSeriesPlot(
+  series: readonly (readonly number[])[],
+  plotCols: number,
+  plotRows: number,
+  lo: number,
+  hi: number,
+  area = false,
+): BrailleRun[][] {
+  const cols = Math.max(4, Math.floor(plotCols));
+  const rows = Math.max(2, Math.floor(plotRows));
+  const pxW = cols * 2;
+  const pxH = rows * 4;
+  const span = hi - lo;
+
+  const masks = new Uint8Array(cols * rows);
+  const owner = new Int16Array(cols * rows).fill(-1);
+
+  const plotDot = (px: number, py: number, sIdx: number, overwriteOwner: boolean) => {
+    if (px < 0 || px >= pxW || py < 0 || py >= pxH) return;
+    const cx = px >> 1;
+    const cy = py >> 2;
+    const cell = cy * cols + cx;
+    masks[cell] = masks[cell]! | BRAILLE_BIT[py & 3]![px & 1]!;
+    if (overwriteOwner || owner[cell] === -1) {
+      owner[cell] = sIdx;
+    }
+  };
+
+  // Draw from last series to first so primary series (index 0) owns overlaps.
+  for (let sIdx = series.length - 1; sIdx >= 0; sIdx--) {
+    const vals = series[sIdx]!;
+    if (vals.length === 0) continue;
+    const yAt = (v: number): number => {
+      const norm = span > 0 ? Math.max(0, Math.min(1, (v - lo) / span)) : 0.5;
+      return Math.round((1 - norm) * (pxH - 1));
+    };
+
+    const pts: Array<{ x: number; y: number }> = vals.map((v, i) => ({
+      x: vals.length === 1 ? Math.floor((pxW - 1) / 2) : Math.round((i * (pxW - 1)) / (vals.length - 1)),
+      y: yAt(v),
+    }));
+
+    if (area && sIdx === 0) {
+      // Subtle stippled fill under primary series (every other vertical dot).
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i]!;
+        const b = pts[i + 1]!;
+        const dx = Math.max(1, b.x - a.x);
+        for (let px = a.x; px <= b.x; px++) {
+          const t = (px - a.x) / dx;
+          const topY = Math.round(a.y + (b.y - a.y) * t);
+          for (let py = topY + 2; py < pxH; py += 2) {
+            if (((px + py) & 1) === 0) plotDot(px, py, sIdx, false);
+          }
+        }
+      }
+    }
+
+    // Crisp Bresenham segments connecting consecutive points.
+    if (pts.length === 1) {
+      plotDot(pts[0]!.x, pts[0]!.y, sIdx, true);
+    } else {
+      for (let i = 0; i < pts.length - 1; i++) {
+        let x0 = pts[i]!.x;
+        let y0 = pts[i]!.y;
+        const x1 = pts[i + 1]!.x;
+        const y1 = pts[i + 1]!.y;
+        const dx = Math.abs(x1 - x0);
+        const sx = x0 < x1 ? 1 : -1;
+        const dy = -Math.abs(y1 - y0);
+        const sy = y0 < y1 ? 1 : -1;
+        let err = dx + dy;
+        while (true) {
+          plotDot(x0, y0, sIdx, true);
+          if (x0 === x1 && y0 === y1) break;
+          const e2 = 2 * err;
+          if (e2 >= dy) {
+            err += dy;
+            x0 += sx;
+          }
+          if (e2 <= dx) {
+            err += dx;
+            y0 += sy;
+          }
+        }
+      }
+    }
+  }
+
+  const out: BrailleRun[][] = [];
+  for (let r = 0; r < rows; r++) {
+    const runs: BrailleRun[] = [];
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      const mask = masks[idx]!;
+      const ch = mask === 0 ? " " : String.fromCharCode(0x2800 + mask);
+      const s = mask === 0 ? -1 : owner[idx]!;
+      const prev = runs[runs.length - 1];
+      if (prev && prev.series === s) {
+        prev.text += ch;
+      } else {
+        runs.push({ series: s, text: ch });
+      }
+    }
+    out.push(runs);
+  }
+  return out;
+}
+
+/** Resamples a numeric sequence across the full target `width` (upsampling smoothly when wider than `values.length`). */
+export function sparklineFull(values: readonly number[], width: number, minBound?: number, maxBound?: number): string {
+  if (values.length === 0 || width < 1) return "";
+  const count = Math.max(1, Math.floor(width));
+  const sampled: number[] = [];
+  for (let i = 0; i < count; i++) {
+    if (values.length === 1 || count === 1) {
+      sampled.push(values[0]!);
+    } else {
+      const pos = (i * (values.length - 1)) / (count - 1);
+      const loIdx = Math.floor(pos);
+      const hiIdx = Math.min(values.length - 1, Math.ceil(pos));
+      const frac = pos - loIdx;
+      sampled.push(values[loIdx]! + (values[hiIdx]! - values[loIdx]!) * frac);
+    }
+  }
+  const lo = minBound ?? Math.min(...sampled);
+  const hi = maxBound ?? Math.max(...sampled);
+  const span = hi - lo;
+  return sampled
+    .map((v) => {
+      if (!(span > 0)) return SPARK[3]!;
+      const norm = Math.max(0, Math.min(1, (v - lo) / span));
+      return SPARK[Math.round(norm * (SPARK.length - 1))]!;
+    })
+    .join("");
+}
+
 export interface ChartBar {
   label: string;
   value: number;

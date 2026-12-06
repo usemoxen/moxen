@@ -1308,17 +1308,17 @@ export const FEATURE_GALLERY: GalleryEntry[] = [
     id: "uiblock-rich-views",
     group: "timeline",
     title: "Rich moxen-ui primitives (stacked, series, metrics, callout, timeline, graph, table)",
-    width: 64,
-    height: 36,
+    width: 78,
+    height: 54,
     element: () => (
-      <Stage width={64} height={36}>
-        <StackedChartView title="Budget" unit=" ms" max={16} bars={[{ label: "Layout", value: 4, color: "blue" }, { label: "Raster", value: 6, color: "green" }]} columns={64} />
-        <SeriesChartView title="Latency" unit=" ms" labels={["09:00", "12:00"]} series={[{ label: "p95", color: "blue", values: [45, 38, 31] }]} columns={64} />
-        <MetricsView title="KPIs" items={[{ label: "p95", value: "31 ms", delta: "-31%", tone: "green", spark: [45, 38, 31] }]} columns={64} />
+      <Stage width={78} height={54}>
+        <StackedChartView title="Budget" unit=" ms" max={16} bars={[{ label: "Layout", value: 4, color: "blue" }, { label: "Raster", value: 6, color: "green" }]} columns={78} />
+        <SeriesChartView title="Latency" unit=" ms" labels={["09:00", "11:00", "12:00"]} series={[{ label: "p95", color: "blue", values: [45, 38, 31] }, { label: "p50", color: "green", values: [18, 15, 12] }]} columns={78} />
+        <MetricsView title="KPIs" items={[{ label: "p95", value: "31 ms", delta: "-31%", tone: "green", spark: [45, 38, 31] }, { label: "Errors", value: "0.2%", delta: "-0.4 pts", tone: "blue", spark: [0.6, 0.3, 0.2] }]} columns={78} />
         <CalloutView tone="info" title="Note" text="Retrocompatible on TUI and Desktop." />
         <TimelineView title="Milestones" items={[{ label: "Parsed", time: "12:00", state: "done", detail: "Validated JSON" }, { label: "Rendered", time: "12:01", state: "live" }]} />
-        <GraphView title="Flow" nodes={[{ id: "a", label: "Client", group: "UI", tone: "blue" }, { id: "b", label: "Server", tone: "green" }]} edges={[{ from: "a", to: "b", label: "WS" }]} />
-        <TableView title="Models" columns={[{ key: "m", label: "Model" }, { key: "ms", label: "p95", align: "right", bar: true, unit: " ms" }]} rows={[{ m: "Neon", ms: 31 }]} width={64} />
+        <GraphView title="Flow" direction="lr" nodes={[{ id: "a", label: "Client", group: "UI", tone: "blue" }, { id: "b", label: "Server", group: "Core", tone: "green" }]} edges={[{ from: "a", to: "b", label: "WS" }]} columns={78} />
+        <TableView title="Models" columns={[{ key: "m", label: "Model" }, { key: "ms", label: "p95", align: "right", bar: true, unit: " ms" }]} rows={[{ m: "Neon", ms: 31 }, { m: "Sonnet", ms: 42 }]} width={78} />
       </Stage>
     ),
   },

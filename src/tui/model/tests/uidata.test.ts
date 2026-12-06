@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { barCells, chartLayout, fit, formatValue, graphLayers, keyValueLayout, progressLayout, sparkline, STATE_GLYPH, statusLayout } from "../uidata.js";
+import { barCells, brailleSeriesPlot, chartLayout, fit, formatAxisValue, formatValue, graphLayers, keyValueLayout, progressLayout, sparkline, sparklineFull, STATE_GLYPH, statusLayout } from "../uidata.js";
 
 describe("barCells", () => {
   it.each([
@@ -160,5 +160,31 @@ describe("sparkline and graphLayers", () => {
       ],
     );
     expect(cyclic.flat().map((n) => n.id).sort()).toEqual(["x", "y"]);
+  });
+
+  it("renders multi-row Unicode Braille series plots and clean axis labels", () => {
+    expect(formatAxisValue(1840, 1783)).toBe("1,840");
+    expect(formatAxisValue(948.5, 1783)).toBe("949");
+    expect(formatAxisValue(4.75, 5)).toBe("4.8");
+
+    const grid = brailleSeriesPlot(
+      [
+        [57, 140, 1840, 1420, 410, 205],
+        [40, 80, 960, 740, 210, 142],
+      ],
+      20,
+      6,
+      57,
+      1840,
+      true,
+    );
+    expect(grid).toHaveLength(6);
+    for (const row of grid) {
+      const width = row.reduce((acc, run) => acc + run.text.length, 0);
+      expect(width).toBe(20);
+    }
+    const allText = grid.flatMap((r) => r.map((x) => x.text)).join("");
+    expect(/[\u2801-\u28ff]/.test(allText)).toBe(true);
+    expect(sparklineFull([10, 50, 20], 10)).toHaveLength(10);
   });
 });

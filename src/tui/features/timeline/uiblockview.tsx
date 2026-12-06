@@ -61,8 +61,9 @@ function TabsNodeView({
 }) {
   const [active, setActive] = useState(initial);
   const current = items[Math.min(active, items.length - 1)]!;
+  const inner = Math.max(12, columns - 4);
   return (
-    <box style={{ flexDirection: "column", rowGap: 1, flexShrink: 0 }}>
+    <box style={{ flexDirection: "column", paddingLeft: 1, paddingRight: 1, flexShrink: 0 }} border borderStyle="rounded" borderColor={SURFACE.border}>
       <box style={{ flexDirection: "row", columnGap: 1, flexWrap: "wrap", flexShrink: 0 }}>
         {items.map((item, idx) => {
           const selected = idx === active;
@@ -74,12 +75,24 @@ function TabsNodeView({
               selectable={false}
               onMouseDown={() => setActive(idx)}
             >
+              {selected ? <span fg={COLOR.accent}>▎</span> : null}
               {` ${item.label} `}
             </text>
           );
         })}
       </box>
-      <UiNodeView node={current.content} columns={columns} position={`${position}.t${active}`} />
+      <text fg={COLOR.faint} selectable>{"─".repeat(inner)}</text>
+      {current.content.type === "table" ? (
+        <TableView
+          title={current.content.title}
+          columns={current.content.columns}
+          rows={current.content.rows}
+          width={inner}
+          framed={false}
+        />
+      ) : (
+        <UiNodeView node={current.content} columns={inner} position={`${position}.t${active}`} />
+      )}
     </box>
   );
 }
@@ -100,16 +113,17 @@ function CollapseNodeView({
   position: string;
 }) {
   const [open, setOpen] = useState(initialOpen);
-  const inner = Math.max(8, columns - 2);
+  const inner = Math.max(8, columns - 4);
   return (
-    <box style={{ flexDirection: "column", flexShrink: 0 }}>
+    <box style={{ flexDirection: "column", paddingLeft: 1, paddingRight: 1, flexShrink: 0 }} border borderStyle="rounded" borderColor={SURFACE.border}>
       <text selectable={false} onMouseDown={() => setOpen((v) => !v)}>
-        <span fg={COLOR.dim}>{open ? "▾ " : "▸ "}</span>
+        <span fg={COLOR.accent}>{open ? "▾ " : "▸ "}</span>
         <span fg={COLOR.bright} attributes={TextAttributes.BOLD}>{title}</span>
         {summary !== undefined ? <span fg={COLOR.dim}>{`  ${summary}`}</span> : null}
       </text>
       {open ? (
-        <box style={{ flexDirection: "column", paddingLeft: 2, rowGap: 1, flexShrink: 0 }}>
+        <box style={{ flexDirection: "column", rowGap: 1, flexShrink: 0 }}>
+          <text fg={COLOR.faint} selectable>{"─".repeat(inner)}</text>
           {children.map((child, at) => (
             <Cell key={at} width={inner}>
               <UiNodeView node={child} columns={inner} position={`${position}.${at}`} />
@@ -162,7 +176,7 @@ function UiNodeView({ node, columns, position }: { node: UiNode; columns: number
           ? <StackedChartView title={node.title} unit={node.unit} max={node.max} bars={node.bars} columns={columns} />
           : <ChartView title={node.title} unit={node.unit} max={node.max} bars={node.bars} columns={columns} />;
       }
-      return <SeriesChartView title={node.title} unit={node.unit} min={node.min} max={node.max} labels={node.labels} series={node.series} columns={columns} />;
+      return <SeriesChartView title={node.title} unit={node.unit} min={node.min} max={node.max} labels={node.labels} series={node.series} columns={columns} area={node.kind === "area"} />;
     case "progress":
       return <ProgressView label={node.label} value={node.value} text={node.text} color={node.color} columns={columns} />;
     case "keyvalue":
@@ -176,7 +190,7 @@ function UiNodeView({ node, columns, position }: { node: UiNode; columns: number
     case "timeline":
       return <TimelineView title={node.title} items={node.items} />;
     case "graph":
-      return <GraphView title={node.title} nodes={node.nodes} edges={node.edges} />;
+      return <GraphView title={node.title} direction={node.direction} nodes={node.nodes} edges={node.edges} columns={columns} />;
     case "table":
       return <TableView title={node.title} columns={node.columns} rows={node.rows} width={columns} />;
     case "card": {
