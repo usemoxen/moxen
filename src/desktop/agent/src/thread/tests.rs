@@ -946,3 +946,55 @@ fn a_live_group_stands_open_until_something_follows_it() {
     thread.toggle_group(&key);
     assert!(thread.group_open(&key), "and opened it again by hand");
 }
+
+/// Unified diffs preserve indentation, context lines, and real hunk line
+/// numbers (not sequential 1..N); synthetic diffs keep indentation and omit
+/// fake line numbers.
+#[test]
+fn inline_diffs_preserve_indentation_and_real_hunk_line_numbers() {
+    use super::blocks::{Kind, Step};
+    let unified = Step {
+        key: "e1".into(),
+        kind: Kind::Edit,
+        summary: "Edited  src/palette.rs".into(),
+        meta: "+2 −1".into(),
+        asked: String::new(),
+        output: "--- a/src/palette.rs\n+++ b/src/palette.rs\n@@ -707,4 +707,5 @@\n     let x = 1;\n-    let old = 2;\n+    let new_a = 3;\n+    let new_b = 4;\n     x".into(),
+        running: false,
+        failed: false,
+    };
+    let lines = unified.diff().expect("unified diff");
+    assert!(lines[0].hunk);
+    assert_eq!(lines[1].number, "707");
+    assert_eq!(lines[1].text, "    let x = 1;");
+    assert_eq!(lines[2].number, "708");
+    assert!(lines[2].removed);
+    assert_eq!(lines[2].text, "    let old = 2;");
+    assert_eq!(lines[3].number, "708");
+    assert!(lines[3].added);
+    assert_eq!(lines[3].text, "    let new_a = 3;");
+    assert_eq!(lines[4].number, "709");
+    assert_eq!(lines[4].text, "    let new_b = 4;");
+    assert_eq!(lines[5].number, "710");
+    assert_eq!(lines[5].text, "    x");
+
+    let synthetic = Step {
+        key: "e2".into(),
+        kind: Kind::Edit,
+        summary: "Edited  src/pages.rs".into(),
+        meta: "+1 −1".into(),
+        asked: String::new(),
+        output: "      let a = 1;\n-     arc.as_ref().ok()\n+     arc.as_ref().as_ref().ok()\n"
+            .into(),
+        running: false,
+        failed: false,
+    };
+    let lines = synthetic.diff().expect("synthetic diff");
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0].number, "");
+    assert_eq!(lines[0].text, "    let a = 1;");
+    assert_eq!(lines[1].number, "");
+    assert_eq!(lines[1].text, "    arc.as_ref().ok()");
+    assert_eq!(lines[2].number, "");
+    assert_eq!(lines[2].text, "    arc.as_ref().as_ref().ok()");
+}

@@ -1004,17 +1004,39 @@ fn unified_diff_counts(diff: &str) -> (usize, usize) {
 
 /// How many lines an edit added and removed, and the change as `-`/`+` lines.
 fn changed(tool: &str, input: &Value, payload: &Value) -> (usize, usize, String) {
-    let lines = |value: &str| value.lines().count();
     let mut shown = String::new();
     let (mut added, mut removed) = (0, 0);
     let mut one = |old: &str, new: &str| {
-        removed += lines(old);
-        added += lines(new);
-        for line in old.lines() {
+        let old_lines: Vec<&str> = old.lines().collect();
+        let new_lines: Vec<&str> = new.lines().collect();
+        let prefix = old_lines
+            .iter()
+            .zip(&new_lines)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let suffix = old_lines[prefix..]
+            .iter()
+            .rev()
+            .zip(new_lines[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let old_mid = &old_lines[prefix..old_lines.len() - suffix];
+        let new_mid = &new_lines[prefix..new_lines.len() - suffix];
+        removed += old_mid.len();
+        added += new_mid.len();
+        let lead_start = prefix.saturating_sub(2);
+        for line in &old_lines[lead_start..prefix] {
+            shown.push_str(&format!("  {line}\n"));
+        }
+        for line in old_mid {
             shown.push_str(&format!("- {line}\n"));
         }
-        for line in new.lines() {
+        for line in new_mid {
             shown.push_str(&format!("+ {line}\n"));
+        }
+        let trail_end = suffix.min(2);
+        for line in &old_lines[old_lines.len() - suffix..old_lines.len() - suffix + trail_end] {
+            shown.push_str(&format!("  {line}\n"));
         }
     };
     match tool {

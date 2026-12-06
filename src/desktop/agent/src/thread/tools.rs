@@ -16,8 +16,13 @@ use super::words;
 const WHOLE: usize = 2000;
 /// The tallest an output box grows before it scrolls inside itself.
 const OUTPUT_MAX_H: f32 = 280.;
+/// The tallest a diff box grows before it scrolls inside itself.
+const DIFF_MAX_H: f32 = 360.;
 /// The tallest a command grows above its output before it scrolls.
 const COMMAND_MAX_H: f32 = 160.;
+/// The spring a disclosure row (tool group, diff) glides on inside the
+/// transcript's growth stack, instead of streaming-text pacing.
+const FOLD_SPRING: rune::Spring = rune::Spring::new(0.22, 0.0);
 
 /// A command's text coloured as shell, as a code fence would colour it;
 /// any other step's text as it is.
@@ -43,7 +48,13 @@ pub fn group(s: &State, theme: Theme, key: &str, steps: &[Step], column: f32) ->
     let running = steps.iter().any(|step| step.running);
     let failed = steps.iter().any(|step| step.failed);
     let head = head(theme, key, steps, open, running, failed);
-    let mut block = col().key(key).w_full().py(6.).gap(2.).child(head);
+    let mut block = col()
+        .key(key)
+        .w_full()
+        .py(6.)
+        .gap(2.)
+        .fold_glide(FOLD_SPRING)
+        .child(head);
     if let [step] = steps
         && let Some(path) = step.image_path()
     {
@@ -148,9 +159,12 @@ fn head(theme: Theme, key: &str, steps: &[Step], open: bool, running: bool, fail
         .radius(radius::SM)
         .hover_fill(t.overlay_hover)
         .expanded(open)
-        .on_press({
+        .on_press_tx({
             let key = key.to_string();
-            move |s: &mut State| s.thread.toggle_group(&key)
+            move |s: &mut State, tx: &mut rune::Tx| {
+                s.thread.toggle_group(&key);
+                tx.keep_on_screen(&key);
+            }
         })
 }
 
@@ -231,9 +245,12 @@ fn step_row(s: &State, theme: Theme, step: &Step, column: f32) -> El {
             .hover_fill(t.overlay_hover)
             .disabled(!has_detail)
             .expanded(open)
-            .on_press({
+            .on_press_tx({
                 let key = step.key.clone();
-                move |s: &mut State| s.thread.toggle(&key)
+                move |s: &mut State, tx: &mut rune::Tx| {
+                    s.thread.toggle(&key);
+                    tx.keep_on_screen(&key);
+                }
             }),
     );
     if open && has_detail {
@@ -333,17 +350,30 @@ fn detail(theme: Theme, step: &Step, column: f32) -> El {
     let shown = lines.len().min(WHOLE);
     let mut body = col().w_full().gap(0.);
     if let Some(diff) = step.diff() {
-        let mut list = col().w_full().py(4.);
+        let target = step.verb_and_target().1;
+        let lang = rune_kit::syntax::lang_for_path(target);
+        let syntax_theme = rune_kit::syntax::SyntaxTheme::from_kit(&moxen_ui::kit::kit(theme));
+        let max_digits = diff.iter().map(|l| l.number.len()).max().unwrap_or(0);
+        let gutter = if max_digits == 0 {
+            0.
+        } else {
+            (max_digits as f32 * 7.8 + 8.).max(28.)
+        };
+        let min_w = (column - 32.).max(200.);
+        let mut list = col().min_w(min_w).py(4.);
         for line in diff {
-            list = list.child(diff_line(theme, &line));
+            list = list.child(diff_line(theme, &line, lang, &syntax_theme, gutter));
         }
         body = body.child(
             col()
+                .key(format!("diff-{}", step.key))
                 .w_full()
+                .max_h(DIFF_MAX_H)
                 .radius(radius::MD)
                 .fill(t.surface_sunk)
                 .border(1., t.line_1)
                 .clip_rounded(radius::MD)
+                .scroll_xy()
                 .child(list),
         );
     } else if step.kind == Kind::Thought {
@@ -424,15 +454,22 @@ fn detail(theme: Theme, step: &Step, column: f32) -> El {
     // heading.
     row().w_full().pl(28.).pr(2.).pb(4.).child(body.w_full())
 }
-/// One line of a diff: its gutter number, its sign, and the text.
-fn diff_line(theme: Theme, line: &DiffLine) -> El {
+/// One line of a diff: its gutter number (when hunk numbers are known), its
+/// sign, and syntax-highlighted code with indentation preserved.
+fn diff_line(
+    theme: Theme,
+    line: &DiffLine,
+    lang: Option<&str>,
+    syntax: &rune_kit::syntax::SyntaxTheme,
+    gutter: f32,
+) -> El {
     let t = theme.palette();
     if line.hunk {
-        return row().w_full().px(10.).py(2.).child(
+        return row().w_full().px(10.).py(3.).child(
             text(&line.text)
                 .font(type_::CODE_UI)
                 .color(t.ink_3)
-                .truncate(),
+                .nowrap(),
         );
     }
     let fill = if line.added {
@@ -442,19 +479,39 @@ fn diff_line(theme: Theme, line: &DiffLine) -> El {
     } else {
         Color::TRANSPARENT
     };
+    let expanded = line.text.replace('\t', "    ");
+    let mut code = text(&expanded)
+        .font(type_::CODE_UI)
+        .color(if line.added || line.removed {
+            t.ink_1
+        } else {
+            t.ink_2
+        })
+        .nowrap()
+        .selectable(true);
+    if !expanded.is_empty()
+        && let Some(lang) = lang
+    {
+        let found = rune_kit::syntax::highlight(Some(lang), &expanded);
+        let spans = syntax.spans(&found, 0);
+        if !spans.is_empty() {
+            code = code.spans(spans);
+        }
+    }
     row()
         .w_full()
         .px(10.)
         .items_center()
         .gap(6.)
         .fill(fill)
-        .child(
+        .children((gutter > 0.).then(|| {
             text(&line.number)
-                .font(type_::CODE_UI)
+                .font(type_::CODE_UI.features("'tnum' 1"))
                 .color(t.ink_3)
-                .w(28.)
-                .justify_end(),
-        )
+                .w(gutter)
+                .min_w(gutter)
+                .align(rune::Align::End)
+        }))
         .child(
             text(line.sign)
                 .font(type_::CODE_UI)
@@ -465,14 +522,10 @@ fn diff_line(theme: Theme, line: &DiffLine) -> El {
                 } else {
                     t.ink_3
                 })
-                .w(10.),
+                .w(10.)
+                .min_w(10.),
         )
-        .child(
-            text(&line.text)
-                .font(type_::CODE_UI)
-                .color(t.ink_1)
-                .truncate(),
-        )
+        .child(code)
 }
 
 /// The glyph of a call, by what it did, in its state's colour.

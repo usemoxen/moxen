@@ -132,26 +132,157 @@ impl Step {
 
     /// The diff lines the detail draws, when the output is a diff.
     pub fn diff(&self) -> Option<Vec<DiffLine>> {
-        let mut number = 0;
-        let lines: Vec<DiffLine> = self
-            .output
-            .lines()
-            .filter(|line| {
-                line.starts_with("@@") || line.starts_with("+ ") || line.starts_with("- ")
-            })
-            .map(|line| {
-                let mut parsed = DiffLine::parse(line);
-                if !parsed.hunk {
-                    number += 1;
-                    parsed.number = number.to_string();
+        if self.kind != Kind::Edit && self.kind != Kind::Created {
+            return None;
+        }
+        let raw: Vec<&str> = self.output.lines().collect();
+        if raw.is_empty() {
+            return None;
+        }
+        let unified = raw.iter().any(|l| {
+            l.starts_with("@@")
+                || l.starts_with("--- ")
+                || l.starts_with("+++ ")
+                || l.starts_with("diff --git")
+        });
+        let mut out: Vec<DiffLine> = Vec::new();
+        if unified {
+            let mut old_line: Option<usize> = None;
+            let mut new_line: Option<usize> = None;
+            for line in raw {
+                if line.starts_with("diff --git")
+                    || line.starts_with("index ")
+                    || line.starts_with("--- ")
+                    || line.starts_with("+++ ")
+                    || line.starts_with("new file mode")
+                    || line.starts_with("deleted file mode")
+                    || line.starts_with("old mode")
+                    || line.starts_with("new mode")
+                    || line.starts_with("\\ No newline")
+                {
+                    continue;
                 }
-                parsed
-            })
-            .collect();
-        (self.kind == Kind::Edit || self.kind == Kind::Created)
-            .then_some(lines)
-            .filter(|lines: &Vec<DiffLine>| !lines.is_empty())
+                if line.starts_with("@@") {
+                    if let Some((old_start, new_start)) = parse_hunk_starts(line) {
+                        old_line = Some(old_start);
+                        new_line = Some(new_start);
+                    }
+                    out.push(DiffLine {
+                        number: String::new(),
+                        sign: "",
+                        text: line.trim().to_string(),
+                        added: false,
+                        removed: false,
+                        hunk: true,
+                    });
+                } else if let Some(rest) = line.strip_prefix('+') {
+                    let num = new_line.map(|n| {
+                        new_line = Some(n + 1);
+                        n.to_string()
+                    });
+                    out.push(DiffLine {
+                        number: num.unwrap_or_default(),
+                        sign: "+",
+                        text: rest.to_string(),
+                        added: true,
+                        removed: false,
+                        hunk: false,
+                    });
+                } else if let Some(rest) = line.strip_prefix('-') {
+                    let num = old_line.map(|n| {
+                        old_line = Some(n + 1);
+                        n.to_string()
+                    });
+                    out.push(DiffLine {
+                        number: num.unwrap_or_default(),
+                        sign: "−",
+                        text: rest.to_string(),
+                        added: false,
+                        removed: true,
+                        hunk: false,
+                    });
+                } else if let Some(rest) = line.strip_prefix(' ') {
+                    if let Some(o) = old_line {
+                        old_line = Some(o + 1);
+                    }
+                    let num = new_line.map(|n| {
+                        new_line = Some(n + 1);
+                        n.to_string()
+                    });
+                    out.push(DiffLine {
+                        number: num.unwrap_or_default(),
+                        sign: " ",
+                        text: rest.to_string(),
+                        added: false,
+                        removed: false,
+                        hunk: false,
+                    });
+                }
+            }
+        } else {
+            // Synthetic diff from old_string/new_string: lines are prefixed
+            // with "- ", "+ ", or "  " (plus bare "-" / "+" for empty lines).
+            // Never strip the code's own indentation after that prefix, and do
+            // not invent fake 1..N line numbers when no file line is known.
+            for line in raw {
+                if let Some(rest) = line
+                    .strip_prefix("+ ")
+                    .or_else(|| (line == "+").then_some(""))
+                {
+                    out.push(DiffLine {
+                        number: String::new(),
+                        sign: "+",
+                        text: rest.to_string(),
+                        added: true,
+                        removed: false,
+                        hunk: false,
+                    });
+                } else if let Some(rest) = line
+                    .strip_prefix("- ")
+                    .or_else(|| (line == "-").then_some(""))
+                {
+                    out.push(DiffLine {
+                        number: String::new(),
+                        sign: "−",
+                        text: rest.to_string(),
+                        added: false,
+                        removed: true,
+                        hunk: false,
+                    });
+                } else if let Some(rest) = line.strip_prefix("  ") {
+                    out.push(DiffLine {
+                        number: String::new(),
+                        sign: " ",
+                        text: rest.to_string(),
+                        added: false,
+                        removed: false,
+                        hunk: false,
+                    });
+                }
+            }
+        }
+        (!out.is_empty()).then_some(out)
     }
+}
+
+/// Parses `@@ -old(,len)? +new(,len)? @@` into `(old_start, new_start)`.
+fn parse_hunk_starts(line: &str) -> Option<(usize, usize)> {
+    let mut old_start = None;
+    let mut new_start = None;
+    for token in line.split_whitespace() {
+        if let Some(rest) = token.strip_prefix('-')
+            && old_start.is_none()
+        {
+            let digits = rest.split(',').next()?;
+            old_start = digits.parse().ok();
+        } else if let Some(rest) = token.strip_prefix('+')
+            && new_start.is_none()
+        {
+            let digits = rest.split(',').next()?;
+            new_start = digits.parse().ok();
+        }
+    }
+    Some((old_start?, new_start?))
 }
 
 /// One line of a step's diff, with the number it draws in the gutter.
@@ -163,38 +294,6 @@ pub struct DiffLine {
     pub added: bool,
     pub removed: bool,
     pub hunk: bool,
-}
-
-impl DiffLine {
-    fn parse(line: &str) -> Self {
-        if line.starts_with("@@") {
-            return Self {
-                number: String::new(),
-                sign: "",
-                text: line.trim().to_string(),
-                added: false,
-                removed: false,
-                hunk: true,
-            };
-        }
-        let (sign, text) = line.split_at(1);
-        let text = text.trim_start_matches(' ');
-        let (added, removed) = (sign == "+", sign == "-");
-        Self {
-            number: String::new(),
-            sign: if added {
-                "+"
-            } else if removed {
-                "−"
-            } else {
-                " "
-            },
-            text: text.to_string(),
-            added,
-            removed,
-            hunk: false,
-        }
-    }
 }
 
 /// A quiet card the server wrote into the conversation, never a prompt.
@@ -689,11 +788,19 @@ fn worked(
     .radius(radius::SM)
     .hover_fill(t.overlay_hover)
     .expanded(open)
-    .on_press({
+    .on_press_tx({
         let key = key.to_string();
-        move |s: &mut State| s.thread.toggle(&key)
+        move |s: &mut State, tx: &mut rune::Tx| {
+            s.thread.toggle(&key);
+            tx.keep_on_screen(&key);
+        }
     });
-    let mut out = col().key(format!("{key}-fold")).w_full().py(6.).child(head);
+    let mut out = col()
+        .key(format!("{key}-fold"))
+        .w_full()
+        .py(6.)
+        .fold_glide(rune::Spring::new(0.22, 0.0))
+        .child(head);
     if open {
         let mut work = col()
             .w_full()
