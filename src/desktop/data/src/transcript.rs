@@ -658,18 +658,17 @@ fn call_step(call: &Call) -> Message {
                 .or_else(|| p.pointer("/data/files/0/path").and_then(Value::as_str))
                 .unwrap_or("file");
             let (added, removed, shown) = changed(tool, input, p);
-            step(
-                "edit",
-                short_path(path),
-                if shown.is_empty() {
-                    cap(output)
-                } else {
-                    cap(&shown)
-                },
-                meta(format!("+{added} −{removed}")),
-                failed,
-                running,
-            )
+            let detail = if (failed && !output.trim().is_empty()) || shown.is_empty() {
+                cap(output)
+            } else {
+                cap(&shown)
+            };
+            let stat = if failed {
+                meta(elapsed(None))
+            } else {
+                meta(format!("+{added} −{removed}"))
+            };
+            step("edit", short_path(path), detail, stat, failed, running)
         }
         _ => match tool {
             "Read" => {
@@ -2066,7 +2065,8 @@ mod tests {
             ("cargo test", "ok", "2.5s")
         );
         assert!(!failed && !running);
-        // The edit failed and shows what it tried; the call still running shows no time.
+        // A failed edit does not report an applied diffstat (+1 −2): it shows
+        // elapsed time (if any) and stays marked failed.
         let Message::Tool {
             summary,
             meta,
@@ -2078,7 +2078,7 @@ mod tests {
         };
         assert_eq!(
             (summary.as_str(), meta.as_str(), *failed),
-            ("…/c/d/e.rs", "+1 −2", true)
+            ("…/c/d/e.rs", "1.0s", true)
         );
         let Message::Tool {
             summary,

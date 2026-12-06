@@ -997,4 +997,22 @@ fn inline_diffs_preserve_indentation_and_real_hunk_line_numbers() {
     assert_eq!(lines[1].text, "    arc.as_ref().ok()");
     assert_eq!(lines[2].number, "");
     assert_eq!(lines[2].text, "    arc.as_ref().as_ref().ok()");
+
+    let failed = Step {
+        key: "e3".into(),
+        kind: Kind::Edit,
+        summary: "…/src/settings/providers.rs".into(),
+        meta: "+0 −0".into(),
+        asked: String::new(),
+        output:
+            "Encountered error in tool execution:\n- edit 2: target content not found in the file"
+                .into(),
+        running: false,
+        failed: true,
+    };
+    assert!(
+        failed.diff().is_none(),
+        "failed edit must not parse error output as diff lines"
+    );
+    assert_eq!(failed.verb_and_target().0, "Edit failed");
 }

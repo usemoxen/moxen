@@ -120,6 +120,12 @@ impl Step {
     /// summary spells it before the two spaces (`Moxen · Memory read  main`),
     /// so it reads in the same two columns instead of one long code line.
     pub fn verb_and_target(&self) -> (&str, &str) {
+        if self.failed && matches!(self.kind, Kind::Edit | Kind::Created) {
+            return (
+                moxen_agent_data::language::desktop("Edit failed", "Error al editar"),
+                &self.summary,
+            );
+        }
         if self.kind != Kind::Tool {
             return (self.kind.verb(), &self.summary);
         }
@@ -131,8 +137,9 @@ impl Step {
     }
 
     /// The diff lines the detail draws, when the output is a diff.
+    /// Failed edits never applied a diff; their output is an error message.
     pub fn diff(&self) -> Option<Vec<DiffLine>> {
-        if self.kind != Kind::Edit && self.kind != Kind::Created {
+        if self.failed || (self.kind != Kind::Edit && self.kind != Kind::Created) {
             return None;
         }
         let raw: Vec<&str> = self.output.lines().collect();
@@ -627,7 +634,7 @@ fn step(key: &str, message: &Message) -> Option<Step> {
         "search" => Kind::Search,
         "thought" => Kind::Thought,
         "edit" => {
-            if created(output) {
+            if !*failed && created(output) {
                 Kind::Created
             } else {
                 Kind::Edit

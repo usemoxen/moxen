@@ -10,7 +10,7 @@ use moxen_ui::{
     Theme, controls, icons,
     tokens::{radius, type_},
 };
-use rune::{El, TextEdit, col, el, icon, row, text};
+use rune::{El, col, el, icon, row, text};
 
 use crate::state::State;
 
@@ -46,6 +46,9 @@ pub fn composer(s: &State, theme: Theme, column: f32, narrow: bool) -> El {
     }
     if let Some(entries) = queued {
         stack = stack.child(queued_tray(s.thread.source_id, &entries, theme));
+    }
+    if s.editing_queued && s.thread.running() {
+        stack = stack.child(editing_queued_bar(theme));
     }
     stack = stack.child(card);
     if let Some(message) = &s.message {
@@ -161,7 +164,6 @@ fn queued_row(thread_id: usize, entry: &Queued, theme: Theme) -> El {
     let meta_text = (!meta.is_empty()).then(|| meta.join(" · "));
 
     let edit_key = key.clone();
-    let edit_fallback = entry.text.clone();
     let edit_label = language::desktop("Edit", "Editar");
     let edit_btn = controls::button(
         row().h(22.).px(6.).items_center(),
@@ -171,14 +173,7 @@ fn queued_row(thread_id: usize, entry: &Queued, theme: Theme) -> El {
     )
     .radius(radius::XS)
     .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
-        let taken = s
-            .source
-            .server_mut()
-            .take_queued(thread_id, &edit_key)
-            .map(|p| p.text)
-            .unwrap_or_else(|| edit_fallback.clone());
-        s.pickers.edit = TextEdit::new(taken);
-        tx.focus_when_shown("message", false);
+        s.edit_queued_message(thread_id, &edit_key, tx);
     })
     .child(text(edit_label).font(type_::MICRO).color(t.ink_3));
 
@@ -236,6 +231,48 @@ fn queued_row(thread_id: usize, entry: &Queued, theme: Theme) -> El {
         .child(edit_btn)
         .children(send_now)
         .child(remove_btn)
+}
+
+/// Compact banner above the composer while editing a message taken from the
+/// queue: confirms that pressing Send returns it to the queue instead of
+/// steering mid-turn.
+fn editing_queued_bar(theme: Theme) -> El {
+    let t = theme.palette();
+    let label = language::desktop(
+        "Editing queued message · Send puts it back in the queue",
+        "Editando mensaje en cola · Enviar lo devuelve a la cola",
+    );
+    let steer_label = language::desktop("Send as steer instead", "Enviar como steer");
+    row()
+        .key("composer-editing-queued")
+        .w_full()
+        .h(30.)
+        .px(12.)
+        .items_center()
+        .gap(8.)
+        .radius(radius::MD)
+        .fill(t.surface_raised)
+        .border(1., t.line_1)
+        .child(el().size(6., 6.).radius(radius::FULL).fill(t.accent))
+        .child(
+            text(label)
+                .font(type_::MICRO)
+                .color(t.ink_2)
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+        )
+        .child(
+            controls::button(
+                row().h(20.).px(6.).items_center(),
+                "composer-editing-queued-cancel",
+                steer_label,
+                t,
+            )
+            .radius(radius::XS)
+            .on_press(State::cancel_editing_queued)
+            .child(text(steer_label).font(type_::MICRO).color(t.ink_3)),
+        )
 }
 
 /// The account's usage and the context's share, at the foot of the pane.

@@ -111,6 +111,7 @@ pub struct SavedDraft {
     pub edit: TextEdit,
     pub attachments: Vec<PathBuf>,
     pub image_pills: HashMap<PathBuf, usize>,
+    pub editing_queued: bool,
 }
 
 pub struct State {
@@ -169,6 +170,12 @@ pub struct State {
     pub draft_key: DraftKey,
     /// Unsent drafts and attachments stashed for inactive threads / New Thread.
     pub drafts: HashMap<DraftKey, SavedDraft>,
+    /// True when the active thread composer is editing a message taken from
+    /// the queue: pressing Send / Enter puts it back into the queue instead of
+    /// steering mid-turn.
+    pub editing_queued: bool,
+    /// Queued entry waiting on `read_image` before moving into the composer.
+    pub pending_queued_edit: Option<(ThreadId, String)>,
     /// Native macOS file-and-folder picker running off the UI thread.
     pub pending_picker: Option<mpsc::Receiver<Result<Vec<PathBuf>, String>>>,
     /// Unified full-screen image viewer overlay, when open.
@@ -319,6 +326,8 @@ impl State {
             image_pills: HashMap::new(),
             draft_key: DraftKey::NewThread,
             drafts: HashMap::new(),
+            editing_queued: false,
+            pending_queued_edit: None,
             pending_picker: None,
             viewer: None,
             dismissed_usage_limit: HashMap::new(),
@@ -518,13 +527,20 @@ impl State {
         };
         let prev_attachments = std::mem::take(&mut self.attachments);
         let prev_pills = std::mem::take(&mut self.image_pills);
-        if !prev_edit.text.is_empty() || !prev_attachments.is_empty() || !prev_pills.is_empty() {
+        let prev_editing_queued = std::mem::take(&mut self.editing_queued);
+        self.pending_queued_edit = None;
+        if !prev_edit.text.is_empty()
+            || !prev_attachments.is_empty()
+            || !prev_pills.is_empty()
+            || prev_editing_queued
+        {
             self.drafts.insert(
                 prev,
                 SavedDraft {
                     edit: prev_edit,
                     attachments: prev_attachments,
                     image_pills: prev_pills,
+                    editing_queued: prev_editing_queued,
                 },
             );
         } else {
@@ -538,6 +554,7 @@ impl State {
         }
         self.attachments = incoming.attachments;
         self.image_pills = incoming.image_pills;
+        self.editing_queued = incoming.editing_queued;
     }
 
     /// Opens the thread a sidebar row, a search result or the new thread's
@@ -776,11 +793,145 @@ impl State {
         tx.focus_when_shown("message", false);
     }
 
-    /// The transcript composer's Send (Enter): sends a new turn when idle, or
-    /// steers into a running turn (read after the current step), matching the
-    /// TUI.
+    /// Takes a queued message back into the composer for editing (with its
+    /// attached images restored as inline `Image #N` pills) and marks the
+    /// composer so pressing Send / Enter puts it back in the queue instead of
+    /// steering mid-turn.
+    pub fn edit_queued_message(&mut self, thread_id: ThreadId, key: &str, tx: &mut Tx) {
+        if let Some(prompt) = self.source.server_mut().take_queued(thread_id, key) {
+            self.pending_queued_edit = None;
+            self.load_queued_prompt_for_edit(prompt);
+            tx.focus_when_shown("message", false);
+        } else {
+            // Live queued images are still loading over the wire: poll until
+            // `take_queued` succeeds instead of silently leaving a duplicate
+            // in the queue or dropping the images.
+            self.pending_queued_edit = Some((thread_id, key.to_string()));
+        }
+    }
+
+    pub fn poll_pending_queued_edit(&mut self, tx: &mut Tx) -> bool {
+        let Some((thread_id, key)) = self.pending_queued_edit.clone() else {
+            return false;
+        };
+        if self.screen != Screen::Thread || self.thread.source_id != thread_id {
+            self.pending_queued_edit = None;
+            return false;
+        }
+        let still_queued = self
+            .source
+            .server()
+            .queued(thread_id)
+            .iter()
+            .any(|q| q.key == key);
+        if !still_queued {
+            self.pending_queued_edit = None;
+            return false;
+        }
+        if let Some(prompt) = self.source.server_mut().take_queued(thread_id, &key) {
+            self.pending_queued_edit = None;
+            self.load_queued_prompt_for_edit(prompt);
+            tx.focus_when_shown("message", false);
+            return true;
+        }
+        false
+    }
+
+    pub fn cancel_editing_queued(&mut self) {
+        self.editing_queued = false;
+    }
+
+    fn load_queued_prompt_for_edit(&mut self, prompt: moxen_agent_data::attachments::Prompt) {
+        use moxen_agent_data::attachments::Asset;
+        self.pickers.edit = TextEdit::default();
+        self.attachments.clear();
+        self.image_pills.clear();
+        self.message = None;
+
+        let mut restored_images: HashMap<usize, PathBuf> = HashMap::new();
+        let mut next_num = 1usize;
+        for asset in prompt.assets {
+            match asset {
+                Asset::Image { name, image } => {
+                    if let Ok(path) = save_queued_image(&name, image.format, &image.bytes) {
+                        self.attachments.push(path.clone());
+                        restored_images.insert(next_num, path);
+                        next_num += 1;
+                    }
+                }
+                Asset::Path { path, .. } => {
+                    if !self.attachments.contains(&path) {
+                        self.attachments.push(path);
+                    }
+                }
+            }
+        }
+
+        // Rebuild the prompt text, turning `[Image #N]` tokens back into live
+        // inline `Image #N` pills backed by the restored image files.
+        let mut used: HashSet<usize> = HashSet::new();
+        let src = prompt.text.as_str();
+        let mut cursor = 0usize;
+        while cursor < src.len() {
+            if let Some(rel) = src[cursor..].find("[Image ") {
+                let start = cursor + rel;
+                let after = &src[start + 7..];
+                let num_str = after.strip_prefix('#').unwrap_or(after);
+                if let Some(end_rel) = num_str.find(']') {
+                    let digits = &num_str[..end_rel];
+                    if let Ok(num) = digits.parse::<usize>()
+                        && let Some(path) = restored_images.get(&num).cloned()
+                    {
+                        let prefix = &src[cursor..start];
+                        if !prefix.is_empty() {
+                            self.pickers.edit.insert(prefix);
+                        }
+                        self.image_pills.insert(path.clone(), num);
+                        crate::attachments_ui::insert_image_pill(
+                            &mut self.pickers.edit,
+                            num,
+                            &path,
+                        );
+                        used.insert(num);
+                        let consumed = 7 + usize::from(after.starts_with('#')) + end_rel + 1;
+                        cursor = start + consumed;
+                        // Avoid doubling a space that `insert_image_pill` already added.
+                        if src[cursor..].starts_with(' ') {
+                            cursor += 1;
+                        }
+                        continue;
+                    }
+                }
+                self.pickers.edit.insert(&src[cursor..start + 7]);
+                cursor = start + 7;
+            } else {
+                self.pickers.edit.insert(&src[cursor..]);
+                break;
+            }
+        }
+        // Any restored image not referenced inline gets a pill appended.
+        let mut remaining: Vec<(usize, PathBuf)> = restored_images
+            .into_iter()
+            .filter(|(n, _)| !used.contains(n))
+            .collect();
+        remaining.sort_by_key(|(n, _)| *n);
+        for (num, path) in remaining {
+            self.image_pills.insert(path.clone(), num);
+            crate::attachments_ui::insert_image_pill(&mut self.pickers.edit, num, &path);
+        }
+        self.editing_queued = true;
+    }
+
+    /// The transcript composer's Send (Enter): sends a new turn when idle,
+    /// queues back when editing a queued message, or steers into a running turn
+    /// (read after the current step), matching the TUI.
     pub fn send_to_thread(&mut self, tx: &mut Tx) {
-        self.send_to_thread_with(moxen_agent_data::model::Delivery::Steer, tx);
+        let delivery = if self.editing_queued {
+            moxen_agent_data::model::Delivery::Queue
+        } else {
+            moxen_agent_data::model::Delivery::Steer
+        };
+        self.send_to_thread_with(delivery, tx);
     }
 
     /// The transcript composer's Queue (Tab / Queue button): queues the draft
@@ -818,6 +969,7 @@ impl State {
         self.pickers.edit = TextEdit::default();
         self.attachments.clear();
         self.image_pills.clear();
+        self.editing_queued = false;
         self.message = None;
         if let Some(reply) = reply {
             self.stream = Some(Stream {
@@ -957,6 +1109,44 @@ fn save_pasted_image(png: &[u8]) -> std::io::Result<PathBuf> {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let path = dir.join(format!("pasted-{stamp}-{}-{n}.png", std::process::id()));
     std::fs::write(&path, png)?;
+    Ok(path)
+}
+
+/// Restores a queued image back to a temporary file so the composer can
+/// preview, edit, and re-send it with full fidelity.
+fn save_queued_image(
+    name: &str,
+    format: moxen_agent_data::attachments::ImageFormat,
+    bytes: &[u8],
+) -> std::io::Result<PathBuf> {
+    use moxen_agent_data::attachments::ImageFormat;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join("moxen-agent-pastes");
+    std::fs::create_dir_all(&dir)?;
+    let ext = match format {
+        ImageFormat::Png => "png",
+        ImageFormat::Jpeg => "jpg",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Webp => "webp",
+        ImageFormat::Bmp => "bmp",
+    };
+    let stem: String = std::path::Path::new(name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("queued")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(40)
+        .collect();
+    let stem = if stem.is_empty() {
+        "queued".to_string()
+    } else {
+        stem
+    };
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("queued-{stem}-{}-{n}.{ext}", std::process::id()));
+    std::fs::write(&path, bytes)?;
     Ok(path)
 }
 

@@ -323,8 +323,12 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     streamed |= s.pickers.refresh(s.source.server());
     streamed |= s.sync_image_pills();
     streamed |= s.poll_file_picker();
+    streamed |= s.poll_pending_queued_edit(tx);
     if s.pending_picker.is_some() {
         tx.wake_after(std::time::Duration::from_millis(120));
+    }
+    if s.pending_queued_edit.is_some() {
+        tx.wake_after(std::time::Duration::from_millis(50));
     }
     // A connection that is down comes back on its own: the server restarts,
     // or the window opened before it did.

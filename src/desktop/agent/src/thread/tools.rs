@@ -204,12 +204,17 @@ fn step_row(
     let (verb_text, target) = step.verb_and_target();
     // The harness's verbs share one column; a tool's own name is as wide as
     // it is.
+    let failed_edit = step.failed && matches!(step.kind, Kind::Edit | Kind::Created);
     let verb = if step.kind == Kind::Tool {
         row()
     } else {
-        row().w(64.)
+        row().min_w(64.)
     }
-    .child(text(verb_text).font(type_::UI).color(t.ink_2));
+    .child(text(verb_text).font(type_::UI).color(if failed_edit {
+        t.state_fail_ink
+    } else {
+        t.ink_2
+    }));
     let mut line = row()
         .key(&step.key)
         .w_full()
@@ -243,7 +248,9 @@ fn step_row(
                 .truncate(),
         ))
         .child(el().grow(1.));
-    if let Some((added, removed)) = diffstat(&step.meta) {
+    if !step.failed
+        && let Some((added, removed)) = diffstat(&step.meta)
+    {
         line = line.child(
             text(format!("+{added}"))
                 .font(type_::SMALL.features("'tnum' 1"))
@@ -256,7 +263,7 @@ fn step_row(
                     .color(t.diff_del),
             );
         }
-    } else if !step.meta.is_empty() {
+    } else if !step.meta.is_empty() && (!step.failed || diffstat(&step.meta).is_none()) {
         line = line.child(
             text(step.meta.clone())
                 .font(type_::SMALL.features("'tnum' 1"))
@@ -445,11 +452,23 @@ fn detail(theme: Theme, step: &Step, column: f32) -> El {
         // A command reads whole above what it printed, coloured as shell:
         // the row shows only its first line. It scrolls on its own, as the
         // output under it does.
+        let failed_edit = step.failed && matches!(step.kind, Kind::Edit | Kind::Created);
         let mut card = col()
             .w_full()
             .radius(radius::MD)
-            .fill(t.surface_sunk)
-            .border(1., t.line_1)
+            .fill(if failed_edit {
+                t.state_fail_soft
+            } else {
+                t.surface_sunk
+            })
+            .border(
+                1.,
+                if failed_edit {
+                    t.state_fail.alpha(0.35)
+                } else {
+                    t.line_1
+                },
+            )
             .clip_rounded(radius::MD);
         if !step.asked.is_empty() {
             // The prompt is two bytes, `$ `; the colours start after it.
@@ -488,7 +507,11 @@ fn detail(theme: Theme, step: &Step, column: f32) -> El {
                     .child(
                         text(lines[..shown].join("\n"))
                             .font(type_::CODE_UI)
-                            .color(t.ink_2)
+                            .color(if failed_edit {
+                                t.state_fail_ink
+                            } else {
+                                t.ink_2
+                            })
                             .w_full()
                             .wrap_anywhere()
                             .padding(10.)

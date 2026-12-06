@@ -1608,7 +1608,18 @@ impl ThreadSource for MockSource {
             .map(|(at, prompt)| Queued {
                 key: at.to_string(),
                 text: prompt.text.clone(),
-                images: vec![],
+                images: prompt
+                    .assets
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, asset)| match asset {
+                        Asset::Image { name, .. } => Some(crate::attachments::Thumbnail {
+                            name: name.clone(),
+                            source: Picture::Stored(format!("mock-queued-{id}-{at}-{i}")),
+                        }),
+                        Asset::Path { .. } => None,
+                    })
+                    .collect(),
                 held: prompt.queue.as_ref().is_some_and(|queue| queue.held),
                 agent: false,
                 scheduled: prompt

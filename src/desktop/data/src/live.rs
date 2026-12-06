@@ -2257,14 +2257,22 @@ impl ThreadSource for ServerSource {
                 .clone()
         };
         let mut assets = vec![];
+        let mut missing = vec![];
         for item in &queued.images {
             match self.image(&item.source) {
                 Some(Ok(image)) => assets.push(Asset::Image {
                     name: item.name.clone(),
                     image,
                 }),
-                _ => return None,
+                None => missing.push(item.source.clone()),
+                Some(Err(_)) => {}
             }
+        }
+        if !missing.is_empty() {
+            for source in missing {
+                self.read_image(&source);
+            }
+            return None;
         }
         self.edit_queued(id, key, QueueEdit::Remove);
         Some(Prompt {

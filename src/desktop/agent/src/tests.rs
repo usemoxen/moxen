@@ -1500,3 +1500,83 @@ fn providers_update_all_shows_feedback_and_add_account_uses_three_step_wizard() 
     assert_eq!(rt.state.settings.page, "providers");
     assert!(rt.state.settings.accounts.wizard.is_none());
 }
+
+/// Editing a queued message restores both its text and its attached images
+/// (as inline `Image #N` pills) without leaving a duplicate in the queue, and
+/// pressing Send puts the edited message back in the queue instead of steering.
+#[test]
+fn editing_a_queued_message_restores_images_and_send_requeues_instead_of_steering() {
+    let dir = std::env::temp_dir().join(format!(
+        "moxen-edit-queued-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let img = dir.join("queued-shot.png");
+    let mut png = std::io::Cursor::new(Vec::new());
+    let raw: Vec<u8> = std::iter::repeat_n([90u8, 130, 210, 255], 4 * 4)
+        .flatten()
+        .collect();
+    moxen_agent_data::attachments::encode_png_for_tests(4, 4, &raw, &mut png);
+    std::fs::write(&img, png.into_inner()).unwrap();
+
+    let mut rt = app(1440.);
+    // Thread 2 in the preview fixture is Running with an empty queue.
+    rt.update(|s, _| s.open_server_thread(2));
+    rt.frame(1. / 60.);
+    let msgs_before = rt.state.source.server().messages(2).len();
+
+    // Queue a prompt carrying an image.
+    rt.update(|s, tx| {
+        s.pickers.edit = rune::TextEdit::new("Look at ");
+        s.attach([img.clone()]);
+        s.queue_to_thread(tx);
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.source.server().queued(2).len(), 1);
+    assert_eq!(rt.state.source.server().messages(2).len(), msgs_before);
+    let qkey = rt.state.source.server().queued(2)[0].key.clone();
+
+    // Click Edit on the queued row -> removed from queue, text + image restored,
+    // composer enters editing-queued mode.
+    click(&mut rt, &format!("composer-queued-edit-{qkey}"));
+    assert!(
+        rt.state.source.server().queued(2).is_empty(),
+        "Edit removes the entry from the queue so no duplicate stays behind"
+    );
+    assert!(rt.state.editing_queued);
+    assert!(rt.presented("composer-editing-queued").is_some());
+    assert_eq!(
+        rt.state.attachments.len(),
+        1,
+        "queued image is restored into composer attachments"
+    );
+    assert_eq!(
+        crate::attachments_ui::serialize_prompt_text(&rt.state.pickers.edit).trim(),
+        "Look at [Image #1]"
+    );
+
+    // Append text and press Send -> must re-queue, NOT steer into the thread!
+    rt.update(|s, tx| {
+        s.pickers.edit.insert(" please");
+        s.send_to_thread(tx);
+    });
+    rt.frame(1. / 60.);
+    assert!(
+        !rt.state.editing_queued,
+        "editing-queued mode clears after re-queuing"
+    );
+    assert_eq!(
+        rt.state.source.server().messages(2).len(),
+        msgs_before,
+        "Send while editing a queued message must NOT steer mid-turn"
+    );
+    let queued_after = rt.state.source.server().queued(2);
+    assert_eq!(queued_after.len(), 1, "message returned to the queue");
+    assert_eq!(queued_after[0].images.len(), 1, "image stayed attached");
+    assert!(queued_after[0].text.contains("please"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
