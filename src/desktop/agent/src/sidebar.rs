@@ -8,10 +8,7 @@ use moxen_ui::{
     icons,
     tokens::{radius, type_},
 };
-use rune::{
-    Color, Curve, Easing, El, GrowthSpec, Icon, ScrollSpec, Spring, Transition, col, el, icon, row,
-    text,
-};
+use rune::{Color, El, GrowthSpec, Icon, ScrollSpec, Spring, Transition, col, el, icon, row, text};
 
 use crate::{
     MOD, SIDEBAR,
@@ -54,6 +51,8 @@ fn footer_button(key: &str, label: &str, glyph: &'static rune::Icon, t: Palette)
 /// out.
 const SETTLED_PANEL: f32 = 180.;
 const SETTLED_ROW: f32 = 34.;
+/// The room above the settled section's first row, under its heading row.
+const SETTLED_PAD: f32 = 6.;
 
 pub fn project_color(index: usize, t: Palette) -> Color {
     let colors = [t.label_1, t.label_2, t.label_3, t.label_4, t.label_5];
@@ -1139,14 +1138,19 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
         // controls under it, and a spring here would travel both.
         .motion(Spring::NONE)
         .border_sides([1., 0., 0., 0.], t.line_1);
-    if s.settled_open && !section.is_empty() {
-        // The section is one element: a fixed-height viewport over a windowed
-        // list, fading in once. It used to be every settled row in the tree,
-        // each arriving on its own spring, which laid out 20,000 nodes a frame
-        // for over a second and dragged the whole window down with it. Only
-        // the rows the viewport shows are built, so its cost follows its
-        // height rather than the store's history.
-        let height = (section.len() as f32 * SETTLED_ROW).min(SETTLED_PANEL);
+    if !section.is_empty() {
+        // The panel stays mounted and its height springs between nothing
+        // and its rows, so opening and closing the section reads as one
+        // motion; its content fades with it. Only the rows the viewport
+        // shows are built (`virtual_rows`), so the animation costs a few
+        // rows a frame however long the store's history is. It used to be
+        // every settled row in the tree, each on its own spring, which laid
+        // out 20,000 nodes a frame and dragged the whole window down.
+        let height = if s.settled_open {
+            (section.len() as f32 * SETTLED_ROW).min(SETTLED_PANEL) + SETTLED_PAD
+        } else {
+            0.
+        };
         let keys = section.clone();
         let rows = section;
         footer = footer.child(
@@ -1155,15 +1159,10 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                 .w_full()
                 .h(height)
                 .px(10.)
+                .pt(if s.settled_open { SETTLED_PAD } else { 0. })
                 .scroll(ScrollSpec::default())
-                // Its height lands at once, under a pinned set of controls;
-                // only its content fades, so nothing below it travels.
-                .motion(Spring::NONE)
-                .transition(Transition::opacity().hold_layout())
-                .transition_motion(
-                    Curve::tween(0.12, Easing::EASE_OUT),
-                    Curve::tween(0.09, Easing::EASE_IN),
-                )
+                .motion(rune::Spring::new(0.22, 0.0))
+                .opacity(if s.settled_open { 1. } else { 0. })
                 .child(
                     col()
                         .key("settled-rows")
@@ -1434,6 +1433,34 @@ mod tests {
             "one settings button, not a second one fading in"
         );
         assert_eq!(count(&rt, "sidebar-footer-controls"), 1);
+    }
+
+    /// The section opens and closes as a motion: its height springs from
+    /// nothing to its rows and back, where it used to land at once with
+    /// only a 0.12 s fade.
+    #[test]
+    fn the_settled_section_springs_open_and_shut() {
+        let mut rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::settled())));
+        let height = |rt: &Runtime<State>| rt.presented("settled-panel").map_or(0., |p| p.0[3]);
+        assert_eq!(height(&rt), 0.);
+        rt.update(|s, _| s.settled_open = true);
+        rt.frame(1. / 60.);
+        rt.frame(1. / 60.);
+        let early = height(&rt);
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+        }
+        let open = height(&rt);
+        assert!(open > 100., "open: {open}");
+        assert!(
+            early > 0. && early < open,
+            "partway after two frames: {early} of {open}"
+        );
+        rt.update(|s, _| s.settled_open = false);
+        rt.frame(1. / 60.);
+        rt.frame(1. / 60.);
+        let closing = height(&rt);
+        assert!(closing > 0. && closing < open, "partway shut: {closing}");
     }
 
     /// The section lays out the rows its height shows, not the store's whole
