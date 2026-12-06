@@ -906,7 +906,7 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
     )
 }
 
-pub fn view(s: &State, theme: Theme) -> El {
+pub fn view(s: &State, theme: Theme, leading: f32) -> El {
     let t = theme.palette();
     let snap = s.source.snapshot();
     let filtering =
@@ -1196,13 +1196,26 @@ pub fn view(s: &State, theme: Theme) -> El {
         .border_sides([0., 1., 0., 0.], t.line_1)
         .child(
             // The window's traffic lights and its sidebar toggle are drawn
-            // over this row (`crate::sidebar_toggle`): it is the title bar's
-            // height, a place to drag the window by, and holds nothing else.
+            // over this row (`crate::sidebar_toggle`), so the app's mark and
+            // name start past the toggle; the row is the title bar's height
+            // and a place to drag the window by.
             row()
                 .key("sidebar-chrome")
                 .w_full()
                 .h(crate::TITLEBAR)
-                .window_drag(),
+                .pl(crate::toggle_x(leading) + 28. + 8.)
+                .pr(10.)
+                .gap(6.)
+                .items_center()
+                .window_drag()
+                .child(icon(&icons::MARK, 16.).color(t.ink_1))
+                .child(
+                    row()
+                        .key("sidebar-brand")
+                        .gap(4.)
+                        .child(text("Moxen").font(type_::UI_MEDIUM).color(t.ink_1))
+                        .child(text("Agent").font(type_::UI_MEDIUM).color(t.ink_3)),
+                ),
         )
         .child(
             col()

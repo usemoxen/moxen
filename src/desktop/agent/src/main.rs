@@ -736,10 +736,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // title takes the remaining width and truncates, so the pill, the
         // Tasks chip and the toggle keep their place at the right edge even
         // at 700 pt.
-        // The Moxen mark leads the crumb, as in the design mockup, rather
-        // than a wordmark crowding the window's own controls.
+        // The thread's project leads the crumb with its own badge, as the
+        // sidebar draws it; the app's mark lives in the sidebar's header.
+        let project = title.map(|thread| thread.project);
+        if let Some(at) = project
+            && let Some(named) = s.source.snapshot().projects.get(at)
+        {
+            bar = bar.child(moxen_ui::controls::project_badge(
+                &named.name,
+                16.,
+                sidebar::project_color(at, t),
+            ));
+        }
         bar = bar
-            .child(icon(&icons::MARK, 16.).color(t.ink_2))
             .child(
                 text(&s.thread.fixture.project)
                     .font(type_::UI)
@@ -906,7 +915,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .justify_end()
                 .clip_rounded(0.)
                 .motion(rune::Spring::new(0.14, 0.0))
-                .child(sidebar::view(s, theme).min_w(SIDEBAR)),
+                .child(sidebar::view(s, theme, chrome.leading).min_w(SIDEBAR)),
         );
     }
     // Keyed, so the column stays the same element when the sidebar before it
@@ -926,12 +935,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // drawn after the column, at the full window height: it covers the title
     // row it made room for, and the panes stay where they were.
     if open && floating {
-        root = root.child(
-            row()
-                .absolute(0., 0.)
-                .h_full()
-                .child(tokens::Elevation::Float.apply(sidebar::view(s, theme), theme)),
-        );
+        root =
+            root.child(row().absolute(0., 0.).h_full().child(
+                tokens::Elevation::Float.apply(sidebar::view(s, theme, chrome.leading), theme),
+            ));
     }
     // One sidebar toggle, at one place beside the window's controls whether
     // the sidebar is open or closed.
