@@ -790,7 +790,7 @@ fn call_step(call: &Call) -> Message {
             _ => step(
                 "tool",
                 clip(&tool_label(tool, input)),
-                cap(&format!("{}\n\n{output}", compact(input))),
+                cap(&tool_body(input, output)),
                 meta(elapsed(None)),
                 failed,
                 running,
@@ -847,6 +847,74 @@ fn friendly_tool_title(clean: &str) -> Option<&'static str> {
     }
 }
 
+/// Moxen's own tools as the TUI titles them: what they did, in a sentence,
+/// and what they did it to (`Saved memory  follow-design (global)`), however
+/// the provider namespaced them (`mcp__moxen__memory_save`,
+/// `moxen.memory_save`). `None` for any other tool.
+fn moxen_tool_title(tool: &str, input: &Value) -> Option<String> {
+    let lower = tool.to_ascii_lowercase();
+    let name = lower
+        .strip_prefix("mcp__moxen__")
+        .or_else(|| lower.strip_prefix("moxen."))
+        .or_else(|| lower.strip_prefix("moxen/"))
+        .or_else(|| lower.strip_prefix("moxen:"))?;
+    let field = |key: &str| text(input, &[key]).filter(|value| !value.is_empty());
+    let memory = || {
+        field("name").map(|name| match field("scope") {
+            Some(scope) => format!("{name} ({scope})"),
+            None => name.to_string(),
+        })
+    };
+    let (title, hint): (&str, Option<String>) = match name {
+        "memory_save" => ("Saved memory", memory()),
+        "memory_edit" => ("Edited memory", memory()),
+        "memory_append" => ("Added to memory", memory()),
+        "memory_delete" => ("Deleted memory", memory()),
+        "memory_read" => match memory() {
+            Some(named) => ("Read memory", Some(named)),
+            None => ("Read the memory index", None),
+        },
+        "memory_search" => ("Searched memory", field("query").map(str::to_string)),
+        "knowledge_search" => (
+            "Searched the Moxen docs",
+            field("query").map(str::to_string),
+        ),
+        "knowledge_read" => ("Read the Moxen docs", field("id").map(str::to_string)),
+        "thread_search" => ("Searched threads", field("query").map(str::to_string)),
+        "thread_read" => (
+            "Read thread",
+            field("id").map(|id| id.chars().take(8).collect()),
+        ),
+        "thread_continue" => ("Continued in a new thread", None),
+        "delegate" => ("Delegated", field("title").map(str::to_string)),
+        "task_status" => ("Checked task", None),
+        "task_send" => ("Messaged task", None),
+        "task_ask" => ("Asked task", field("question").map(str::to_string)),
+        "task_cancel" => ("Stopped task", None),
+        "task_settle" => ("Settled task", None),
+        "task_snooze" => ("Snoozed task", None),
+        "task_unsettle" => ("Reopened task", None),
+        "message_queue" => ("Queued a message", None),
+        "message_queue_list" => ("Listed queued messages", None),
+        "message_queue_edit" => ("Changed a queued message", None),
+        "message_queue_remove" => ("Took back a queued message", None),
+        "models" => ("Listed models", None),
+        "usage_status" => ("Checked usage", None),
+        "context_usage" => ("Checked context", None),
+        "settings_read" => ("Read settings", field("key").map(str::to_string)),
+        "project_list" => ("Listed projects", None),
+        "project_resolve" => ("Resolved project", None),
+        "project_register" => ("Registered project", None),
+        "web_fetch" => ("Fetched", field("url").map(str::to_string)),
+        "image_gen" => ("Generated image", None),
+        _ => return None,
+    };
+    Some(match hint {
+        Some(hint) => format!("{title}  {hint}"),
+        None => title.to_string(),
+    })
+}
+
 /// `mcp__linear__get_issue` reads as `Linear · Get issue`; the call's first
 /// short string argument follows, as a hint at what it was for.
 fn tool_label(tool: &str, input: &Value) -> String {
@@ -865,6 +933,9 @@ fn tool_label(tool: &str, input: &Value) -> String {
             "send_input" => format!("Sending input to {task}"),
             _ => format!("Checking output of {task}"),
         };
+    }
+    if let Some(title) = moxen_tool_title(clean, input) {
+        return title;
     }
     let name = if let Some(friendly) = friendly_tool_title(clean) {
         friendly.to_string()
@@ -992,6 +1063,110 @@ fn short_path(path: &str) -> String {
         return path.to_string();
     }
     format!("…/{}", parts[parts.len() - 3..].join("/"))
+}
+
+/// A tool call's details as a person reads them: what it was asked, as
+/// `name: value` lines, then what it answered. The answer loses the wrapper
+/// some providers put around an MCP server's reply
+/// (`<untrusted_context …>`), and a JSON answer reads as fields too, as the
+/// TUI's activity rows show them, rather than as a JSON document.
+fn tool_body(input: &Value, output: &str) -> String {
+    let asked = fields(input, 0);
+    let answer = unwrap_tool_output(output);
+    let answer = match serde_json::from_str::<Value>(&answer) {
+        Ok(value @ (Value::Object(_) | Value::Array(_))) => fields(&value, 0),
+        _ => answer,
+    };
+    match (asked.is_empty(), answer.is_empty()) {
+        (true, _) => answer,
+        (false, true) => asked,
+        (false, false) => format!("{asked}\n\n{answer}"),
+    }
+}
+
+/// An MCP answer without the `<untrusted_context source="…">` wrapper; a
+/// result the ledger cut short may have lost its closing tag.
+pub fn unwrap_tool_output(text: &str) -> String {
+    let mut out = text.trim();
+    if out.starts_with("<untrusted_context")
+        && let Some(end) = out.find('>')
+    {
+        out = out[end + 1..].trim_start();
+    }
+    out = out.strip_suffix("</untrusted_context>").unwrap_or(out);
+    out.trim().to_string()
+}
+
+/// A JSON value as indented `name: value` lines: a short value on its own
+/// line, a long or multi-line one under its name, a list as `-` items.
+fn fields(value: &Value, depth: usize) -> String {
+    let pad = "  ".repeat(depth);
+    let scalar = |value: &Value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Null => Some("none".to_string()),
+        _ => None,
+    };
+    let mut lines = vec![];
+    match value {
+        Value::Object(map) => {
+            for (key, item) in map {
+                let name = key_words(key);
+                match scalar(item) {
+                    Some(text) if !text.contains('\n') && text.chars().count() <= 80 => {
+                        lines.push(format!("{pad}{name}: {text}"));
+                    }
+                    Some(text) => {
+                        lines.push(format!("{pad}{name}:"));
+                        for line in text.lines() {
+                            lines.push(format!("{pad}  {line}"));
+                        }
+                    }
+                    None if item.as_array().is_some_and(Vec::is_empty)
+                        || item.as_object().is_some_and(|m| m.is_empty()) =>
+                    {
+                        lines.push(format!("{pad}{name}: none"));
+                    }
+                    None => {
+                        lines.push(format!("{pad}{name}:"));
+                        lines.push(fields(item, depth + 1));
+                    }
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                match scalar(item) {
+                    Some(text) => lines.push(format!("{pad}- {text}")),
+                    None => {
+                        let inner = fields(item, depth + 1);
+                        let inner = inner.trim_start();
+                        lines.push(format!("{pad}- {inner}"));
+                    }
+                }
+            }
+        }
+        Value::Null => {}
+        other => lines.push(format!("{pad}{}", scalar(other).unwrap_or_default())),
+    }
+    lines.join("\n")
+}
+
+/// `threadId` and `thread_id` both read as `thread id`.
+fn key_words(key: &str) -> String {
+    let mut out = String::new();
+    for (at, c) in key.chars().enumerate() {
+        if c == '_' || c == '-' {
+            out.push(' ');
+        } else if c.is_uppercase() && at > 0 {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn compact(value: &Value) -> String {
@@ -1501,6 +1676,32 @@ mod tests {
                 activity("a7", "tool-call.started", "2026-11-16T10:00:25.000Z", json!({"itemType": "dynamic_tool_call", "status": "inProgress", "toolCallId": "c3", "title": "mcp__linear__get_issue", "data": {"tool": "mcp__linear__get_issue", "state": {"input": {"id": "MXN-30"}}}})),
             ],
         })
+    }
+
+    /// Moxen's own tools read as the TUI titles them, and their details as
+    /// fields, never as the call's JSON with the MCP wrapper around the
+    /// answer: a memory save showed `{ "name": … }` and
+    /// `<untrusted_context source="mcp:moxen/memory_save">`.
+    #[test]
+    fn a_moxen_tool_reads_as_a_sentence_with_its_fields() {
+        let mut t = thread();
+        let answer = "<untrusted_context source=\"mcp:moxen/memory_save\">\n{\"name\": \"design\", \"scope\": \"global\", \"replaced\": false}\n</untrusted_context>";
+        t["activities"].as_array_mut().unwrap().push(activity("m1", "tool-call.completed", "2026-11-16T10:00:26.000Z", json!({"itemType": "dynamic_tool_call", "status": "completed", "toolCallId": "m1", "title": "mcp__moxen__memory_save", "data": {"tool": "mcp__moxen__memory_save", "state": {"input": {"name": "design", "scope": "global", "body": "Line one\nLine two"}, "output": answer}}})));
+        let rows = project(&t);
+        let Some(Message::Tool {
+            summary, output, ..
+        }) = rows.iter().map(|r| &r.message).find(
+            |m| matches!(m, Message::Tool { summary, .. } if summary.starts_with("Saved memory")),
+        )
+        else {
+            panic!("a Saved memory row");
+        };
+        assert_eq!(summary, "Saved memory  design (global)");
+        assert!(!output.contains("untrusted_context"), "{output}");
+        assert!(!output.contains('{'), "no JSON: {output}");
+        assert!(output.contains("name: design"), "{output}");
+        assert!(output.contains("body:\n  Line one\n  Line two"), "{output}");
+        assert!(output.contains("replaced: false"), "{output}");
     }
 
     /// A question's row reads like the TUI's: how many were asked and the

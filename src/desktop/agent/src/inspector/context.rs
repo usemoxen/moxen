@@ -397,11 +397,14 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
                     .w_full()
                     .items_center()
                     .gap(10.)
+                    // A tool reads by its name as the transcript writes it
+                    // ("Moxen · Memory save"), never as the wire id
+                    // (`mcp__moxen__memory_save`).
                     .child(
-                        text(&tool.name)
-                            .font(type_::CODE_UI)
+                        text(moxen_agent_data::usage::pretty_tool_name(&tool.name))
+                            .font(type_::SMALL)
                             .color(t.ink_2)
-                            .w(104.)
+                            .w(150.)
                             .truncate(),
                     )
                     .child(el().grow(1.).min_w(0.).child(weighted(
