@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod attachments_ui;
 #[cfg(test)]
 mod cross_cutting_tests;
 mod experience_view;
@@ -127,6 +128,9 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         return escape(s);
     }
+    if attachments_ui::key(s, ev) {
+        return true;
+    }
     // The open thread's question answers to the arrows, Enter and digits
     // while no field holds the keys, as the TUI's answer panel does.
     if s.screen == state::Screen::Thread
@@ -204,6 +208,10 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// dismisses, without answering it.
 fn escape(s: &mut State) -> bool {
     // Popovers.
+    if s.preview_image.is_some() {
+        s.preview_image = None;
+        return true;
+    }
     if s.palette.open {
         s.palette.close();
         return true;
@@ -1009,6 +1017,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.palette.open {
         root = root.child(s.palette.view(s.source.server(), theme, w, h));
+    }
+    if let Some(preview) = attachments_ui::lightbox(s, theme, w, h) {
+        root = root.child(preview);
     }
     if let Some(toast) = notice_toast(s, theme, w) {
         root = root.child(toast);

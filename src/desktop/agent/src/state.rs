@@ -142,6 +142,8 @@ pub struct State {
     pub still_backdrop: bool,
     pub edit: TextEdit,
     pub attachments: Vec<PathBuf>,
+    /// Attached image open in the full-size preview lightbox, if any.
+    pub preview_image: Option<PathBuf>,
     pub message: Option<String>,
     /// A line shown at the top of the window for a few seconds: what the
     /// server refused or failed at (a send that did not go out), or what a
@@ -278,6 +280,7 @@ impl State {
             still_backdrop: false,
             edit: TextEdit::default(),
             attachments: Vec::new(),
+            preview_image: None,
             message: None,
             sidebar_open: None,
             settled_open: false,
@@ -549,7 +552,10 @@ impl State {
     /// Takes the attachment at `at` off the draft.
     pub fn detach(&mut self, at: usize) {
         if at < self.attachments.len() {
-            self.attachments.remove(at);
+            let removed = self.attachments.remove(at);
+            if self.preview_image.as_ref() == Some(&removed) {
+                self.preview_image = None;
+            }
         }
     }
 

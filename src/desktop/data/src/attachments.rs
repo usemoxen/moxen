@@ -63,14 +63,22 @@ impl Image {
     /// The image decoded to straight RGBA, at most `edge` pixels on its
     /// longer side, for a view to draw; `None` when its bytes do not decode.
     pub fn rgba(&self, edge: u32) -> Option<(u32, u32, Vec<u8>)> {
+        self.rgba_with_size(edge)
+            .map(|(w, h, rgba, _, _)| (w, h, rgba))
+    }
+
+    /// Like [`Self::rgba`], also returning the image's original pixel dimensions
+    /// `(original_width, original_height)` before downscaling.
+    pub fn rgba_with_size(&self, edge: u32) -> Option<(u32, u32, Vec<u8>, u32, u32)> {
         let decoded = ::image::load_from_memory(&self.bytes).ok()?;
-        let decoded = if decoded.width().max(decoded.height()) > edge {
+        let (orig_w, orig_h) = (decoded.width(), decoded.height());
+        let decoded = if orig_w.max(orig_h) > edge {
             decoded.thumbnail(edge, edge)
         } else {
             decoded
         };
         let rgba = decoded.to_rgba8();
-        Some((rgba.width(), rgba.height(), rgba.into_raw()))
+        Some((rgba.width(), rgba.height(), rgba.into_raw(), orig_w, orig_h))
     }
 
     pub fn from_bytes(format: ImageFormat, bytes: Vec<u8>) -> Self {

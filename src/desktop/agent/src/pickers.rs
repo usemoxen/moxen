@@ -921,28 +921,29 @@ impl Pickers {
         } else {
             bar.child(send)
         };
-        // The field's text starts where the chips' labels do, 14 pt in.
-        let mut card = moxen_ui::tokens::Elevation::Raised.apply(
-            col()
-                .key("composer")
-                .w_full()
-                .radius(radius::XL)
-                .fill(t.surface_raised)
-                .child(self.header(theme, narrow))
-                .child(
-                    col()
-                        .px(14.)
-                        .pt(10.)
-                        .pb(4.)
-                        .min_h(46.)
-                        .child(auto_grow(field, 1, 8)),
-                ),
-            theme,
-        );
+        // The field's text starts where the chips' labels do, 14 pt in;
+        // attachments sit directly above the prompt so image previews are
+        // visible without competing with the bottom bar.
+        let mut inner = col()
+            .key("composer")
+            .w_full()
+            .radius(radius::XL)
+            .fill(t.surface_raised)
+            .child(self.header(theme, narrow));
         if let Some(attachments) = attachments {
-            card = card.child(col().px(10.).pb(2.).child(attachments));
+            inner = inner.child(col().px(14.).pt(10.).pb(2.).child(attachments));
         }
-        card.child(bar)
+        inner = inner.child(
+            col()
+                .px(14.)
+                .pt(10.)
+                .pb(4.)
+                .min_h(46.)
+                .child(auto_grow(field, 1, 8)),
+        );
+        moxen_ui::tokens::Elevation::Raised
+            .apply(inner, theme)
+            .child(bar)
             .on_drop_files(|state: &mut State, paths, _| state.attach(paths.iter().cloned()))
     }
 

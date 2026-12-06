@@ -272,35 +272,14 @@ fn editor(s: &State, theme: Theme) -> El {
         )
         .child(el().size(1., 14.).mx(4.).fill(t.line_2))
         .child(send);
-    let footer = if s.attachments.is_empty() {
-        actions
-    } else {
-        let names: Vec<String> = s
-            .attachments
-            .iter()
-            .map(|path| {
-                path.file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        col()
-            .w_full()
-            .gap(7.)
-            .child(controls::attachments_row(
-                &names,
-                t,
-                words::remove_file,
-                |s: &mut State, at| s.detach(at),
-            ))
-            .child(actions)
-    };
+    let files =
+        (!s.attachments.is_empty()).then(|| crate::attachments_ui::strip(&s.attachments, theme));
     let card = controls::composer(
         &s.edit,
         theme,
         header,
-        footer,
+        files,
+        actions,
         |s: &mut State| &mut s.edit,
         State::send,
         |s: &mut State, content, _| s.paste_into_draft(content),

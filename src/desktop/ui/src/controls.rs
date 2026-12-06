@@ -166,10 +166,12 @@ pub fn sidebar_row(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn composer<S: 'static>(
     edit: &TextEdit,
     theme: Theme,
     header: El,
+    attachments: Option<El>,
     footer: El,
     access: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
     submit: impl Fn(&mut S, &mut Tx) + 'static,
@@ -188,16 +190,19 @@ pub fn composer<S: 'static>(
         .on_edit(access)
         .on_input_paste(paste)
         .on_submit(submit);
+    let mut card = col()
+        .key("composer")
+        .w_full()
+        .padding(8.)
+        .radius(radius::XL)
+        .gap(8.)
+        .fill(t.surface_raised)
+        .child(header);
+    if let Some(attachments) = attachments {
+        card = card.child(col().px(8.).pt(2.).child(attachments));
+    }
     Elevation::Float.apply(
-        col()
-            .key("composer")
-            .w_full()
-            .padding(8.)
-            .radius(radius::XL)
-            .gap(8.)
-            .fill(t.surface_raised)
-            .child(header)
-            .child(col().px(8.).py(8.).child(auto_grow(field, 1, 8)))
+        card.child(col().px(8.).py(8.).child(auto_grow(field, 1, 8)))
             .child(footer),
         theme,
     )

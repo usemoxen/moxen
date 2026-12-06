@@ -22,24 +22,8 @@ use super::{Origin, words};
 /// dialog that would not open — says it under the card, where the new-thread
 /// screen says the same.
 pub fn composer(s: &State, theme: Theme, column: f32, narrow: bool) -> El {
-    let files = (!s.attachments.is_empty()).then(|| {
-        let names: Vec<String> = s
-            .attachments
-            .iter()
-            .map(|path| {
-                path.file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        controls::attachments_row(
-            &names,
-            theme.palette(),
-            crate::words::remove_file,
-            |s: &mut State, at| s.detach(at),
-        )
-    });
+    let files =
+        (!s.attachments.is_empty()).then(|| crate::attachments_ui::strip(&s.attachments, theme));
     let card = if narrow {
         s.pickers
             .narrow_thread_composer(theme, s.thread.running(), files)

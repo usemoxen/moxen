@@ -880,3 +880,88 @@ fn composer_queues_messages_and_shows_them_above_the_composer() {
         "removing drops the entry"
     );
 }
+
+/// Image attachments render as wrapping thumbnail previews above the prompt
+/// (without `pasted-` chip text or a 5-image cap), open a preview lightbox on
+/// click, step with Left/Right, close on Escape, and detach via their remove
+/// button.
+#[test]
+fn image_attachments_preview_above_prompt_wrap_past_five_and_open_lightbox() {
+    let dir = std::env::temp_dir().join(format!("moxen-attach-test-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let mut paths = Vec::new();
+    for idx in 0..6 {
+        let path = dir.join(format!("pasted-179654891716{idx}.png"));
+        let mut out = std::io::Cursor::new(Vec::new());
+        let color = [(idx as u8) * 40, 120, 220, 255];
+        let rgba: Vec<u8> = std::iter::repeat_n(color, 16 * 12).flatten().collect();
+        moxen_agent_data::attachments::encode_png_for_tests(16, 12, &rgba, &mut out);
+        std::fs::write(&path, out.into_inner()).expect("write test png");
+        paths.push(path);
+    }
+
+    let mut rt = app(1440.);
+    rt.update(|s, _| s.open_server_thread(0));
+    rt.update({
+        let paths = paths.clone();
+        move |s, _| s.attach(paths)
+    });
+    rt.frame(1. / 60.);
+
+    let strip_rect = rt.presented("attachments").expect("attachments strip").0;
+    let message_rect = rt.presented("message").expect("message field").0;
+    assert!(
+        strip_rect[1] < message_rect[1],
+        "attachments strip ({strip_rect:?}) sits above the prompt ({message_rect:?})"
+    );
+    for idx in 0..6 {
+        assert!(
+            rt.presented(&format!("attachment-{idx}-preview")).is_some(),
+            "thumbnail {idx} is visible with no 5-attachment cap"
+        );
+        assert!(
+            rt.presented(&format!("attachment-{idx}-remove")).is_some(),
+            "remove button {idx} is visible"
+        );
+    }
+
+    // Clicking a thumbnail opens the lightbox; Right steps to the next image;
+    // Escape closes it.
+    click(&mut rt, "attachment-0-preview");
+    assert!(
+        rt.presented("image-preview-card").is_some(),
+        "clicking a thumbnail opens the preview lightbox"
+    );
+    assert_eq!(rt.state.preview_image.as_ref(), Some(&paths[0]));
+    press(&mut rt, Key::Right, Mods::default());
+    assert_eq!(rt.state.preview_image.as_ref(), Some(&paths[1]));
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.preview_image.is_none());
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert!(
+        rt.presented("image-preview-card").is_none(),
+        "preview card unmounts cleanly after Escape"
+    );
+
+    // Clicking a tile's remove button detaches it without opening the lightbox.
+    click(&mut rt, "attachment-0-remove");
+    assert_eq!(rt.state.attachments.len(), 5);
+    assert!(rt.state.preview_image.is_none());
+
+    // New-thread composer also places attachments above the prompt.
+    rt.update(|s, tx| s.new_thread(tx));
+    rt.frame(1. / 60.);
+    let new_strip = rt
+        .presented("attachments")
+        .expect("attachments on new thread")
+        .0;
+    let new_message = rt.presented("message").expect("message on new thread").0;
+    assert!(
+        new_strip[1] < new_message[1],
+        "attachments sit above the prompt on new-thread composer too"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
