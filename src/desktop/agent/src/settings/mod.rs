@@ -220,7 +220,7 @@ impl Ui {
             page
         };
         self.page = page.to_string();
-        self.accounts.open = page.strip_prefix("account:").map(str::to_string);
+        self.accounts.confirm_remove = None;
         self.editor = None;
         self.list = None;
         self.add = None;
@@ -471,7 +471,6 @@ pub(crate) fn nav_icon(section: &str, t: Palette) -> El {
         "mcp" => Some(&icons::SERVER),
         "skills" => Some(&icons::PUZZLE),
         "theming" => Some(&icons::THEME),
-        "provider:harness" => Some(&icons::TERMINAL),
         "provider:acp" => Some(&icons::BOT),
         _ => None,
     };
@@ -849,7 +848,12 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
             );
         }
         if ui.page == "providers" {
-            actions.push(providers::add_link(theme, None));
+            actions.push(providers::add_header_button(theme));
+        }
+        if let Some(a) = account
+            && let Some(plan) = &a.plan_type
+        {
+            actions.push(providers::plan_tag(plan, t));
         }
     }
     let close = button(

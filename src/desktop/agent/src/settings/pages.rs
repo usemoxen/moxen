@@ -35,22 +35,22 @@ pub fn view(
         }
         page if page.starts_with("account:") => {
             let mut out = vec![];
-            if let Some(arc) = s.source.server().provider_accounts()
-                && let Ok(accounts) = arc.as_ref()
-                && let Some(a) = accounts
-                    .iter()
-                    .find(|a| page.strip_prefix("account:") == Some(&a.instance_id))
-            {
-                out.push(field::group(
-                    "account-details",
-                    None,
-                    None,
-                    vec![super::providers::account_block(s, theme, a, width)],
-                    theme,
-                ));
+            let account = s.source.server().provider_accounts().and_then(|arc| {
+                arc.as_ref().as_ref().ok().and_then(|accounts| {
+                    accounts
+                        .iter()
+                        .find(|a| page.strip_prefix("account:") == Some(&a.instance_id))
+                        .cloned()
+                })
+            });
+            if let Some(a) = &account {
+                out.extend(super::providers::account_page(s, theme, a, width));
             }
             if !page_rows(snapshot, page).is_empty() {
                 out.extend(generic(s, ui, snapshot, theme, width, popups));
+            }
+            if let Some(a) = &account {
+                out.push(super::providers::account_remove_row(s, theme, a));
             }
             return out;
         }

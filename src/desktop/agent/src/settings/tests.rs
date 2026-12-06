@@ -882,6 +882,30 @@ fn providers_overview_is_a_card_per_provider_under_an_updates_strip() {
     assert_eq!(rt.state.settings.page, "provider:claude");
 }
 
+/// Clicking an account row opens its dedicated Account page (Usage cards,
+/// copyable ID, Enabled switch, and two-step Remove confirmation) instead of
+/// an inline drawer.
+#[test]
+fn clicking_an_account_opens_its_account_page_with_confirmed_remove() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "providers");
+    click(&mut rt, "account-chatgpt-work-open");
+    assert_eq!(rt.state.settings.page, "account:chatgpt/work");
+    assert!(said(&rt, "Usage"));
+    assert!(said(&rt, "Account"));
+    assert!(said(&rt, "chatgpt/work"));
+    assert!(said(&rt, "Remove account…"));
+    // First click arms removal rather than deleting immediately.
+    click(&mut rt, "account-chatgpt-work-remove");
+    assert_eq!(
+        rt.state.settings.accounts.confirm_remove.as_deref(),
+        Some("chatgpt/work")
+    );
+    assert!(rt.find("account-chatgpt-work-remove-confirm").is_some());
+    click(&mut rt, "account-chatgpt-work-remove-cancel");
+    assert!(rt.state.settings.accounts.confirm_remove.is_none());
+}
+
 /// The Moxen Harness page draws each model server as a card with its
 /// address, format, requests at once, where its key lives and a table of
 /// its models, in place of a "1 profile" row; Edit opens that server.
