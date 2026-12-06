@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { DEFAULT_CONFIG } from "../../../config.js";
 import { effectiveServiceTier, resolveCompactionSettings, summaryEffortFor } from "../profiles.js";
 import { chatCompletionsUrl, harnessProfileId, normalizeHarnessConfig, readProfileApiKey, resolveHarnessTarget } from "../profiles.js";
+import { describeHarnessProfiles } from "../profileview.js";
 
 const profile = {
   id: "colab",
@@ -116,5 +118,39 @@ describe("harness profiles", () => {
     expect(summaryEffortFor(resolveHarnessTarget(config, "harness/mistral", "zai-glm-5-4"), "high")).toBe("high");
     expect(summaryEffortFor(resolveHarnessTarget(config, "harness/mistral", "glm-5.2"), "low")).toBe("high");
     expect(summaryEffortFor(resolveHarnessTarget(config, "harness/resp", "gpt-6"), "low")).toBe("low");
+  });
+
+  it("omits chat-only quirks and unprobed chat-probe hints from In force on non-chat profiles", () => {
+    const config = {
+      ...DEFAULT_CONFIG,
+      providers: {
+        ...DEFAULT_CONFIG.providers,
+        harness: normalizeHarnessConfig({
+          profiles: [
+            {
+              ...profile,
+              id: "bedrock",
+              apiFormat: "responses",
+              baseUrl: "https://bedrock-runtime.eu-north-1.amazonaws.com/openai/v1",
+              quirks: { emptyAssistantContent: "dot" },
+              models: [{ id: "global.moonshotai.kimi-k3.1", vision: true }, { id: "qwen3.8-flash-next" }],
+            },
+            {
+              ...profile,
+              id: "local",
+              apiFormat: "chat",
+              quirks: { emptyAssistantContent: "dot" },
+              models: [{ id: "qwen3.8-flash-next", vision: true }],
+            },
+          ],
+        })!,
+      },
+    };
+    const views = describeHarnessProfiles(config, {});
+    const bedrockModels = views[0]!.fields.find((f) => f.path === "models")!.items!;
+    expect(bedrockModels[0]!.resolved).toEqual([{ label: "images", value: "native", origin: "model setting" }]);
+    expect(bedrockModels[1]!.resolved).toEqual([]);
+    const localModel = views[1]!.fields.find((f) => f.path === "models")!.items![0]!;
+    expect(localModel.resolved.map((row) => row.label)).toEqual(expect.arrayContaining(["emptyAssistantContent", "chatTemplateKwargs", "images", "last probe"]));
   });
 });

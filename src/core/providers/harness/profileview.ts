@@ -11,7 +11,7 @@ import type { CliConfig, HarnessModelConfig, HarnessProfileConfig, HarnessProvid
 import { compactLineFor, compactionModeFor, driverProviders } from "../../threads/longthreads.js";
 import { effectiveServiceTier, resolveCompactionSettings, quirkInputs, serverQuirkFamily } from "./profiles.js";
 import { HARNESS_PROFILE_FIELDS } from "./profileschema.js";
-import { detectQuirkFamily, isQuirkFamily, quirkOrigins, resolveQuirks, type ModelQuirks, type QuirkOrigin } from "./quirks.js";
+import { detectQuirkFamily, isQuirkFamily, quirkAppliesToFormat, quirkOrigins, resolveQuirks, type ModelQuirks, type QuirkOrigin } from "./quirks.js";
 
 type Scalar = string | number | boolean | undefined;
 
@@ -53,13 +53,16 @@ function modelResolved(profile: HarnessProfileConfig, model: HarnessModelConfig)
   const rows: ListResolvedRow[] = [];
   for (const key of Object.keys(quirks) as Array<keyof ModelQuirks>) {
     if (origins[key] === "default" || isEmpty(quirks[key])) continue;
+    if (!quirkAppliesToFormat(key, profile.apiFormat)) continue;
     rows.push({ label: key, value: show(quirks[key]), origin: ORIGIN[origins[key]] });
   }
-  rows.push({
-    label: "last probe",
-    value: model.probed ? model.probed.at.slice(0, 16).replace("T", " ") : "never",
-    origin: model.probed ? "probe" : "run `moxen harness probe`",
-  });
+  if (profile.apiFormat === "chat" || model.probed !== undefined) {
+    rows.push({
+      label: "last probe",
+      value: model.probed ? model.probed.at.slice(0, 16).replace("T", " ") : "never",
+      origin: model.probed ? "probe" : "run `moxen harness probe`",
+    });
+  }
   return rows;
 }
 

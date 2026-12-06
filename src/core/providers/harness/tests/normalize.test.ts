@@ -163,7 +163,9 @@ describe("quirks", () => {
     // Top-level reasoning_effort is the default across Chat families; Qwen 3 keeps chat_template_kwargs.
     expect(resolveQuirks({ modelId: "zai-glm-5-4" })).toMatchObject({ effortMode: "param", effortParam: "reasoning_effort", effortKwarg: null });
     expect(resolveQuirks({ modelId: "mistral-large-4-0" })).toMatchObject({ effortMode: "param", effortParam: "reasoning_effort", effortKwarg: null });
-    expect(resolveQuirks({ modelId: "deepseek-v4-1-flash-1017" })).toMatchObject({ effortMode: "param", effortParam: "reasoning_effort", effortKwarg: null });
+    expect(resolveQuirks({ modelId: "deepseek-v4-1-flash-1017" })).toMatchObject({ effortMode: "param", effortParam: "reasoning_effort", effortKwarg: null, emptyAssistantContent: "empty" });
+    expect(resolveQuirks({ modelId: "global.moonshotai.kimi-k3.1" })).toMatchObject({ emptyAssistantContent: "empty" });
+    expect(resolveQuirks({ modelId: "deepseek-v4-1-flash-1017", overrides: { emptyAssistantContent: "dot" } }).emptyAssistantContent).toBe("dot");
     expect(resolveQuirks({ modelId: "qwen3.8-flash-next" })).toMatchObject({ effortMode: "kwarg", effortParam: null, effortKwarg: "reasoning_effort" });
     expect(resolveQuirks({ modelId: "zai-glm-5-4", overrides: { effortMode: "none" } })).toMatchObject({ effortParam: null, effortKwarg: null });
     expect(resolveQuirks({ modelId: "zai-glm-5-4", overrides: { effortMode: "kwarg" } })).toMatchObject({ effortParam: null, effortKwarg: "reasoning_effort" });

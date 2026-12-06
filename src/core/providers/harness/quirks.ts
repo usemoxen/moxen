@@ -105,9 +105,13 @@ const FAMILY_PRESETS: Record<QuirkFamily, Partial<ModelQuirks>> = {
     reasoningReplay: "text",
     toolCallId: { exactLength: 9, alphanumericOnly: true },
   },
-  deepseek: { emptyAssistantContent: "dot", omitToolChoice: true },
+  // Do not default `emptyAssistantContent` to `"dot"` for any family: injecting `"."` into
+  // tool-only assistant turns teaches models (observed with DeepSeek on Mistral's API) to echo
+  // `"."` in their own replies. `probe.ts` and manual `quirks.emptyAssistantContent` overrides
+  // still enable `"dot"` when a specific server actually rejects `""`.
+  deepseek: { omitToolChoice: true },
   glm: {},
-  kimi: { emptyAssistantContent: "dot" },
+  kimi: {},
   // Every Claude model takes pictures.
   claude: { images: "native" },
 };
@@ -266,6 +270,42 @@ export function resolveQuirks(input: ResolveQuirksInput): ModelQuirks {
     quirks = { ...quirks, chatTemplateKwargs: kwargs };
   }
   return quirks;
+}
+
+export type QuirkApiFormat = "chat" | "responses" | "anthropic";
+
+const ALL_FORMATS: readonly QuirkApiFormat[] = ["chat", "responses", "anthropic"];
+const CHAT_ONLY_FORMAT: readonly QuirkApiFormat[] = ["chat"];
+const ANTHROPIC_ONLY_FORMAT: readonly QuirkApiFormat[] = ["anthropic"];
+const RESPONSES_ONLY_FORMAT: readonly QuirkApiFormat[] = ["responses"];
+
+/** Which API formats actually read each quirk; keeps In force from reporting Chat-only quirks on Responses/Anthropic profiles. */
+const QUIRK_APPLICABLE_FORMATS: Record<keyof ModelQuirks, readonly QuirkApiFormat[]> = {
+  systemFirstOnly: CHAT_ONLY_FORMAT,
+  systemRole: CHAT_ONLY_FORMAT,
+  mergeAdjacentRoles: CHAT_ONLY_FORMAT,
+  assistantAfterToolResult: CHAT_ONLY_FORMAT,
+  toolResultsAsUser: CHAT_ONLY_FORMAT,
+  toolResultName: CHAT_ONLY_FORMAT,
+  toolCallId: ALL_FORMATS,
+  emptyAssistantContent: CHAT_ONLY_FORMAT,
+  reasoningReplay: ALL_FORMATS,
+  reasoningField: CHAT_ONLY_FORMAT,
+  chatTemplateKwargs: CHAT_ONLY_FORMAT,
+  effortMode: CHAT_ONLY_FORMAT,
+  effortParam: CHAT_ONLY_FORMAT,
+  effortKwarg: CHAT_ONLY_FORMAT,
+  omitToolChoice: ALL_FORMATS,
+  images: ALL_FORMATS,
+  parallelToolCalls: ALL_FORMATS,
+  anthropicThinking: ANTHROPIC_ONLY_FORMAT,
+  cacheControl: ANTHROPIC_ONLY_FORMAT,
+  sendReasoning: RESPONSES_ONLY_FORMAT,
+  chatgptOAuth: RESPONSES_ONLY_FORMAT,
+};
+
+export function quirkAppliesToFormat(key: keyof ModelQuirks, format: QuirkApiFormat): boolean {
+  return QUIRK_APPLICABLE_FORMATS[key].includes(format);
 }
 
 export type QuirkOrigin = "default" | "preset" | "probe" | "model" | "profile" | "override";
