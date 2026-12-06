@@ -469,6 +469,9 @@ struct Slot {
 #[derive(Default)]
 struct Transcript {
     rows: Vec<Row>,
+    /// In-flight streamed text and reasoning kept across snapshots while a
+    /// turn runs.
+    live: transcript::LiveStreams,
     /// `rows` as the window reads them, rebuilt when they change.
     messages: Option<Arc<Vec<Message>>>,
     revert: HashMap<String, usize>,
@@ -658,6 +661,7 @@ struct State {
     /// Each watched role's rows, by its id on the wire: snapshots replace
     /// them, deltas extend them until the watcher ends.
     role_rows: HashMap<String, Vec<crate::transcript::Row>>,
+    role_live: HashMap<String, transcript::LiveStreams>,
 }
 impl State {
     fn composer_directory(&self, target: &Destination) -> Option<&str> {
@@ -1661,7 +1665,7 @@ fn watch(shared: &Arc<Shared>, wire: &Wire, id: ThreadId, uuid: &str, token: u64
             let entry = state.transcripts.entry(id).or_default();
             if frame["kind"] == "snapshot" {
                 let thread = &frame["snapshot"]["thread"];
-                entry.rows = transcript::project(thread);
+                entry.rows = entry.live.apply_snapshot(thread);
                 entry.revert = revert_targets(thread);
                 entry.usage_reset = usage_reset_of(thread);
             } else {
@@ -1669,19 +1673,30 @@ fn watch(shared: &Arc<Shared>, wire: &Wire, id: ThreadId, uuid: &str, token: u64
                 if frame["event"]["type"] == "thread.message-sent" {
                     let message = &payload["message"];
                     if text(message, &["role"]) == Some("assistant") {
-                        transcript::append(
+                        let msg_id = text(message, &["id"]).unwrap_or_default();
+                        let turn_id = text(message, &["turnId"]).unwrap_or_default();
+                        let delta = text(message, &["text"]).unwrap_or_default();
+                        let streaming = message
+                            .get("streaming")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let created = transcript::created_ms(message);
+                        entry
+                            .live
+                            .record_message(msg_id, turn_id, delta, streaming, created);
+                        transcript::apply_message_delta(
                             &mut entry.rows,
-                            text(message, &["id"]).unwrap_or_default(),
-                            text(message, &["text"]).unwrap_or_default(),
-                            transcript::created_ms(message),
+                            msg_id,
+                            delta,
+                            streaming,
+                            created,
                         );
                     }
                 } else {
-                    transcript::append_thought(
-                        &mut entry.rows,
-                        text(payload, &["toolCallId"]).unwrap_or_default(),
-                        text(payload, &["text"]).unwrap_or_default(),
-                    );
+                    let call_id = text(payload, &["toolCallId"]).unwrap_or_default();
+                    let delta = text(payload, &["text"]).unwrap_or_default();
+                    entry.live.record_thought(call_id, delta);
+                    transcript::append_thought(&mut entry.rows, call_id, delta);
                 }
             }
             entry.messages = None;
@@ -4325,7 +4340,8 @@ fn watch_role(shared: &Arc<Shared>, wire: &Wire, uuid: &str, token: u64, epoch: 
                 return;
             }
             if frame["kind"] == "snapshot" {
-                let rows = transcript::project(&frame["snapshot"]["thread"]);
+                let live = state.role_live.entry(uuid.to_string()).or_default();
+                let rows = live.apply_snapshot(&frame["snapshot"]["thread"]);
                 state.role_messages.insert(
                     uuid.to_string(),
                     Some(Arc::new(
@@ -4335,23 +4351,27 @@ fn watch_role(shared: &Arc<Shared>, wire: &Wire, uuid: &str, token: u64, epoch: 
                 state.role_rows.insert(uuid.to_string(), rows);
             } else {
                 let payload = &frame["event"]["payload"];
+                let live = state.role_live.entry(uuid.to_string()).or_default();
                 let rows = state.role_rows.entry(uuid.to_string()).or_default();
                 if frame["event"]["type"] == "thread.message-sent" {
                     let message = &payload["message"];
                     if text(message, &["role"]) == Some("assistant") {
-                        transcript::append(
-                            rows,
-                            text(message, &["id"]).unwrap_or_default(),
-                            text(message, &["text"]).unwrap_or_default(),
-                            transcript::created_ms(message),
-                        );
+                        let msg_id = text(message, &["id"]).unwrap_or_default();
+                        let turn_id = text(message, &["turnId"]).unwrap_or_default();
+                        let delta = text(message, &["text"]).unwrap_or_default();
+                        let streaming = message
+                            .get("streaming")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let created = transcript::created_ms(message);
+                        live.record_message(msg_id, turn_id, delta, streaming, created);
+                        transcript::apply_message_delta(rows, msg_id, delta, streaming, created);
                     }
                 } else {
-                    transcript::append_thought(
-                        rows,
-                        text(payload, &["toolCallId"]).unwrap_or_default(),
-                        text(payload, &["text"]).unwrap_or_default(),
-                    );
+                    let call_id = text(payload, &["toolCallId"]).unwrap_or_default();
+                    let delta = text(payload, &["text"]).unwrap_or_default();
+                    live.record_thought(call_id, delta);
+                    transcript::append_thought(rows, call_id, delta);
                 }
                 state.role_messages.insert(
                     uuid.to_string(),

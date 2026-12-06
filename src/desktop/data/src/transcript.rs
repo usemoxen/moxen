@@ -1251,13 +1251,32 @@ pub fn clock(ms: i64) -> String {
 
 /// Appends a live text delta to the row `key`, or adds an assistant row for it.
 pub fn append(rows: &mut Vec<Row>, key: &str, delta: &str, assistant_at: i64) {
+    apply_message_delta(rows, key, delta, true, assistant_at);
+}
+
+/// Applies one `thread.message-sent` event to `rows`, mirroring the TUI's
+/// `applyThreadFrame`: append while `streaming`, keep existing text on an
+/// empty close, or replace with the final text on a non-empty close.
+pub fn apply_message_delta(
+    rows: &mut Vec<Row>,
+    key: &str,
+    delta: &str,
+    streaming: bool,
+    assistant_at: i64,
+) {
     match rows.iter_mut().rev().find(|row| row.key == key) {
         Some(Row {
             message: Message::Assistant { text, .. } | Message::Tool { output: text, .. },
             ..
-        }) => text.push_str(delta),
+        }) => {
+            if streaming {
+                text.push_str(delta);
+            } else if !delta.is_empty() {
+                *text = delta.to_string();
+            }
+        }
         Some(_) => {}
-        None => rows.push(Row {
+        None if !delta.is_empty() || streaming => rows.push(Row {
             key: key.to_string(),
             message: Message::Assistant {
                 text: delta.to_string(),
@@ -1265,6 +1284,148 @@ pub fn append(rows: &mut Vec<Row>, key: &str, delta: &str, assistant_at: i64) {
                 ms: assistant_at,
             },
         }),
+        None => {}
+    }
+}
+
+/// Live-streamed assistant text and reasoning for a running turn, preserved
+/// across server snapshots until the stored row lands or the turn ends.
+/// Mirrors `withLiveStreams` and `liveReasoning` in `src/tui/model/thread.ts`.
+#[derive(Default, Clone, Debug)]
+pub struct LiveStreams {
+    messages: Vec<LiveMessage>,
+    reasoning: HashMap<String, String>,
+}
+
+#[derive(Clone, Debug)]
+struct LiveMessage {
+    id: String,
+    turn_id: String,
+    text: String,
+    ms: i64,
+}
+
+impl LiveStreams {
+    /// Record one `thread.message-sent` event for an assistant message.
+    pub fn record_message(
+        &mut self,
+        id: &str,
+        turn_id: &str,
+        delta: &str,
+        streaming: bool,
+        ms: i64,
+    ) {
+        if id.is_empty() {
+            return;
+        }
+        if let Some(existing) = self.messages.iter_mut().find(|m| m.id == id) {
+            if streaming {
+                existing.text.push_str(delta);
+            } else if !delta.is_empty() {
+                existing.text = delta.to_string();
+            }
+            if !turn_id.is_empty() {
+                existing.turn_id = turn_id.to_string();
+            }
+        } else if streaming || !delta.is_empty() {
+            self.messages.push(LiveMessage {
+                id: id.to_string(),
+                turn_id: turn_id.to_string(),
+                text: delta.to_string(),
+                ms,
+            });
+        }
+    }
+
+    /// Record one `thread.reasoning-delta` event.
+    pub fn record_thought(&mut self, tool_call_id: &str, delta: &str) {
+        if tool_call_id.is_empty() || delta.is_empty() {
+            return;
+        }
+        self.reasoning
+            .entry(tool_call_id.to_string())
+            .or_default()
+            .push_str(delta);
+    }
+
+    /// Project a snapshot while preserving any in-flight streamed assistant
+    /// text and reasoning that the server has not persisted yet.
+    pub fn apply_snapshot(&mut self, thread: &Value) -> Vec<Row> {
+        let mut rows = project(thread);
+        let latest = &thread["latestTurn"];
+        let running = (text(latest, &["state"]) == Some("running"))
+            .then(|| text(latest, &["turnId"]))
+            .flatten();
+        let Some(running) = running else {
+            self.messages.clear();
+            self.reasoning.clear();
+            return rows;
+        };
+
+        let mut stored_ids: HashSet<String> = rows.iter().map(|r| r.key.clone()).collect();
+        let note_prefix = format!("{running}:");
+        let mut reply_ms: Option<i64> = None;
+        for message in thread["messages"].as_array().into_iter().flatten() {
+            let Some(id) = text(message, &["id"]) else {
+                continue;
+            };
+            stored_ids.insert(id.to_string());
+            if text(message, &["role"]) == Some("assistant")
+                && text(message, &["turnId"]) == Some(running)
+                && !id.starts_with(&note_prefix)
+                && let Some(when) = ms(message, &["createdAt"])
+            {
+                reply_ms = Some(reply_ms.map_or(when, |prev| prev.max(when)));
+            }
+        }
+
+        self.messages.retain(|m| {
+            (m.turn_id.is_empty() || m.turn_id == running)
+                && !stored_ids.contains(&m.id)
+                && reply_ms.is_none_or(|at| m.ms >= at)
+        });
+        for live in &self.messages {
+            if !live.text.is_empty() {
+                rows.push(Row {
+                    key: live.id.clone(),
+                    message: Message::Assistant {
+                        text: live.text.clone(),
+                        at: clock(live.ms),
+                        ms: live.ms,
+                    },
+                });
+            }
+        }
+
+        let mut finished: HashSet<String> = HashSet::new();
+        for activity in thread["activities"].as_array().into_iter().flatten() {
+            let payload = &activity["payload"];
+            if text(payload, &["itemType"]) == Some("reasoning")
+                && text(payload, &["status"]) == Some("completed")
+                && let Some(id) = text(payload, &["toolCallId"])
+            {
+                finished.insert(id.to_string());
+            }
+        }
+        self.reasoning.retain(|id, _| !finished.contains(id));
+        for (tool_call_id, buffered) in &self.reasoning {
+            if let Some(Row {
+                message: Message::Tool {
+                    summary, output, ..
+                },
+                ..
+            }) = rows.iter_mut().rev().find(|row| row.key == *tool_call_id)
+                && output.len() < buffered.len()
+            {
+                *output = buffered.clone();
+                if summary == "Thinking"
+                    && let Some(first) = output.lines().map(str::trim).find(|l| !l.is_empty())
+                {
+                    *summary = clip(first);
+                }
+            }
+        }
+        rows
     }
 }
 
@@ -1922,6 +2083,64 @@ mod tests {
             panic!("thought")
         };
         assert!(output.ends_with("then edit and test"));
+    }
+
+    /// A mid-turn snapshot must not wipe unpersisted streamed assistant text,
+    /// or the next delta starts mid-sentence.
+    #[test]
+    fn mid_turn_snapshot_preserves_streamed_assistant_text_until_stored() {
+        let mut live = LiveStreams::default();
+        let snap_running = json!({
+            "latestTurn": { "turnId": "t1", "state": "running" },
+            "messages": [
+                { "id": "u1", "role": "user", "text": "Fix it", "createdAt": "2026-12-06T10:25:00.000Z" }
+            ],
+            "activities": []
+        });
+        let mut rows = live.apply_snapshot(&snap_running);
+        let at = parse_iso_ms("2026-12-06T10:25:05.000Z").unwrap();
+        live.record_message(
+            "t1:m1",
+            "t1",
+            "Rebuilding provider account rows and the ",
+            true,
+            at,
+        );
+        apply_message_delta(
+            &mut rows,
+            "t1:m1",
+            "Rebuilding provider account rows and the ",
+            true,
+            at,
+        );
+        // Server pushes a snapshot mid-stream before t1:m1 is persisted.
+        rows = live.apply_snapshot(&snap_running);
+        // Second chunk arrives after the snapshot.
+        live.record_message("t1:m1", "t1", "dedicated v3 Account page.", true, at);
+        apply_message_delta(&mut rows, "t1:m1", "dedicated v3 Account page.", true, at);
+        let full = rows.iter().find_map(|r| match &r.message {
+            Message::Assistant { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(
+            full,
+            Some("Rebuilding provider account rows and the dedicated v3 Account page.")
+        );
+        // Once the stored message lands in a snapshot, it appears once.
+        let snap_stored = json!({
+            "latestTurn": { "turnId": "t1", "state": "completed" },
+            "messages": [
+                { "id": "u1", "role": "user", "text": "Fix it", "createdAt": "2026-12-06T10:25:00.000Z" },
+                { "id": "t1:m1", "role": "assistant", "text": "Rebuilding provider account rows and the dedicated v3 Account page.", "streaming": false, "createdAt": "2026-12-06T10:25:05.000Z" }
+            ],
+            "activities": []
+        });
+        rows = live.apply_snapshot(&snap_stored);
+        let count = rows
+            .iter()
+            .filter(|r| matches!(r.message, Message::Assistant { .. }))
+            .count();
+        assert_eq!(count, 1);
     }
 
     #[test]
