@@ -1580,3 +1580,79 @@ fn editing_a_queued_message_restores_images_and_send_requeues_instead_of_steerin
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn undoing_deleted_image_pills_restores_their_attached_files() {
+    let dir = std::env::temp_dir().join(format!("moxen-undo-img-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let img = dir.join("shot.png");
+    std::fs::write(&img, b"\x89PNG\r\n\x1a\n").expect("write stub png");
+
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.attach([img.clone()]);
+        s.edit.insert("hello");
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.attachments.len(), 1);
+    assert_eq!(rt.state.image_pills.len(), 1);
+
+    // Select all and delete -> image file detaches.
+    rt.update(|s, _| {
+        let len = s.edit.text.len();
+        s.edit.set_selection(0, len);
+        s.edit.insert("");
+        s.sync_image_pills();
+    });
+    assert!(
+        rt.state.attachments.is_empty(),
+        "deleting pill detaches the image"
+    );
+
+    // Undo (Cmd+Z) -> pill returns AND its backing file is re-attached.
+    rt.update(|s, _| {
+        s.edit.undo();
+        s.sync_image_pills();
+    });
+    assert_eq!(
+        rt.state.attachments,
+        vec![img.clone()],
+        "undoing the deleted pill must restore the attached file"
+    );
+    assert_eq!(rt.state.image_pills.get(&img), Some(&1));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settling_the_open_thread_advances_to_the_next_active_thread() {
+    let mut rt = app(1440.);
+    let active_ids: Vec<String> = rt
+        .state
+        .source
+        .snapshot()
+        .threads
+        .iter()
+        .filter(|t| !t.settled && t.parent.is_none())
+        .map(|t| t.id.clone())
+        .collect();
+    assert!(
+        active_ids.len() >= 2,
+        "fixture has at least two active threads"
+    );
+    let first = active_ids[0].clone();
+    let second = active_ids[1].clone();
+
+    rt.update(|s, _| s.open_thread(&first));
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.selected.as_deref(), Some(first.as_str()));
+
+    rt.update(|s, _| s.set_settled(&first, true));
+    rt.frame(1. / 60.);
+    assert_eq!(
+        rt.state.selected.as_deref(),
+        Some(second.as_str()),
+        "settling the open thread advances to the next active thread"
+    );
+    assert_eq!(rt.state.screen, crate::state::Screen::Thread);
+}

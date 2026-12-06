@@ -164,8 +164,8 @@ export function useThreadOps(params: {
     const id = openThreadId;
     const settled = threadStatus(selected, Date.now()) === "settled";
     let stop = false;
+    const family = new Set([id]);
     if (!settled) {
-      const family = new Set([id]);
       for (let grew = true; grew; ) {
         grew = false;
         for (const thread of shellThreads) {
@@ -194,6 +194,18 @@ export function useThreadOps(params: {
       if (settleArmedRef.current !== null) clearTimeout(settleArmedRef.current.timer);
       settleArmedRef.current = null;
     }
+    const nextActive = (() => {
+      if (settled) return null;
+      const idx = activeThreadIds.indexOf(id);
+      if (idx >= 0) {
+        return (
+          activeThreadIds.slice(idx + 1).find((tid) => !family.has(tid)) ??
+          [...activeThreadIds.slice(0, idx)].reverse().find((tid) => !family.has(tid)) ??
+          null
+        );
+      }
+      return activeThreadIds.find((tid) => !family.has(tid)) ?? null;
+    })();
     const command = settled
       ? ({ type: "thread.unsettle", threadId: id, reason: "user" } as const)
       : ({ type: "thread.settle", threadId: id, ...(stop ? { stop: true } : {}) } as const);
@@ -203,11 +215,17 @@ export function useThreadOps(params: {
         toasts.push("thread-settled", "info", settled ? t("ops.unsettled") : t("ops.settled"), COPY_TOAST_MS);
         closePicker(paletteReturnFocus);
         if (!settled) {
-          setCreatingModelSelection(null);
-          setCreatingRuntimeMode(null);
-          setCreatingProjectId(null);
-          setCreating(true);
-          setFocus("composer");
+          if (nextActive !== null) {
+            setCreating(false);
+            setOpenThreadId(nextActive);
+            setFocus("chat");
+          } else {
+            setCreatingModelSelection(null);
+            setCreatingRuntimeMode(null);
+            setCreatingProjectId(null);
+            setCreating(true);
+            setFocus("composer");
+          }
         }
       })
       .catch((cause: unknown) => setError(String(cause).slice(0, 120)));

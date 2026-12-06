@@ -148,21 +148,42 @@ pub fn remove_image_pill(edit: &mut TextEdit, path: &Path) {
     edit.set_selection(next_caret, next_caret);
 }
 
-/// Detaches any image whose pill was deleted from `edits` (for example by
-/// Backspace or Clear), keeping the thumbnail strip and inline pills in sync.
+/// Keeps `attachments` and `image_pills` synchronized with the live `Image #N`
+/// pills in `edits` in both directions:
+/// - Deleting a pill (Backspace, Cut, Clear) detaches its paired image file.
+/// - Restoring a pill (Cmd+Z / Undo) re-attaches its paired image file when it
+///   still exists on disk so the files are never lost behind restored pills.
 pub fn sync_attachments_with_pills(
     edits: &[&TextEdit],
     attachments: &mut Vec<PathBuf>,
     image_pills: &mut HashMap<PathBuf, usize>,
 ) -> bool {
-    if image_pills.is_empty() {
+    let mut live_ordered: Vec<(usize, PathBuf)> = Vec::new();
+    let mut live: HashSet<String> = HashSet::new();
+    for edit in edits {
+        for (_, id) in edit.pills() {
+            if let Some((num, p)) = parse_pill_id(id)
+                && live.insert(p.to_string())
+            {
+                live_ordered.push((num, PathBuf::from(p)));
+            }
+        }
+    }
+    if image_pills.is_empty() && live.is_empty() {
         return false;
     }
-    let live: HashSet<String> = edits
-        .iter()
-        .flat_map(|edit| edit.pills())
-        .filter_map(|(_, id)| parse_pill_id(id).map(|(_, p)| p.to_string()))
-        .collect();
+    let mut changed = false;
+    // Restore any image whose pill returned (e.g. via Undo) while its file is
+    // still present on disk.
+    for (num, path) in live_ordered {
+        if !image_pills.contains_key(&path) && path.exists() {
+            image_pills.insert(path.clone(), num);
+            if !attachments.contains(&path) {
+                attachments.push(path);
+            }
+            changed = true;
+        }
+    }
     let before = attachments.len();
     attachments.retain(|path| {
         if !image_pills.contains_key(path) {
@@ -170,8 +191,9 @@ pub fn sync_attachments_with_pills(
         }
         live.contains(path.to_string_lossy().as_ref())
     });
+    let pills_before = image_pills.len();
     image_pills.retain(|path, _| live.contains(path.to_string_lossy().as_ref()));
-    attachments.len() != before
+    changed || attachments.len() != before || image_pills.len() != pills_before
 }
 
 /// Serializes `edit`'s text for the server wire, expanding each inline image

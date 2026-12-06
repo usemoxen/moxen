@@ -206,10 +206,22 @@ export function useThreadCreation(params: {
         ...(oneOff === undefined ? {} : { interactionMode: oneOff }),
       } as const;
       void (async () => {
+        // Open the thread optimistically as soon as its client-generated id is
+        // ready so the UI transitions immediately instead of waiting on the
+        // create/turn RPC round-trips (and avoiding any race with launchTarget).
+        setCreating(false);
+        setCreatingModelSelection(null);
+        setCreatingRuntimeMode(null);
+        setCreatingProjectId(null);
+        setFocus("chat");
+        setOpenThreadId(threadId);
         try {
           await client.dispatch(create);
         } catch (cause: unknown) {
           setError(String(cause).slice(0, 120));
+          if (source !== null) setOpenThreadId(source.id);
+          setCreating(true);
+          setFocus("composer");
           restoreUnsentDraft(draftKey, trimmed);
           restoreUnsentAttachments(draftKey, pendingAttachments);
           restorePaths?.(draftKey, pathsSnapshot);
@@ -223,14 +235,6 @@ export function useThreadCreation(params: {
         const stopListening = client.subscribeShell({ researchProposals: [threadId] }, () => {}, () => {});
         const releaseOptIn = autoRelease(stopListening, NEW_THREAD_OPT_IN_MS);
         const started = client.dispatch(start);
-        // Open the thread at once so a parked run-size question surfaces: the
-        // start may wait for its answer before it settles.
-        setCreating(false);
-        setCreatingModelSelection(null);
-        setCreatingRuntimeMode(null);
-        setCreatingProjectId(null);
-        setFocus("chat");
-        setOpenThreadId(threadId);
         try {
           const result = await started;
           if (result.researchSizePending === true) notifyResearchSizePending();

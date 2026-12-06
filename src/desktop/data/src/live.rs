@@ -3060,6 +3060,16 @@ impl ThreadSource for ServerSource {
             let uuid = text(&created, &["threadId"])
                 .unwrap_or_default()
                 .to_string();
+            // Switch the UI to the newly created thread as soon as `thread.create`
+            // succeeds — never wait on `thread.turn.start`, which can block while
+            // the provider prepares its first response.
+            shared.update(|state| {
+                if let Some(id) = state.ids.get(&uuid) {
+                    state.opened = Some(*id);
+                } else {
+                    state.opening = Some(uuid.clone());
+                }
+            });
             let mut start = json!({ "threadId": uuid, "message": message });
             if let Some(mode) = &draft.prompt.once {
                 start["interactionMode"] = mode.clone().into();
@@ -3067,19 +3077,22 @@ impl ThreadSource for ServerSource {
             if let Some(selection) = selection {
                 start["modelSelection"] = selection;
             }
+            let unsent_thread = || {
+                let id = shared
+                    .state
+                    .lock()
+                    .expect("live state")
+                    .ids
+                    .get(&uuid)
+                    .copied();
+                Some((id, draft.prompt.clone()))
+            };
             let answer = wire
                 .dispatch("thread.turn.start", start)
-                .map_err(|error| problem(&error, unsent()))?;
+                .map_err(|error| problem(&error, unsent_thread()))?;
             if answer["researchSizePending"] == true {
                 shared.update(|state| state.research_pending = true);
             }
-            shared.update(|state| {
-                if let Some(id) = state.ids.get(&uuid) {
-                    state.opened = Some(*id);
-                } else {
-                    state.opening = Some(uuid);
-                }
-            });
             Ok(())
         });
     }

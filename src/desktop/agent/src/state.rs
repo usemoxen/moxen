@@ -453,9 +453,20 @@ impl State {
     }
 
     /// Settle a sidebar row's thread (and what it delegated), or bring it
-    /// back, as the TUI's settle and unsettle do.
+    /// back, as the TUI's settle and unsettle do. When settling the currently
+    /// viewed thread, advance to the next active thread (or previous if it was
+    /// last, or the new-thread screen if none remain).
     pub fn set_settled(&mut self, row: &str, settled: bool) {
-        let running = if settled { self.family_running(row) } else { 0 };
+        let family = if settled {
+            self.family_ids(row)
+        } else {
+            Vec::new()
+        };
+        let running = if settled {
+            self.family_running_in(&family)
+        } else {
+            0
+        };
         if running > 0 {
             // A family with work running settles only by stopping it, as in
             // the TUI: the first press says so, a second one within a few
@@ -475,6 +486,19 @@ impl State {
             }
             self.settle_armed = None;
             self.notice = None;
+        }
+        let was_viewing = settled
+            && self.screen == Screen::Thread
+            && self
+                .selected
+                .as_deref()
+                .is_some_and(|sel| family.iter().any(|id| id == sel));
+        let next_active = if was_viewing {
+            self.next_active_thread_after(row, &family)
+        } else {
+            None
+        };
+        if running > 0 {
             if let Some(id) = self.source.thread_of(row) {
                 self.source.server_mut().thread_action(
                     id,
@@ -487,11 +511,16 @@ impl State {
         if settled && self.hovered_family.as_deref() == Some(row) {
             self.hovered_family = None;
         }
+        if was_viewing {
+            if let Some(next_id) = next_active {
+                self.open_thread(&next_id);
+            } else {
+                self.enter_new_thread();
+            }
+        }
     }
 
-    /// How many threads run in a row's family: the thread and every thread
-    /// delegated under it, at any depth.
-    fn family_running(&self, row: &str) -> usize {
+    fn family_ids(&self, row: &str) -> Vec<String> {
         let threads = &self.source.snapshot().threads;
         let mut family = vec![row.to_string()];
         let mut at = 0;
@@ -505,12 +534,45 @@ impl State {
             );
             at += 1;
         }
-        threads
+        family
+    }
+
+    /// How many threads run in a row's family: the thread and every thread
+    /// delegated under it, at any depth.
+    fn family_running_in(&self, family: &[String]) -> usize {
+        self.source
+            .snapshot()
+            .threads
             .iter()
             .filter(|thread| {
                 family.contains(&thread.id) && thread.status == moxen_ui::controls::Status::Running
             })
             .count()
+    }
+
+    /// Picks the adjacent active top-level thread after `row` (or before it if
+    /// `row` was last), skipping any thread in `excluding`.
+    fn next_active_thread_after(&self, row: &str, excluding: &[String]) -> Option<String> {
+        let active: Vec<&str> = self
+            .source
+            .snapshot()
+            .threads
+            .iter()
+            .filter(|t| !t.settled && t.parent.is_none())
+            .map(|t| t.id.as_str())
+            .collect();
+        let pos = active.iter().position(|&id| id == row);
+        match pos {
+            Some(idx) => active[idx + 1..]
+                .iter()
+                .chain(active[..idx].iter().rev())
+                .find(|&&id| !excluding.iter().any(|ex| ex == id))
+                .map(|&id| id.to_string()),
+            None => active
+                .iter()
+                .find(|&&id| !excluding.iter().any(|ex| ex == id))
+                .map(|&id| id.to_string()),
+        }
     }
 
     /// Stashes the active composer's text, attached files, and inline image
@@ -778,7 +840,7 @@ impl State {
         self.inspector.open && self.inspector.tasks_shown
     }
 
-    pub fn new_thread(&mut self, tx: &mut Tx) {
+    pub fn enter_new_thread(&mut self) {
         self.switch_draft_to(DraftKey::NewThread);
         self.selected = None;
         self.open = None;
@@ -790,6 +852,10 @@ impl State {
         self.pickers.follow_thread(self.source.server(), None);
         // No thread is selected on the draft screen, so its panel closes.
         self.inspector.open = false;
+    }
+
+    pub fn new_thread(&mut self, tx: &mut Tx) {
+        self.enter_new_thread();
         tx.focus_when_shown("message", false);
     }
 
