@@ -392,11 +392,8 @@ pub fn denied() -> &'static str {
     )
 }
 
-pub fn read_after_step() -> &'static str {
-    own(
-        "read after the current step",
-        "se lee después del paso actual",
-    )
+pub fn steer_and_queue() -> &'static str {
+    own("Enter steers · Tab queues", "Enter desvía · Tab encola")
 }
 
 pub fn context_share() -> &'static str {

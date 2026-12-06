@@ -2,15 +2,19 @@
 //! the branch and its uncommitted files on the left, the account's usage and
 //! the context's share on the right.
 
+use moxen_agent_data::{
+    language,
+    model::{QueueEdit, Queued},
+};
 use moxen_ui::{
-    Theme, controls,
+    Theme, controls, icons,
     tokens::{radius, type_},
 };
-use rune::{El, col, el, icon, row, text};
+use rune::{El, TextEdit, col, el, icon, row, text};
 
 use crate::state::State;
 
-use super::words;
+use super::{Origin, words};
 
 /// The composer: the same chips, field and bar the new-thread screen has,
 /// with Stop beside Send while a turn runs. The draft's files ride above the
@@ -45,16 +49,202 @@ pub fn composer(s: &State, theme: Theme, column: f32, narrow: bool) -> El {
             .thread_composer(theme, s.thread.running(), files)
             .w(column)
     };
-    match &s.message {
-        None => card,
-        Some(message) => col().w(column).gap(6.).child(card).child(
+    let queued = (s.thread.origin == Origin::Source)
+        .then(|| s.source.server().queued(s.thread.source_id))
+        .filter(|list| !list.is_empty());
+    let mut stack = col().w(column).gap(6.);
+    if let Some(entries) = queued {
+        stack = stack.child(queued_tray(s.thread.source_id, &entries, theme));
+    }
+    stack = stack.child(card);
+    if let Some(message) = &s.message {
+        stack = stack.child(
             text(message)
                 .font(type_::SMALL)
                 .color(theme.palette().ink_2)
                 .wrap()
                 .role("status"),
-        ),
+        );
     }
+    stack
+}
+
+/// Compact queued-messages tray directly above the composer: shows waiting
+/// messages for this thread with quick Edit, Send now, and Remove controls,
+/// plus a link to open the full Work queue for scheduling and conditions.
+fn queued_tray(thread_id: usize, entries: &[Queued], theme: Theme) -> El {
+    let t = theme.palette();
+    let count = entries.len();
+    let any_held = entries.iter().any(|e| e.held || !e.blocked.is_empty());
+    let heading = format!("{} · {count}", language::desktop("Queued", "En cola"));
+    let work_queue_label = language::desktop("Work queue", "Cola de trabajo");
+    let header = row()
+        .w_full()
+        .h(28.)
+        .px(12.)
+        .items_center()
+        .gap(7.)
+        .border_sides([0., 0., 1., 0.], t.line_1)
+        .child(el().size(6., 6.).radius(radius::FULL).fill(if any_held {
+            t.state_wait
+        } else {
+            t.accent
+        }))
+        .child(
+            text(heading)
+                .font(type_::MICRO.features("'tnum' 1"))
+                .color(t.ink_2),
+        )
+        .child(el().grow(1.))
+        .child(
+            controls::button(
+                row().h(20.).px(6.).items_center(),
+                "composer-open-work-queue",
+                work_queue_label,
+                t,
+            )
+            .radius(radius::XS)
+            .on_press(|s: &mut State| crate::queue::open(s))
+            .child(text(work_queue_label).font(type_::MICRO).color(t.ink_3)),
+        );
+    let mut rows = col().w_full();
+    for (idx, entry) in entries.iter().enumerate() {
+        if idx > 0 {
+            rows = rows.child(el().w_full().h(1.).fill(t.line_1));
+        }
+        rows = rows.child(queued_row(thread_id, entry, theme));
+    }
+    let body = col()
+        .key("composer-queued-list")
+        .w_full()
+        .max_h(156.)
+        .scroll(rune::ScrollSpec::default())
+        .child(rows);
+    col()
+        .key("composer-queued")
+        .w_full()
+        .radius(radius::LG)
+        .fill(t.surface_raised)
+        .border(1., t.line_1)
+        .clip_rounded(radius::LG)
+        .child(header)
+        .child(body)
+}
+
+fn queued_row(thread_id: usize, entry: &Queued, theme: Theme) -> El {
+    let t = theme.palette();
+    let key = entry.key.clone();
+    let preview = {
+        let first = entry.text.lines().next().unwrap_or_default().trim();
+        if !first.is_empty() {
+            first.to_string()
+        } else if !entry.images.is_empty() {
+            words::attached(entry.images.len())
+        } else {
+            language::desktop("(empty)", "(vacío)").to_string()
+        }
+    };
+    let mut meta: Vec<String> = Vec::new();
+    if !entry.images.is_empty() && !entry.text.trim().is_empty() {
+        meta.push(words::attached(entry.images.len()));
+    }
+    if entry.held {
+        meta.push(language::desktop("Held", "Retenido").into());
+    } else if entry.condition_count > 0 {
+        meta.push(if language::spanish() {
+            format!("{} cond.", entry.condition_count)
+        } else {
+            format!(
+                "{} {}",
+                entry.condition_count,
+                if entry.condition_count == 1 {
+                    "condition"
+                } else {
+                    "conditions"
+                }
+            )
+        });
+    } else if entry.scheduled.is_some() {
+        meta.push(language::desktop("Scheduled", "Programado").into());
+    }
+    let meta_text = (!meta.is_empty()).then(|| meta.join(" · "));
+
+    let edit_key = key.clone();
+    let edit_fallback = entry.text.clone();
+    let edit_label = language::desktop("Edit", "Editar");
+    let edit_btn = controls::button(
+        row().h(22.).px(6.).items_center(),
+        &format!("composer-queued-edit-{key}"),
+        edit_label,
+        t,
+    )
+    .radius(radius::XS)
+    .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+        let taken = s
+            .source
+            .server_mut()
+            .take_queued(thread_id, &edit_key)
+            .map(|p| p.text)
+            .unwrap_or_else(|| edit_fallback.clone());
+        s.pickers.edit = TextEdit::new(taken);
+        tx.focus_when_shown("message", false);
+    })
+    .child(text(edit_label).font(type_::MICRO).color(t.ink_3));
+
+    let send_now =
+        (!entry.held && entry.condition_count == 0 && entry.scheduled.is_none()).then(|| {
+            let now_key = key.clone();
+            let now_label = language::desktop("Send now", "Enviar ya");
+            controls::button(
+                row().h(22.).px(6.).items_center(),
+                &format!("composer-queued-now-{key}"),
+                now_label,
+                t,
+            )
+            .radius(radius::XS)
+            .on_press(move |s: &mut State| {
+                s.source.server_mut().send_queued_now(thread_id, &now_key);
+            })
+            .child(text(now_label).font(type_::MICRO).color(t.ink_2))
+        });
+
+    let remove_key = key.clone();
+    let remove_label = language::desktop("Remove queued message", "Quitar mensaje en cola");
+    let remove_btn = controls::button(
+        row().size(22., 22.).center(),
+        &format!("composer-queued-remove-{key}"),
+        remove_label,
+        t,
+    )
+    .radius(radius::XS)
+    .help(remove_label)
+    .on_press(move |s: &mut State| {
+        s.source
+            .server_mut()
+            .edit_queued(thread_id, &remove_key, QueueEdit::Remove);
+    })
+    .child(icon(&icons::CLOSE, 12.).color(t.ink_3));
+
+    row()
+        .key(format!("composer-queued-row-{key}"))
+        .w_full()
+        .min_h(34.)
+        .px(12.)
+        .py(6.)
+        .items_center()
+        .gap(8.)
+        .child(
+            text(preview)
+                .font(type_::SMALL)
+                .color(t.ink_1)
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+        )
+        .children(meta_text.map(|m| text(m).font(type_::MICRO).color(t.ink_3).nowrap()))
+        .child(edit_btn)
+        .children(send_now)
+        .child(remove_btn)
 }
 
 /// The account's usage and the context's share, at the foot of the pane.
@@ -102,8 +292,14 @@ pub fn status(s: &State, theme: Theme, column: f32) -> El {
     }
     let running = s.thread.running();
     if running {
+        let hint = words::steer_and_queue();
+        let sep = if s.thread.fixture.branch.is_empty() && uncommitted == 0 {
+            ""
+        } else {
+            "· "
+        };
         branch = branch.child(
-            text(format!("· {}", words::read_after_step()))
+            text(format!("{sep}{hint}"))
                 .font(type_::SMALL)
                 .color(t.ink_3),
         );

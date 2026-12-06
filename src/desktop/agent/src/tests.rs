@@ -836,3 +836,47 @@ fn a_question_replaces_the_composer_and_answers_to_keys() {
     press(&mut rt, Key::Left, Mods::default());
     assert_eq!(rt.state.thread.picking, 0, "Left goes back a question");
 }
+
+/// While a thread is running, the Queue button queues a message into the
+/// compact tray right above the composer, where Edit pulls it back into the
+/// field and Remove drops it.
+#[test]
+fn composer_queues_messages_and_shows_them_above_the_composer() {
+    let mut rt = app(1440.);
+    // Thread 0 in MockSource is Running.
+    rt.update(|s, _| s.open_server_thread(0));
+    rt.frame(1. / 60.);
+    assert!(
+        rt.presented("queue-send").is_some(),
+        "Queue button shown while running"
+    );
+    rt.update(|s, _| {
+        s.pickers.edit = rune::TextEdit::new("Run clippy after this");
+    });
+    rt.frame(1. / 60.);
+    let before = rt.state.source.server().queued(0).len();
+    click(&mut rt, "queue-send");
+    assert!(
+        rt.state.pickers.edit.text.is_empty(),
+        "draft cleared after queueing"
+    );
+    assert_eq!(rt.state.source.server().queued(0).len(), before + 1);
+    assert!(
+        rt.presented("composer-queued").is_some(),
+        "queued tray appears above the composer"
+    );
+    let tray_y = rt.presented("composer-queued").unwrap().0[1];
+    let composer_y = rt.presented("composer").unwrap().0[1];
+    assert!(tray_y < composer_y, "queued tray sits above the composer");
+    let first = rt.state.source.server().queued(0)[0].clone();
+    click(&mut rt, &format!("composer-queued-edit-{}", first.key));
+    assert_eq!(rt.state.pickers.edit.text, first.text);
+    assert_eq!(rt.state.source.server().queued(0).len(), before);
+    let next_key = rt.state.source.server().queued(0)[0].key.clone();
+    click(&mut rt, &format!("composer-queued-remove-{next_key}"));
+    assert_eq!(
+        rt.state.source.server().queued(0).len(),
+        before - 1,
+        "removing drops the entry"
+    );
+}

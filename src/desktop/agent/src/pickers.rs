@@ -790,6 +790,22 @@ impl Pickers {
             .caret(t.ink_1, t.accent_soft)
             .on_edit(|state: &mut State| &mut state.pickers.edit)
             .on_input_paste(|state: &mut State, content, _| state.paste_into_draft(content))
+            .on_key(
+                move |state: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
+                    if running
+                        && ev.key == rune::Key::Tab
+                        && !ev.mods.shift
+                        && !ev.mods.primary()
+                        && !ev.mods.alt
+                        && (!state.pickers.edit.text.trim().is_empty()
+                            || !state.attachments.is_empty())
+                    {
+                        state.queue_to_thread(tx);
+                        return true;
+                    }
+                    false
+                },
+            )
             .on_submit(|state: &mut State, tx| state.send_to_thread(tx));
         let can_send = !self.edit.text.trim().is_empty() || attachments.is_some();
         let send =
@@ -857,20 +873,51 @@ impl Pickers {
             )
             .child(el().size(1., 14.).mx(4.).fill(t.line_2));
         let bar = if running {
-            bar.child(
-                moxen_ui::controls::icon_button(
-                    "stop",
-                    crate::thread::words::stop(),
-                    &crate::glyphs::STOP,
-                    t,
-                    true,
-                )
-                .radius(radius::FULL)
-                .fill(t.state_fail_soft)
-                .hover_fill(t.state_fail_soft)
-                .on_press(|state: &mut State| state.stop_thread()),
+            let queue_label = moxen_agent_data::language::desktop("Queue", "Encolar");
+            let queue_help = moxen_agent_data::language::desktop(
+                "Queue for after this turn (Tab)",
+                "Encolar para después de este turno (Tab)",
+            );
+            let queue_btn = moxen_ui::controls::button(
+                row().h(28.).px(10.).center().gap(4.),
+                "queue-send",
+                queue_label,
+                t,
             )
-            .child(send)
+            .radius(radius::FULL)
+            .fill(if can_send {
+                t.overlay_hover
+            } else {
+                rune::Color::TRANSPARENT
+            })
+            .border(1., if can_send { t.line_2 } else { t.line_1 })
+            .disabled(!can_send)
+            .help(queue_help)
+            .child(text(queue_label).font(type_::SMALL).color(if can_send {
+                t.ink_1
+            } else {
+                t.ink_disabled
+            }))
+            .on_press_tx(State::queue_to_thread);
+            bar.child(queue_btn)
+                .child(el().w(4.))
+                .child(
+                    moxen_ui::controls::icon_button(
+                        "stop",
+                        crate::thread::words::stop(),
+                        &crate::glyphs::STOP,
+                        t,
+                        true,
+                    )
+                    .radius(radius::FULL)
+                    .fill(t.state_fail_soft)
+                    .hover_fill(t.state_fail_soft)
+                    .on_press(|state: &mut State| state.stop_thread()),
+                )
+                .child(send.help(moxen_agent_data::language::desktop(
+                    "Steer (Enter)",
+                    "Desviar (Enter)",
+                )))
         } else {
             bar.child(send)
         };

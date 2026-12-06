@@ -599,10 +599,20 @@ impl State {
         tx.focus_when_shown("message", false);
     }
 
-    /// The transcript composer's Send: the draft goes to the open thread —
-    /// steered into a running turn, queued for the next one — and a reply
-    /// the source hands back streams in word by word.
-    pub fn send_to_thread(&mut self, _: &mut Tx) {
+    /// The transcript composer's Send (Enter): sends a new turn when idle, or
+    /// steers into a running turn (read after the current step), matching the
+    /// TUI.
+    pub fn send_to_thread(&mut self, tx: &mut Tx) {
+        self.send_to_thread_with(moxen_agent_data::model::Delivery::Steer, tx);
+    }
+
+    /// The transcript composer's Queue (Tab / Queue button): queues the draft
+    /// behind the running turn so it runs once the current turn settles.
+    pub fn queue_to_thread(&mut self, tx: &mut Tx) {
+        self.send_to_thread_with(moxen_agent_data::model::Delivery::Queue, tx);
+    }
+
+    fn send_to_thread_with(&mut self, delivery: moxen_agent_data::model::Delivery, _: &mut Tx) {
         // A research run's threads are mock, so a steer from its composer joins
         // the lead's conversation rather than reaching a server (`LOCAL-075`).
         if crate::research_run::steer(self) {
@@ -624,11 +634,6 @@ impl State {
             }
         };
         let id = self.thread.source_id;
-        let delivery = if self.thread.running() {
-            moxen_agent_data::model::Delivery::Queue
-        } else {
-            moxen_agent_data::model::Delivery::Steer
-        };
         let reply = self.source.server_mut().send_message(id, prompt, delivery);
         self.pickers.edit = TextEdit::default();
         self.attachments.clear();
