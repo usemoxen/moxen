@@ -28,8 +28,10 @@ pub fn view(
         "git" => return super::vcs::view(s, theme, snapshot, width, popups),
         "mcp" => return super::listeditor::mcp_page(s, theme, snapshot, width, popups),
         "skills" => return super::manager::skills(s, theme, snapshot, width),
-        "memory-manager" => {
-            return super::manager::memory(s, theme, snapshot, width);
+        "memory" => {
+            let mut out = generic(s, ui, snapshot, theme, width, popups);
+            out.extend(super::manager::memory(s, theme, snapshot, width));
+            return out;
         }
         page if page.starts_with("account:") => {
             let mut out = vec![];

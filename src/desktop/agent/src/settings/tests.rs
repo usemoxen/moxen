@@ -564,7 +564,6 @@ fn the_rail_files_its_pages_the_way_the_tui_does() {
         "Long threads",
         "Agent context",
         "Memory",
-        "Memory manager",
         "Interface",
         "Theming",
         "Git and forges",

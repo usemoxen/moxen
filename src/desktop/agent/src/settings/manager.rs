@@ -64,19 +64,45 @@ pub fn skills(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
         ),
         Some(skills) => {
             for skill in skills.iter() {
-                let mut text_col = col().gap(2.).grow(1.).min_w(0.);
-                text_col = text_col.child(
-                    text(skill.folder.clone())
-                        .font(type_::CODE_UI)
-                        .color(t.ink_1),
-                );
-                text_col = text_col.child(
-                    text(format!("{} · {}", skill.description, skill.source))
-                        .font(type_::SMALL)
-                        .color(t.ink_3),
-                );
-                let mut row_el = row().w_full().items_center().gap(10.).px(16.).py(10.);
-                row_el = row_el.child(text_col);
+                // One line in the columns every skill shares: its folder,
+                // where it comes from, and what it does, cut to the row.
+                let mut row_el = row()
+                    .w_full()
+                    .h(44.)
+                    .items_center()
+                    .gap(12.)
+                    .px(16.)
+                    .child(
+                        text(skill.folder.clone())
+                            .font(type_::CODE_UI)
+                            .color(t.ink_1)
+                            .w(NAME_W - 40.)
+                            .truncate(),
+                    )
+                    .child(
+                        row().w(SCOPE_W + 24.).child(
+                            row()
+                                .h(18.)
+                                .px(7.)
+                                .items_center()
+                                .radius(radius::FULL)
+                                .border(1., t.line_2)
+                                .child(
+                                    text(skill.source.clone())
+                                        .font(type_::MICRO)
+                                        .color(t.ink_2)
+                                        .truncate(),
+                                ),
+                        ),
+                    )
+                    .child(
+                        text(skill.description.clone())
+                            .font(type_::UI)
+                            .color(if skill.enabled { t.ink_2 } else { t.ink_3 })
+                            .grow(1.)
+                            .min_w(0.)
+                            .truncate(),
+                    );
                 if ui
                     .manager
                     .skill_edit
@@ -85,14 +111,14 @@ pub fn skills(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
                         source == &skill.source && folder == &skill.folder
                     })
                 {
-                    let (_source, _folder) = (skill.source.clone(), skill.folder.clone());
                     row_el = row_el.child(
                         button(
-                            row().h(24.).px(8.).items_center().radius(radius::SM),
+                            row().h(26.).px(10.).items_center().radius(radius::SM),
                             &format!("skill-{}-close", skill.folder),
                             "Close",
                             t,
                         )
+                        .fill(rune::Color::TRANSPARENT)
                         .on_press(move |s: &mut State| {
                             s.settings.manager.skill_edit = None;
                         })
@@ -102,16 +128,16 @@ pub fn skills(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
                                 .color(t.ink_2),
                         ),
                     );
-                } else {
+                } else if skill.editable {
                     let (source, folder) = (skill.source.clone(), skill.folder.clone());
                     row_el = row_el.child(
                         button(
-                            row().h(24.).px(8.).items_center().radius(radius::SM),
+                            row().h(26.).px(10.).items_center().radius(radius::SM),
                             &format!("skill-{}-edit", skill.folder),
                             &format!("Edit {}", skill.folder),
                             t,
                         )
-                        .disabled(!skill.editable)
+                        .fill(rune::Color::TRANSPARENT)
                         .on_press(move |s: &mut State| {
                             s.source
                                 .server_mut()
@@ -131,11 +157,7 @@ pub fn skills(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
                         .child(
                             text(language::desktop("Edit", "Editar"))
                                 .font(type_::SMALL)
-                                .color(if skill.editable {
-                                    t.accent_ink
-                                } else {
-                                    t.ink_disabled
-                                }),
+                                .color(t.ink_2),
                         ),
                     );
                 }
@@ -233,14 +255,15 @@ pub fn skills(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
     out
 }
 
-/// The Memory page: the memory settings the table carries, the embeddings
-/// state, and the memory list with a filter.
+/// The Memory page's own cards, under the memory settings the table
+/// carries: semantic search, as the server's embeddings engine stands, and
+/// every memory, filtered as the reader types, each opening to its text in
+/// place. It used to be a page of its own beside Memory, "Memory manager".
 pub fn memory(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<El> {
     let ui = &s.settings;
     let t = theme.palette();
-    let _ = snapshot;
+    let _ = (snapshot, width);
     let mut out = Vec::new();
-    // The embeddings engine, as the server sees it.
     let embeddings = s
         .source
         .server()
@@ -252,7 +275,6 @@ pub fn memory(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
     if let Some(embeddings) = embeddings {
         out.push(embeddings_group(s, theme, &embeddings));
     }
-    // The memory list.
     let memories = s
         .source
         .server()
@@ -262,46 +284,67 @@ pub fn memory(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<E
             Err(_) => None,
         });
     let mut rows: Vec<El> = Vec::new();
-    rows.push(row().px(16.).py(10.).child(field::search_field(
-        "memory-filter",
-        "Filter memories",
-        &ui.manager.memory_query,
-        language::desktop("Filter memories", "Filtrar recuerdos"),
-        t,
-        |s: &mut State| &mut s.settings.manager.memory_query,
-    )));
-    match memories {
-        None => rows.push(
-            text(message("mem.loading"))
-                .font(type_::UI)
-                .color(t.ink_3)
-                .px(16.)
-                .py(14.),
+    rows.push(
+        row().w_full().px(16.).pt(14.).pb(10.).child(
+            field::search_field(
+                "memory-filter",
+                language::desktop("Filter memories", "Filtrar recuerdos"),
+                &ui.manager.memory_query,
+                language::desktop("Filter memories", "Filtrar recuerdos"),
+                t,
+                |s: &mut State| &mut s.settings.manager.memory_query,
+            )
+            .w_full(),
         ),
+    );
+    let quiet = |line: &str| {
+        text(line.to_string())
+            .font(type_::UI)
+            .color(t.ink_3)
+            .px(16.)
+            .py(14.)
+    };
+    let mut count = None;
+    match memories {
+        None => rows.push(quiet(message("mem.loading"))),
         Some(list) => {
+            count = Some(list.memories.len());
             let filtered = filter_memories(&ui.manager.memory_query.text, &list);
             if filtered.is_empty() {
-                rows.push(
-                    text(message("mem.noMatch"))
-                        .font(type_::UI)
-                        .color(t.ink_3)
-                        .px(16.)
-                        .py(14.),
-                );
+                rows.push(quiet(message("mem.noMatch")));
             }
+            let mut list_el = col().w_full().px(8.).pb(8.).gap(1.);
             for memory in filtered {
-                rows.push(memory_row(s.source.server(), ui, theme, memory));
+                list_el = list_el.child(memory_row(s.source.server(), ui, theme, memory));
             }
+            rows.push(list_el);
         }
     }
-    out.push(field::group(
-        "memory-list",
-        Some(language::desktop("Memories", "Memorias")),
-        None,
-        rows,
-        theme,
-    ));
-    let _ = width;
+    // One card: the filter and the list read as one piece, without a
+    // hairline between the field and its results.
+    let title = match count {
+        Some(count) => format!("{} {count}", language::desktop("Memories", "Recuerdos")),
+        None => language::desktop("Memories", "Recuerdos").to_string(),
+    };
+    out.push(
+        col()
+            .w_full()
+            .gap(8.)
+            .child(
+                text(title)
+                    .key("memory-list-title")
+                    .font(type_::UI_MEDIUM)
+                    .color(t.ink_1)
+                    .px(4.),
+            )
+            .child(field::group(
+                "memory-list",
+                None,
+                None,
+                vec![col().w_full().children(rows)],
+                theme,
+            )),
+    );
     out
 }
 
@@ -322,6 +365,14 @@ fn filter_memories<'a>(
         .collect()
 }
 
+/// The width of the name column, so every memory's scope and description
+/// start on the same edge.
+const NAME_W: f32 = 230.;
+/// The width of the scope column.
+const SCOPE_W: f32 = 64.;
+
+/// One memory: its name, its scope and its description on one line, in
+/// columns every row shares; the whole row opens the memory's text under it.
 fn memory_row(
     source: &dyn ThreadSource,
     ui: &super::Ui,
@@ -331,47 +382,67 @@ fn memory_row(
     let t = theme.palette();
     let key = format!("memory-{}", memory.name.replace('/', "-"));
     let open = ui.manager.memory_open.as_deref() == Some(memory.name.as_str());
-    let mut row_el = row().w_full().items_center().gap(8.).px(16.).py(8.);
-    let _ = &mut row_el;
-    let mut row_el = row().w_full().items_center().gap(8.).px(16.).py(8.);
-    row_el = row_el.child(
-        text(memory.name.clone())
-            .font(type_::CODE_UI)
-            .color(t.ink_1)
-            .min_w(120.),
-    );
-    row_el = row_el.child(
-        row()
-            .px(6.)
-            .py(1.)
-            .radius(radius::FULL)
-            .fill(if memory.scope == "global" {
-                t.accent_soft
+    let project = memory.scope != "global";
+    let chip = row()
+        .h(18.)
+        .px(7.)
+        .items_center()
+        .radius(radius::FULL)
+        .fill(if project {
+            t.accent_soft
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .border(
+            1.,
+            if project {
+                rune::Color::TRANSPARENT
             } else {
-                t.overlay_selected
-            })
-            .child(text(memory.scope.clone()).font(type_::MICRO).color(
-                if memory.scope == "global" {
-                    t.accent_ink
-                } else {
-                    t.ink_2
-                },
-            )),
-    );
-    row_el = row_el.child(
-        text(memory.description.clone())
-            .font(type_::SMALL)
-            .color(t.ink_3)
-            .grow(1.),
-    );
-    let name = memory.name.clone();
-    row_el = row_el.child(
-        button(
-            row().h(24.).px(8.).items_center().radius(radius::SM),
-            &format!("{key}-toggle"),
-            &memory.name,
-            t,
+                t.line_2
+            },
         )
+        .child(
+            text(memory.scope.clone())
+                .font(type_::MICRO)
+                .color(if project { t.accent_ink } else { t.ink_2 }),
+        );
+    let line = row()
+        .w_full()
+        .h(34.)
+        .px(8.)
+        .gap(12.)
+        .items_center()
+        .child(
+            text(memory.name.clone())
+                .font(type_::CODE_UI)
+                .color(t.ink_1)
+                .w(NAME_W)
+                .truncate(),
+        )
+        .child(row().w(SCOPE_W).child(chip))
+        .child(
+            text(memory.description.clone())
+                .font(type_::UI)
+                .color(t.ink_2)
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+        )
+        .child(
+            rune::icon(
+                if open {
+                    &moxen_ui::icons::DOWN
+                } else {
+                    &moxen_ui::icons::RIGHT
+                },
+                13.,
+            )
+            .color(t.ink_3),
+        );
+    let name = memory.name.clone();
+    let head = button(line, &format!("{key}-toggle"), &memory.name, t)
+        .radius(radius::SM)
+        .expanded(open)
         .on_press(move |s: &mut State| {
             let next = s.settings.manager.memory_open.as_deref() != Some(name.as_str());
             if next {
@@ -379,31 +450,39 @@ fn memory_row(
                 s.source.server_mut().read_memory(None, &name, &scope);
             }
             s.settings.manager.memory_open = next.then_some(name.clone());
-        })
-        .child(
-            text(if open {
-                language::desktop("Close", "Cerrar")
-            } else {
-                language::desktop("Open", "Abrir")
-            })
-            .font(type_::SMALL)
-            .color(t.accent_ink),
-        ),
-    );
-    let mut block = col().key(&key).w_full().child(row_el);
+        });
+    let mut block = col().key(&key).w_full().child(head);
     if open {
         let body = source
             .memory_detail(&memory.name, &memory.scope)
             .and_then(|arc| match arc.as_ref() {
                 Ok(entry) => entry.body.clone(),
                 Err(_) => None,
-            })
-            .unwrap_or_default();
+            });
+        // The memory's text, wrapped and selectable, in a sunk box under
+        // its row; a long one scrolls in place.
+        let inner = match body {
+            Some(body) => text(body)
+                .font(type_::UI)
+                .color(t.ink_1)
+                .w_full()
+                .wrap()
+                .selectable(true),
+            None => text(message("mem.loading")).font(type_::UI).color(t.ink_3),
+        };
         block = block.child(
-            row()
-                .px(16.)
-                .pb(10.)
-                .child(text(body).font(type_::CODE_UI).color(t.ink_2).pr(16.)),
+            col().w_full().px(8.).pb(8.).child(
+                col()
+                    .key(format!("{key}-body"))
+                    .w_full()
+                    .max_h(320.)
+                    .padding(12.)
+                    .radius(radius::MD)
+                    .fill(t.surface_sunk)
+                    .border(1., t.line_1)
+                    .scroll(rune::ScrollSpec::default())
+                    .child(inner),
+            ),
         );
     }
     block

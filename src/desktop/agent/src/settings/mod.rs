@@ -212,6 +212,13 @@ impl Ui {
 
     /// Open the window on a page, reading what that page needs.
     pub fn open_page(&mut self, source: &mut dyn ThreadSource, page: &str) {
+        // Memory and its manager are one page now; a link to the old one
+        // lands on it.
+        let page = if page == "memory-manager" {
+            "memory"
+        } else {
+            page
+        };
         self.page = page.to_string();
         self.accounts.open = page.strip_prefix("account:").map(str::to_string);
         self.editor = None;
@@ -257,7 +264,7 @@ impl Ui {
             source.read_updates();
         }
         match page {
-            "memory-manager" => {
+            "memory" => {
                 source.read_memories(None);
                 source.read_embeddings();
             }
@@ -310,7 +317,6 @@ pub const CATEGORIES: [(&str, &[&str]); 5] = [
             "long-threads",
             "agent",
             "memory",
-            "memory-manager",
             "interface",
             "theming",
             "git",
@@ -339,7 +345,6 @@ pub fn nav_label(section: &str) -> &str {
     match section {
         "sessions" => language::desktop("Sessions and usage", "Sesiones y uso"),
         "providers" => message("settings.providers.overview"),
-        "memory-manager" => "Memory manager",
         "theming" => language::desktop("Theming", "Temas"),
         _ => SETTING_SECTIONS
             .iter()
@@ -396,10 +401,10 @@ pub fn rail_sections(snapshot: Option<&Snapshot>) -> Vec<String> {
             sections.push(section);
         }
     }
-    // The memory manager is the desktop's own page: the table has no section
-    // for browsing memories, so it is always on the rail.
-    if !sections.iter().any(|section| section == "memory-manager") {
-        sections.push("memory-manager".into());
+    // Memory carries the memory list too, so it is on the rail even when
+    // the table holds no memory settings.
+    if !sections.iter().any(|section| section == "memory") {
+        sections.push("memory".into());
     }
     // Theming is the desktop's own page too: which theme each appearance
     // uses is the window's choice.
@@ -465,7 +470,6 @@ pub(super) fn nav_icon(section: &str, t: Palette) -> El {
         "git" => Some(&icons::GITBRANCH),
         "mcp" => Some(&icons::SERVER),
         "skills" => Some(&icons::PUZZLE),
-        "memory-manager" => Some(&icons::BRAIN),
         "theming" => Some(&icons::THEME),
         "provider:harness" => Some(&icons::TERMINAL),
         "provider:acp" => Some(&icons::BOT),
