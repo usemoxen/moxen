@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { autoRelease } from "../useThreadCreation.js";
+import { CREATING_DRAFT_KEY, autoRelease, composerThreadIdFor } from "../useThreadCreation.js";
 
 describe("autoRelease", () => {
   it("releases at once when asked, and never twice", async () => {
@@ -18,5 +18,14 @@ describe("autoRelease", () => {
     autoRelease(stop, 10);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("composerThreadIdFor", () => {
+  it("isolates the New Thread composer from the last open thread", () => {
+    expect(composerThreadIdFor(true, "thread-prev")).toBeNull();
+    expect(composerThreadIdFor(true, null)).toBeNull();
+    expect(composerThreadIdFor(false, "thread-prev")).toBe("thread-prev");
+    expect(CREATING_DRAFT_KEY).toBe("__creating__");
   });
 });

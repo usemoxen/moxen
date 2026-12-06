@@ -20,7 +20,7 @@ use moxen_agent_data::{
 };
 use moxen_ui::{
     Theme, controls, icons,
-    tokens::{radius, type_},
+    tokens::{Elevation, radius, type_},
 };
 use rune::{
     Color, Drag, El, Key, KeyEvent, MagnifyEvent, Phase, Tx, WheelEvent, col, el, icon, row, text,
@@ -30,7 +30,9 @@ use crate::state::State;
 
 /// Pixel cap when decoding images for full-screen zoom inspection.
 const VIEWER_EDGE: u32 = 2400;
-const HEADER_H: f32 = 44.;
+const TOP_CLEARANCE: f32 = 44.;
+const HEADER_H: f32 = 46.;
+const FOOTER_H: f32 = 32.;
 const MIN_ZOOM: f32 = 1.0;
 const MAX_ZOOM: f32 = 16.0;
 
@@ -437,13 +439,21 @@ pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
     true
 }
 
-/// Full-screen image viewer overlay covering the window.
+/// Contained image viewer overlay below the window titlebar so the macOS
+/// traffic lights stay untouched and controls frame the picture cleanly.
 pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> Option<El> {
     let viewer = s.viewer.as_ref()?;
     let current = viewer.current()?;
     let t = theme.palette();
-    let canvas_w = width.max(1.);
-    let canvas_h = (height - HEADER_H).max(1.);
+    let scrim_h = (height - TOP_CLEARANCE).max(1.);
+    let card_w = (width - 56.)
+        .clamp(360., 1260.)
+        .min((width - 16.).max(240.));
+    let card_h = (scrim_h - 36.)
+        .clamp(280., 860.)
+        .min((scrim_h - 12.).max(200.));
+    let canvas_w = card_w.max(1.);
+    let canvas_h = (card_h - HEADER_H - FOOTER_H).max(1.);
     let decoded = resolve(current, s.source.server());
     let (orig_w, orig_h, byte_len) = match &decoded {
         Some((_, w, h, bytes)) => (*w, *h, *bytes),
@@ -460,11 +470,75 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> Option<El> {
         .key("image-viewer-header")
         .w_full()
         .h(HEADER_H)
-        .px(16.)
+        .px(14.)
         .items_center()
         .gap(10.)
         .fill(t.surface_float)
-        .border_sides([0., 0., 1., 0.], t.line_1)
+        .border_sides([0., 0., 1., 0.], t.line_1);
+
+    if viewer.images.len() > 1 {
+        let can_prev = viewer.index > 0;
+        let can_next = viewer.index + 1 < viewer.images.len();
+        let stepper = row()
+            .h(28.)
+            .px(3.)
+            .items_center()
+            .gap(2.)
+            .radius(radius::FULL)
+            .fill(t.overlay_hover)
+            .border(1., t.line_1)
+            .child(
+                controls::button(
+                    row().size(22., 22.).center().radius(radius::FULL),
+                    "image-viewer-prev",
+                    language::desktop("Previous image", "Imagen anterior"),
+                    t,
+                )
+                .radius(radius::FULL)
+                .disabled(!can_prev)
+                .on_press(|s: &mut State| {
+                    if let Some(v) = s.viewer.as_mut() {
+                        v.step(-1);
+                    }
+                })
+                .child(
+                    icon(&icons::RIGHT, 11.)
+                        .rotate(std::f32::consts::PI)
+                        .color(if can_prev { t.ink_2 } else { t.ink_disabled }),
+                ),
+            )
+            .child(
+                text(format!("{} / {}", viewer.index + 1, viewer.images.len()))
+                    .key("image-viewer-counter")
+                    .font(type_::MICRO.features("'tnum' 1"))
+                    .color(t.ink_2)
+                    .px(4.)
+                    .nowrap(),
+            )
+            .child(
+                controls::button(
+                    row().size(22., 22.).center().radius(radius::FULL),
+                    "image-viewer-next",
+                    language::desktop("Next image", "Imagen siguiente"),
+                    t,
+                )
+                .radius(radius::FULL)
+                .disabled(!can_next)
+                .on_press(|s: &mut State| {
+                    if let Some(v) = s.viewer.as_mut() {
+                        v.step(1);
+                    }
+                })
+                .child(icon(&icons::RIGHT, 11.).color(if can_next {
+                    t.ink_2
+                } else {
+                    t.ink_disabled
+                })),
+            );
+        head = head.child(stepper);
+    }
+
+    head = head
         .child(
             text(current.label.clone())
                 .font(type_::UI_MEDIUM)
@@ -480,67 +554,23 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> Option<El> {
         )
         .child(el().grow(1.));
 
-    if viewer.images.len() > 1 {
-        let can_prev = viewer.index > 0;
-        let can_next = viewer.index + 1 < viewer.images.len();
-        head = head
-            .child(
-                controls::button(
-                    row().size(26., 26.).center(),
-                    "image-viewer-prev",
-                    language::desktop("Previous image", "Imagen anterior"),
-                    t,
-                )
-                .disabled(!can_prev)
-                .on_press(|s: &mut State| {
-                    if let Some(v) = s.viewer.as_mut() {
-                        v.step(-1);
-                    }
-                })
-                .child(
-                    icon(&icons::RIGHT, 12.)
-                        .rotate(std::f32::consts::PI)
-                        .color(if can_prev { t.ink_2 } else { t.ink_disabled }),
-                ),
-            )
-            .child(
-                text(format!("{} / {}", viewer.index + 1, viewer.images.len()))
-                    .key("image-viewer-counter")
-                    .font(type_::SMALL.features("'tnum' 1"))
-                    .color(t.ink_2)
-                    .nowrap(),
-            )
-            .child(
-                controls::button(
-                    row().size(26., 26.).center(),
-                    "image-viewer-next",
-                    language::desktop("Next image", "Imagen siguiente"),
-                    t,
-                )
-                .disabled(!can_next)
-                .on_press(|s: &mut State| {
-                    if let Some(v) = s.viewer.as_mut() {
-                        v.step(1);
-                    }
-                })
-                .child(icon(&icons::RIGHT, 12.).color(if can_next {
-                    t.ink_2
-                } else {
-                    t.ink_disabled
-                })),
-            )
-            .child(el().w(1.).h(16.).fill(t.line_1));
-    }
-
     let pct = format!("{}%", (viewer.zoom * 100.).round() as i32);
-    head = head
+    let zoom_group = row()
+        .h(28.)
+        .px(3.)
+        .items_center()
+        .gap(2.)
+        .radius(radius::FULL)
+        .fill(t.overlay_hover)
+        .border(1., t.line_1)
         .child(
             controls::button(
-                row().size(26., 26.).center(),
+                row().size(22., 22.).center().radius(radius::FULL),
                 "image-viewer-zoom-out",
                 language::desktop("Zoom out", "Alejar"),
                 t,
             )
+            .radius(radius::FULL)
             .disabled(viewer.zoom <= MIN_ZOOM + 0.001)
             .on_press(move |s: &mut State| {
                 if let Some(v) = s.viewer.as_mut() {
@@ -558,11 +588,12 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> Option<El> {
         )
         .child(
             controls::button(
-                row().h(26.).px(8.).center(),
+                row().h(22.).px(6.).center().radius(radius::FULL),
                 "image-viewer-zoom-reset",
                 language::desktop("Reset zoom to fit", "Restablecer zoom"),
                 t,
             )
+            .radius(radius::FULL)
             .on_press(|s: &mut State| {
                 if let Some(v) = s.viewer.as_mut() {
                     v.reset_fit();
@@ -570,18 +601,19 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> Option<El> {
             })
             .child(
                 text(pct)
-                    .font(type_::SMALL.features("'tnum' 1"))
-                    .color(t.ink_2)
+                    .font(type_::MICRO.features("'tnum' 1"))
+                    .color(t.ink_1)
                     .nowrap(),
             ),
         )
         .child(
             controls::button(
-                row().size(26., 26.).center(),
+                row().size(22., 22.).center().radius(radius::FULL),
                 "image-viewer-zoom-in",
                 language::desktop("Zoom in", "Acercar"),
                 t,
             )
+            .radius(radius::FULL)
             .disabled(viewer.zoom >= MAX_ZOOM - 0.001)
             .on_press(move |s: &mut State| {
                 if let Some(v) = s.viewer.as_mut() {
@@ -596,37 +628,48 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> Option<El> {
                     t.ink_2
                 },
             )),
-        )
-        .child(el().w(1.).h(16.).fill(t.line_1))
+        );
+
+    head = head
+        .child(zoom_group)
         .child(
             controls::button(
-                row().h(26.).px(10.).center(),
+                row().h(28.).px(10.).center().gap(5.).radius(radius::FULL),
                 "image-viewer-open",
                 language::desktop("Open in default app", "Abrir en la app predeterminada"),
                 t,
             )
+            .radius(radius::FULL)
+            .fill(t.overlay_hover)
+            .border(1., t.line_1)
             .on_press(open_externally)
+            .child(icon(&icons::EXTERNAL, 12.).color(t.ink_2))
             .child(
                 text(language::desktop("Open", "Abrir"))
-                    .font(type_::SMALL)
-                    .color(t.ink_2),
+                    .font(type_::MICRO)
+                    .color(t.ink_1)
+                    .nowrap(),
             ),
         )
         .child(
             controls::button(
-                row().size(26., 26.).center(),
+                row().size(28., 28.).center().radius(radius::FULL),
                 "image-viewer-close",
                 language::desktop("Close image viewer", "Cerrar visor de imágenes"),
                 t,
             )
+            .radius(radius::FULL)
+            .fill(t.overlay_hover)
+            .border(1., t.line_1)
             .on_press(|s: &mut State| s.viewer = None)
-            .child(icon(&icons::CLOSE, 14.).color(t.ink_2)),
+            .child(icon(&icons::CLOSE, 13.).color(t.ink_2)),
         );
 
     let mut canvas = el()
         .key("image-viewer-canvas")
         .w(canvas_w)
         .h(canvas_h)
+        .fill(t.surface_sunk)
         .clip_rounded(0.)
         .on_drag(move |s: &mut State, drag: &mut Drag, _tx: &mut Tx| {
             let Some(v) = s.viewer.as_mut() else {
@@ -725,43 +768,47 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> Option<El> {
             "Arrastra para mover · Rueda o +/− zoom · 0 ajustar · 1 real · O abrir · Esc cerrar",
         )
     };
-    canvas = canvas.child(
-        row()
-            .absolute(0., (canvas_h - 36.).max(0.))
-            .w(canvas_w)
-            .center()
-            .child(
-                row()
-                    .h(24.)
-                    .px(10.)
-                    .center()
-                    .radius(radius::FULL)
-                    .fill(Color::BLACK.alpha(0.62))
-                    .child(
-                        text(hint)
-                            .font(type_::MICRO)
-                            .color(Color::WHITE.alpha(0.85)),
-                    ),
-            ),
+    let footer = row()
+        .w_full()
+        .h(FOOTER_H)
+        .px(14.)
+        .center()
+        .fill(t.surface_float)
+        .border_sides([1., 0., 0., 0.], t.line_1)
+        .child(text(hint).font(type_::MICRO).color(t.ink_3).truncate());
+
+    let frame = Elevation::Modal.apply(
+        col()
+            .key("image-viewer-card")
+            .size(card_w, card_h)
+            .radius(radius::XL)
+            .border(1., t.line_2)
+            .clip_rounded(radius::XL)
+            .on_press(|_: &mut State| {})
+            .child(head)
+            .child(canvas)
+            .child(footer),
+        theme,
     );
 
-    let bg = if matches!(theme, Theme::Light) {
-        Color::BLACK.alpha(0.82)
+    let scrim_bg = if matches!(theme, Theme::Light) {
+        Color::BLACK.alpha(0.32)
     } else {
-        Color::BLACK.alpha(0.92)
+        Color::BLACK.alpha(0.62)
     };
 
     Some(
-        col()
+        row()
             .key("image-viewer-layer")
-            .absolute(0., 0.)
-            .size(width, height)
-            .fill(bg)
+            .absolute(0., TOP_CLEARANCE)
+            .size(width, scrim_h)
+            .center()
+            .fill(scrim_bg)
             .role("dialog")
             .label(language::desktop("Image viewer", "Visor de imágenes"))
+            .on_press(|s: &mut State| s.viewer = None)
             .modal_tx(false, |s: &mut State, _| s.viewer = None)
-            .child(head)
-            .child(canvas),
+            .child(frame),
     )
 }
 

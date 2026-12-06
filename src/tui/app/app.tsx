@@ -160,7 +160,7 @@ import { threadProtectionNotice, usageProtectionNotices } from "../model/usagepr
 import { agentThreads, compactPlanUsage, effectiveContextBreakdown, nativeSubagents, planUsageGauges, providerUsageLimitsFor, type SideTab } from "../model/sidepanel.js";
 import { useComposer } from "../features/composer/useComposer.js";
 import { useProviderCatalog } from "../features/pickers/useProviderCatalog.js";
-import { NO_PROJECT, useThreadCreation } from "./hooks/useThreadCreation.js";
+import { CREATING_DRAFT_KEY, NO_PROJECT, composerThreadIdFor, useThreadCreation } from "./hooks/useThreadCreation.js";
 import { useThreadExport } from "./hooks/useThreadExport.js";
 import { useStatsCard } from "./hooks/useStatsCard.js";
 import { useThreadOps, type RevertKind } from "./hooks/useThreadOps.js";
@@ -399,6 +399,12 @@ export function App({
   useEffect(() => {
     renderer?.setBackgroundColor(SURFACE.base);
   }, [renderer, themeName]);
+  // While drafting a new thread (`creating === true`), `openThreadId` stays
+  // pointed at the last thread so New Thread can inherit its project, model,
+  // and modes — but the composer draft and attachments must stay isolated
+  // under `CREATING_DRAFT_KEY` so nothing leaks from or into that thread.
+  const composerThreadId = composerThreadIdFor(creating, openThreadId);
+  const composerDraftKey = composerThreadId ?? CREATING_DRAFT_KEY;
   const {
     pendings,
     draft,
@@ -416,9 +422,9 @@ export function App({
     writePending,
     setPending,
     editDraftExternally,
-  } = useComposer(openThreadId, clipboard, toasts, setError, setFocus);
+  } = useComposer(composerThreadId, clipboard, toasts, setError, setFocus);
   /** Files and folders attached with the OS dialog: only on this machine's own server, whose agent can read their paths. */
-  const filePaths = useFileAttachments(openThreadId, toasts, !remote);
+  const filePaths = useFileAttachments(composerThreadId, toasts, !remote);
   /** Dedupes the "selection" event, which keeps firing while dragging and
       once more on release — only the settled, non-empty, changed text
       triggers a copy+toast. */
@@ -530,7 +536,7 @@ export function App({
     selected,
     creating,
     setError,
-    isRunning: () => sessionRunningRef.current,
+    isRunning: () => !creating && sessionRunningRef.current,
   });
   // -- research runs: one sidebar row and one view per run ---------------------
   const runView = useResearchRunView();
@@ -559,7 +565,7 @@ export function App({
     protectedText: filePaths.items.map((item) => item.label),
     disabled: editingExternally || !promptDirectory,
     onInput: setDraft,
-    restore: (text) => restoreDraft(openThreadId ?? "__creating__", text),
+    restore: (text) => restoreDraft(composerDraftKey, text),
     setError,
   });
 
@@ -1082,6 +1088,9 @@ export function App({
       remote,
       selected,
       pending,
+      attachedPaths: filePaths.items,
+      clearPaths: filePaths.clear,
+      restorePaths: filePaths.restore,
       shellProjects: shell.projects,
       creatingProjectId,
       creatingModelSelection,
@@ -1188,13 +1197,15 @@ export function App({
       // the window opens the close menu; a 3rd (in the menu) quits via the
       // confirm branch above. An empty prompt jumps straight to the menu.
       const shouldOpenMenu = registerCtrlCPress();
-      // The live key, not the open thread: while drafting with no open
-      // thread the prompt lives under "__creating__", and gating on a
-      // non-null thread would leave it (and its pending images) behind.
-      const liveKey = openThreadId ?? "__creating__";
+      // The live key, not the open thread: while drafting a new thread the
+      // prompt lives under `CREATING_DRAFT_KEY`, and gating on `openThreadId`
+      // would clear the last thread's draft instead of the new-thread one.
+      const liveKey = composerDraftKey;
       resetDraft(liveKey);
-      // The prompt's pasted images are part of it: clearing the text left the chips behind.
+      // The prompt's pasted images and attached paths are part of it: clearing
+      // the text left the chips behind.
       writePending(liveKey, []);
+      filePaths.clear(liveKey);
       if (draft.trim().length === 0 || shouldOpenMenu) {
         toasts.dismiss("ctrl-c");
         openQuitConfirm();
@@ -2840,7 +2851,7 @@ export function App({
     // `/protect` alone holds this thread by hand; it never reaches the thread as text, nor waits on a schedule.
     if (isProtectCommand(draft)) {
       if (schedule) { setError(t("queue.noProtect")); return; }
-      protectThread(() => resetDraft(openThreadId ?? "__creating__"));
+      protectThread(() => resetDraft(composerDraftKey));
       return;
     }
     const submit = (text: string) => {
@@ -2851,8 +2862,8 @@ export function App({
     if (interaction.isModeCommand(draft)) {
       // While a turn runs the mode is fixed, and the draft stays as it was rather than go out as text.
       if (interaction.refuseWhileRunning()) return;
-      // The composer's draft key (`useComposer`): the open thread's, or the one a first thread is drafted under.
-      resetDraft(openThreadId ?? "__creating__");
+      // The composer's draft key (`useComposer`): the open thread's, or `CREATING_DRAFT_KEY` while drafting a new thread.
+      resetDraft(composerDraftKey);
       const rest = interaction.takeCommand(draft);
       if (rest === null || rest.length === 0) return;
       submit(rest);
@@ -3297,7 +3308,7 @@ export function App({
             onFocus={() => setFocus("composer")}
             focused={composerFocused}
             placeholder={composerPlaceholder}
-            suggestion={suggestedPrompt}
+            suggestion={creating ? null : suggestedPrompt}
             model={model}
             accountLabel={accountLabel}
             modelColor={modelColor}
@@ -3308,15 +3319,15 @@ export function App({
             onAttachmentRemoved={detachImage}
                 onClaimPaste={claimPaste}
             submitVerb="sends"
-            running={sessionRunning}
-            waitingOutLimit={!sessionRunning && usageBanner.banner?.continueAt != null}
+            running={!creating && sessionRunning}
+            waitingOutLimit={!creating && !sessionRunning && usageBanner.banner?.continueAt != null}
             width={chatWidth}
             onModelClick={openModelPicker}
             onEffortClick={openEffortPicker}
             onPermissionClick={openPermissionPicker}
             onStopClick={interruptTurn}
             onQueue={() => {
-              if (!editingExternallyRef.current) send(draft, "queue");
+              if (!editingExternallyRef.current && !creating) send(draft, "queue");
             }}
             onAttachClick={attachPaths}
             pathAttachments={filePaths.items.map((item) => ({ id: item.path, label: item.label }))}
@@ -3329,9 +3340,9 @@ export function App({
             editingExternally={editingExternally}
             skills={pickerSkills}
             onSkillsOpen={refreshSkills}
-            contextUsage={contextUsageDisplay}
+            contextUsage={creating ? null : contextUsageDisplay}
             onContextUsageClick={() => toggleSideTab("context")}
-            backgroundSummary={backgroundSummaryLabel(background)}
+            backgroundSummary={creating ? null : backgroundSummaryLabel(background)}
             onBackgroundClick={() => toggleSideTab("background")}
             planUsage={planGauges}
             onPlanUsageClick={() => toggleSideTab("context")}

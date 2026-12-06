@@ -884,6 +884,42 @@ fn initial() -> State {
             s.pickers.edit.insert("with ");
             s.attach([paths[1].clone()]);
             s.pickers.edit.insert("and check alignment");
+        } else if tab.as_deref() == Some("viewer") {
+            let dir = std::env::temp_dir().join("moxen-viewer-preview");
+            let _ = std::fs::create_dir_all(&dir);
+            let p1 = dir.join("moxen-ui-showcase.png");
+            let p2 = dir.join("secondary-shot.png");
+            let mut raw1 = Vec::with_capacity(640 * 400 * 4);
+            for y in 0..400u32 {
+                for x in 0..640u32 {
+                    let r = 24u8.saturating_add((x * 60 / 640) as u8);
+                    let g = 34u8.saturating_add((y * 90 / 400) as u8);
+                    let b = 64u8.saturating_add(((x + y) * 110 / 1040) as u8);
+                    raw1.extend_from_slice(&[r, g, b, 255]);
+                }
+            }
+            let mut buf1 = std::io::Cursor::new(Vec::new());
+            moxen_agent_data::attachments::encode_png_for_tests(640, 400, &raw1, &mut buf1);
+            let _ = std::fs::write(&p1, buf1.into_inner());
+            let mut buf2 = std::io::Cursor::new(Vec::new());
+            let raw2: Vec<u8> = std::iter::repeat_n([48u8, 120, 96, 255], 320 * 200)
+                .flatten()
+                .collect();
+            moxen_agent_data::attachments::encode_png_for_tests(320, 200, &raw2, &mut buf2);
+            let _ = std::fs::write(&p2, buf2.into_inner());
+            s.viewer = image_viewer::ImageViewer::open(
+                vec![
+                    image_viewer::ViewedImage {
+                        label: "Desktop moxen-ui showcase (dark)".into(),
+                        source: image_viewer::ImageSource::File(p1),
+                    },
+                    image_viewer::ViewedImage {
+                        label: "Secondary preview".into(),
+                        source: image_viewer::ImageSource::File(p2),
+                    },
+                ],
+                0,
+            );
         }
     }
     if screen.as_deref() == Some("moxen-ui") {

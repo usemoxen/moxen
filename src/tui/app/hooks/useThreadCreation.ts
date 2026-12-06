@@ -8,7 +8,20 @@ import type { ImageAttachmentUpload } from "../../../core/attachments.js";
 import type { ClientApi } from "../../../server/api.js";
 import type { CommandOf } from "../../../server/protocol.js";
 import type { PickerName } from "../../features/pickers/pickerTypes.js";
+import { promptWithPaths, type PathAttachment } from "../../model/pathattachments.js";
 import { threadTitle } from "../utils.js";
+
+/** The composer draft key while drafting a new thread — never the last open thread's id. */
+export const CREATING_DRAFT_KEY = "__creating__";
+
+/**
+ * Resolves the active composer's thread id: `null` while drafting a new thread
+ * so `useComposer` and `useFileAttachments` isolate it under `CREATING_DRAFT_KEY`
+ * instead of sharing the previously open thread's draft or attachments.
+ */
+export function composerThreadIdFor(creating: boolean, openThreadId: string | null): string | null {
+  return creating ? null : openThreadId;
+}
 
 /** The draft's project when "No project" is picked: the server starts the thread in a scratch directory. */
 export const NO_PROJECT = "__no-project__";
@@ -56,6 +69,9 @@ export function useThreadCreation(params: {
   remote?: boolean;
   selected: ThreadEnvelope | null;
   pending: ImageAttachmentUpload[];
+  attachedPaths?: readonly PathAttachment[];
+  clearPaths?: (id: string) => void;
+  restorePaths?: (id: string, snapshot: readonly PathAttachment[]) => void;
   /** Brings an image over a limit under it as it is attached by `@path`. */
   prepareImage?: ImagePreparer;
   shellProjects: ProjectEnvelope[];
@@ -91,6 +107,9 @@ export function useThreadCreation(params: {
     remote = false,
     selected,
     pending,
+    attachedPaths = [],
+    clearPaths,
+    restorePaths,
     prepareImage,
     shellProjects,
     creatingProjectId,
@@ -127,9 +146,10 @@ export function useThreadCreation(params: {
     if (trimmed.length === 0) return;
     // Zero threads (fresh install): no source to inherit from — the picked
     // project/model/modes (or the workspace fallbacks below) are the whole
-    // selection.
+    // selection. The draft always lives under `CREATING_DRAFT_KEY`, never
+    // `source.id`, so the previously open thread keeps its own unsent draft.
     const source = selected;
-    const draftKey = source?.id ?? "__creating__";
+    const draftKey = CREATING_DRAFT_KEY;
     // The picked project wins over the source thread's — that is the whole
     // point of `creatingProjectId`. Without a resolvable project there is
     // nothing to create under.
@@ -138,17 +158,20 @@ export function useThreadCreation(params: {
       setError(t("thread.pickProject"));
       return;
     }
-    // Enter consumes the draft and pending images at once (single-flight, like
-    // `send`); every failure below puts both back.
+    // Enter consumes the draft, pending images, and attached paths at once
+    // (single-flight, like `send`); every failure below puts all of them back.
     const pendingAttachments = pending;
+    const pathsSnapshot = attachedPaths;
     resetDraft(draftKey);
     writePending(draftKey, []);
+    clearPaths?.(draftKey);
     const parsed = extractMentions(trimmed);
     void buildImageAttachments(parsed.paths, cwd ?? process.cwd(), prepareImage).then((built) => {
       if (built.error !== null) {
         setError(built.error.slice(0, 120));
         restoreUnsentDraft(draftKey, trimmed);
         restoreUnsentAttachments(draftKey, pendingAttachments);
+        restorePaths?.(draftKey, pathsSnapshot);
         return;
       }
       const threadId = crypto.randomUUID();
@@ -177,7 +200,7 @@ export function useThreadCreation(params: {
       const start = {
         type: "thread.turn.start",
         threadId,
-        message: { text: parsed.text, attachments: sentAttachments },
+        message: { text: promptWithPaths(parsed.text, pathsSnapshot), attachments: sentAttachments },
         ...schedule,
         ...(modelSelection === undefined ? {} : { modelSelection }),
         ...(oneOff === undefined ? {} : { interactionMode: oneOff }),
@@ -189,6 +212,7 @@ export function useThreadCreation(params: {
           setError(String(cause).slice(0, 120));
           restoreUnsentDraft(draftKey, trimmed);
           restoreUnsentAttachments(draftKey, pendingAttachments);
+          restorePaths?.(draftKey, pathsSnapshot);
           return;
         }
         // Opt in before the first prompt: the server only asks a listening
@@ -216,6 +240,7 @@ export function useThreadCreation(params: {
           // its images back there, not under the old draft.
           restoreUnsentDraft(threadId, trimmed);
           restoreUnsentAttachments(threadId, pendingAttachments);
+          restorePaths?.(threadId, pathsSnapshot);
         } finally {
           releaseOptIn();
         }

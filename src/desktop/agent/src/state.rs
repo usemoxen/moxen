@@ -94,6 +94,24 @@ impl StatusFilter {
     }
 }
 
+/// Which composer owns a stashed draft: the New Thread hero or an open thread.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum DraftKey {
+    NewThread,
+    Thread(ThreadId),
+    Row(String),
+}
+
+/// A composer's unsent text (including inline image pills) and attached files,
+/// preserved across thread switches so nothing is lost or leaked between
+/// threads and the New Thread screen.
+#[derive(Default)]
+pub struct SavedDraft {
+    pub edit: TextEdit,
+    pub attachments: Vec<PathBuf>,
+    pub image_pills: HashMap<PathBuf, usize>,
+}
+
 pub struct State {
     pub source: Box<dyn ThreadSource>,
     /// The settings window's own state.
@@ -145,6 +163,11 @@ pub struct State {
     /// 1-based `#N` tag assigned to each attached image inserted as an inline
     /// `Image #N` pill in the active composer (`[Image #N]` on the wire).
     pub image_pills: HashMap<PathBuf, usize>,
+    /// Which composer currently owns `attachments`, `image_pills`, and the
+    /// active `TextEdit` (`edit` for `NewThread`, `pickers.edit` for a thread).
+    pub draft_key: DraftKey,
+    /// Unsent drafts and attachments stashed for inactive threads / New Thread.
+    pub drafts: HashMap<DraftKey, SavedDraft>,
     /// Unified full-screen image viewer overlay, when open.
     pub viewer: Option<crate::image_viewer::ImageViewer>,
     /// Usage-limit banner keys dismissed per thread (cleared on the next reset).
@@ -291,6 +314,8 @@ impl State {
             edit: TextEdit::default(),
             attachments: Vec::new(),
             image_pills: HashMap::new(),
+            draft_key: DraftKey::NewThread,
+            drafts: HashMap::new(),
             viewer: None,
             dismissed_usage_limit: HashMap::new(),
             continue_modal: None,
@@ -475,12 +500,53 @@ impl State {
             .count()
     }
 
+    /// Stashes the active composer's text, attached files, and inline image
+    /// pills under `self.draft_key` and restores `next`'s saved draft (if any).
+    fn switch_draft_to(&mut self, next: DraftKey) {
+        if self.draft_key == next {
+            return;
+        }
+        self.sync_image_pills();
+        let prev = std::mem::replace(&mut self.draft_key, next.clone());
+        let prev_edit = match prev {
+            DraftKey::NewThread => std::mem::take(&mut self.edit),
+            DraftKey::Thread(_) | DraftKey::Row(_) => std::mem::take(&mut self.pickers.edit),
+        };
+        let prev_attachments = std::mem::take(&mut self.attachments);
+        let prev_pills = std::mem::take(&mut self.image_pills);
+        if !prev_edit.text.is_empty() || !prev_attachments.is_empty() || !prev_pills.is_empty() {
+            self.drafts.insert(
+                prev,
+                SavedDraft {
+                    edit: prev_edit,
+                    attachments: prev_attachments,
+                    image_pills: prev_pills,
+                },
+            );
+        } else {
+            self.drafts.remove(&prev);
+        }
+
+        let incoming = self.drafts.remove(&next).unwrap_or_default();
+        match next {
+            DraftKey::NewThread => self.edit = incoming.edit,
+            DraftKey::Thread(_) | DraftKey::Row(_) => self.pickers.edit = incoming.edit,
+        }
+        self.attachments = incoming.attachments;
+        self.image_pills = incoming.image_pills;
+    }
+
     /// Opens the thread a sidebar row, a search result or the new thread's
     /// recent list names: the row carries the source's own id.
     pub fn open_thread(&mut self, id: &str) {
+        let open = self.source.thread_of(id);
+        let next = open
+            .map(DraftKey::Thread)
+            .unwrap_or_else(|| DraftKey::Row(id.to_string()));
+        self.switch_draft_to(next);
         self.picker = None;
         self.selected = Some(id.into());
-        self.open = self.source.thread_of(id);
+        self.open = open;
         self.screen = Screen::Thread;
         self.stream = None;
         // The composer shows this thread's own mode, model, effort and
@@ -494,6 +560,7 @@ impl State {
     /// Opens a thread the source itself names: the palette's rows and the
     /// suggestions carry the source's own ids.
     pub fn open_server_thread(&mut self, id: ThreadId) {
+        self.switch_draft_to(DraftKey::Thread(id));
         self.picker = None;
         self.open = Some(id);
         self.screen = Screen::Thread;
@@ -537,8 +604,13 @@ impl State {
     }
 
     pub fn sync_image_pills(&mut self) -> bool {
+        let edit = if self.screen == Screen::Thread {
+            &self.pickers.edit
+        } else {
+            &self.edit
+        };
         crate::attachments_ui::sync_attachments_with_pills(
-            &[&self.edit, &self.pickers.edit],
+            &[edit],
             &mut self.attachments,
             &mut self.image_pills,
         )
@@ -601,8 +673,8 @@ impl State {
         if at < self.attachments.len() {
             let removed = self.attachments.remove(at);
             if self.image_pills.remove(&removed).is_some() {
-                crate::attachments_ui::remove_image_pill(&mut self.edit, &removed);
-                crate::attachments_ui::remove_image_pill(&mut self.pickers.edit, &removed);
+                let edit = self.active_edit_mut();
+                crate::attachments_ui::remove_image_pill(edit, &removed);
             }
             if self.viewer.as_ref().is_some_and(|v| {
                 v.current().is_some_and(|item| {
@@ -647,6 +719,7 @@ impl State {
     }
 
     pub fn new_thread(&mut self, tx: &mut Tx) {
+        self.switch_draft_to(DraftKey::NewThread);
         self.selected = None;
         self.open = None;
         self.screen = Screen::Work;

@@ -940,6 +940,20 @@ fn image_attachments_preview_above_prompt_wrap_past_five_and_open_lightbox() {
         rt.presented("image-viewer-layer").is_some(),
         "clicking a thumbnail opens the full-screen image viewer"
     );
+    let viewer_layer = rt.presented("image-viewer-layer").unwrap().0;
+    assert!(
+        viewer_layer[1] >= 44.,
+        "image viewer starts below the macOS titlebar so traffic lights stay clear (y={})",
+        viewer_layer[1]
+    );
+    let viewer_card = rt
+        .presented("image-viewer-card")
+        .expect("contained image viewer card")
+        .0;
+    assert!(
+        viewer_card[0] > 0. && viewer_card[1] > viewer_layer[1],
+        "image viewer card is contained with breathing room inside the overlay"
+    );
     assert_eq!(
         rt.state
             .viewer
@@ -1000,8 +1014,16 @@ fn image_attachments_preview_above_prompt_wrap_past_five_and_open_lightbox() {
     assert_eq!(rt.state.attachments.len(), 5);
     assert!(rt.state.viewer.is_none());
 
-    // New-thread composer also places attachments above the prompt.
+    // Switching to New Thread isolates its composer cleanly from thread 0's
+    // attachments; attaching an image there places it above the prompt, and
+    // switching back to thread 0 restores thread 0's five images intact.
     rt.update(|s, tx| s.new_thread(tx));
+    rt.frame(1. / 60.);
+    assert!(
+        rt.state.attachments.is_empty(),
+        "New Thread does not inherit thread 0's attachments"
+    );
+    rt.update(|s, _| s.attach([paths[0].clone()]));
     rt.frame(1. / 60.);
     let new_strip = rt
         .presented("attachments")
@@ -1011,6 +1033,20 @@ fn image_attachments_preview_above_prompt_wrap_past_five_and_open_lightbox() {
     assert!(
         new_strip[1] < new_message[1],
         "attachments sit above the prompt on new-thread composer too"
+    );
+    rt.update(|s, _| s.open_server_thread(0));
+    rt.frame(1. / 60.);
+    assert_eq!(
+        rt.state.attachments.len(),
+        5,
+        "returning to thread 0 restores its five attached images"
+    );
+    rt.update(|s, tx| s.new_thread(tx));
+    rt.frame(1. / 60.);
+    assert_eq!(
+        rt.state.attachments,
+        vec![paths[0].clone()],
+        "returning to New Thread restores its own attached image"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -1279,4 +1315,66 @@ fn usage_limit_banner_continues_at_reset_cancels_and_opens_continue_modal() {
         threads_before + 1,
         "confirming continues in a new thread"
     );
+}
+
+/// Switching between threads and New Thread keeps every target's prompt text,
+/// inline `Image #N` pills, and attached images isolated and intact.
+#[test]
+fn switching_threads_preserves_drafts_images_and_isolates_new_thread() {
+    let dir = std::env::temp_dir().join(format!(
+        "moxen-draft-preserve-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let img_a = dir.join("thread-a.png");
+    let img_new = dir.join("new-thread.png");
+    for (path, rgba) in [
+        (&img_a, [80u8, 140, 240, 255]),
+        (&img_new, [70, 200, 120, 255]),
+    ] {
+        let mut png = std::io::Cursor::new(Vec::new());
+        let raw: Vec<u8> = std::iter::repeat_n(rgba, 4 * 4).flatten().collect();
+        moxen_agent_data::attachments::encode_png_for_tests(4, 4, &raw, &mut png);
+        std::fs::write(path, png.into_inner()).unwrap();
+    }
+
+    let mut rt = app(1440.);
+    // Draft on New Thread first.
+    rt.update(|s, _| {
+        s.edit = rune::TextEdit::new("Fresh idea ");
+        s.attach([img_new.clone()]);
+    });
+    // Switch to thread 0 -> clean composer, attach thread A's image + text.
+    rt.update(|s, _| s.open_server_thread(0));
+    assert!(rt.state.pickers.edit.text.is_empty());
+    assert!(rt.state.attachments.is_empty());
+    rt.update(|s, _| {
+        s.pickers.edit = rune::TextEdit::new("Follow-up on thread 0 ");
+        s.attach([img_a.clone()]);
+    });
+    // Switch to thread 1 -> clean composer.
+    rt.update(|s, _| s.open_server_thread(1));
+    assert!(rt.state.pickers.edit.text.is_empty());
+    assert!(rt.state.attachments.is_empty());
+    // Switch back to thread 0 -> text, pill, and image all restored.
+    rt.update(|s, _| s.open_server_thread(0));
+    assert_eq!(rt.state.attachments, vec![img_a.clone()]);
+    assert_eq!(rt.state.image_pills.get(&img_a), Some(&1));
+    assert_eq!(
+        crate::attachments_ui::serialize_prompt_text(&rt.state.pickers.edit).trim(),
+        "Follow-up on thread 0 [Image #1]"
+    );
+    // Switch back to New Thread -> New Thread's text, pill, and image restored.
+    rt.update(|s, tx| s.new_thread(tx));
+    assert_eq!(rt.state.attachments, vec![img_new.clone()]);
+    assert_eq!(rt.state.image_pills.get(&img_new), Some(&1));
+    assert_eq!(
+        crate::attachments_ui::serialize_prompt_text(&rt.state.edit).trim(),
+        "Fresh idea [Image #1]"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
