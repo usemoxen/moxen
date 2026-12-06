@@ -13,6 +13,8 @@ import {
   chatgptHarnessConfigFor,
   compactionModeFor,
   compactLineFor,
+  contextNextAction,
+  contextNotificationsModeFor,
   driverProviders,
   handoffLineFor,
   handoffModeFor,
@@ -450,5 +452,48 @@ describe("the settings page", () => {
     const descriptor = settingDescriptor("longThreads.compactAt")!;
     for (const bad of ["5%", "2K", "soon"]) expect(() => parseSettingValue(descriptor, bad)).toThrow(/share of the window/);
     expect(parseSettingValue(descriptor, "24k")).toBe("24K");
+  });
+
+  it("resolves contextNotifications independently with default user", () => {
+    expect(contextNotificationsModeFor({})).toBe("user");
+    expect(contextNotificationsModeFor({ longThreads: { contextNotifications: "off" } })).toBe("off");
+    expect(contextNotificationsModeFor({ longThreads: { contextNotifications: "both" } })).toBe("both");
+    const loaded = normalizeConfig({ longThreads: { contextNotifications: "both" } });
+    expect(loaded.longThreads?.contextNotifications).toBe("both");
+  });
+
+  it.each([
+    {
+      name: "compaction before handoff",
+      config: { longThreads: { compaction: "auto", compactAt: "40%", handoff: "ask", handoffAt: "70%" } } as Config,
+      input: { instanceId: "claudeAgent", model: "claude-opus-5", maxTokens: 200_000 },
+      expected: { kind: "compact", manager: "moxen", mode: "auto", thresholdTokens: 80_000, notifyTokens: 80_000 },
+    },
+    {
+      name: "handoff before compaction",
+      config: { longThreads: { compaction: "ask", compactAt: "80%", handoff: "ask", handoffAt: "50%" } } as Config,
+      input: { instanceId: "claudeAgent", model: "claude-opus-5", maxTokens: 200_000 },
+      expected: { kind: "handoff", manager: "moxen", mode: "ask", thresholdTokens: 100_000, notifyTokens: 100_000 },
+    },
+    {
+      name: "handoff off with native Claude autoCompactThreshold",
+      config: { providers: { claude: { compaction: "provider", compactAt: "1M", handoff: "off", handoffAt: "40%" } } } as Config,
+      input: { instanceId: "claudeAgent", model: "claude-opus-5", maxTokens: 1_000_000, autoCompactThreshold: 967_000, compactsAutomatically: true },
+      expected: { kind: "compact", manager: "provider", mode: "auto", thresholdTokens: 967_000, notifyTokens: 967_000 },
+    },
+    {
+      name: "both off falls back to handoffAt for notifyTokens",
+      config: { longThreads: { compaction: "off", handoff: "off", handoffAt: "50%" } } as Config,
+      input: { instanceId: "claudeAgent", model: "claude-opus-5", maxTokens: 200_000 },
+      expected: { kind: "none", manager: "none", mode: "off", thresholdTokens: null, notifyTokens: 100_000 },
+    },
+    {
+      name: "delegated worker uses compaction instead of handoff",
+      config: { longThreads: { compaction: "ask", compactAt: "80%", handoff: "auto", handoffAt: "50%" } } as Config,
+      input: { instanceId: "claudeAgent", model: "claude-opus-5", maxTokens: 200_000, delegated: true },
+      expected: { kind: "compact", manager: "moxen", mode: "auto", thresholdTokens: 160_000, notifyTokens: 160_000 },
+    },
+  ])("contextNextAction: $name", ({ config, input, expected }) => {
+    expect(contextNextAction(config, input)).toEqual(expected);
   });
 });

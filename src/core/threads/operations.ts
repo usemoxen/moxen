@@ -54,6 +54,7 @@ import { createScratchDir, ensureScratchProject, scratchDirFor, scratchRoot } fr
 import { resolveWorkspace } from "../projects/workspace.js";
 import type {
   CliConfig,
+  ContextNotificationsMode,
   EffectiveThreadEnvMode,
   InteractionMode,
   ModelSelection,
@@ -128,7 +129,7 @@ import { parseScheduledTime } from "./scheduledtime.js";
 import { GATED_REQUEST_PREFIX, QUEUE_ADMISSION_LOCK, conditionBlockers, hasSnoozeConditions, isTransferDestinationRequestId, isTransferLanded, isTransferredTurn, queueAdmission, queueDelegationAdmission, parseQueuePolicy, providerExhausted, resolveQueueResetConditions, snoozeActive, transferDestinationRequestId, transferRequestId, type QueueCondition, type QueuePolicy, type QueueRow, type WorkQueueEntry } from "./queue.js";
 import { prepareHandoff, continuedTitle } from "./handoff.js";
 import { isMaintenanceTurn } from "./maintenance.js";
-import { COMPACTED_CONTINUE_PROMPT, COMPACT_PROMPT, planLongThreadAction, type LongThreadAction, type LongThreadSnapshot } from "./longthreads.js";
+import { COMPACTED_CONTINUE_PROMPT, COMPACT_PROMPT, contextNotificationsModeFor, planLongThreadAction, type LongThreadAction, type LongThreadSnapshot } from "./longthreads.js";
 import { reportHeadline, reviewFactsOf, taskNotificationText, type BackgroundWorkNote, type ReviewFacts, type TaskNotification } from "./notify.js";
 import { REVIEW_HANDOFF_INSTRUCTION, legacyReviewFacts, outcomeFromRow, outcomeFromTurns, reviewFactsFor, storedOutcome, type ReviewOutcome } from "./reviewtask.js";
 import { delegationSettleGeneration, markDelegationNoticeReported } from "./delegationnotice.js";
@@ -182,6 +183,11 @@ export interface OperationContext {
    * sees the new value; contexts without one use their config snapshot.
    */
   readonly usageProtectionMode?: () => Promise<CliConfig["usageProtection"] | undefined>;
+  /**
+   * The current context-notifications mode, reloaded at dispatch independently
+   * of `usageProtection`. Contexts without one read their config snapshot.
+   */
+  readonly contextNotificationsMode?: () => Promise<ContextNotificationsMode | undefined>;
   /** The driver for a model-selection instance id, shared per context. */
   readonly driverFor: (instanceId: string) => TurnDriver;
   /**
@@ -325,6 +331,11 @@ async function composeTurnPrompt(
 /** The live mode reader for a dispatch, falling back to the context's snapshot. */
 function liveUsageMode(ctx: OperationContext): () => Promise<CliConfig["usageProtection"] | undefined> {
   return ctx.usageProtectionMode ?? (async () => ctx.config.usageProtection);
+}
+
+/** The live context-notifications mode reader for a dispatch, falling back to the context's snapshot. */
+function liveContextMode(ctx: OperationContext): () => Promise<ContextNotificationsMode | undefined> {
+  return ctx.contextNotificationsMode ?? (async () => contextNotificationsModeFor(ctx.config));
 }
 
 /** What to record once the provider answered a prompt the notice blocks were sent with. */
@@ -740,6 +751,7 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
     const selection = turn.modelSelection ?? thread.modelSelection;
     const turnThread: StoredThread = { ...thread, modelSelection: selection, interactionMode: turn.interactionMode };
     const mode = liveUsageMode(ctx);
+    const contextMode = liveContextMode(ctx);
     let driver: TurnDriver;
     let setup: Awaited<ReturnType<typeof sessionSetup>>;
     try {
@@ -748,7 +760,7 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
       // same provider conversation with the request-scoped submission tool.
       if (turn.queue?.summaryFor && driver.stopSession) await Effect.runPromise(driver.stopSession(threadId));
       setup = await sessionSetup(ctx, turnThread, selection.instanceId, turn.id);
-      await ensureDriverSession(driver, turnThread, { modelSelection: selection, config: ctx.config, ...sessionStart(setup), ...longThreadHook(ctx, threadId), ...usageLimitHook(ctx, threadId, selection.instanceId), usageNoticeMode: mode });
+      await ensureDriverSession(driver, turnThread, { modelSelection: selection, config: ctx.config, ...sessionStart(setup), ...longThreadHook(ctx, threadId), ...usageLimitHook(ctx, threadId, selection.instanceId), usageNoticeMode: mode, contextNoticeMode: contextMode });
       await driver.updateMcpServers?.(threadId, setup.mcpServers).catch(() => undefined);
       // Config or rule files changed while the session sat idle: a live session
       // takes them now, like a fresh send does — never a reason to fail the resume.
@@ -783,7 +795,7 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
     try {
       notice = await dispatchThreadNotices({
         store, driver, threadId, instanceId: selection.instanceId,
-        provenance: turnProvenance(messages, turn), kind: turnKind(messages, turn, selection.instanceId), trigger: "dispatch", mode,
+        provenance: turnProvenance(messages, turn), kind: turnKind(messages, turn, selection.instanceId), trigger: "dispatch", mode, contextMode,
       });
     } catch (cause) {
       const error = cause instanceof Error ? cause.message : String(cause);
@@ -814,6 +826,7 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
       revalidateNotice: notice.revalidate,
       ...(steps.length > 0 && !isCompactCommand(message.text) ? { afterAnswer: async () => void (await Promise.all(steps.map((step) => step()))) } : {}),
       usageNoticeMode: mode,
+      contextNoticeMode: contextMode,
       ...(setup.fresh ? { freshConversation: true } : {}),
       interactionMode: turn.interactionMode,
       ...(images.length > 0 ? { images } : {}),
@@ -4777,6 +4790,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
     throw error;
   }
   const mode = liveUsageMode(ctx);
+  const contextMode = liveContextMode(ctx);
   const uploads = input.attachments ?? [];
   if (sent.delivery === "steered" || sent.delivery === "injected") {
     // Drivers that cannot take images mid-turn still get them named in the text.
@@ -4785,7 +4799,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
     // acceptance boundary; the reservation commits only once the steer lands.
     const notice = await dispatchThreadNotices({
       store, driver, threadId: thread.id, instanceId: sendSelection.instanceId,
-      provenance: automatic ? "automatic" : "explicit", kind: control ? "control" : "message", trigger: "dispatch", mode,
+      provenance: automatic ? "automatic" : "explicit", kind: control ? "control" : "message", trigger: "dispatch", mode, contextMode,
     });
     const recordSteer = (kind: "steer.accepted" | "steer.confirmed") => store.appendLedger(thread.id, "activity", {
       id: store.newId(), threadId: thread.id, turnId: sent.turn.id, kind, summary: "", payload: { messageId: sent.messageId }, createdAt: store.nowIso(),
@@ -4853,7 +4867,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
   let startFailure: unknown = null;
   try {
     setup = await sessionSetup(ctx, turnThread, turnModel.instanceId, sent.turn.id);
-    await ensureDriverSession(driver, turnThread, { modelSelection: turnModel, config: ctx.config, ...sessionStart(setup), ...longThreadHook(ctx, sent.thread.id), ...usageLimitHook(ctx, sent.thread.id, turnModel.instanceId), usageNoticeMode: mode });
+    await ensureDriverSession(driver, turnThread, { modelSelection: turnModel, config: ctx.config, ...sessionStart(setup), ...longThreadHook(ctx, sent.thread.id), ...usageLimitHook(ctx, sent.thread.id, turnModel.instanceId), usageNoticeMode: mode, contextNoticeMode: contextMode });
   } catch (cause) {
     startFailure = cause;
   }
@@ -4898,6 +4912,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
       interactionMode: sent.turn.interactionMode,
       workingDirectory: sent.thread.env.path,
       usageNoticeMode: mode,
+      contextNoticeMode: contextMode,
       ...(onEvent ? { onEvent } : {}),
       ...usageLimitHook(ctx, thread.id, turnModel.instanceId),
       ...longThreadHook(ctx, thread.id),
@@ -4925,7 +4940,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
     // prompt, with provenance decided from the send's own automatic/control flags.
     notice = await dispatchThreadNotices({
       store, driver, threadId: sent.thread.id, instanceId: turnModel.instanceId,
-      provenance: automatic ? "automatic" : "explicit", kind: control ? "control" : "message", trigger: "dispatch", mode,
+      provenance: automatic ? "automatic" : "explicit", kind: control ? "control" : "message", trigger: "dispatch", mode, contextMode,
     });
     run = executeTurn({
       store,
@@ -4947,6 +4962,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
       interactionMode: sent.turn.interactionMode,
       workingDirectory: sent.thread.env.path,
       usageNoticeMode: mode,
+      contextNoticeMode: contextMode,
       ...(onEvent ? { onEvent } : {}),
       ...usageLimitHook(ctx, thread.id, turnModel.instanceId),
       // Per turn, with its own id: a queued turn this one promotes settles

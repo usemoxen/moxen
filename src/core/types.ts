@@ -151,7 +151,11 @@ export interface UiConfig {
 }
 
 /** The global hand-off and compaction lines; each provider's tab can override them. The older `ui.autoHandoff*` keys are read where these are unset. */
+export type ContextNotificationsMode = "off" | "user" | "both";
+
 export interface LongThreadsConfig {
+  /** Who is notified when a thread's context nears compaction or hand-off. Default: "user". */
+  contextNotifications?: ContextNotificationsMode;
   handoff?: "off" | "ask" | "auto";
   /** Who compacts on every provider whose tab leaves its Compaction unset: the provider itself, Moxen asking first, Moxen on its own, or nobody. */
   compaction?: "provider" | "ask" | "auto" | "off";

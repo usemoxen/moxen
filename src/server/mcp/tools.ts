@@ -306,7 +306,8 @@ export const MOXEN_TOOLS: readonly McpTool[] = [
       "It also returns what fills the window by category and the heaviest tools, as the user's context panel shows them, where the provider reports them; a provider that reports totals only says so instead of having shares guessed. " +
       "And it returns what the thread has cost, by model: an API-equivalent price of the tokens, not what a subscription is charged, with unpriced turns said plainly rather than counted as zero. " +
       "Pass taskId to read the same for a task you delegated (the same access rule as task_status, and only while that thread still exists in your project). " +
-      "Use it before deciding to compact or hand off instead of guessing. With no taskId it is always your own thread.",
+      "It also reports what happens next as context grows (native compaction, Moxen compaction, handoff, or manual) and at what token count. " +
+      "Use it to understand how much room you have; a high percentage is not by itself a reason to hand off. With no taskId it is always your own thread.",
     inputSchema: {
       type: "object",
       properties: {
@@ -523,7 +524,7 @@ export const MOXEN_TOOLS: readonly McpTool[] = [
   {
     name: "thread_continue",
     description:
-      "Continue your own thread in a new thread when it is getting long (check context_usage first): the new thread opens with the handoff summary you write, replacing the generated record, and runs your first message once this thread has nothing running or queued. " +
+      "Continue your own thread in a new thread when the user asks to hand off (do not start a handoff on your own because context looks high — let Moxen manage compaction and automatic handoff): the new thread opens with the handoff summary you write, replacing the generated record, and runs your first message once this thread has nothing running or queued. " +
       "Your delegated tasks move to the new thread and report there; pass provider/model/effort to run the new thread on another model (tasks keep their own). " +
       "Rules: only your own top-level thread (it takes no thread id, so a parent or any other thread is unreachable; a delegated task is refused: finish with a report and let the thread that delegated it decide); at most 3 continuations in a row with no user message between them (a repeat is refused: ask the user); not for research runs. " +
       "After it returns, end your turn promptly with a brief closing message and start no new work: the new thread waits until this thread has nothing running or queued.",
@@ -2175,6 +2176,14 @@ async function contextUsageTool(api: ClientApi, parentThreadId: string, args: Re
     .filter((line): line is string => line !== null)
     .join(" ");
 
+  const nextAction = context.nextAction === undefined ? undefined : {
+    kind: context.nextAction.kind,
+    manager: context.nextAction.manager,
+    mode: context.nextAction.mode,
+    thresholdTokens: context.nextAction.thresholdTokens,
+    note: contextNextActionNote(context.nextAction),
+  };
+
   return {
     ...(taskId === undefined ? {} : { taskId }),
     threadId: context.threadId,
@@ -2189,6 +2198,7 @@ async function contextUsageTool(api: ClientApi, parentThreadId: string, args: Re
             takenAt: reading.takenAt,
             current: !reading.compactedSince,
           },
+    ...(nextAction === undefined ? {} : { nextAction }),
     categories: categories.map((category) => ({ name: category.name, tokens: category.tokens, kind: category.kind })),
     heaviestTools: (breakdown?.tools ?? []).map((tool) => ({ name: tool.name, tokens: tool.tokens })),
     cost: {
@@ -2214,6 +2224,37 @@ async function contextUsageTool(api: ClientApi, parentThreadId: string, args: Re
     ...(breakdownNote === null ? {} : { breakdownNote }),
     costNote,
   };
+}
+
+function contextNextActionNote(action: {
+  readonly kind: "compact" | "handoff" | "none";
+  readonly manager: "provider" | "moxen" | "none";
+  readonly mode: "auto" | "ask" | "off";
+  readonly thresholdTokens: number | null;
+}): string {
+  const at = action.thresholdTokens === null ? null : `${action.thresholdTokens.toLocaleString("en-US")} tokens`;
+  if (action.kind === "compact") {
+    if (action.manager === "provider") {
+      return at === null
+        ? "Compaction is next (provider automatic near the model limit); keep working in this thread."
+        : `Compaction is next (provider automatic at ${at}); keep working in this thread.`;
+    }
+    const mode = action.mode === "ask" ? "Moxen asks" : "Moxen automatic";
+    return at === null
+      ? `Compaction is next (${mode}); keep working in this thread.`
+      : `Compaction is next (${mode} at ${at}); keep working in this thread.`;
+  }
+  if (action.kind === "handoff") {
+    if (action.mode === "auto") {
+      return at === null
+        ? "Automatic handoff is next; keep working in this thread and let Moxen manage it."
+        : `Automatic handoff is next at ${at}; keep working in this thread and let Moxen manage it.`;
+    }
+    return at === null
+      ? "Moxen will ask the user about handoff; keep working in this thread unless the user asks to hand off."
+      : `Moxen will ask the user about handoff at ${at}; keep working in this thread unless the user asks to hand off.`;
+  }
+  return "Automatic compaction and handoff are off. Keep working in this thread; only hand off if the user asks, or tell the user if you cannot safely continue.";
 }
 
 /**

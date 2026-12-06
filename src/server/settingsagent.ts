@@ -82,6 +82,7 @@ const GLOBAL_KEYS = [
   "memoryEmbeddings",
   "memoryEmbeddingLoading",
   "longThreads.handoff",
+  "longThreads.contextNotifications",
   "longThreads.handoffAt",
   "longThreads.compaction",
   "longThreads.compactAt",

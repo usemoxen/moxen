@@ -158,8 +158,10 @@ describe("the model-facing usage notice", () => {
     expect(MESSAGES_GUIDANCE).toContain(`<${CONTEXT_NOTICE_TAG}>`);
     const text = buildRuntimeInstructions({ instanceId: "claudeAgent", env: { mode: "local", path: "/w", branch: null } });
     expect(text).toContain(`<${USAGE_NOTICE_TAG}>: a runtime warning from Moxen`);
-    expect(text).toContain(`<${CONTEXT_NOTICE_TAG}>: a runtime warning from Moxen`);
-    // Both warnings ask the same thing of an automatic message.
+    expect(text).toContain(`<${CONTEXT_NOTICE_TAG}>: an informational runtime notice from Moxen`);
+    expect(text).toContain("A high percentage or a context notification is not a reason to hand off.");
+    expect(text).toContain("Don't start a handoff unless the user asks.");
+    // The usage warning keeps its explicit-user authorization rule.
     expect(text).toContain("Only an actual message from the user explicitly authorizes continuing");
     // Claude's hook is a real runtime channel; the instructions say where both warnings land.
     expect(text).toContain("Claude Code injects the <moxen-usage-notice> and <moxen-context-notice> warnings outside your user turns");

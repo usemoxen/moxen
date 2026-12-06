@@ -460,12 +460,11 @@ export function resetChatGptContextWindowsForTests(): void {
 }
 
 /**
- * Where a Harness thread on "ask" is offered compaction: the threshold its
- * loop would use (profile, model, tab, window), as tokens. Null when it does
- * not ask (its profile decides, or compaction is automatic or off), or the
- * window is unknown, so no line can be placed.
+ * Where a Harness thread compacts: the threshold its loop uses (profile,
+ * model, tab, window), as tokens. With `askOnly`, returns null unless the
+ * setting is "ask".
  */
-export function harnessAskLine(config: HarnessProviderConfig | undefined, instanceId: string, modelId: string): { readonly tokens: number } | null {
+export function harnessCompactLine(config: HarnessProviderConfig | undefined, instanceId: string, modelId: string, askOnly = false): { readonly tokens: number } | null {
   let target: ResolvedHarnessTarget;
   try {
     target = resolveHarnessTarget(config, instanceId, modelId);
@@ -473,16 +472,27 @@ export function harnessAskLine(config: HarnessProviderConfig | undefined, instan
     return null;
   }
   const settings = resolveCompactionSettings(config, target.profile, target.model.id);
-  if (!settings.ask) return null;
+  if (askOnly && !settings.ask) return null;
   const tokens = autoCompactThreshold(target.model.contextWindow, settings);
   return tokens === null ? null : { tokens };
 }
 
 /**
- * Where a Sign in with ChatGPT thread on "ask" is offered compaction: the same
- * loop threshold `HarnessDriver` uses for its synthesized ChatGPT target.
+ * Where a Harness thread on "ask" is offered compaction: the threshold its
+ * loop would use (profile, model, tab, window), as tokens. Null when it does
+ * not ask (its profile decides, or compaction is automatic or off), or the
+ * window is unknown, so no line can be placed.
  */
-export function chatgptAskLine(config: HarnessProviderConfig | undefined, modelId: string, instanceId?: string): { readonly tokens: number } | null {
+export function harnessAskLine(config: HarnessProviderConfig | undefined, instanceId: string, modelId: string): { readonly tokens: number } | null {
+  return harnessCompactLine(config, instanceId, modelId, true);
+}
+
+/**
+ * Where a Sign in with ChatGPT thread compacts: the same loop threshold
+ * `HarnessDriver` uses for its synthesized ChatGPT target. With `askOnly`,
+ * returns null unless the setting is "ask".
+ */
+export function chatgptCompactLine(config: HarnessProviderConfig | undefined, modelId: string, instanceId?: string, askOnly = false): { readonly tokens: number } | null {
   const parsed = instanceId ? parseAccountInstanceId(instanceId) : null;
   const accountId = parsed?.kind === "chatgpt" ? parsed.accountId : undefined;
   const contextWindow = chatgptContextWindowFor(modelId, accountId);
@@ -493,7 +503,15 @@ export function chatgptAskLine(config: HarnessProviderConfig | undefined, modelI
     models: [{ id: modelId, contextWindow }],
   };
   const settings = resolveCompactionSettings(config, profile, modelId);
-  if (!settings.ask) return null;
+  if (askOnly && !settings.ask) return null;
   const tokens = autoCompactThreshold(contextWindow, settings);
   return tokens === null ? null : { tokens };
+}
+
+/**
+ * Where a Sign in with ChatGPT thread on "ask" is offered compaction: the same
+ * loop threshold `HarnessDriver` uses for its synthesized ChatGPT target.
+ */
+export function chatgptAskLine(config: HarnessProviderConfig | undefined, modelId: string, instanceId?: string): { readonly tokens: number } | null {
+  return chatgptCompactLine(config, modelId, instanceId, true);
 }

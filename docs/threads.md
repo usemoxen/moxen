@@ -487,28 +487,28 @@ also warns the model; the earlier, user-only behaviour has its own
 `notify-user` value (Notify (you only)). `off` and `auto` are unchanged: a
 config that said either still means the same thing.
 
-The same mode decides the context warning: a thread whose own recorded
-context reading — the same one the `context_usage` tool answers with — crosses
-its effective Hand off at line (the model's own size, then its provider's tab,
-then the global setting) is told the same way. Delegated workers are warned
-like top-level threads, because an agent that keeps picking up work is the one
-that fills its window. On `notify-user` the crossing is recorded without ever
-telling the model; the card the person sees is the Ask hand-off card, unchanged.
-On `notify` the model also receives a `<moxen-context-notice>` block: finish or
-leave safe only the work in progress, acknowledge delegated-task completions,
-background notices and other automatic messages without doing work or issuing
-tools, and wait for the actual user to explicitly say to continue. The block
-rides the same provider channels as the usage warning (the table above), never
-spins up a provider turn of its own, and never appears in the visible
-transcript; the runtime instructions state its contract at startup. `auto`
-keeps the existing hand-off path as its answer to a full context, and `off`
-disables the warning. One warning is raised per crossing: a fresh context or a
-compaction that takes the reading below the line clears the record, and a later
-crossing warns again. A continuation's fresh context carries no warning
-forward. An explicit message from the user ends the wait for the current
-warning only; the next crossing warns again. Where both warnings wait on one
-thread, the usage warning owns the provider's slot and the context warning
-stands down until that wait ends.
+Context notifications are separate from `usageProtection`, under
+`longThreads.contextNotifications` (`off`, `user`, `both`; default `user`,
+shown next to **Hand off** under **Long threads**). Turning `usageProtection`
+off or setting it to `auto` does not silence context notifications. A thread's
+recorded context reading — the same one the `context_usage` tool answers with —
+is evaluated against its effective long-thread policy (`contextNextAction`):
+when compaction comes before hand-off (or hand-off is off while compaction is
+active), the active threshold is the compaction line and the notice tells the
+user and model that compaction is next and to keep working in this thread;
+otherwise it triggers at the hand-off line. On `off`, no context notifications
+are shown to the user or sent to the model (automatic compaction and hand-off
+still run on their own). On `user` (You only), Moxen shows the notice in the UI
+without telling the model. On `both` (You and the model), the running model
+also receives an informational `<moxen-context-notice>` block once per crossing
+through the same provider channels as the usage warning (never spinning up a
+provider turn of its own and never appearing in the visible transcript). Unlike
+the account usage warning, a context notification does not tell the model to
+stop and wait or freeze automatic messages: it disarms once delivered, clears
+when a fresh context or compaction takes the reading below the line, and is
+never carried forward into a continuation. Where a usage warning is waiting on
+the same thread, the usage warning owns the provider's slot and the context
+notice stands down.
 
 The server checks every two seconds, sharing one candidate snapshot with the work
 queue: running or queued turns, usage holds and active overrides. A startup scan
@@ -1966,6 +1966,7 @@ has the same "Long threads" group, and the global Long threads tab holds the def
 | Compact at | `providers.<kind>.compactAt`, default `longThreads.compactAt` | a line |
 | Kept word for word | `providers.harness.keepRecentTokens` | tokens (Harness only) |
 | Hand off | `providers.<kind>.handoff`, default `longThreads.handoff` | `ask`, `auto`, `off` |
+| Context notifications | `longThreads.contextNotifications` | `off`, `user` (default), `both` |
 | Hand off at | `providers.<kind>.handoffAt`, default `longThreads.handoffAt` | a line |
 | Per model | `providers.<kind>.handoffModels`, `autoHandoffModels`, `compactionModels`, `compactAtModels` | `model=choice` or `model=tokens` pairs |
 
@@ -1987,11 +1988,15 @@ so a thread no client has open is looked after too.
 **Reading the number.** The composer shows the thread's latest context
 reading: tokens used, window size and the share of it. An agent sees the same
 figure with the `context_usage` tool (on the `moxen` server, a delegated task
-included), which returns those totals and when the reading was taken, never an
-estimate. A thread with no reading yet is told so; a reading from before a
-compaction comes back marked not current, with its time, rather than passed off
-as the figure now. An agent told to hand off at a size can therefore measure
-instead of guessing.
+included), which returns those totals, when the reading was taken (never an
+estimate), and `nextAction` — what happens next as context grows (provider
+native compaction, Moxen compaction, hand-off, or manual) and at what token
+count (including Claude Code's reported `autoCompactThreshold` when native
+compaction is active). A thread with no reading yet is told so; a reading from
+before a compaction comes back marked not current, with its time, rather than
+passed off as the figure now. A high percentage or context notification is not
+a reason for an agent to hand off on its own: Moxen or the user decides whether
+the thread ends.
 
 **What it costs.** The context panel shows the thread's cost beside the size
 reading, and the same cost is in `context_usage` and in the `thread.context`

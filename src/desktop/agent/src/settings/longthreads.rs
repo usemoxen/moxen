@@ -24,8 +24,9 @@ use super::{Ui, render};
 /// honest about where a fixed size falls.
 const EXAMPLE_WINDOW: f64 = 200_000.;
 
-/// The four settings the page is about, in the order the cards show them.
+/// The settings the page is about, in the order the cards show them.
 const HANDOFF: &str = "longThreads.handoff";
+const CONTEXT_NOTIFICATIONS: &str = "longThreads.contextNotifications";
 const HANDOFF_AT: &str = "longThreads.handoffAt";
 const COMPACTION: &str = "longThreads.compaction";
 const COMPACT_AT: &str = "longThreads.compactAt";
@@ -51,6 +52,13 @@ pub fn view(
                 language::desktop(
                     "Move to a fresh thread opened with a summary",
                     "Pasa a un hilo nuevo que empieza con un resumen",
+                ),
+            ),
+            (
+                CONTEXT_NOTIFICATIONS,
+                language::desktop(
+                    "Notify when a thread nears compaction or hand off",
+                    "Avisa cuando un hilo se acerca a compactar o traspasar",
                 ),
             ),
             (
@@ -95,7 +103,16 @@ pub fn view(
     // setting) still gets its row, under the cards.
     let rest: Vec<&SettingView> = super::pages::page_rows(snapshot, "long-threads")
         .into_iter()
-        .filter(|v| ![HANDOFF, HANDOFF_AT, COMPACTION, COMPACT_AT].contains(&v.key.as_str()))
+        .filter(|v| {
+            ![
+                HANDOFF,
+                CONTEXT_NOTIFICATIONS,
+                HANDOFF_AT,
+                COMPACTION,
+                COMPACT_AT,
+            ]
+            .contains(&v.key.as_str())
+        })
         .collect();
     if !rest.is_empty() {
         let mut rows = vec![];

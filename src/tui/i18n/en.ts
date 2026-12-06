@@ -929,6 +929,8 @@ export const en = {
   "ctx.handingOffOnce": "  Handing off once: {blockers}",
   "ctx.waitingFor": "  Waiting for: {blockers}",
   "ctx.compactingOnce": "  Compacting once: {blockers}",
+  "ctx.compactionNext": "  Compaction is next; keep working in this thread",
+  "ctx.manualHandoff": "  Automatic compaction and hand off are off: keep working or hand off manually",
   "search.more": " (+{count})",
   "chars": "{count} chars",
   "panel.hide": "Hide {name} panel",

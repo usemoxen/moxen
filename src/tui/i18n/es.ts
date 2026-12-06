@@ -923,6 +923,8 @@ export const es: Catalog = {
   "ctx.handingOffOnce": "  Pasará a otro hilo cuando: {blockers}",
   "ctx.waitingFor": "  Esperando a: {blockers}",
   "ctx.compactingOnce": "  Se compactará cuando: {blockers}",
+  "ctx.compactionNext": "  La compactación va después; sigue trabajando en este hilo",
+  "ctx.manualHandoff": "  La compactación y el traspaso automáticos están apagados: sigue trabajando o traspasa a mano",
   "search.more": " (+{count})",
   "chars": "{count} caracteres",
   "panel.hide": "Ocultar el panel {name}",

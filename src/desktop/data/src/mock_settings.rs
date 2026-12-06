@@ -84,6 +84,11 @@ pub fn snapshot_fixture() -> Snapshot {
                 "section": "long-threads", "kind": {"type": "enum", "choices": [
                     {"value": "ask", "label": "Ask"}, {"value": "auto", "label": "Automatic"}, {"value": "off", "label": "Off"}]}},
              "explicit": false, "effective": {"value": "ask", "label": "Ask"}},
+            {"descriptor": {"key": "longThreads.contextNotifications", "label": "Context notifications",
+                "description": "Notify when a thread's context reaches its next compaction or hand off threshold.",
+                "section": "long-threads", "defaultValue": "user", "kind": {"type": "enum", "choices": [
+                    {"value": "off", "label": "Off"}, {"value": "user", "label": "You only"}, {"value": "both", "label": "You and the model"}]}},
+             "value": "user", "explicit": false},
             {"descriptor": {"key": "longThreads.compaction", "label": "Compaction",
                 "description": "Who compacts a thread as it fills.",
                 "section": "long-threads", "appliesAt": "server-restart", "kind": {"type": "enum", "choices": [

@@ -92,7 +92,7 @@ import { bootLoadingStage, isBootReady } from "../model/readiness.js";
 import { HoverButton } from "../ui/hoverbutton.js";
 import { openExternal } from "../../core/infra/platformOpen.js";
 import { formatDuration } from "../model/turns.js";
-import { autoHandoffState, compactsFirst, lineInput, longThreadPolicy, type LongThreadConfig } from "../model/autohandoff.js";
+import { autoHandoffState, compactsFirst, contextNextAction, contextNotificationsModeFor, lineInput, longThreadPolicy, type LongThreadConfig } from "../model/autohandoff.js";
 import { handOffTarget, openRequestPrompt, requestNoun } from "../model/gitpanel.js";
 import { renderMessage } from "../model/message.js";
 import { copiedAttachments, copiedToast, copyPrompt, matchCopy, uniqueName } from "../model/copystash.js";
@@ -1672,6 +1672,17 @@ export function App({
       : { key: resumeKey, usedTokens: threadState.contextUsage?.usedTokens ?? 0 };
   /** Past its hand-off line the thread should move to a fresh one (MXN-22); the same rule the server acts on (`longThreadPolicy`). */
   const longThread = longThreadPolicy(longThreadConfig, effectiveModelSelection?.instanceId, effectiveModelSelection?.model);
+  const contextNotifications = contextNotificationsModeFor(longThreadConfig);
+  const contextNext =
+    creating || openThreadId === null
+      ? null
+      : contextNextAction(longThreadConfig, {
+          instanceId: effectiveModelSelection?.instanceId,
+          model: effectiveModelSelection?.model,
+          maxTokens: threadState.contextUsage?.maxTokens ?? null,
+          autoCompactThreshold: threadState.contextUsage?.autoCompactThreshold ?? null,
+          compactsAutomatically: threadState.contextUsage?.compactsAutomatically ?? null,
+        });
   const handoffState =
     creating || openThreadId === null
       ? null
@@ -1708,6 +1719,8 @@ export function App({
   const [dismissedCompactKey, setDismissedCompactKey] = useState<string | null>(null);
   const handoffKey = openThreadId === null ? null : `handoff:${openThreadId}`;
   const [dismissedHandoffKey, setDismissedHandoffKey] = useState<string | null>(null);
+  const infoContextKey = openThreadId === null ? null : `context-info:${openThreadId}`;
+  const [dismissedInfoContextKey, setDismissedInfoContextKey] = useState<string | null>(null);
   // "Automatic" is the server's to do (`actOnLongThread`, after every turn), so a thread no client has open is
   // handed off or compacted too. What is left here is following an automatic hand-off of the thread on screen.
   const followedSince = useRef<{ threadId: string | null; since: string }>({ threadId: null, since: new Date().toISOString() });
@@ -1829,47 +1842,86 @@ export function App({
       ],
     });
   }
-  if (handoffState !== null && handoffKey !== null && handoffKey !== dismissedHandoffKey && !(longThread.handoff.mode === "auto" && handoffReady)) {
-    notices.push({
-      key: handoffKey,
-      glyph: "◈",
-      glyphColor: COLOR.warn,
-      title: handoffState.usedPercent === null ? t("ctx.at", { tokens: handoffState.usedTokens.toLocaleString(currentLanguage()) }) : t("ctx.atPercent", { tokens: handoffState.usedTokens.toLocaleString(currentLanguage()), percent: handoffState.usedPercent }),
-      detail: (
-        <text fg={COLOR.dim} selectable={false}>
-          {handoffState.blockers.length === 0
-            ? t("app.tool_calls_get_less_ab60")
-            : t(longThread.handoff.mode === "auto" ? "ctx.handingOffOnce" : "ctx.waitingFor", { blockers: handoffState.blockers.map(tx).join(", ") })}
-        </text>
-      ),
-      actions: [
-        { label: t("action.handOff"), fg: COLOR.accent, onClick: () => openContinueModal() },
-        { label: t("action.notNow"), fg: COLOR.dim, hoverFg: COLOR.text, onClick: () => setDismissedHandoffKey(handoffKey) },
-      ],
-    });
-  }
-  if (compactState !== null && compactKey !== null && compactKey !== dismissedCompactKey && !(compact?.mode === "auto" && compactReady)) {
-    notices.push({
-      key: compactKey,
-      glyph: "◈",
-      glyphColor: COLOR.warn,
-      title: compactState.usedPercent === null ? t("ctx.at", { tokens: compactState.usedTokens.toLocaleString(currentLanguage()) }) : t("ctx.atPercent", { tokens: compactState.usedTokens.toLocaleString(currentLanguage()), percent: compactState.usedPercent }),
-      detail: (
-        <text fg={COLOR.dim} selectable={false}>
-          {compactState.blockers.length === 0 ? t("app.compact_it_to_make_023e") : t(compact?.mode === "auto" ? "ctx.compactingOnce" : "ctx.waitingFor", { blockers: compactState.blockers.map(tx).join(", ") })}
-        </text>
-      ),
-      actions: [
-        { label: t("action.compact"), fg: COLOR.accent, onClick: () => compactSession(() => setDismissedCompactKey(compactKey)) },
-        { label: t("action.notNow"), fg: COLOR.dim, hoverFg: COLOR.text, onClick: () => setDismissedCompactKey(compactKey) },
-      ],
-    });
-  }
-  // The lower line is offered first: a compaction set below the hand-off line goes ahead of the hand-off card.
-  if (compactsFirst(longThread, threadState.contextUsage?.maxTokens ?? null)) {
-    const at = notices.findIndex((notice) => notice.key === handoffKey);
-    const card = notices.findIndex((notice) => notice.key === compactKey);
-    if (at >= 0 && card > at) notices.splice(at, 0, ...notices.splice(card, 1));
+  if (contextNotifications !== "off") {
+    const showHandoff = handoffState !== null && handoffKey !== null && handoffKey !== dismissedHandoffKey && !(longThread.handoff.mode === "auto" && handoffReady);
+    const showCompact = compactState !== null && compactKey !== null && compactKey !== dismissedCompactKey && !(compact?.mode === "auto" && compactReady);
+    if (showHandoff) {
+      notices.push({
+        key: handoffKey,
+        glyph: "◈",
+        glyphColor: COLOR.warn,
+        title: handoffState.usedPercent === null ? t("ctx.at", { tokens: handoffState.usedTokens.toLocaleString(currentLanguage()) }) : t("ctx.atPercent", { tokens: handoffState.usedTokens.toLocaleString(currentLanguage()), percent: handoffState.usedPercent }),
+        detail: (
+          <text fg={COLOR.dim} selectable={false}>
+            {handoffState.blockers.length === 0
+              ? t("app.tool_calls_get_less_ab60")
+              : t(longThread.handoff.mode === "auto" ? "ctx.handingOffOnce" : "ctx.waitingFor", { blockers: handoffState.blockers.map(tx).join(", ") })}
+          </text>
+        ),
+        actions: [
+          { label: t("action.handOff"), fg: COLOR.accent, onClick: () => openContinueModal() },
+          { label: t("action.notNow"), fg: COLOR.dim, hoverFg: COLOR.text, onClick: () => setDismissedHandoffKey(handoffKey) },
+        ],
+      });
+    }
+    if (showCompact) {
+      notices.push({
+        key: compactKey,
+        glyph: "◈",
+        glyphColor: COLOR.warn,
+        title: compactState.usedPercent === null ? t("ctx.at", { tokens: compactState.usedTokens.toLocaleString(currentLanguage()) }) : t("ctx.atPercent", { tokens: compactState.usedTokens.toLocaleString(currentLanguage()), percent: compactState.usedPercent }),
+        detail: (
+          <text fg={COLOR.dim} selectable={false}>
+            {compactState.blockers.length === 0 ? t("app.compact_it_to_make_023e") : t(compact?.mode === "auto" ? "ctx.compactingOnce" : "ctx.waitingFor", { blockers: compactState.blockers.map(tx).join(", ") })}
+          </text>
+        ),
+        actions: [
+          { label: t("action.compact"), fg: COLOR.accent, onClick: () => compactSession(() => setDismissedCompactKey(compactKey)) },
+          { label: t("action.notNow"), fg: COLOR.dim, hoverFg: COLOR.text, onClick: () => setDismissedCompactKey(compactKey) },
+        ],
+      });
+    }
+    // When hand-off is off (manual) and Moxen is not offering an ask-compact card,
+    // Context notifications still tells the user what is nearing at the active line.
+    const usedTokens = threadState.contextUsage?.usedTokens ?? null;
+    const maxTokens = threadState.contextUsage?.maxTokens ?? null;
+    if (
+      !showHandoff &&
+      !showCompact &&
+      lastAssistantMessage !== null &&
+      contextNext !== null &&
+      infoContextKey !== null &&
+      infoContextKey !== dismissedInfoContextKey &&
+      usedTokens !== null &&
+      contextNext.notifyTokens !== null &&
+      usedTokens >= contextNext.notifyTokens
+    ) {
+      const usedPercent = maxTokens !== null && maxTokens > 0 ? Math.round((usedTokens / maxTokens) * 100) : null;
+      const compactNext = contextNext.kind === "compact";
+      notices.push({
+        key: infoContextKey,
+        glyph: "◈",
+        glyphColor: COLOR.warn,
+        title: usedPercent === null ? t("ctx.at", { tokens: usedTokens.toLocaleString(currentLanguage()) }) : t("ctx.atPercent", { tokens: usedTokens.toLocaleString(currentLanguage()), percent: usedPercent }),
+        detail: (
+          <text fg={COLOR.dim} selectable={false}>
+            {compactNext ? t("ctx.compactionNext") : t("ctx.manualHandoff")}
+          </text>
+        ),
+        actions: [
+          compactNext
+            ? { label: t("action.compact"), fg: COLOR.accent, onClick: () => compactSession(() => setDismissedInfoContextKey(infoContextKey)) }
+            : { label: t("action.handOff"), fg: COLOR.accent, onClick: () => openContinueModal() },
+          { label: t("action.notNow"), fg: COLOR.dim, hoverFg: COLOR.text, onClick: () => setDismissedInfoContextKey(infoContextKey) },
+        ],
+      });
+    }
+    // The lower line is offered first: a compaction set below the hand-off line goes ahead of the hand-off card.
+    if (compactsFirst(longThread, threadState.contextUsage?.maxTokens ?? null)) {
+      const at = notices.findIndex((notice) => notice.key === handoffKey);
+      const card = notices.findIndex((notice) => notice.key === compactKey);
+      if (at >= 0 && card > at) notices.splice(at, 0, ...notices.splice(card, 1));
+    }
   }
   const noticePager = useNoticePager(notices.map((notice) => notice.key));
 

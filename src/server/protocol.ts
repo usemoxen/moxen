@@ -22,6 +22,7 @@
  */
 import type { RollbackResult, UpdateCheck, UpdateProgress, UpdateResult } from "../core/selfupdate/vocabulary.js";
 import type { SubagentTranscript } from "../core/threads/subagents.js";
+import type { ContextNextAction } from "../core/threads/longthreads.js";
 import type { NativeSubagentRow } from "./subagentrows.js";
 import type { ImageAttachmentUpload } from "../core/attachments.js";
 import { SKILL_SOURCES, type SkillAddress, type SkillSource, type ManagedSkill, type SkillRoots } from "../core/skills/management.js";
@@ -1046,6 +1047,8 @@ export interface QueryResults {
     /** The live breakdown, when a session runs here; null when none does. */
     readonly breakdown: ContextBreakdown | null;
     readonly cost: ThreadCost;
+    /** What happens next as context grows (compaction, handoff, or manual) and at what token count. */
+    readonly nextAction?: ContextNextAction;
   };
   "thread.subagent": SubagentTranscript;
   "usage.stats": UsageStats;

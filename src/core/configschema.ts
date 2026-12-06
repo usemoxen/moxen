@@ -837,7 +837,7 @@ const SETTINGS_IN_WRITTEN_ORDER: readonly SettingDescriptor[] = [
   {
     key: "usageProtection",
     label: "Usage protection",
-    description: "Warn before a shared plan allowance runs out, warn the running model too, or pause work and request an orderly wrap-up automatically. Only providers reporting quota windows participate; estimates cannot guarantee avoiding a limit. The same choice decides what the model is told when its thread's own context window passes the Hand off at line.",
+    description: "Warn before a shared plan allowance runs out, warn the running model too, or pause work and request an orderly wrap-up automatically. Only providers reporting quota windows participate; estimates cannot guarantee avoiding a limit.",
     section: "sessions",
     kind: {
       type: "enum",
@@ -1216,6 +1216,22 @@ const SETTINGS_IN_WRITTEN_ORDER: readonly SettingDescriptor[] = [
     kind: { type: "enum", choices: [choice("ask", "Ask"), choice("auto", "Automatic"), choice("off", "Off")] },
     defaultValue: undefined,
     fallback: { resolver: "handoffMode" },
+  },
+  {
+    key: "longThreads.contextNotifications",
+    label: "Context notifications",
+    description:
+      "Notify when a thread's context reaches its next compaction or hand off threshold. Separate from Usage protection, which tracks shared account allowance.",
+    section: "long-threads",
+    kind: {
+      type: "enum",
+      choices: [
+        choice("off", "Off", "No context notifications to you or the model."),
+        choice("user", "You only", "Show the notice in Moxen; the running model is not told."),
+        choice("both", "You and the model", "Show the notice in Moxen and send an informational notice to the running model."),
+      ],
+    },
+    defaultValue: "user",
   },
   {
     key: "longThreads.handoffAt",

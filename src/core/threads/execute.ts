@@ -40,6 +40,7 @@ import {
   usageNoticeFor,
   usageNoticeStale,
   usageNoticeText,
+  type RuntimeNoticeModes,
   type RuntimeNoticeView,
   type UsageNoticeChannel,
   type UsageNoticeKind,
@@ -79,7 +80,7 @@ import type {
   UnconfirmedSteer,
 } from "../providers/spi.js";
 import { CliError } from "../errors.js";
-import { driverKindOfInstance, type CliConfig, type InteractionMode, type ModelSelection, type ProvidersConfig, type RuntimeMode } from "../types.js";
+import { driverKindOfInstance, type CliConfig, type ContextNotificationsMode, type InteractionMode, type ModelSelection, type ProvidersConfig, type RuntimeMode } from "../types.js";
 import {
   captureWorktree,
   diffCheckpointStat,
@@ -645,6 +646,11 @@ export interface ExecuteTurnArgs {
    */
   readonly usageNoticeMode?: () => Promise<CliConfig["usageProtection"] | undefined>;
   /**
+   * The context-notifications mode as it stands when a promoted turn is
+   * dispatched, independent of `usageProtection`.
+   */
+  readonly contextNoticeMode?: () => Promise<ContextNotificationsMode | undefined>;
+  /**
    * The usage-notice acceptance boundary: called with true when the provider
    * accepted this request, and with false on every pre-acceptance exit.
    */
@@ -748,7 +754,8 @@ export interface ThreadNoticeDispatchInput {
   readonly provenance: UsageNoticeProvenance;
   readonly kind: UsageNoticeKind;
   readonly trigger: UsageNoticeTrigger;
-  readonly mode: () => Promise<CliConfig["usageProtection"] | undefined>;
+  readonly mode?: () => Promise<CliConfig["usageProtection"] | undefined>;
+  readonly contextMode?: () => Promise<ContextNotificationsMode | undefined>;
   readonly attemptId?: string;
   /** A stale account/key a maintenance clear should target, even after its ledger row is gone. A single-view dispatch only. */
   readonly clearAccount?: { readonly account: string; readonly key: string };
@@ -783,7 +790,11 @@ async function dispatchRuntimeNotices(input: ThreadNoticeDispatchInput, views: r
         warning: null, finish: async () => undefined, revalidate: async () => null,
       };
       if (input.trigger !== "dispatch" && noticeReservations.has(input.threadId)) return unchanged;
-      const mode = await input.mode().catch(() => undefined);
+      const readModes = async (): Promise<RuntimeNoticeModes> => ({
+        usage: input.mode ? await input.mode().catch(() => undefined) : undefined,
+        context: input.contextMode ? await input.contextMode().catch(() => undefined) : undefined,
+      });
+      const modes = await readModes();
       const thread = await input.store.readThreadRecord(input.threadId);
       if (!thread) return unchanged;
       const channel: UsageNoticeChannel | null = input.driver.reconcileNotice ? "runtime" : "text";
@@ -795,7 +806,7 @@ async function dispatchRuntimeNotices(input: ThreadNoticeDispatchInput, views: r
           ?? (input.trigger === "forecast" ? record?.attemptId : undefined)
           ?? input.store.newId();
         const plan = view.plan({
-          thread, record, instanceId: input.instanceId, mode, provenance: input.provenance,
+          thread, record, instanceId: input.instanceId, modes, provenance: input.provenance,
           kind: input.kind, trigger: input.trigger, channel, attemptId,
         });
         return { view, record, plan, attemptId, carries: plan.delivery === "text" || plan.delivery === "runtime" };
@@ -834,7 +845,9 @@ async function dispatchRuntimeNotices(input: ThreadNoticeDispatchInput, views: r
           // Replan after release; never reinstall the captured block blindly.
           await dispatchRuntimeNotices({
             store: input.store, driver: input.driver, threadId: input.threadId, instanceId: input.instanceId,
-            provenance: "automatic", kind: "message", trigger: "reconcile", mode: input.mode,
+            provenance: "automatic", kind: "message", trigger: "reconcile",
+            ...(input.mode ? { mode: input.mode } : {}),
+            ...(input.contextMode ? { contextMode: input.contextMode } : {}),
             ...(views.length === 1 && input.clearAccount ? { clearAccount: input.clearAccount } : {}),
           }, views).catch(() => undefined);
         }
@@ -899,25 +912,27 @@ async function dispatchRuntimeNotices(input: ThreadNoticeDispatchInput, views: r
         const revalidate = async (): Promise<string | null> => await serializeUsageDispatch(input.threadId, async () => {
           const currentThread = await input.store.readThreadRecord(input.threadId);
           // Read last, nearest the send: it is the setting a person can change meanwhile.
-          const currentMode = await input.mode().catch(() => undefined);
+          const currentModes = await readModes();
           const warnings: string[] = [];
-          let staleSlot = false;
+          const staleTargets: Array<{ readonly account: string; readonly key: string }> = [];
           for (const [index, state] of planned.entries()) {
             if (state.record === null) continue;
             const currentRecord = currentThread === null ? null : state.view.read(currentThread, input.instanceId);
             // The same key is not enough: its reset may have passed, its wait
-            // ended, or its reading dropped below the line, since the plan was made.
-            const same = currentMode === "notify" && currentRecord?.key === state.record.key
-              && (!state.carries || (currentRecord.waiting !== false && !state.view.stale(currentRecord, Date.now())));
+            // ended, its delivery already happened, or its reading dropped below the line.
+            const same = state.view.isModelEnabled(currentModes) && currentRecord?.key === state.record.key
+              && (!state.carries || state.view.stillCarryable(currentRecord, Date.now()));
             carried[index] = same && state.plan.prefix !== null;
             if (carried[index]) {
               warnings.push(state.view.text(state.record));
             } else if (!same && state.carries) {
-              staleSlot = true;
+              staleTargets.push({ account: state.record.provider, key: state.record.key });
             }
           }
-          if (staleSlot && input.driver.reconcileNotice) {
-            await reconcileNoticeWithin(input.driver, input.threadId, { kind: "clear", conditional: false });
+          if (staleTargets.length > 0 && input.driver.reconcileNotice) {
+            for (const target of staleTargets) {
+              await reconcileNoticeWithin(input.driver, input.threadId, { kind: "clear", conditional: true, ...target });
+            }
           }
           return warnings.length > 0 ? warnings.join("\n\n") : null;
         });
@@ -1093,12 +1108,13 @@ export async function runPromotedTurn(args: ExecuteTurnArgs): Promise<void> {
     // The mode is read now, at promotion, so a setting changed after this turn
     // was queued decides whether it warns.
     const mode = args.usageNoticeMode ?? (async () => undefined);
+    const contextMode = args.contextNoticeMode ?? (async () => undefined);
     let notice;
     try {
       notice = await dispatchThreadNotices({
         store, driver, threadId, instanceId: selection.instanceId,
         provenance: turnProvenance(messages, next), kind: turnKind(messages, next, selection.instanceId),
-        trigger: "dispatch", mode,
+        trigger: "dispatch", mode, contextMode,
       });
     } catch (cause) {
       const error = cause instanceof Error ? cause.message : String(cause);
@@ -1118,6 +1134,7 @@ export async function runPromotedTurn(args: ExecuteTurnArgs): Promise<void> {
       onNoticeDispatch: notice.finish,
       revalidateNotice: notice.revalidate,
       usageNoticeMode: mode,
+      contextNoticeMode: contextMode,
       ...(images.length > 0 ? { images } : {}),
       modelSelection: selection,
       ...(args.config ? { config: args.config } : {}),
@@ -1179,6 +1196,8 @@ export async function ensureDriverSession(
     readonly idleTtlMs?: number | null;
     /** Live usage mode for a provider-native turn's later promotion. */
     readonly usageNoticeMode?: () => Promise<CliConfig["usageProtection"] | undefined>;
+    /** Live context-notifications mode for a provider-native turn's later promotion. */
+    readonly contextNoticeMode?: () => Promise<ContextNotificationsMode | undefined>;
   } = {},
 ): Promise<void> {
   const hasSession = await Effect.runPromise(driver.hasSession(thread.id)).catch(() => false);
@@ -1222,7 +1241,7 @@ export async function ensureDriverSession(
   if (options.store && !resumeLost) await persistResumeCursor(options.store, driver, thread.id);
   // What a provider loaded when it started (or resumed) is what its rules were then: a later edit is news to it.
   await captureRuleBaseline(driver, thread.id, driverKindOfInstance(selection.instanceId) ?? driverKey(selection.instanceId), cwd);
-  if (options.store) watchDriverSession(options.store, driver, thread.id, cwd, options.afterSettle, options.idleTtlMs ?? null, options.onUsageLimit, options.config, options.onTurnSettled, options.usageNoticeMode);
+  if (options.store) watchDriverSession(options.store, driver, thread.id, cwd, options.afterSettle, options.idleTtlMs ?? null, options.onUsageLimit, options.config, options.onTurnSettled, options.usageNoticeMode, options.contextNoticeMode);
 }
 
 const watching = new WeakMap<TurnDriver, Map<string, () => void>>();
@@ -1309,6 +1328,7 @@ export function watchDriverSession(
   config?: Pick<CliConfig, "providers">,
   onTurnSettled?: (storeTurnId: string, executionSeq?: number) => Promise<void>,
   usageNoticeMode?: () => Promise<CliConfig["usageProtection"] | undefined>,
+  contextNoticeMode?: () => Promise<ContextNotificationsMode | undefined>,
 ): void {
   let byThread = watching.get(driver);
   if (!byThread) {
@@ -1383,11 +1403,12 @@ export function watchDriverSession(
           // slot for the next controllable boundary, never a second turn. Its
           // promotion gets the live mode reader.
           const mode = usageNoticeMode ?? (async () => undefined);
+          const contextMode = contextNoticeMode ?? (async () => undefined);
           const current = await store.readThreadRecord(threadId).catch(() => null);
           if (current) {
             await dispatchThreadNotices({
               store, driver, threadId, instanceId: (turn.modelSelection ?? current.modelSelection).instanceId,
-              provenance: "automatic", kind: "native-wake", trigger: "reconcile", mode,
+              provenance: "automatic", kind: "native-wake", trigger: "reconcile", mode, contextMode,
             }).catch(() => undefined);
           }
           void executeTurn({
@@ -1402,6 +1423,7 @@ export function watchDriverSession(
             workingDirectory: cwd,
             ...(onUsageLimit ? { onUsageLimit } : {}),
             usageNoticeMode: mode,
+            contextNoticeMode: contextMode,
             ...(afterSettle ? { afterSettle } : {}),
             ...(onTurnSettled ? { onTurnSettled } : {}),
           }).catch(() => undefined);

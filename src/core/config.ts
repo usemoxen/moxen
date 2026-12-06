@@ -382,7 +382,7 @@ export function normalizeFileConfig(raw: unknown, skipped?: SkippedConfigEntry[]
     if (web) result.web = web;
   });
   if (input.longThreads !== undefined) guarded(skipped, "longThreads", input.longThreads, () => {
-    const longThreads = normalizeSection<LongThreadsConfig>(input.longThreads, "longThreads", ["handoff", "handoffAt", "compaction", "compactAt"], skipped);
+    const longThreads = normalizeSection<LongThreadsConfig>(input.longThreads, "longThreads", ["contextNotifications", "handoff", "handoffAt", "compaction", "compactAt"], skipped);
     if (longThreads) result.longThreads = longThreads;
   });
   if (input.ui !== undefined) guarded(skipped, "ui", input.ui, () => {

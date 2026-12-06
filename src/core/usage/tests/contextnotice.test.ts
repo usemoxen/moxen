@@ -5,14 +5,14 @@ import { createThread, sendTurn } from "../../threads/threads.js";
 import { continueThread, editWorkQueue, startTurn, type OperationContext } from "../../threads/operations.js";
 import { parseQueuePolicy } from "../../threads/queue.js";
 import { flushTurnRunners, type TurnDriver } from "../../threads/execute.js";
-import { driverKindOfInstance } from "../../types.js";
+import { driverKindOfInstance, type CliConfig, type ContextNotificationsMode } from "../../types.js";
 import { resetUsageLimitsForTests } from "../limits.js";
 import { UsageProtection } from "../protection.js";
 
 afterEach(resetUsageLimitsForTests);
 
 const INSTANCE = "claudeAgent";
-/** The tag the context warning opens with (`usage/notice.ts`). */
+/** The tag the context notice opens with (`usage/notice.ts`). */
 const TAG = "moxen-context-notice";
 const MODEL = "claude-opus-5";
 const WINDOW = 200_000;
@@ -24,13 +24,26 @@ const LINE = 100_000;
  * driven by hand, one thread at a time, against the recorded context readings
  * the context tool answers with.
  */
-async function world(mode: "off" | "notify-user" | "notify" | "auto" = "notify", options: Parameters<typeof testHarness>[0] = {}) {
+async function world(
+  contextMode: ContextNotificationsMode = "both",
+  options: Parameters<typeof testHarness>[0] = {},
+  configOverrides: Partial<CliConfig> = {},
+) {
   const harness = await testHarness(options);
   const drivers = new Map<string, TurnDriver>();
   const ctx: OperationContext = {
     store: harness.store,
     storeRoot: harness.root,
-    config: { ...harness.config, usageProtection: mode },
+    config: {
+      ...harness.config,
+      usageProtection: "off",
+      ...configOverrides,
+      longThreads: {
+        ...harness.config.longThreads,
+        ...configOverrides.longThreads,
+        contextNotifications: contextMode,
+      },
+    },
     driverFor: (id: string) => {
       const kind = driverKindOfInstance(id)!;
       let driver = drivers.get(kind);
@@ -49,11 +62,16 @@ async function world(mode: "off" | "notify-user" | "notify" | "auto" = "notify",
 type World = Awaited<ReturnType<typeof world>>;
 
 /** The thread's latest recorded context reading, as the turn runner records one. */
-async function recordReading(w: World, threadId: string, usedTokens: number): Promise<void> {
+async function recordReading(
+  w: World,
+  threadId: string,
+  usedTokens: number,
+  extra: { maxTokens?: number; autoCompactThreshold?: number; compactsAutomatically?: boolean } = {},
+): Promise<void> {
   const turn = (await w.store.readTurns(threadId)).at(-1);
   await w.store.appendLedger(threadId, "activity", {
     id: w.store.newId(), threadId, turnId: turn?.id ?? null, kind: "context-window.updated",
-    summary: "Context", payload: { usedTokens, maxTokens: WINDOW }, createdAt: w.store.nowIso(),
+    summary: "Context", payload: { usedTokens, maxTokens: extra.maxTokens ?? WINDOW, ...extra }, createdAt: w.store.nowIso(),
   });
 }
 
@@ -66,36 +84,37 @@ async function holdAsCandidate(w: World, threadId: string): Promise<string> {
   return turn.turn.id;
 }
 
-/** The context warning recorded for this thread's conversation, straight off the thread record. */
+/** The context notice recorded for this thread's conversation, straight off the thread record. */
 async function noticeOf(w: World, threadId: string): Promise<Record<string, unknown> | null> {
   const thread = (await w.store.readThreadRecord(threadId))! as unknown as { contextNotices?: Record<string, Record<string, unknown>> };
   return thread.contextNotices?.[INSTANCE] ?? null;
 }
 
-describe("the context warning", () => {
-  it("warns the running conversation once per crossing, and not below the line", async () => {
+describe("the context notice", () => {
+  it("notifies the running conversation once per crossing even when usageProtection is off, and does not ask it to stop and wait", async () => {
     const notices: string[] = [];
-    const w = await world("notify", { notices: { claude: "delivered" }, onNotice: (_id, text) => notices.push(text) });
+    const w = await world("both", { notices: { claude: "delivered" }, onNotice: (_id, text) => notices.push(text) }, { usageProtection: "off" });
     try {
       const id = await w.make("long thread");
       await holdAsCandidate(w, id);
-      // Below the line: no warning is raised, and the model is told nothing.
+      // Below the line: no notice is raised, and the model is told nothing.
       await recordReading(w, id, 80_000);
       await w.guard.tick();
       expect(await noticeOf(w, id)).toBeNull();
       expect(notices).toEqual([]);
-      // Across the line: the conversation is warned through the runtime channel.
+      // Across the line: the conversation gets an informational notice through the runtime channel.
       await recordReading(w, id, 120_000);
       await w.guard.tick();
       expect(await noticeOf(w, id)).toMatchObject({
         provider: `${TAG}:${INSTANCE}`, usedTokens: 120_000, lineTokens: LINE,
-        delivered: "runtime", waiting: true,
+        nextKind: "handoff", delivered: "runtime", waiting: true,
       });
       expect(notices).toHaveLength(1);
       expect(notices[0]).toContain(`<${TAG}>`);
-      expect(notices[0]).toContain("context window is nearly full");
       expect(notices[0]).toContain("120,000 tokens in use");
-      // The same crossing never warns twice.
+      expect(notices[0]).toContain("Do not stop and wait");
+      expect(notices[0]).not.toContain("Do not start new work");
+      // The same crossing never notifies twice.
       await w.guard.tick();
       await w.guard.tick();
       expect(notices).toHaveLength(1);
@@ -109,10 +128,49 @@ describe("the context warning", () => {
     }
   });
 
-  it("clears the warning when a fresh context drops below the line, and warns again on a later crossing", async () => {
+  it("stays silent when contextNotifications is off, even if usageProtection is notify", async () => {
+    const notices: string[] = [];
+    const w = await world("off", { notices: { claude: "delivered" }, onNotice: (_id, text) => notices.push(text) }, { usageProtection: "notify" });
+    try {
+      const id = await w.make("quiet thread");
+      await holdAsCandidate(w, id);
+      await recordReading(w, id, 150_000);
+      await w.guard.tick();
+      expect(await noticeOf(w, id)).toBeNull();
+      expect(notices).toEqual([]);
+    } finally {
+      w.guard.close();
+      await flushTurnRunners();
+    }
+  });
+
+  it("says compaction is next and triggers at the compaction line when compaction comes before handoff", async () => {
+    const notices: string[] = [];
+    const w = await world(
+      "both",
+      { notices: { claude: "delivered" }, onNotice: (_id, text) => notices.push(text) },
+      { longThreads: { compaction: "auto", compactAt: "40%", handoff: "ask", handoffAt: "70%" } },
+    );
+    try {
+      const id = await w.make("compacts first");
+      await holdAsCandidate(w, id);
+      // 40% of 200K is 80K; crossing 85K notifies compaction is next without waiting for 70% (140K).
+      await recordReading(w, id, 85_000);
+      await w.guard.tick();
+      expect(await noticeOf(w, id)).toMatchObject({ lineTokens: 80_000, nextKind: "compact", delivered: "runtime" });
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain("Compaction is next; keep working in this thread.");
+      expect(notices[0]).toContain("Do not stop and wait");
+    } finally {
+      w.guard.close();
+      await flushTurnRunners();
+    }
+  });
+
+  it("clears the notice when a fresh context drops below the line, and notifies again on a later crossing", async () => {
     const notices: string[] = [];
     const cleared: string[] = [];
-    const w = await world("notify", {
+    const w = await world("both", {
       notices: { claude: "delivered" },
       onNotice: (_id, text) => notices.push(text),
       onNoticeCleared: (id) => cleared.push(id),
@@ -123,12 +181,12 @@ describe("the context warning", () => {
       await recordReading(w, id, 120_000);
       await w.guard.tick();
       expect(notices).toHaveLength(1);
-      // A compaction takes the reading below the line: the warning is gone.
+      // A compaction takes the reading below the line: the notice is gone.
       await recordReading(w, id, 40_000);
       await w.guard.tick();
       expect(await noticeOf(w, id)).toBeNull();
       expect(cleared).toEqual([id]);
-      // A later crossing is a new warning, not the same one twice.
+      // A later crossing is a new notice, not the same one twice.
       await recordReading(w, id, 140_000);
       await w.guard.tick();
       expect(await noticeOf(w, id)).toMatchObject({ usedTokens: 140_000, delivered: "runtime" });
@@ -139,9 +197,9 @@ describe("the context warning", () => {
     }
   });
 
-  it("Notify (you only) records the crossing for the card without ever telling the model", async () => {
+  it("You only records the crossing without ever telling the model", async () => {
     const notices: string[] = [];
-    const w = await world("notify-user", {
+    const w = await world("user", {
       notices: { claude: "delivered" },
       onNotice: (_id, text) => notices.push(text),
     });
@@ -151,8 +209,7 @@ describe("the context warning", () => {
       await recordReading(w, id, 120_000);
       await w.guard.tick();
       await w.guard.tick();
-      // The crossing is recorded, so a later switch to Notify does not warn it again.
-      expect(await noticeOf(w, id)).toMatchObject({ waiting: true, delivered: null });
+      expect(await noticeOf(w, id)).toMatchObject({ waiting: false, delivered: null });
       expect(notices).toEqual([]);
       // An automatic input carries no model-facing block either.
       await editWorkQueue(w.ctx, id, held, "remove");
@@ -168,53 +225,43 @@ describe("the context warning", () => {
     }
   });
 
-  it("only the user's own message ends the wait, and only for that warning", async () => {
+  it("does not repeat or block subsequent automatic inputs once delivered for a crossing", async () => {
     const notices: string[] = [];
-    const w = await world("notify", {
+    const cleared: string[] = [];
+    const w = await world("both", {
       notices: { claude: "delivered" },
       onNotice: (_id, text) => notices.push(text),
+      onNoticeCleared: (id) => cleared.push(id),
     });
     try {
-      const id = await w.make("waiting thread");
+      const id = await w.make("non-blocking thread");
       const held = await holdAsCandidate(w, id);
       await recordReading(w, id, 120_000);
       await w.guard.tick();
       expect(notices).toHaveLength(1);
       await editWorkQueue(w.ctx, id, held, "remove");
-      // An automatic input keeps the wait: the block stays armed and the prompt stays bare.
+      // Once delivered, a subsequent automatic message disarms the slot instead of re-sending or blocking.
       const automatic = await startTurn(w.ctx, { threadId: id, prompt: "A task you delegated has settled.", origin: "task-notification", onEvent: () => undefined });
       await automatic.run;
-      // An automatic input is not the user's authorization: the wait stands
-      // (the input carries the block again, as the usage warning's inputs do).
-      expect((await noticeOf(w, id))?.waiting).toBe(true);
-      expect(notices.every((text) => text.includes(`<${TAG}>`))).toBe(true);
-      // The user's own message ends the wait for this crossing.
-      const explicit = await startTurn(w.ctx, { threadId: id, prompt: "Keep working", onEvent: () => undefined });
-      await explicit.run;
-      expect(await noticeOf(w, id)).toMatchObject({ waiting: false });
-      const armed = notices.length;
-      // The thread returns to the coordinator's candidate set while it waits again.
+      expect(notices).toHaveLength(1);
+      expect(cleared).toContain(id);
+      // Returning below the line clears the record so a later crossing notifies once again.
       await holdAsCandidate(w, id);
-      // The same crossing is not re-raised by a later tick, even as the reading grows.
-      await recordReading(w, id, 130_000);
-      await w.guard.tick();
-      expect(notices).toHaveLength(armed);
-      // ...but a fresh context below the line lets the next crossing warn again.
       await recordReading(w, id, 30_000);
       await w.guard.tick();
       expect(await noticeOf(w, id)).toBeNull();
       await recordReading(w, id, 150_000);
       await w.guard.tick();
-      expect(notices).toHaveLength(armed + 1);
+      expect(notices).toHaveLength(2);
     } finally {
       w.guard.close();
       await flushTurnRunners();
     }
   });
 
-  it("warns a delegated worker like a top-level thread", async () => {
+  it("notifies a delegated worker at its compaction line rather than the handoff line", async () => {
     const notices: string[] = [];
-    const w = await world("notify", { notices: { claude: "delivered" }, onNotice: (_id, text) => notices.push(text) });
+    const w = await world("both", { notices: { claude: "delivered" }, onNotice: (_id, text) => notices.push(text) });
     try {
       const parent = await w.make("orchestrator");
       const child = await w.make("task");
@@ -224,12 +271,16 @@ describe("the context warning", () => {
         prompt: "Build it", status: "running", notify: true, createdAt: now, updatedAt: now,
       });
       await holdAsCandidate(w, child);
+      // Delegated workers never hand off: 120K (60%) is past 50% handoffAt, but below 80% compactAt (160K).
       await recordReading(w, child, 120_000);
       await w.guard.tick();
-      expect(await noticeOf(w, child)).toMatchObject({ delivered: "runtime", waiting: true });
+      expect(await noticeOf(w, child)).toBeNull();
+      // Crossing 80% compactAt (160K) notifies that compaction is next.
+      await recordReading(w, child, 165_000);
+      await w.guard.tick();
+      expect(await noticeOf(w, child)).toMatchObject({ delivered: "runtime", nextKind: "compact", lineTokens: 160_000 });
       expect(notices).toHaveLength(1);
-      expect(notices[0]).toContain(`<${TAG}>`);
-      // The parent, below its own line, is left alone.
+      expect(notices[0]).toContain("Compaction is next; keep working in this thread.");
       expect(await noticeOf(w, parent)).toBeNull();
     } finally {
       w.guard.close();
@@ -237,9 +288,32 @@ describe("the context warning", () => {
     }
   });
 
-  it("does not re-warn one crossing after a restart, and a continuation's fresh context carries no warning forward", async () => {
+  it("persists Claude hook issuance receipts for context notices", async () => {
+    const w = await world("both", { notices: { claude: "queued" } });
+    try {
+      const id = await w.make("hook-issued thread");
+      await holdAsCandidate(w, id);
+      await recordReading(w, id, 120_000);
+      await w.guard.tick();
+      const before = await noticeOf(w, id);
+      expect(before).toMatchObject({ delivered: null, waiting: true });
+      await w.guard.persistNoticeIssued({
+        type: "usage.notice.issued",
+        provider: "claude",
+        threadId: id,
+        key: String(before!.key),
+        attemptId: String(before!.attemptId),
+      });
+      expect(await noticeOf(w, id)).toMatchObject({ delivered: "runtime" });
+    } finally {
+      w.guard.close();
+      await flushTurnRunners();
+    }
+  });
+
+  it("does not re-notify one crossing after a restart, and a continuation's fresh context carries no notice forward", async () => {
     const notices: string[] = [];
-    const w = await world("notify", { notices: { claude: "delivered" }, onNotice: (_id, text) => notices.push(text) });
+    const w = await world("both", { notices: { claude: "delivered" }, onNotice: (_id, text) => notices.push(text) });
     let id: string;
     try {
       id = await w.make("reattached thread");
@@ -260,11 +334,10 @@ describe("the context warning", () => {
     } finally {
       restarted.close();
     }
-    // A continuation opens a fresh context: the warning does not travel with it.
-    const settled = await continueThread(w.ctx, { threadId: id! });
-    const destination = (await w.store.readThreadRecord(settled.threadId))!;
+    // Continuing into a fresh thread leaves the old thread's context notice behind.
+    const continued = await continueThread(w.ctx, { threadId: id! });
+    const destination = (await w.store.readThreadRecord(continued.threadId))! as unknown as { contextNotices?: unknown };
     expect(destination.contextNotices).toBeUndefined();
-    // The source keeps its own record, still waiting.
-    expect(await noticeOf(w, id!)).toMatchObject({ waiting: true });
+    await flushTurnRunners();
   });
 });

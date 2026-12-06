@@ -29,6 +29,7 @@ import { primeProfileKey, readProfileApiKey } from "../core/providers/harness/pr
 import { exportProfileDocument, freeProfileId, parseProfileDocument } from "../core/providers/harness/profileio.js";
 import { testMcpServer } from "../core/mcptest.js";
 import { searchThreadsView } from "../core/threads/search.js";
+import { contextNextAction, contextNotificationsModeFor } from "../core/threads/longthreads.js";
 import { turnThroughput } from "../core/threads/throughput.js";
 import * as Effect from "effect/Effect";
 
@@ -894,6 +895,7 @@ export class DirectConnection implements ClientApi {
       // A dispatch serializes behind a queued turn: reload the setting so the
       // mode at promotion is today's, not the one captured when the turn queued.
       usageProtectionMode: async () => (await this.loadConfig()).usageProtection,
+      contextNotificationsMode: async () => contextNotificationsModeFor(await this.loadConfig()),
       driverFor: (instanceId: string) => this.driverFor(instanceId),
       ...(this.builtinMcpServers ? { builtinMcpServers: this.builtinMcpServers } : {}),
     };
@@ -4002,8 +4004,8 @@ export class DirectConnection implements ClientApi {
       }
       case "thread.context-reading": {
         const store = await this.store();
-        const reading = await readContextReading(store, query.threadId);
-        return { ...reading, cost: await this.threadCostOf(query.threadId) };
+        const { reading } = await readContextReading(store, query.threadId);
+        return { reading, cost: await this.threadCostOf(query.threadId) };
       }
       case "thread.agent-context": {
         const ctx2 = await this.context();
@@ -4013,19 +4015,34 @@ export class DirectConnection implements ClientApi {
         const store = await this.store();
         // Live data is a bonus: with no session here (or no thread record, as a
         // torn-down caller leaves) the recorded reading still answers.
-        const [thread, turns, reading, driver] = await Promise.all([
+        const [thread, turns, reading, driver, delegations] = await Promise.all([
           store.readThreadRecord(threadId).catch(() => null),
           store.readTurns(threadId).catch(() => []),
           readContextReading(store, threadId),
           this.sessionDriver(threadId).catch(() => null),
+          store.readDelegations().catch(() => []),
         ]);
         const selection = [...turns].reverse().find((turn) => turn.modelSelection !== undefined)?.modelSelection ?? thread?.modelSelection ?? null;
+        const breakdown = await this.liveBreakdown(threadId, driver);
+        const delegated = taskId !== undefined || delegations.some((row) => row.childThreadId === threadId);
+        const nextAction =
+          selection === null
+            ? undefined
+            : contextNextAction(ctx2.config, {
+                instanceId: selection.instanceId,
+                model: selection.model,
+                maxTokens: breakdown?.maxTokens ?? reading.reading?.maxTokens ?? null,
+                delegated,
+                autoCompactThreshold: breakdown?.autoCompactThreshold ?? reading.autoCompactThreshold,
+                compactsAutomatically: breakdown?.compactsAutomatically ?? reading.compactsAutomatically,
+              });
         const answer = {
           threadId,
           provider: selection === null ? null : driverKindOfInstance(selection.instanceId),
           reading: reading.reading,
-          breakdown: await this.liveBreakdown(threadId, driver),
+          breakdown,
           cost: await this.threadCostOf(threadId),
+          ...(nextAction === undefined ? {} : { nextAction }),
         };
         // The authorization was true of an instant; a deletion during these
         // reads must not be answered with the telemetry they produced.
@@ -4412,7 +4429,11 @@ type ContextReadingRow = NonNullable<QueryResults["thread.context-reading"]["rea
  * times are compared rather than the row order, since tool activity is written
  * through a chain and a notice can land after a reading it was emitted before.
  */
-async function readContextReading(store: ThreadStore, threadId: string): Promise<{ readonly reading: ContextReadingRow | null }> {
+async function readContextReading(store: ThreadStore, threadId: string): Promise<{
+  readonly reading: ContextReadingRow | null;
+  readonly autoCompactThreshold: number | null;
+  readonly compactsAutomatically: boolean | null;
+}> {
   const activities = await store.readActivities(threadId).catch(() => []);
   for (let index = activities.length - 1; index >= 0; index -= 1) {
     const activity = activities[index]!;
@@ -4420,11 +4441,17 @@ async function readContextReading(store: ThreadStore, threadId: string): Promise
     const used = activity.payload?.["usedTokens"];
     if (typeof used !== "number") continue;
     const max = activity.payload?.["maxTokens"];
+    const autoCompactThreshold = activity.payload?.["autoCompactThreshold"];
+    const compactsAutomatically = activity.payload?.["compactsAutomatically"];
     const compactedSince = activities.some((later, at) => {
       if (later.kind !== "notice" || later.payload?.["notice"] !== "compacted") return false;
       return later.createdAt === activity.createdAt ? at > index : later.createdAt > activity.createdAt;
     });
-    return { reading: { usedTokens: used, maxTokens: typeof max === "number" ? max : null, takenAt: activity.createdAt, compactedSince } };
+    return {
+      reading: { usedTokens: used, maxTokens: typeof max === "number" ? max : null, takenAt: activity.createdAt, compactedSince },
+      autoCompactThreshold: typeof autoCompactThreshold === "number" ? autoCompactThreshold : null,
+      compactsAutomatically: typeof compactsAutomatically === "boolean" ? compactsAutomatically : null,
+    };
   }
-  return { reading: null };
+  return { reading: null, autoCompactThreshold: null, compactsAutomatically: null };
 }

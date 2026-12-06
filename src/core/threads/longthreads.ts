@@ -16,7 +16,7 @@
  * while Claude Code's own compaction was switched off for it.
  */
 import { driverKindOfInstance, parseAccountInstanceId, resolveProfileProviderConfig } from "../types.js";
-import { chatgptAskLine, harnessAskLine } from "../providers/harness/profiles.js";
+import { chatgptAskLine, chatgptCompactLine, harnessAskLine, harnessCompactLine } from "../providers/harness/profiles.js";
 import { compactHardTokens, lineInput, lineText, lineTokens, parseLine, type ThresholdLine } from "./lines.js";
 import type {
   ChatGptAccountConfig,
@@ -24,14 +24,23 @@ import type {
   ClaudeAccountConfig,
   ClaudeProviderConfig,
   CliConfig,
+  ContextNotificationsMode,
   HarnessProviderConfig,
   ProvidersConfig,
 } from "../types.js";
 
 export type AutoHandoffMode = "off" | "ask" | "auto";
+export type { ContextNotificationsMode };
 
 export const DEFAULT_AUTO_HANDOFF_MODE: AutoHandoffMode = "ask";
 export const DEFAULT_AUTO_HANDOFF_PERCENT = 50;
+export const DEFAULT_CONTEXT_NOTIFICATIONS_MODE: ContextNotificationsMode = "user";
+
+/** Who is notified when a thread's context reaches its next line: Off, You only, or You and the model. */
+export function contextNotificationsModeFor(config: Pick<CliConfig, "longThreads">): ContextNotificationsMode {
+  const mode = config.longThreads?.contextNotifications;
+  return mode === "off" || mode === "user" || mode === "both" ? mode : DEFAULT_CONTEXT_NOTIFICATIONS_MODE;
+}
 
 export interface AutoHandoffInput {
   mode: AutoHandoffMode;
@@ -539,4 +548,134 @@ export function compactsFirst(policy: LongThreadPolicy, maxTokens: number | null
   const compactAt = lineTokens(policy.compact.line, maxTokens);
   const handoffAt = lineTokens(policy.handoff.line, maxTokens);
   return compactAt !== null && handoffAt !== null && compactAt < handoffAt;
+}
+
+export type ContextNextActionKind = "compact" | "handoff" | "none";
+
+/**
+ * What will happen next as a thread's context grows, and at what token count:
+ * shared by `context_usage`, context notifications, and the TUI banner so
+ * every surface agrees on whether compaction or hand-off comes first.
+ */
+export interface ContextNextAction {
+  readonly kind: ContextNextActionKind;
+  readonly manager: "provider" | "moxen" | "none";
+  readonly mode: "auto" | "ask" | "off";
+  /** Token count where `kind` triggers; null when unknown or when `kind` is "none". */
+  readonly thresholdTokens: number | null;
+  /** Token count where a context notification triggers (falls back to `handoffAt` when both compaction and hand-off are off). */
+  readonly notifyTokens: number | null;
+}
+
+export interface ContextNextActionInput {
+  readonly instanceId: string | undefined;
+  readonly model?: string | undefined;
+  readonly maxTokens: number | null;
+  readonly delegated?: boolean;
+  /** Provider-reported native auto-compact trigger (e.g. Claude Code's `autoCompactThreshold`). */
+  readonly autoCompactThreshold?: number | null;
+  /** Provider-reported flag for whether native auto-compaction is enabled. */
+  readonly compactsAutomatically?: boolean | null;
+}
+
+/** Resolve the next context action (compaction, hand-off, or manual/none) and its token threshold. */
+export function contextNextAction(config: LongThreadConfig, input: ContextNextActionInput): ContextNextAction {
+  const { instanceId, model, maxTokens, delegated = false, autoCompactThreshold = null, compactsAutomatically = null } = input;
+  const policy = longThreadPolicy(config, instanceId, model);
+  const kind = kindOf(instanceId);
+  const handoffTokens = lineTokens(policy.handoff.line, maxTokens);
+
+  let compactCandidate: { readonly manager: "provider" | "moxen"; readonly mode: "auto" | "ask"; readonly thresholdTokens: number | null; readonly line: ThresholdLine | null } | null = null;
+  if (kind !== undefined) {
+    const compactionMode = compactionModeFor(config, kind, model, instanceId).value;
+    if (compactionMode === "provider") {
+      if (compactsAutomatically !== false || (autoCompactThreshold !== null && autoCompactThreshold > 0)) {
+        const configured = compactLineFor(config, kind, model, instanceId)?.value ?? null;
+        const threshold =
+          autoCompactThreshold !== null && autoCompactThreshold > 0
+            ? autoCompactThreshold
+            : configured !== null
+              ? lineTokens(configured, maxTokens)
+              : null;
+        compactCandidate = { manager: "provider", mode: "auto", thresholdTokens: threshold, line: configured };
+      }
+    } else if (compactionMode === "ask" || compactionMode === "auto") {
+      let line: ThresholdLine | null = null;
+      if (kind === "harness" || kind === "chatgpt") {
+        if (instanceId !== undefined && model !== undefined) {
+          const resolved = driverProviders(config);
+          line =
+            kind === "harness"
+              ? harnessCompactLine(resolved?.harness, instanceId, model)
+              : chatgptCompactLine(chatgptHarnessConfigFor(resolved, instanceId), model, instanceId);
+        }
+      } else {
+        line = compactLineFor(config, kind, model, instanceId)?.value ?? DEFAULT_COMPACT_LINE;
+      }
+      const effectiveMode = delegated ? "auto" : compactionMode;
+      compactCandidate = {
+        manager: "moxen",
+        mode: effectiveMode,
+        thresholdTokens: line !== null ? lineTokens(line, maxTokens) : null,
+        line,
+      };
+    }
+  }
+
+  const handoffCandidate =
+    !delegated && policy.handoff.mode !== "off"
+      ? { manager: "moxen" as const, mode: policy.handoff.mode, thresholdTokens: handoffTokens, line: policy.handoff.line }
+      : null;
+
+  if (compactCandidate !== null && handoffCandidate !== null) {
+    const compactBeforeHandoff =
+      compactCandidate.thresholdTokens !== null && handoffCandidate.thresholdTokens !== null
+        ? compactCandidate.thresholdTokens < handoffCandidate.thresholdTokens
+        : compactCandidate.thresholdTokens !== null && handoffCandidate.thresholdTokens === null
+          ? true
+          : compactCandidate.line !== null && "percent" in compactCandidate.line && "percent" in handoffCandidate.line
+            ? compactCandidate.line.percent < handoffCandidate.line.percent
+            : false;
+    if (compactBeforeHandoff) {
+      return {
+        kind: "compact",
+        manager: compactCandidate.manager,
+        mode: compactCandidate.mode,
+        thresholdTokens: compactCandidate.thresholdTokens,
+        notifyTokens: compactCandidate.thresholdTokens,
+      };
+    }
+    return {
+      kind: "handoff",
+      manager: handoffCandidate.manager,
+      mode: handoffCandidate.mode,
+      thresholdTokens: handoffCandidate.thresholdTokens,
+      notifyTokens: handoffCandidate.thresholdTokens,
+    };
+  }
+  if (compactCandidate !== null) {
+    return {
+      kind: "compact",
+      manager: compactCandidate.manager,
+      mode: compactCandidate.mode,
+      thresholdTokens: compactCandidate.thresholdTokens,
+      notifyTokens: compactCandidate.thresholdTokens,
+    };
+  }
+  if (handoffCandidate !== null) {
+    return {
+      kind: "handoff",
+      manager: handoffCandidate.manager,
+      mode: handoffCandidate.mode,
+      thresholdTokens: handoffCandidate.thresholdTokens,
+      notifyTokens: handoffCandidate.thresholdTokens,
+    };
+  }
+  return {
+    kind: "none",
+    manager: "none",
+    mode: "off",
+    thresholdTokens: null,
+    notifyTokens: handoffTokens,
+  };
 }

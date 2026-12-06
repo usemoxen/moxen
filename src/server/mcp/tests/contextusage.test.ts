@@ -49,6 +49,13 @@ interface Answer {
     }>;
   };
   readonly providerCostByModel?: ReadonlyArray<{ readonly model: string; readonly costUsd: number }>;
+  readonly nextAction?: {
+    readonly kind: "compact" | "handoff" | "none";
+    readonly manager: "provider" | "moxen" | "none";
+    readonly mode: "auto" | "ask" | "off";
+    readonly thresholdTokens: number | null;
+    readonly note: string;
+  };
   readonly taskId?: string;
   /** The legacy field: only a missing or stale reading explains itself here. */
   readonly note?: string;
@@ -78,7 +85,7 @@ async function world(options: { readonly breakdown?: () => Record<string, unknow
     storeRoot: harness.root,
     drivers: {
       ...harness.drivers,
-      ...(options.breakdown === undefined ? {} : { codex: liveDriver(options.breakdown) }),
+      ...(options.breakdown === undefined ? {} : { codex: liveDriver(options.breakdown), claude: liveDriver(options.breakdown) }),
     },
   });
   const { project } = await ensureStoredProject(process.env.MOXEN_STORE_ROOT!, { workspaceRoot: await realpath(harness.work) });
@@ -302,6 +309,35 @@ describe("context_usage", () => {
       expect(nothing.value.cost.byModel).toEqual([{ model: "gpt-oss-120b-medium", costUsd: null, turns: 1, unpricedTurns: 1 }]);
       expect(nothing.value.costNote).toMatch(/unknown rather than zero/u);
       await unpricedOnly.connection.close();
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("reports nextAction with the native compaction trigger when provider compaction is next", async () => {
+    const { connection, reading, ask } = await world({
+      breakdown: () => ({
+        usedTokens: 300_000,
+        maxTokens: 1_000_000,
+        cachedInputTokens: null,
+        autoCompactThreshold: 967_000,
+        compactsAutomatically: true,
+        categories: [],
+        estimated: false,
+      }),
+    });
+    try {
+      await connection.dispatch({ type: "settings.set", key: "providers.claude.compaction", value: "provider" });
+      await connection.dispatch({ type: "settings.set", key: "providers.claude.handoff", value: "off" });
+      await reading(300_000, 1_000_000, 1);
+      const answer = await ask();
+      expect(answer.value.nextAction).toEqual({
+        kind: "compact",
+        manager: "provider",
+        mode: "auto",
+        thresholdTokens: 967_000,
+        note: "Compaction is next (provider automatic at 967,000 tokens); keep working in this thread.",
+      });
     } finally {
       await connection.close();
     }

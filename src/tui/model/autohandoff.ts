@@ -8,13 +8,18 @@ export {
   DEFAULT_AUTO_COMPACT_PERCENT,
   DEFAULT_AUTO_HANDOFF_MODE,
   DEFAULT_AUTO_HANDOFF_PERCENT,
+  DEFAULT_CONTEXT_NOTIFICATIONS_MODE,
   autoHandoffState,
   compactsFirst,
+  contextNextAction,
+  contextNotificationsModeFor,
   lineInput,
   longThreadPolicy,
   type AutoHandoffInput,
   type AutoHandoffMode,
   type AutoHandoffState,
+  type ContextNextAction,
+  type ContextNotificationsMode,
   type LongThreadPolicy,
 } from "../../core/threads/longthreads.js";
 import type { CliConfig } from "../../core/types.js";
