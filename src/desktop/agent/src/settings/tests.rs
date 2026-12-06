@@ -906,6 +906,21 @@ fn clicking_an_account_opens_its_account_page_with_confirmed_remove() {
     assert!(rt.state.settings.accounts.confirm_remove.is_none());
 }
 
+/// Sessions and usage groups its settings into Idle sessions, Usage limits
+/// (with Session % and Weekly % combined into Keep in reserve), and Recovery.
+#[test]
+fn sessions_page_groups_idle_limits_and_recovery_with_combined_reserve() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "sessions");
+    assert!(said(&rt, "Idle sessions"));
+    assert!(said(&rt, "Usage limits"));
+    assert!(said(&rt, "Recovery"));
+    assert!(said(&rt, "Keep in reserve"));
+    assert!(said(&rt, "Session"));
+    assert!(said(&rt, "Weekly"));
+    assert!(said(&rt, "Keep idle sessions warm for"));
+}
+
 /// The Moxen Harness page draws each model server as a card with its
 /// address, format, requests at once, where its key lives and a table of
 /// its models, in place of a "1 profile" row; Edit opens that server.

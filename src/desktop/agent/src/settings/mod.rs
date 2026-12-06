@@ -15,6 +15,7 @@ pub mod providers;
 pub mod render;
 pub(crate) mod search;
 pub mod servers;
+pub mod sessions;
 #[cfg(test)]
 mod tests;
 pub mod theming;

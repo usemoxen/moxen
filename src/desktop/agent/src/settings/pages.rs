@@ -23,6 +23,7 @@ pub fn view(
     };
     match ui.page.as_str() {
         "providers" => return super::providers::overview(s, theme, snapshot, width),
+        "sessions" => return super::sessions::view(s, theme, snapshot, width, popups),
         "theming" => return super::theming::view(s, theme, snapshot, width, popups),
         "long-threads" => return super::longthreads::view(s, theme, snapshot, width, popups),
         "git" => return super::vcs::view(s, theme, snapshot, width, popups),

@@ -202,8 +202,39 @@ pub fn setting_row_described(
     width: f32,
     popups: &mut Vec<El>,
 ) -> Vec<El> {
+    setting_row_custom(
+        data,
+        ui,
+        snapshot,
+        view,
+        None,
+        short.map(Some),
+        theme,
+        width,
+        popups,
+    )
+}
+
+/// [`setting_row`] with optional overrides for the row's label and
+/// description (`Some(None)` omits the description for concise dependent rows).
+#[allow(clippy::too_many_arguments)]
+pub fn setting_row_custom(
+    data: &dyn ThreadSource,
+    ui: &Ui,
+    snapshot: &Snapshot,
+    view: &SettingView,
+    label: Option<&str>,
+    short: Option<Option<&str>>,
+    theme: Theme,
+    width: f32,
+    popups: &mut Vec<El>,
+) -> Vec<El> {
     let t = theme.palette();
-    let description = short.map_or_else(|| labels::description(view), str::to_string);
+    let owned_desc = match short {
+        None => Some(labels::description(view)),
+        Some(Some(s)) => Some(s.to_string()),
+        Some(None) => None,
+    };
     let (control, stack) = if let Some(reason) = &view.unavailable {
         // The server says this setting can do nothing right now: the row
         // says why instead of showing a control, as the TUI's card does.
@@ -223,8 +254,8 @@ pub fn setting_row_described(
     let mut rows = vec![
         field::SettingRow {
             key: &id,
-            label: &view.label,
-            description: Some(&description),
+            label: label.unwrap_or(&view.label),
+            description: owned_desc.as_deref(),
             modified: view.modified(),
             applies: applies.as_deref(),
             dependent: view.visible_when.as_ref().map(|_| view.visible(snapshot)),
