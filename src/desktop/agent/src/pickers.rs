@@ -59,8 +59,8 @@ impl Scope {
     /// What the row says beside its name: whether the thread's view changes.
     pub fn note(self) -> &'static str {
         match self {
-            Self::Single => words::own("the view stays", "la vista no cambia"),
-            Self::Multiple => words::own("the view fills up", "la vista se divide"),
+            Self::Single => words::own("1 researcher", "1 investigador"),
+            Self::Multiple => words::own("Full team", "Equipo completo"),
         }
     }
 }
@@ -399,6 +399,11 @@ impl Pickers {
         self.open = None;
     }
 
+    /// Updates the reasoning effort inline without dismissing the open model picker.
+    pub fn set_effort(&mut self, knob: &str, value: &str) {
+        self.selection = self.selection.with_option(knob, value);
+    }
+
     pub fn choose_mode(&mut self, index: usize) {
         self.mode = index;
         self.open = None;
@@ -485,8 +490,8 @@ impl Pickers {
             .filter(|id| providers.iter().any(|p| p.instance == *id));
 
         let mut menu = Menu::new("model-picker", words::model_title())
-            .width(if show_rail { 536. } else { 384. })
-            .max_height(500.)
+            .width(if show_rail { 548. } else { 384. })
+            .fixed_height(376.)
             .anchor(MODEL_CHIP, Side::Top, Align::Start, 8.)
             .search(
                 &self.query,
@@ -685,7 +690,9 @@ impl Pickers {
                 shown += 1;
             }
         }
-        menu = menu.footer(self.effort_footer(t));
+        if let Some(footer) = self.effort_footer(t) {
+            menu = menu.footer(footer);
+        }
         if shown == 0 {
             let empty_title = if self.query.text.trim().is_empty() {
                 words::no_models().to_string()
@@ -703,84 +710,110 @@ impl Pickers {
         menu.build(theme)
     }
 
-    /// The compact effort reading at the foot of the model list: the levels
-    /// the chosen model takes, where the pitch sits, and its name.
-    fn effort_footer(&self, t: Palette) -> El {
+    /// The reasoning-effort knob id of the selected model, if it supports one.
+    fn effort_knob_id(&self) -> Option<String> {
+        self.catalog
+            .model(&self.selection)
+            .and_then(|model| model.knobs.iter().find(|knob| catalog::is_effort(&knob.id)))
+            .map(|knob| knob.id.clone())
+    }
+
+    /// Inline segmented effort pills shared by the model picker footer and the
+    /// standalone effort popover: 1-click selection with zero nested menus.
+    fn effort_segmented_strip(&self, t: Palette, close_on_pick: bool) -> Option<El> {
         let levels = self.effort_choices();
-        let current = self.current_effort();
-        let at = levels
-            .iter()
-            .position(|(id, _)| Some(id.as_str()) == current.as_deref())
-            .map_or(0, |at| at + 1);
-        let label = current
-            .as_ref()
-            .and_then(|id| {
-                levels
-                    .iter()
-                    .find(|(level, _)| level == id)
-                    .map(|(_, label)| label.clone())
-            })
-            .unwrap_or_default();
-        let title = words::effort_title();
-        let mut track = row().grow(1.).gap(3.).items_center();
-        for step in 0..levels.len().max(1) {
-            track = track.child(el().grow(1.).h(3.).radius(1.5).fill(if step < at {
-                t.effort
-            } else {
-                t.overlay_selected
-            }));
+        let knob = self.effort_knob_id()?;
+        if levels.is_empty() {
+            return None;
         }
-        moxen_ui::controls::button(
-            row().w_full().h(30.).px(8.).gap(10.).items_center(),
-            "effort-footer",
-            &title,
-            t,
-        )
-        .child(text(&title).font(type_::SMALL).color(t.ink_3))
-        .child(track)
-        .child(
+        let current = self.current_effort();
+        let title = words::effort_title();
+        let mut pills = row()
+            .items_center()
+            .gap(2.)
+            .padding(2.)
+            .radius(radius::MD)
+            .fill(t.overlay_hover)
+            .border(1., t.line_1);
+        for (index, (id, label)) in levels.iter().enumerate() {
+            let active = current.as_deref() == Some(id.as_str());
+            let value = id.clone();
+            let knob = knob.clone();
+            let key = format!(
+                "{}-{}",
+                if close_on_pick {
+                    "effort-picker"
+                } else {
+                    "effort-inline"
+                },
+                id
+            );
+            let mut btn = moxen_ui::controls::button(
+                row().h(24.).px(9.).gap(5.).items_center(),
+                &key,
+                label,
+                t,
+            )
+            .radius(radius::SM)
+            .checked(active)
+            .fill(if active {
+                t.surface_raised
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(if active {
+                t.surface_raised
+            } else {
+                t.overlay_pressed
+            })
+            .border(1., if active { t.line_2 } else { Color::TRANSPARENT })
+            .child(meter(index + 1, levels.len(), t))
+            .child(
+                text(label.clone())
+                    .font(if active {
+                        type_::UI_MEDIUM
+                    } else {
+                        type_::SMALL
+                    })
+                    .color(if active { t.ink_1 } else { t.ink_2 })
+                    .nowrap(),
+            );
+            btn = if close_on_pick {
+                btn.on_press(move |state: &mut State| state.pickers.choose_effort(&knob, &value))
+            } else {
+                btn.on_press(move |state: &mut State| state.pickers.set_effort(&knob, &value))
+            };
+            pills = pills.child(btn);
+        }
+        Some(
             row()
-                .w(64.)
-                .justify_end()
-                .child(text(label).font(type_::UI_MEDIUM).color(t.effort)),
+                .key("effort-footer")
+                .w_full()
+                .items_center()
+                .gap(10.)
+                .child(text(&title).font(type_::SMALL).color(t.ink_3))
+                .child(el().grow(1.))
+                .child(pills),
         )
-        .on_press(|state: &mut State| state.pickers.open(Kind::Effort))
+    }
+
+    /// Direct segmented effort selector at the foot of the model list (no
+    /// secondary popover).
+    fn effort_footer(&self, t: Palette) -> Option<El> {
+        self.effort_segmented_strip(t, false)
     }
 
     fn effort_menu(&self, theme: Theme) -> El {
         let t = theme.palette();
         let levels = self.effort_choices();
-        let current = self.current_effort();
-        let knob = self
-            .catalog
-            .model(&self.selection)
-            .and_then(|model| model.knobs.iter().find(|knob| catalog::is_effort(&knob.id)))
-            .map(|knob| knob.id.clone())
-            .unwrap_or_default();
         let title = words::effort_title();
+        let est_w = (levels.len() as f32 * 88. + 92.).clamp(260., 460.);
         let mut menu = Menu::new("effort-picker", &title)
-            .width(248.)
-            .title(&title)
+            .width(est_w)
             .anchor(EFFORT_CHIP, Side::Top, Align::Start, 8.)
-            .cursor(
-                self.cursor,
-                Nav::new(
-                    |state: &State| state.pickers.cursor,
-                    |state: &mut State, at| state.pickers.cursor = at,
-                ),
-            )
             .dismiss(|state: &mut State, _| state.pickers.close());
-        for (index, (id, label)) in levels.iter().enumerate() {
-            let value = id.clone();
-            let knob = knob.clone();
-            menu = menu.item(
-                Item::new(id.clone(), label.clone())
-                    .lead(meter(index + 1, levels.len(), t))
-                    .checked(current.as_deref() == Some(id.as_str()))
-                    .on_pick(move |state: &mut State, _| {
-                        state.pickers.choose_effort(&knob, &value)
-                    }),
-            );
+        if let Some(strip) = self.effort_segmented_strip(t, true) {
+            menu = menu.header(row().w_full().px(6.).py(4.).child(strip));
         }
         menu.build(theme)
     }
@@ -788,7 +821,7 @@ impl Pickers {
     fn mode_menu(&self, theme: Theme) -> El {
         let t = theme.palette();
         let mut menu = Menu::new("mode-picker", words::mode_title())
-            .width(320.)
+            .width(344.)
             .title(words::mode_title())
             .anchor(MODE_CHIP, Side::Top, Align::Start, 8.)
             .cursor(
@@ -801,15 +834,21 @@ impl Pickers {
             .dismiss(|state: &mut State, _| state.pickers.close());
         for (index, (id, label)) in INTERACTION_MODES.iter().enumerate() {
             let at = index;
+            let ink = look::mode_ink(id, t);
+            let badge = row()
+                .size(26., 26.)
+                .center()
+                .radius(radius::SM)
+                .fill(ink.alpha(0.14))
+                .child(icon(mode_glyph(id), 14.).color(ink));
             menu = menu.item(
                 Item::new(*id, words::tr(label))
-                    .lead(icon(mode_glyph(id), 15.).color(look::mode_ink(id, t)))
-                    .tone(Tone::Muted)
+                    .lead(badge)
                     .description(words::mode_description(id))
                     .checked(self.mode == index)
                     .on_pick(move |state: &mut State, _| {
-                        // Research asks a second question, so its pick leaves
-                        // the menu open on how far to go.
+                        // Research carries a depth toggle in the footer, so
+                        // picking it keeps the menu open to adjust depth.
                         if INTERACTION_MODES[at].0 == "research" {
                             state.pickers.mode = at;
                             state.pickers.cursor = 0;
@@ -819,26 +858,74 @@ impl Pickers {
                     }),
             );
         }
-        // Research is the one mode with a size: picking it asks how far the
-        // turn should go, because only the multiple run changes the view.
         if self.mode_id() == "research" {
-            menu = menu.group(words::own("How far to go", "Hasta dónde llegar"));
+            let mut seg = row()
+                .items_center()
+                .gap(2.)
+                .padding(2.)
+                .radius(radius::MD)
+                .fill(t.overlay_hover)
+                .border(1., t.line_1);
             for (scope, key) in [
-                (Scope::Single, "research-single"),
-                (Scope::Multiple, "research-multiple"),
+                (Scope::Single, "mode-picker-research-single"),
+                (Scope::Multiple, "mode-picker-research-multiple"),
             ] {
-                menu = menu.item(
-                    Item::new(key, scope.label())
-                        .glyph(&glyphs::RESEARCH)
-                        .tone(Tone::Muted)
-                        .meta(scope.note())
-                        .checked(self.research_scope == scope)
-                        .on_pick(move |state: &mut State, _| {
-                            state.pickers.research_scope = scope;
-                            state.pickers.close();
-                        }),
+                let active = self.research_scope == scope;
+                seg = seg.child(
+                    moxen_ui::controls::button(
+                        row().h(24.).px(9.).gap(5.).items_center(),
+                        key,
+                        scope.label(),
+                        t,
+                    )
+                    .radius(radius::SM)
+                    .checked(active)
+                    .fill(if active {
+                        t.surface_raised
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover_fill(if active {
+                        t.surface_raised
+                    } else {
+                        t.overlay_pressed
+                    })
+                    .border(1., if active { t.line_2 } else { Color::TRANSPARENT })
+                    .child(
+                        text(scope.label())
+                            .font(if active {
+                                type_::UI_MEDIUM
+                            } else {
+                                type_::SMALL
+                            })
+                            .color(if active { t.ink_1 } else { t.ink_2 })
+                            .nowrap(),
+                    )
+                    .child(
+                        text(scope.note())
+                            .font(type_::MICRO)
+                            .color(t.ink_3)
+                            .nowrap(),
+                    )
+                    .on_press(move |state: &mut State| {
+                        state.pickers.research_scope = scope;
+                        state.pickers.close();
+                    }),
                 );
             }
+            menu = menu.footer(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(8.)
+                    .child(
+                        text(words::own("Depth", "Alcance"))
+                            .font(type_::SMALL)
+                            .color(t.ink_3),
+                    )
+                    .child(el().grow(1.))
+                    .child(seg),
+            );
         }
         menu.build(theme)
     }

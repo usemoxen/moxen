@@ -222,6 +222,7 @@ pub struct Menu<S: 'static> {
     title: Option<String>,
     width: f32,
     max_height: f32,
+    fixed_height: Option<f32>,
     row_height: Option<f32>,
     search: Option<Search<S>>,
     search_style: Option<(TextStyle, f32)>,
@@ -249,6 +250,7 @@ impl<S: 'static> Menu<S> {
             title: None,
             width: 260.,
             max_height: 400.,
+            fixed_height: None,
             row_height: None,
             search: None,
             search_style: None,
@@ -286,6 +288,14 @@ impl<S: 'static> Menu<S> {
     }
 
     pub fn max_height(mut self, height: f32) -> Self {
+        self.max_height = height;
+        self
+    }
+
+    /// Locks the panel to an exact height so switching tabs or filtering never
+    /// causes the popover to jump or resize.
+    pub fn fixed_height(mut self, height: f32) -> Self {
+        self.fixed_height = Some(height);
         self.max_height = height;
         self
     }
@@ -435,6 +445,7 @@ impl<S: 'static> Menu<S> {
             title,
             width,
             max_height,
+            fixed_height,
             row_height,
             search,
             search_style,
@@ -519,6 +530,9 @@ impl<S: 'static> Menu<S> {
             .fill(t.surface_float)
             .focusable(true)
             .no_focus_ring();
+        if let Some(fixed) = fixed_height {
+            panel = panel.h(fixed);
+        }
         if let Some(title) = &title {
             panel = panel.child(
                 row()
@@ -564,19 +578,27 @@ impl<S: 'static> Menu<S> {
         };
         if let Some(rail) = siderail {
             let mut split = row().w_full().min_h(0.).shrink().child(rail);
+            if fixed_height.is_some() {
+                split = split.grow(1.);
+            }
             if let Some(body) = body {
                 split = split.child(body.grow(1.).min_w(0.));
             }
             panel = panel.child(split);
         } else if let Some(body) = body {
-            panel = panel.child(body);
+            panel = panel.child(if fixed_height.is_some() {
+                body.grow(1.)
+            } else {
+                body
+            });
         }
         if let Some(footer) = footer {
             panel = panel.child(
                 row()
                     .w_full()
-                    .h(34.)
-                    .px(6.)
+                    .min_h(38.)
+                    .px(8.)
+                    .py(5.)
                     .items_center()
                     .border_sides([1., 0., 0., 0.], t.line_1)
                     .child(footer),
