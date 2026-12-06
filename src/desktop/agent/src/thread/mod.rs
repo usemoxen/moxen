@@ -22,6 +22,7 @@ pub mod question;
 mod tests;
 mod tools;
 pub mod ui_block;
+pub mod usage_limit;
 pub mod words;
 
 use std::collections::HashSet;

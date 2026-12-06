@@ -912,11 +912,13 @@ fn strong(base: TextStyle) -> TextStyle {
 /// What the wire puts where an image went: `[Image #1]`, and the `[Image 1]`
 /// an older draft carries. The bubble draws the image count itself, so the
 /// marker would read as words the person never typed.
+#[cfg(test)]
 const IMAGE_MARKER: &str = "[Image ";
 
 /// A prompt's words without the image markers, their lines trimmed and the
 /// space a marker leaves behind closed up, so a prompt that was only an image
 /// has nothing left to draw.
+#[cfg(test)]
 pub(super) fn without_image_markers(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
@@ -948,8 +950,9 @@ pub(super) fn without_image_markers(body: &str) -> String {
         .to_string()
 }
 
-/// A prompt, right-aligned in its own bubble, with clickable thumbnails for
-/// uploaded images and its time under it.
+/// A prompt, right-aligned in its own bubble, with clickable `#N` image
+/// thumbnails and inline `Image #N` / file pill chips (matching TUI parity)
+/// that open the unified full-screen image viewer on click.
 fn user(
     s: &State,
     theme: Theme,
@@ -959,7 +962,19 @@ fn user(
     images: &[moxen_agent_data::attachments::Thumbnail],
 ) -> El {
     let t = theme.palette();
-    let said = without_image_markers(body);
+    let parsed = crate::attachments_ui::parse_user_chips(body);
+    let viewer_set: Vec<crate::image_viewer::ViewedImage> = images
+        .iter()
+        .enumerate()
+        .map(|(idx, thumb)| crate::image_viewer::ViewedImage {
+            label: format!(
+                "Image #{} · {}",
+                idx + 1,
+                crate::image_viewer::display_name(std::path::Path::new(&thumb.name))
+            ),
+            source: crate::image_viewer::ImageSource::Server(thumb.source.clone()),
+        })
+        .collect();
     let mut bubble = col()
         .max_w(560.)
         .padding(10.)
@@ -975,22 +990,19 @@ fn user(
         .border(1., t.line_1);
     if !images.is_empty() {
         const THUMB: f32 = 72.;
-        let set: Vec<crate::image_viewer::ViewedImage> = images
-            .iter()
-            .map(|thumb| crate::image_viewer::ViewedImage {
-                label: crate::image_viewer::display_name(std::path::Path::new(&thumb.name)),
-                source: crate::image_viewer::ImageSource::Server(thumb.source.clone()),
-            })
-            .collect();
         let mut strip = row()
             .key(format!("user-images-{key}"))
             .flex_wrap()
             .items_center()
             .gap(6.);
         for (idx, thumb) in images.iter().enumerate() {
-            let label = crate::image_viewer::display_name(std::path::Path::new(&thumb.name));
+            let label = format!(
+                "Image #{} · {}",
+                idx + 1,
+                crate::image_viewer::display_name(std::path::Path::new(&thumb.name))
+            );
             let tile_key = format!("user-image-{key}-{idx}");
-            let set_clone = set.clone();
+            let set_clone = viewer_set.clone();
             let content = match s.source.server().image(&thumb.source) {
                 Some(Ok(img)) => {
                     if let Some((pixels, _, _, _)) =
@@ -1027,20 +1039,76 @@ fn user(
                 .on_press(move |s: &mut State| {
                     s.viewer = crate::image_viewer::ImageViewer::open(set_clone.clone(), idx);
                 })
-                .child(content),
+                .child(content)
+                .child(
+                    row()
+                        .absolute(4., THUMB - 19.)
+                        .h(15.)
+                        .px(4.)
+                        .center()
+                        .radius(radius::XS)
+                        .fill(rune::Color::BLACK.alpha(0.72))
+                        .child(
+                            text(format!("#{}", idx + 1))
+                                .font(type_::MICRO)
+                                .color(rune::Color::WHITE)
+                                .nowrap(),
+                        ),
+                ),
             );
         }
         bubble = bubble.child(strip);
     }
-    if !said.is_empty() {
-        bubble = bubble.child(
-            text(&said)
-                .font(type_::BODY)
-                .color(t.ink_1)
-                .shrink()
-                .wrap_anywhere()
-                .selectable(true),
-        );
+    if !parsed.display.is_empty() && (parsed.has_prose || images.is_empty()) {
+        let mut msg = text(&parsed.display)
+            .font(type_::BODY)
+            .color(t.ink_1)
+            .shrink()
+            .wrap_anywhere()
+            .selectable(true);
+        let img_style = crate::attachments_ui::image_pill_style(t);
+        let file_style = crate::attachments_ui::file_pill_style(t);
+        let mut has_image_links = false;
+        for chip in &parsed.chips {
+            match chip.kind {
+                crate::attachments_ui::UserChipKind::Image(num) => {
+                    let img_idx = num.saturating_sub(1);
+                    let mini = images
+                        .get(img_idx)
+                        .and_then(|thumb| s.source.server().image(&thumb.source))
+                        .and_then(|res| res.ok())
+                        .and_then(|img| crate::image_viewer::decode_server_cached(&img, 64))
+                        .map(|(px, _, _, _)| px);
+                    msg = if let Some(pixels) = mini {
+                        msg.pill_with_image(chip.range.clone(), img_style, pixels)
+                    } else {
+                        msg.pill(chip.range.clone(), img_style)
+                    };
+                    if img_idx < viewer_set.len() {
+                        msg = msg.link(rune::Link::new(
+                            chip.range.clone(),
+                            format!("img:{img_idx}"),
+                        ));
+                        has_image_links = true;
+                    }
+                }
+                crate::attachments_ui::UserChipKind::File => {
+                    msg = msg.pill(chip.range.clone(), file_style);
+                }
+            }
+        }
+        if has_image_links {
+            let set_links = viewer_set.clone();
+            msg = msg.on_link(move |s: &mut State, id: &str, _| {
+                if let Some(idx) = id
+                    .strip_prefix("img:")
+                    .and_then(|v| v.parse::<usize>().ok())
+                {
+                    s.viewer = crate::image_viewer::ImageViewer::open(set_links.clone(), idx);
+                }
+            });
+        }
+        bubble = bubble.child(msg);
     }
     col()
         .key("user")

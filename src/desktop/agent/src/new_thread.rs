@@ -272,8 +272,8 @@ fn editor(s: &State, theme: Theme) -> El {
         )
         .child(el().size(1., 14.).mx(4.).fill(t.line_2))
         .child(send);
-    let files =
-        (!s.attachments.is_empty()).then(|| crate::attachments_ui::strip(&s.attachments, theme));
+    let files = (!s.attachments.is_empty())
+        .then(|| crate::attachments_ui::strip(&s.attachments, &s.image_pills, theme));
     let card = controls::composer(
         &s.edit,
         theme,
@@ -283,6 +283,7 @@ fn editor(s: &State, theme: Theme) -> El {
         |s: &mut State| &mut s.edit,
         State::send,
         |s: &mut State, content, _| s.paste_into_draft(content),
+        |field| crate::attachments_ui::decorate_input(field, theme),
     )
     .on_drop_files(|s: &mut State, paths, _| s.attach(paths.iter().cloned()));
     let meter_label = |label| {

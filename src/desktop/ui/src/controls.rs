@@ -176,20 +176,23 @@ pub fn composer<S: 'static>(
     access: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
     submit: impl Fn(&mut S, &mut Tx) + 'static,
     paste: impl Fn(&mut S, &rune::ClipboardContent, &mut Tx) -> bool + 'static,
+    decorate_field: impl FnOnce(El) -> El,
 ) -> El {
     let t = theme.palette();
-    let field = text_input(edit, type_::BODY)
-        .key("message")
-        .w_full()
-        .label("Message")
-        .placeholder(
-            "What should change? Describe it, paste an error, or drop in files",
-            t.ink_3,
-        )
-        .caret(t.ink_1, t.accent_soft)
-        .on_edit(access)
-        .on_input_paste(paste)
-        .on_submit(submit);
+    let field = decorate_field(
+        text_input(edit, type_::BODY)
+            .key("message")
+            .w_full()
+            .label("Message")
+            .placeholder(
+                "What should change? Describe it, paste an error, or drop in files",
+                t.ink_3,
+            )
+            .caret(t.ink_1, t.accent_soft)
+            .on_edit(access)
+            .on_input_paste(paste)
+            .on_submit(submit),
+    );
     let mut card = col()
         .key("composer")
         .w_full()

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -142,8 +142,18 @@ pub struct State {
     pub still_backdrop: bool,
     pub edit: TextEdit,
     pub attachments: Vec<PathBuf>,
+    /// 1-based `#N` tag assigned to each attached image inserted as an inline
+    /// `Image #N` pill in the active composer (`[Image #N]` on the wire).
+    pub image_pills: HashMap<PathBuf, usize>,
     /// Unified full-screen image viewer overlay, when open.
     pub viewer: Option<crate::image_viewer::ImageViewer>,
+    /// Usage-limit banner keys dismissed per thread (cleared on the next reset).
+    pub dismissed_usage_limit: HashMap<ThreadId, String>,
+    /// Open "Continue in a new thread" modal (provider, model, effort picker).
+    pub continue_modal: Option<crate::thread::usage_limit::ContinueModal>,
+    /// Delegated thread awaiting confirmation on whether to notify its parent
+    /// when cancelling a scheduled continuation.
+    pub cancel_continue_confirm: Option<ThreadId>,
     pub message: Option<String>,
     /// A line shown at the top of the window for a few seconds: what the
     /// server refused or failed at (a send that did not go out), or what a
@@ -280,7 +290,11 @@ impl State {
             still_backdrop: false,
             edit: TextEdit::default(),
             attachments: Vec::new(),
+            image_pills: HashMap::new(),
             viewer: None,
+            dismissed_usage_limit: HashMap::new(),
+            continue_modal: None,
+            cancel_continue_confirm: None,
             message: None,
             sidebar_open: None,
             settled_open: false,
@@ -512,10 +526,42 @@ impl State {
     /// Adds files to the draft, as a file dialog's answer or a drop does. The
     /// same path twice is one attachment, and the order the person picked them
     /// in is the order they go out in.
+    /// The composer `TextEdit` currently in view (`pickers.edit` on an open
+    /// thread, `edit` on the new-thread screen).
+    fn active_edit_mut(&mut self) -> &mut TextEdit {
+        if self.screen == Screen::Thread {
+            &mut self.pickers.edit
+        } else {
+            &mut self.edit
+        }
+    }
+
+    pub fn sync_image_pills(&mut self) -> bool {
+        crate::attachments_ui::sync_attachments_with_pills(
+            &[&self.edit, &self.pickers.edit],
+            &mut self.attachments,
+            &mut self.image_pills,
+        )
+    }
+
     pub fn attach(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         let mut added = false;
         for path in paths {
             if !self.attachments.contains(&path) {
+                let is_image = moxen_agent_data::attachments::Asset::image_format(&path).is_some();
+                if is_image {
+                    let num = {
+                        let edit = if self.screen == Screen::Thread {
+                            &self.pickers.edit
+                        } else {
+                            &self.edit
+                        };
+                        crate::attachments_ui::next_image_number(edit, &self.image_pills)
+                    };
+                    self.image_pills.insert(path.clone(), num);
+                    let edit = self.active_edit_mut();
+                    crate::attachments_ui::insert_image_pill(edit, num, &path);
+                }
                 self.attachments.push(path);
                 added = true;
             }
@@ -549,10 +595,15 @@ impl State {
         true
     }
 
-    /// Takes the attachment at `at` off the draft.
+    /// Takes the attachment at `at` off the draft, removing its paired inline
+    /// `Image #N` pill from the composer as well.
     pub fn detach(&mut self, at: usize) {
         if at < self.attachments.len() {
             let removed = self.attachments.remove(at);
+            if self.image_pills.remove(&removed).is_some() {
+                crate::attachments_ui::remove_image_pill(&mut self.edit, &removed);
+                crate::attachments_ui::remove_image_pill(&mut self.pickers.edit, &removed);
+            }
             if self.viewer.as_ref().is_some_and(|v| {
                 v.current().is_some_and(|item| {
                     item.source == crate::image_viewer::ImageSource::File(removed.clone())
@@ -631,7 +682,10 @@ impl State {
         if self.thread.origin != crate::thread::Origin::Source {
             return;
         }
-        let text = self.pickers.edit.text.trim().to_string();
+        self.sync_image_pills();
+        let text = crate::attachments_ui::serialize_prompt_text(&self.pickers.edit)
+            .trim()
+            .to_string();
         if text.is_empty() && self.attachments.is_empty() {
             return;
         }
@@ -647,6 +701,7 @@ impl State {
         let reply = self.source.server_mut().send_message(id, prompt, delivery);
         self.pickers.edit = TextEdit::default();
         self.attachments.clear();
+        self.image_pills.clear();
         self.message = None;
         if let Some(reply) = reply {
             self.stream = Some(Stream {
@@ -683,7 +738,9 @@ impl State {
     }
 
     pub fn send(&mut self, _: &mut Tx) {
-        let message = self.edit.text.trim();
+        self.sync_image_pills();
+        let serialized = crate::attachments_ui::serialize_prompt_text(&self.edit);
+        let message = serialized.trim();
         if message.is_empty() && self.attachments.is_empty() {
             return;
         }
@@ -740,6 +797,7 @@ impl State {
             Ok(()) => {
                 self.edit = TextEdit::default();
                 self.attachments.clear();
+                self.image_pills.clear();
                 self.message = receipt;
                 self.awaiting_thread = live;
             }

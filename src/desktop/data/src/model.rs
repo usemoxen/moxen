@@ -1106,6 +1106,11 @@ pub trait ThreadSource {
     fn set_model(&mut self, _id: ThreadId, _selection: Selection) {}
     /// Changes how an idle thread runs.
     fn set_modes(&mut self, _id: ThreadId, _runtime: &str, _interaction: &str) {}
+    /// Active usage-limit / scheduled continuation banner state for `id`,
+    /// mirroring the TUI's `useUsageLimitBanner`.
+    fn usage_limit(&self, _id: ThreadId) -> Option<UsageLimitNotice> {
+        None
+    }
     /// The tool approval the thread's turn waits on, oldest first.
     fn permission(&self, _: ThreadId) -> Option<Permission> {
         None
@@ -1358,6 +1363,30 @@ impl SideAnswer {
 /// current language.
 pub fn side_question_pending() -> &'static str {
     crate::language::message("app.a_side_question_is_70ee")
+}
+
+/// Active usage-limit / auto-continuation state for a thread, matching the
+/// TUI's `useUsageLimitBanner` (`src/tui/app/hooks/useUsageLimitBanner.ts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageLimitNotice {
+    /// Stable per-reset key so dismissing hides this hit until the next reset.
+    pub key: String,
+    /// Window label such as `"Session"` or `"Weekly"`, when reported.
+    pub window_label: Option<String>,
+    /// Epoch ms when the provider's usage window resets, if known.
+    pub resets_at_ms: Option<i64>,
+    /// True when the turn is wrapping up gracefully on a small allowance.
+    pub wrap_up: bool,
+    /// Epoch ms when an automatic or manual continuation is scheduled to run.
+    pub continue_at_ms: Option<i64>,
+    /// Queued turn id of the pending `usage-reset` continuation, if scheduled.
+    pub continue_turn_id: Option<String>,
+    /// True when cancelling the scheduled continue should ask about notifying
+    /// a parent thread (delegated task).
+    pub notifies_parent: bool,
+    /// True when the thread already has an assistant reply to hand off in a
+    /// new thread.
+    pub has_assistant_reply: bool,
 }
 
 #[derive(Clone, Debug)]

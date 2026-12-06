@@ -637,9 +637,9 @@ fn the_new_thread_paperclip_attaches_files_and_send_carries_them() {
     let _ = std::fs::remove_file(shot);
 }
 
-/// Pasting a screenshot into the composer attaches it: the clipboard's image
-/// becomes a PNG on the draft that goes out as an image, and the field's text
-/// is left alone. Pasting text still types it.
+/// Pasting a screenshot into the composer attaches it, inserts an inline
+/// `Image #1` pill (serialized as `[Image #1]` on the wire for TUI parity),
+/// and pasting text types cleanly after it.
 #[test]
 fn pasting_an_image_into_the_composer_attaches_it() {
     let mut rt = app(1440.);
@@ -654,10 +654,17 @@ fn pasting_an_image_into_the_composer_attaches_it() {
         .expect("the pasted image goes out as an attachment");
     assert_eq!(prompt.assets.len(), 1);
     assert!(rt.presented("attachment-0").is_some(), "it has a chip");
-    assert!(rt.state.edit.text.is_empty(), "no text was typed");
+    assert_eq!(
+        crate::attachments_ui::serialize_prompt_text(&rt.state.edit),
+        "[Image #1] ",
+        "inline image pill serializes to [Image #1]"
+    );
     rt.paste_content(rune::ClipboardContent::new("and some words"));
     rt.frame(1. / 60.);
-    assert_eq!(rt.state.edit.text, "and some words");
+    assert_eq!(
+        crate::attachments_ui::serialize_prompt_text(&rt.state.edit),
+        "[Image #1] and some words"
+    );
     assert_eq!(rt.state.attachments.len(), 1);
     let _ = std::fs::remove_file(path);
 }
@@ -847,15 +854,16 @@ fn composer_queues_messages_and_shows_them_above_the_composer() {
     rt.update(|s, _| s.open_server_thread(0));
     rt.frame(1. / 60.);
     assert!(
-        rt.presented("queue-send").is_some(),
-        "Queue button shown while running"
+        rt.presented("queue-send").is_none(),
+        "no Queue button in composer bar (keyboard-only queueing)"
     );
-    rt.update(|s, _| {
+    rt.update(|s, tx| {
         s.pickers.edit = rune::TextEdit::new("Run clippy after this");
+        tx.focus("message", false);
     });
     rt.frame(1. / 60.);
     let before = rt.state.source.server().queued(0).len();
-    click(&mut rt, "queue-send");
+    press(&mut rt, Key::Tab, Mods::default());
     assert!(
         rt.state.pickers.edit.text.is_empty(),
         "draft cleared after queueing"
@@ -1210,5 +1218,65 @@ fn rich_moxen_ui_primitives_render_and_respond_to_interactions() {
             .get(&format!("{block_key}:0.5.0"))
             .copied(),
         Some((1, false))
+    );
+}
+
+/// Usage-limit continuations on Desktop match TUI parity: the banner appears
+/// above the composer, schedules and cancels `ContinueAtReset`, opens the
+/// "Continue in a new thread" modal with provider/model/effort controls, and
+/// switches cleanly into the newly created continuation thread.
+#[test]
+fn usage_limit_banner_continues_at_reset_cancels_and_opens_continue_modal() {
+    let mut rt = app(1440.);
+    rt.update(|s, _| s.open_server_thread(7));
+    for _ in 0..5 {
+        rt.frame(1. / 60.);
+    }
+    assert!(
+        rt.presented("usage-limit-banner").is_some(),
+        "usage-limit banner renders above the composer"
+    );
+    let banner_y = rt.presented("usage-limit-banner").unwrap().0[1];
+    let composer_y = rt.presented("composer").unwrap().0[1];
+    assert!(banner_y < composer_y, "banner sits above the composer");
+
+    // Schedule continue at reset -> banner switches to Cancel continue.
+    click(&mut rt, "usage-limit-continue-at-reset");
+    assert!(
+        rt.presented("usage-limit-cancel-continue").is_some(),
+        "Cancel continue replaces Continue at reset once scheduled"
+    );
+    assert!(
+        rt.state
+            .source
+            .server()
+            .usage_limit(7)
+            .and_then(|u| u.continue_at_ms)
+            .is_some()
+    );
+
+    // Cancel continue -> returns to Continue at reset.
+    click(&mut rt, "usage-limit-cancel-continue");
+    assert!(
+        rt.presented("usage-limit-continue-at-reset").is_some(),
+        "cancelling restores Continue at reset"
+    );
+
+    // Open "In a new thread…" modal and confirm continuation.
+    let threads_before = rt.state.source.server().list_threads().len();
+    click(&mut rt, "usage-limit-new-thread");
+    assert!(
+        rt.presented("continue-modal").is_some(),
+        "Continue in a new thread modal opens"
+    );
+    click(&mut rt, "continue-modal-confirm");
+    for _ in 0..5 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.state.continue_modal.is_none());
+    assert_eq!(
+        rt.state.source.server().list_threads().len(),
+        threads_before + 1,
+        "confirming continues in a new thread"
     );
 }

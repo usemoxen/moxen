@@ -22,8 +22,8 @@ use super::{Origin, words};
 /// dialog that would not open — says it under the card, where the new-thread
 /// screen says the same.
 pub fn composer(s: &State, theme: Theme, column: f32, narrow: bool) -> El {
-    let files =
-        (!s.attachments.is_empty()).then(|| crate::attachments_ui::strip(&s.attachments, theme));
+    let files = (!s.attachments.is_empty())
+        .then(|| crate::attachments_ui::strip(&s.attachments, &s.image_pills, theme));
     let card = if narrow {
         s.pickers
             .narrow_thread_composer(theme, s.thread.running(), files)
@@ -33,10 +33,17 @@ pub fn composer(s: &State, theme: Theme, column: f32, narrow: bool) -> El {
             .thread_composer(theme, s.thread.running(), files)
             .w(column)
     };
+    let usage_banner = (s.thread.origin == Origin::Source)
+        .then(|| s.source.server().usage_limit(s.thread.source_id))
+        .flatten()
+        .and_then(|notice| super::usage_limit::banner(s, theme, s.thread.source_id, &notice));
     let queued = (s.thread.origin == Origin::Source)
         .then(|| s.source.server().queued(s.thread.source_id))
         .filter(|list| !list.is_empty());
     let mut stack = col().w(column).gap(6.);
+    if let Some(banner) = usage_banner {
+        stack = stack.child(banner);
+    }
     if let Some(entries) = queued {
         stack = stack.child(queued_tray(s.thread.source_id, &entries, theme));
     }

@@ -81,6 +81,7 @@ pub struct MockSource {
     settled: Option<ThreadId>,
     side_answers: HashMap<ThreadId, SideAnswer>,
     reverted: Option<(ThreadId, Option<String>)>,
+    usage_limits: HashMap<ThreadId, UsageLimitNotice>,
     context: std::sync::Arc<ContextData>,
     limits: std::sync::Arc<LimitsData>,
     protection: std::sync::Arc<ProtectionData>,
@@ -1113,6 +1114,7 @@ impl MockSource {
             settled: None,
             side_answers: HashMap::new(),
             reverted: None,
+            usage_limits: HashMap::new(),
             context: std::sync::Arc::new(fixture_context()),
             limits: std::sync::Arc::new(fixture_limits()),
             protection: std::sync::Arc::new(fixture_protection()),
@@ -1327,13 +1329,29 @@ impl MockSource {
             at: "Thu 09:41".into(),
         });
         // The provider stopped at its usage limit: the transcript keeps the
-        // record of when it happened and when it lifts.
+        // record of when it happened and when it lifts, and the banner offers
+        // continue-at-reset or handoff to a new thread.
+        let reset_iso = future_iso(1);
+        let reset_ms = crate::live::parse_iso_ms(&reset_iso);
         source.messages[7].push(Message::UsageLimit {
             label: Some("Session".into()),
-            resets_at: Some(future_iso(1)),
+            resets_at: Some(reset_iso),
             wrap_up: false,
             at: "Thu 09:52".into(),
         });
+        source.usage_limits.insert(
+            7,
+            UsageLimitNotice {
+                key: "mock-7-session".into(),
+                window_label: Some("Session".into()),
+                resets_at_ms: reset_ms,
+                wrap_up: false,
+                continue_at_ms: None,
+                continue_turn_id: None,
+                notifies_parent: false,
+                has_assistant_reply: true,
+            },
+        );
         // A delegated task settling reads as its card, never the raw block.
         source.messages[1].push(Message::TaskNotification {
             tasks: vec![TaskNotice {
@@ -1536,7 +1554,20 @@ impl ThreadSource for MockSource {
             ThreadAction::Protect => {
                 self.protected.insert(id);
             }
-            ThreadAction::ContinueAtReset | ThreadAction::CancelContinue { .. } => {}
+            ThreadAction::ContinueAtReset => {
+                if let Some(notice) = self.usage_limits.get_mut(&id)
+                    && let Some(reset) = notice.resets_at_ms
+                {
+                    notice.continue_at_ms = Some(reset + 60_000);
+                    notice.continue_turn_id = Some(format!("mock-continue-{id}"));
+                }
+            }
+            ThreadAction::CancelContinue { .. } => {
+                if let Some(notice) = self.usage_limits.get_mut(&id) {
+                    notice.continue_at_ms = None;
+                    notice.continue_turn_id = None;
+                }
+            }
             ThreadAction::SideQuestion(_) => {
                 self.side_answers.insert(
                     id,
@@ -1724,6 +1755,9 @@ impl ThreadSource for MockSource {
     fn set_model(&mut self, id: ThreadId, selection: Selection) {
         self.threads[id].model = selection.model.clone();
         self.selections[id] = selection;
+    }
+    fn usage_limit(&self, id: ThreadId) -> Option<UsageLimitNotice> {
+        self.usage_limits.get(&id).cloned()
     }
     fn permission(&self, id: ThreadId) -> Option<Permission> {
         self.permissions[id].clone()

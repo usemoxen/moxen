@@ -147,6 +147,10 @@ impl Pickers {
         }
     }
 
+    pub fn catalog(&self) -> &moxen_agent_data::catalog::Catalog {
+        &self.catalog
+    }
+
     /// Reads the catalog again once the source has it: a live connection
     /// answers after the window is already up, and the composer's model,
     /// effort and mode menus are empty until it does. Keeps the choice the
@@ -782,31 +786,40 @@ impl Pickers {
         } else {
             words::ask_follow_up()
         };
-        let field = text_input(&self.edit, type_::BODY)
-            .key("message")
-            .w_full()
-            .label(placeholder)
-            .placeholder(placeholder, t.ink_3)
-            .caret(t.ink_1, t.accent_soft)
-            .on_edit(|state: &mut State| &mut state.pickers.edit)
-            .on_input_paste(|state: &mut State, content, _| state.paste_into_draft(content))
-            .on_key(
-                move |state: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
-                    if running
-                        && ev.key == rune::Key::Tab
-                        && !ev.mods.shift
-                        && !ev.mods.primary()
-                        && !ev.mods.alt
-                        && (!state.pickers.edit.text.trim().is_empty()
-                            || !state.attachments.is_empty())
-                    {
-                        state.queue_to_thread(tx);
-                        return true;
-                    }
-                    false
-                },
-            )
-            .on_submit(|state: &mut State, tx| state.send_to_thread(tx));
+        let field = crate::attachments_ui::decorate_input(
+            text_input(&self.edit, type_::BODY)
+                .key("message")
+                .w_full()
+                .label(placeholder)
+                .placeholder(placeholder, t.ink_3)
+                .caret(t.ink_1, t.accent_soft)
+                .on_edit(|state: &mut State| &mut state.pickers.edit)
+                .on_input_paste(|state: &mut State, content, _| state.paste_into_draft(content))
+                .on_input_key(
+                    move |state: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
+                        let waiting_limit = state.thread.origin == crate::thread::Origin::Source
+                            && state
+                                .source
+                                .server()
+                                .usage_limit(state.thread.source_id)
+                                .is_some_and(|u| u.continue_at_ms.is_some());
+                        if (running || waiting_limit)
+                            && ev.key == rune::Key::Tab
+                            && !ev.mods.shift
+                            && !ev.mods.primary()
+                            && !ev.mods.alt
+                            && (!state.pickers.edit.text.trim().is_empty()
+                                || !state.attachments.is_empty())
+                        {
+                            state.queue_to_thread(tx);
+                            return true;
+                        }
+                        false
+                    },
+                )
+                .on_submit(|state: &mut State, tx| state.send_to_thread(tx)),
+            theme,
+        );
         let can_send = !self.edit.text.trim().is_empty() || attachments.is_some();
         let send =
             moxen_ui::controls::button(row().size(30., 30.).center(), "send", words::send(), t)
@@ -873,51 +886,23 @@ impl Pickers {
             )
             .child(el().size(1., 14.).mx(4.).fill(t.line_2));
         let bar = if running {
-            let queue_label = moxen_agent_data::language::desktop("Queue", "Encolar");
-            let queue_help = moxen_agent_data::language::desktop(
-                "Queue for after this turn (Tab)",
-                "Encolar para después de este turno (Tab)",
-            );
-            let queue_btn = moxen_ui::controls::button(
-                row().h(28.).px(10.).center().gap(4.),
-                "queue-send",
-                queue_label,
-                t,
-            )
-            .radius(radius::FULL)
-            .fill(if can_send {
-                t.overlay_hover
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .border(1., if can_send { t.line_2 } else { t.line_1 })
-            .disabled(!can_send)
-            .help(queue_help)
-            .child(text(queue_label).font(type_::SMALL).color(if can_send {
-                t.ink_1
-            } else {
-                t.ink_disabled
-            }))
-            .on_press_tx(State::queue_to_thread);
-            bar.child(queue_btn)
-                .child(el().w(4.))
-                .child(
-                    moxen_ui::controls::icon_button(
-                        "stop",
-                        crate::thread::words::stop(),
-                        &crate::glyphs::STOP,
-                        t,
-                        true,
-                    )
-                    .radius(radius::FULL)
-                    .fill(t.state_fail_soft)
-                    .hover_fill(t.state_fail_soft)
-                    .on_press(|state: &mut State| state.stop_thread()),
+            bar.child(
+                moxen_ui::controls::icon_button(
+                    "stop",
+                    crate::thread::words::stop(),
+                    &crate::glyphs::STOP,
+                    t,
+                    true,
                 )
-                .child(send.help(moxen_agent_data::language::desktop(
-                    "Steer (Enter)",
-                    "Desviar (Enter)",
-                )))
+                .radius(radius::FULL)
+                .fill(t.state_fail_soft)
+                .hover_fill(t.state_fail_soft)
+                .on_press(|state: &mut State| state.stop_thread()),
+            )
+            .child(send.help(moxen_agent_data::language::desktop(
+                "Steer (Enter) · Queue (Tab)",
+                "Desviar (Enter) · Encolar (Tab)",
+            )))
         } else {
             bar.child(send)
         };

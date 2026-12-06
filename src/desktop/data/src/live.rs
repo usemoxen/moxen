@@ -21,7 +21,7 @@ use crate::{
         Problem, Project, ProtectionData, QueueEdit, QueueMove, Queued, RemoteState, Reply,
         ResearchProposal, ResearchSize, RunSummary, SearchResults, SearchState, Selection,
         SettingsNotice, SideAnswer, Snapshot, SnapshotUsage, StatsRange, StatsState, Status,
-        Thread, ThreadAction, ThreadId, ThreadSource, UpdateState,
+        Thread, ThreadAction, ThreadId, ThreadSource, UpdateState, UsageLimitNotice,
     },
     pending,
     research::{self, RoleRow},
@@ -409,13 +409,65 @@ fn model_request(fields: &mut Value, model: &Selection) {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LimitHit {
+    label: Option<String>,
+    resets_at_ms: Option<i64>,
+    wrap_up: bool,
+}
+
+/// Detects the active usage limit on `thread`, matching the TUI's
+/// `detectUsageLimit` (`src/tui/model/thread.ts`): ignores unstarted/scheduled
+/// or cancelled-before-start turns so a scheduled continuation never hides the
+/// limit that stopped the last real turn.
+fn usage_limit_of(thread: &Value) -> Option<LimitHit> {
+    let mut unstarted: HashSet<&str> = thread["queuedTurns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| text(row, &["turnId"]))
+        .collect();
+    let activities = thread["activities"].as_array()?;
+    for row in activities {
+        if text(row, &["kind"]) == Some("turn.interrupted")
+            && row["payload"]["beforeStart"] == true
+            && let Some(turn_id) = text(row, &["turnId"])
+        {
+            unstarted.insert(turn_id);
+        }
+    }
+    let latest_turn = text(thread, &["latestTurn", "turnId"])
+        .filter(|turn_id| !unstarted.contains(*turn_id))
+        .or_else(|| {
+            activities
+                .iter()
+                .rev()
+                .filter_map(|row| text(row, &["turnId"]))
+                .find(|turn_id| !unstarted.contains(*turn_id))
+        });
+    for row in activities.iter().rev() {
+        let kind = text(row, &["kind"]);
+        if !matches!(kind, Some("usage.limit" | "usage.wrap-up")) {
+            continue;
+        }
+        if let Some(latest) = latest_turn
+            && text(row, &["turnId"]) != Some(latest)
+        {
+            return None;
+        }
+        let payload = &row["payload"];
+        return Some(LimitHit {
+            label: text(payload, &["label"]).map(str::to_string),
+            resets_at_ms: ms(payload, &["resetsAt"]),
+            wrap_up: kind == Some("usage.wrap-up"),
+        });
+    }
+    None
+}
+
+#[cfg(test)]
 fn usage_reset_of(thread: &Value) -> Option<i64> {
-    let latest = text(thread, &["latestTurn", "turnId"])?;
-    let limit = thread["activities"].as_array()?.iter().rev().find(|row| {
-        text(row, &["turnId"]) == Some(latest)
-            && matches!(text(row, &["kind"]), Some("usage.limit" | "usage.wrap-up"))
-    })?;
-    ms(limit, &["payload", "resetsAt"])
+    usage_limit_of(thread).and_then(|u| u.resets_at_ms)
 }
 
 fn revert_targets(thread: &Value) -> HashMap<String, usize> {
@@ -462,6 +514,7 @@ struct Slot {
     has_work: bool,
     protected: bool,
     scheduled_continue: Option<String>,
+    scheduled_continue_at: Option<i64>,
     notifies_parent: bool,
 }
 
@@ -476,6 +529,7 @@ struct Transcript {
     messages: Option<Arc<Vec<Message>>>,
     revert: HashMap<String, usize>,
     usage_reset: Option<i64>,
+    usage_limit: Option<LimitHit>,
 }
 
 /// The approvals and questions open on one thread.
@@ -797,6 +851,12 @@ impl State {
                     .find(|turn| text(turn, &["scheduleReason"]) == Some("usage-reset"))
                     .and_then(|turn| text(turn, &["turnId"]))
                     .map(str::to_string),
+                scheduled_continue_at: thread["queuedTurns"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|turn| text(turn, &["scheduleReason"]) == Some("usage-reset"))
+                    .and_then(|turn| ms(turn, &["scheduledFor"])),
             };
             if id == self.slots.len() {
                 self.slots.push(slot);
@@ -1667,7 +1727,8 @@ fn watch(shared: &Arc<Shared>, wire: &Wire, id: ThreadId, uuid: &str, token: u64
                 let thread = &frame["snapshot"]["thread"];
                 entry.rows = entry.live.apply_snapshot(thread);
                 entry.revert = revert_targets(thread);
-                entry.usage_reset = usage_reset_of(thread);
+                entry.usage_limit = usage_limit_of(thread);
+                entry.usage_reset = entry.usage_limit.as_ref().and_then(|u| u.resets_at_ms);
             } else {
                 let payload = &frame["event"]["payload"];
                 if frame["event"]["type"] == "thread.message-sent" {
@@ -1733,6 +1794,46 @@ impl ThreadSource for ServerSource {
             .lock()
             .expect("live state")
             .has_family_work(id)
+    }
+    fn usage_limit(&self, id: ThreadId) -> Option<UsageLimitNotice> {
+        let state = self.shared.state.lock().expect("live state");
+        let slot = state.slots.get(id).filter(|slot| slot.present)?;
+        let now = now_ms();
+        let transcript = state.transcripts.get(&id);
+        let active_hit = transcript
+            .and_then(|t| t.usage_limit.as_ref())
+            .filter(|hit| hit.resets_at_ms.is_none_or(|at| at > now));
+        let continue_turn_id = slot.scheduled_continue.clone();
+        let continue_at_ms = slot.scheduled_continue_at;
+        if active_hit.is_none() && continue_turn_id.is_none() {
+            return None;
+        }
+        let resets_at_ms = active_hit.and_then(|h| h.resets_at_ms).or_else(|| {
+            transcript
+                .and_then(|t| t.usage_reset)
+                .filter(|&at| at > now)
+        });
+        let key = format!(
+            "{}:{}:{}",
+            slot.uuid,
+            resets_at_ms.map(|v| v.to_string()).unwrap_or_default(),
+            continue_turn_id.as_deref().unwrap_or_default()
+        );
+        let has_assistant_reply = transcript.is_some_and(|t| {
+            t.rows
+                .iter()
+                .any(|row| matches!(row.message, Message::Assistant { .. }))
+        });
+        Some(UsageLimitNotice {
+            key,
+            window_label: active_hit.and_then(|h| h.label.clone()),
+            resets_at_ms,
+            wrap_up: active_hit.is_some_and(|h| h.wrap_up),
+            continue_at_ms,
+            continue_turn_id,
+            notifies_parent: slot.notifies_parent,
+            has_assistant_reply,
+        })
     }
     fn archived(&self) -> Vec<(String, String)> {
         let state = self.shared.state.lock().expect("live state");

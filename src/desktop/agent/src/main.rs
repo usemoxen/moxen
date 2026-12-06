@@ -132,6 +132,9 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if image_viewer::key(s, ev) {
         return true;
     }
+    if thread::usage_limit::key(s, ev) {
+        return true;
+    }
     // The open thread's question answers to the arrows, Enter and digits
     // while no field holds the keys, as the TUI's answer panel does.
     if s.screen == state::Screen::Thread
@@ -211,6 +214,14 @@ fn escape(s: &mut State) -> bool {
     // Popovers.
     if s.viewer.is_some() {
         s.viewer = None;
+        return true;
+    }
+    if s.cancel_continue_confirm.is_some() {
+        s.cancel_continue_confirm = None;
+        return true;
+    }
+    if s.continue_modal.is_some() {
+        s.continue_modal = None;
         return true;
     }
     if s.palette.open {
@@ -304,6 +315,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     streamed |= settings::search::expire(&mut s.settings);
     streamed |= s.settings.advance_reset(s.source.server_mut());
     streamed |= s.pickers.refresh(s.source.server());
+    streamed |= s.sync_image_pills();
     // A connection that is down comes back on its own: the server restarts,
     // or the window opened before it did.
     let now = std::time::Instant::now();
@@ -838,6 +850,42 @@ fn initial() -> State {
             thread: 0,
         });
     }
+    if screen.as_deref() == Some("usage-limit") {
+        s.open_server_thread(7);
+        s.inspector.open = false;
+        if tab.as_deref() == Some("scheduled") {
+            s.source
+                .server_mut()
+                .thread_action(7, moxen_agent_data::model::ThreadAction::ContinueAtReset);
+        } else if tab.as_deref() == Some("modal") {
+            let resets = s
+                .source
+                .server()
+                .usage_limit(7)
+                .and_then(|u| u.resets_at_ms);
+            s.continue_modal = Some(thread::usage_limit::ContinueModal::open(&s, 7, resets));
+        } else if tab.as_deref() == Some("pills") {
+            let dir = std::env::temp_dir().join("moxen-pills-preview");
+            let _ = std::fs::create_dir_all(&dir);
+            let mut paths = Vec::new();
+            for (idx, rgba_px) in [([76u8, 130, 246, 255], 0), ([62u8, 186, 120, 255], 1)]
+                .into_iter()
+                .map(|(c, i)| (i, c))
+            {
+                let p = dir.join(format!("sample-{idx}.png"));
+                let mut buf = std::io::Cursor::new(Vec::new());
+                let raw: Vec<u8> = std::iter::repeat_n(rgba_px, 48 * 36).flatten().collect();
+                moxen_agent_data::attachments::encode_png_for_tests(48, 36, &raw, &mut buf);
+                let _ = std::fs::write(&p, buf.into_inner());
+                paths.push(p);
+            }
+            s.pickers.edit = rune::TextEdit::new("Compare ");
+            s.attach([paths[0].clone()]);
+            s.pickers.edit.insert("with ");
+            s.attach([paths[1].clone()]);
+            s.pickers.edit.insert("and check alignment");
+        }
+    }
     if screen.as_deref() == Some("moxen-ui") {
         s.open_overlay_thread(None);
         s.open = None;
@@ -1196,6 +1244,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.palette.open {
         root = root.child(s.palette.view(s.source.server(), theme, w, h));
+    }
+    if let Some(modal) = thread::usage_limit::continue_modal_view(s, theme) {
+        root = root.child(modal);
+    }
+    if let Some(confirm) = thread::usage_limit::cancel_confirm_view(s, theme) {
+        root = root.child(confirm);
     }
     if let Some(viewer) = image_viewer::view(s, theme, w, h) {
         root = root.child(viewer);
