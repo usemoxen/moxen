@@ -40,6 +40,13 @@ export const HARNESS_SERVICE_TIER_CHOICES: readonly SettingChoice[] = [
 
 const MODEL_FIELDS: readonly ListField[] = [
   {
+    path: "label",
+    label: "Name",
+    description: "How this model is shown in pickers and threads. Defaults to its model ID.",
+    group: "Model",
+    kind: { type: "string", placeholder: "e.g. Kimi K3.1" },
+  },
+  {
     path: "contextWindow",
     label: "Context window",
     description: "Tokens the model can hold. Automatic compaction and the context meter need it.",

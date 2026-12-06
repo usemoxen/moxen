@@ -85,6 +85,8 @@ function parseModel(raw: unknown, label: string): HarnessModelConfig {
   const id = optionalString(input, "id", label);
   if (!id) fail(`${label}.id`, "is required.");
   const model = { id } as HarnessModelConfig & Record<string, unknown>;
+  const displayLabel = optionalString(input, "label", label);
+  if (displayLabel !== undefined) model.label = displayLabel;
   const contextWindow = optionalPositiveInt(input, "contextWindow", label);
   if (contextWindow !== undefined) model.contextWindow = contextWindow;
   const maxOutput = optionalPositiveInt(input, "maxOutput", label);
@@ -103,9 +105,10 @@ function parseModel(raw: unknown, label: string): HarnessModelConfig {
   const serviceTier = optionalServiceTier(input, label);
   if (serviceTier !== undefined) model.serviceTier = serviceTier;
   if (input.probed !== undefined) model.probed = parseProbed(input.probed, `${label}.probed`);
+  const known = new Set(["id", "label", "contextWindow", "maxOutput", "vision", "family", "efforts", "serviceTier", "probed"]);
   // A newer build's extra model fields stay in the file untouched.
   for (const [key, value] of Object.entries(input)) {
-    if (!(key in model)) (model as Record<string, unknown>)[key] = value;
+    if (!known.has(key)) (model as Record<string, unknown>)[key] = value;
   }
   return model;
 }

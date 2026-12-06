@@ -271,4 +271,32 @@ describe("buildDirectProviders", () => {
     expect(() => selectModel(opencode, "nope")).toThrowError(expect.objectContaining({ code: "MODEL_NOT_FOUND" }));
     expect(selectModel(opencode, "anthropic/plain").name).toBe("Plain");
   });
+
+  it("uses a harness model's custom label as its catalog display name while preserving the raw id as slug", async () => {
+    const providers = await buildDirectProviders({
+      env: { PATH: "/nonexistent" },
+      storeRoot: tmpStore(),
+      modelsDev: async () => ({ catalog: [], source: "empty" }),
+      harness: {
+        profiles: [
+          {
+            id: "bedrock",
+            label: "Amazon Bedrock",
+            apiFormat: "responses",
+            baseUrl: "https://bedrock-runtime.eu-north-1.amazonaws.com/openai/v1",
+            models: [
+              { id: "global.moonshotai.kimi-k3.1", label: "Kimi K3.1", efforts: ["none", "low", "medium", "high"] },
+              { id: "global.zai.glm-5.4" },
+            ],
+          },
+        ],
+      },
+    });
+    const bedrock = selectProvider(providers, "harness/bedrock");
+    expect(bedrock.displayName).toBe("Amazon Bedrock");
+    expect(bedrock.models.map((m) => ({ slug: m.slug, name: m.name, efforts: m.efforts[0]?.choices.map((c) => c.id) ?? [] }))).toEqual([
+      { slug: "global.moonshotai.kimi-k3.1", name: "Kimi K3.1", efforts: ["none", "low", "medium", "high"] },
+      { slug: "global.zai.glm-5.4", name: "global.zai.glm-5.4", efforts: [] },
+    ]);
+  });
 });

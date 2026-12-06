@@ -422,6 +422,8 @@ export const settingsEs: Readonly<Record<string, string>> = {
   "profile": "perfil",
   "Name": "Nombre",
   "How the profile is called in the model picker. Defaults to its id.": "Cómo se llama el perfil en el selector de modelos. Si no pones nada, su id.",
+  "How this model is shown in pickers and threads. Defaults to its model ID.": "Cómo se muestra este modelo en los selectores e hilos. Si no pones nada, su ID de modelo.",
+  "e.g. Kimi K3.1": "p. ej. Kimi K3.1",
   "Endpoint": "Punto de conexión",
   "API format": "Formato de API",
   "Which API the server speaks. If you are not sure, it is Chat Completions: that is what a local server (llama.cpp, vLLM, Ollama) offers.": "Qué API habla el servidor. Si dudas, Chat Completions: es lo que ofrece un servidor local (llama.cpp, vLLM, Ollama).",

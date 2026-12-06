@@ -39,9 +39,11 @@ describe("harness profiles", () => {
   });
 
   it("loads a valid profile and keeps its model facts", () => {
-    const config = normalizeHarnessConfig({ profiles: [{ ...profile, sampling: { temperature: 1, topK: 20 }, slots: 1, serviceTier: "flex", models: [{ id: "a" }, { id: "b", serviceTier: "priority" }] }] });
+    const config = normalizeHarnessConfig({ profiles: [{ ...profile, sampling: { temperature: 1, topK: 20 }, slots: 1, serviceTier: "flex", models: [{ id: "a", label: "Kimi K3.1" }, { id: "b", label: "   ", serviceTier: "priority" }] }] });
     const loaded = config?.profiles?.[0]!;
     expect(loaded).toMatchObject({ id: "colab", apiFormat: "chat", slots: 1, serviceTier: "flex", sampling: { temperature: 1, topK: 20 } });
+    expect(loaded.models[0]?.label).toBe("Kimi K3.1");
+    expect(loaded.models[1]?.label).toBeUndefined();
     expect(effectiveServiceTier(loaded, loaded.models[0]!)).toBe("flex");
     expect(effectiveServiceTier(loaded, loaded.models[1]!)).toBe("priority");
     expect(() => normalizeHarnessConfig({ profiles: [{ ...profile, serviceTier: "turbo" }] })).toThrow(/serviceTier/);

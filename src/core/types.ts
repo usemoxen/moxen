@@ -464,6 +464,8 @@ export interface HarnessCompactionConfig {
 export interface HarnessModelConfig {
   /** The model name the endpoint expects. */
   id: string;
+  /** Optional custom display name shown in pickers, composer, and server lists; defaults to `id`. */
+  label?: string;
   /** Tokens the model can hold; unset leaves compaction and the context meter without a ceiling. */
   contextWindow?: number;
   maxOutput?: number;

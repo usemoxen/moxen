@@ -127,7 +127,7 @@ function modelView(profile: HarnessProfileConfig, model: HarnessModelConfig): Li
   const modelFields = (HARNESS_PROFILE_FIELDS.find((field) => field.path === "models")!.kind as { fields: typeof HARNESS_PROFILE_FIELDS }).fields;
   return {
     id: model.id,
-    title: model.id,
+    title: model.label ?? model.id,
     summary: parts.join(" · "),
     status: window === undefined ? "No context window: automatic compaction is off until one is set or probed." : null,
     fields: fieldViews(modelFields, model, modelEffective(profile, model), {}),

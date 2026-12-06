@@ -356,7 +356,7 @@ function harnessProviders(
       installed: true,
       status: keyName !== undefined && !keySet ? `${keyName} is not set` : null,
       authStatus: keySet ? "api-key" : null,
-      models: profile.models.map((model) => ({ ...baseModel(model.id, model.id), isHidden: isHidden(instanceId, model.id), efforts: harnessEfforts(model.efforts) })),
+      models: profile.models.map((model) => ({ ...baseModel(model.id, model.label ?? model.id), isHidden: isHidden(instanceId, model.id), efforts: harnessEfforts(model.efforts) })),
       supportedRuntimeModes: null,
       usageLimits: null,
       skills: [],
