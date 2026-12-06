@@ -60,6 +60,7 @@ mod tests {
         Message::Assistant {
             text: text.into(),
             at: "Thu 09:38".into(),
+            ms: 0,
         }
     }
 
@@ -67,6 +68,7 @@ mod tests {
         Message::User {
             text: text.into(),
             images: vec![],
+            ms: 0,
         }
     }
 

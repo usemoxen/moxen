@@ -266,6 +266,7 @@ impl Stream {
             rows: std::sync::Arc::new(vec![Message::User {
                 text: "retry the failing upload".into(),
                 images: vec![],
+                ms: 0,
             }]),
             queued: vec![],
             running: false,
@@ -288,6 +289,7 @@ impl Stream {
             _ => rows.push(Message::Assistant {
                 text: format!("{words} "),
                 at: "Thu 09:38".into(),
+                ms: 0,
             }),
         }
         self.running = true;
@@ -865,4 +867,82 @@ fn a_limit_reset_reads_as_a_clock_and_a_countdown() {
     let passed = super::blocks::reset_phrase(reset, at.as_millisecond() + 1);
     assert!(!passed.contains("in "), "{passed}");
     assert_eq!(super::blocks::reset_phrase("soon", now), "soon");
+}
+
+/// A finished turn folds its notes and tool calls into one row above its
+/// answer, which keeps the model header; the TUI reads the same.
+#[test]
+fn a_finished_turn_folds_its_work_above_the_answer() {
+    let thread = Thread::open("scroll");
+    let fold = thread
+        .shown
+        .iter()
+        .position(|shown| matches!(shown, fold::Shown::Fold { .. }))
+        .expect("a fold");
+    let fold::Shown::Fold { steps, took_ms, .. } = &thread.shown[fold] else {
+        unreachable!()
+    };
+    assert!(*steps > 0, "it counts the steps");
+    assert!(
+        took_ms.is_some_and(|ms| ms > 0),
+        "it knows how long the turn worked"
+    );
+    assert!(
+        matches!(thread.shown[fold + 1], fold::Shown::Block { head: true, at } if matches!(thread.blocks[at], Block::Assistant { .. })),
+        "the answer follows with its header"
+    );
+    assert!(
+        thread.shown.len() < thread.blocks.len(),
+        "the work is out of the list"
+    );
+}
+
+/// A turn still running, or waiting on the person, folds nothing.
+#[test]
+fn a_running_or_waiting_turn_folds_nothing() {
+    for name in ["running", "approval"] {
+        let thread = Thread::open(name);
+        assert!(
+            !thread
+                .shown
+                .iter()
+                .any(|shown| matches!(shown, fold::Shown::Fold { .. })),
+            "{name} folded"
+        );
+    }
+}
+
+/// A tool group stands open while it is the newest thing a running turn did
+/// and closes once anything follows it; a group the reader closed while it
+/// ran stays closed.
+#[test]
+fn a_live_group_stands_open_until_something_follows_it() {
+    let mut thread = Thread::open("running");
+    thread.open.clear();
+    thread.fixture.status = moxen_agent_data::model::Status::Running;
+    let at = thread
+        .blocks
+        .iter()
+        .position(|block| matches!(block, Block::Tools { .. }))
+        .expect("a group");
+    let key = thread.blocks[at].key().to_string();
+    let rest = thread.blocks.split_off(at + 1);
+    assert!(
+        thread.group_open(&key),
+        "the newest group of a running turn stands open"
+    );
+    thread.blocks.extend(rest.clone());
+    assert!(
+        !thread.group_open(&key),
+        "it closes once something follows it"
+    );
+    thread.blocks.truncate(at + 1);
+    thread.toggle_group(&key);
+    assert!(
+        !thread.group_open(&key),
+        "the reader closed it while it ran"
+    );
+    thread.blocks.extend(rest);
+    thread.toggle_group(&key);
+    assert!(thread.group_open(&key), "and opened it again by hand");
 }

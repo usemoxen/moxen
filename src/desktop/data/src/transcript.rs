@@ -252,7 +252,11 @@ pub fn project(thread: &Value) -> Vec<Row> {
                         // line, not the instructions.
                         let body = crate::git::open_request_summary(&body).unwrap_or(body);
                         let (text, images) = crate::attachments::user_images(message, &body);
-                        Message::User { text, images }
+                        Message::User {
+                            text,
+                            images,
+                            ms: when,
+                        }
                     }
                 },
                 Some("usage-protection") => Message::UsageProtection { at: clock(when) },
@@ -280,7 +284,11 @@ pub fn project(thread: &Value) -> Vec<Row> {
                 _ => {
                     let body = crate::git::open_request_summary(&body).unwrap_or(body);
                     let (text, images) = crate::attachments::user_images(message, &body);
-                    Message::User { text, images }
+                    Message::User {
+                        text,
+                        images,
+                        ms: when,
+                    }
                 }
             },
             // A reply with no text yet is still being written; an empty,
@@ -294,6 +302,7 @@ pub fn project(thread: &Value) -> Vec<Row> {
                 Message::Assistant {
                     text: body,
                     at: clock(when),
+                    ms: when,
                 }
             }
             _ => continue,
@@ -1253,6 +1262,7 @@ pub fn append(rows: &mut Vec<Row>, key: &str, delta: &str, assistant_at: i64) {
             message: Message::Assistant {
                 text: delta.to_string(),
                 at: clock(assistant_at),
+                ms: assistant_at,
             },
         }),
     }

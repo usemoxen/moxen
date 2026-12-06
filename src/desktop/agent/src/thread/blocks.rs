@@ -367,7 +367,7 @@ pub fn project(rows: &[Row], fixture: &Fixture) -> Vec<Block> {
             None | Some(Block::User { .. }) | Some(Block::Notice { .. })
         );
         blocks.push(match &row.message {
-            Message::User { text, images } => Block::User {
+            Message::User { text, images, .. } => Block::User {
                 key: row.key.clone(),
                 text: text.clone(),
                 images: images.len(),
@@ -376,7 +376,7 @@ pub fn project(rows: &[Row], fixture: &Fixture) -> Vec<Block> {
             // A reply carrying a research plan is not one paragraph: the
             // prose before the block, the block, and the prose after it are
             // three parts of the same message, in the message's own flow.
-            Message::Assistant { text, at } => {
+            Message::Assistant { text, at, .. } => {
                 let segments = moxen_agent_data::research_plan::split(text);
                 if segments.len() == 1 {
                     Block::Assistant {
@@ -606,20 +606,131 @@ pub(crate) fn reset_phrase(iso: &str, now_ms: i64) -> String {
 
 /// The key row `i` draws: a block's own key, or the inline wait marker.
 pub fn key(thread: &Thread, i: usize) -> String {
-    match thread.blocks.get(i) {
-        Some(block) => block.key().to_string(),
+    match thread.shown.get(i) {
+        Some(shown) => shown.key(&thread.blocks).to_string(),
         None => "waiting".to_string(),
     }
 }
 
 /// Row `i` of the transcript.
 pub fn row_at(s: &State, theme: Theme, i: usize, column: f32) -> El {
-    row_of(s, &s.thread, theme, i, column)
+    match s.thread.shown.get(i) {
+        Some(super::fold::Shown::Block { at, head }) => {
+            block_of(s, &s.thread, theme, *at, column, *head)
+        }
+        Some(super::fold::Shown::Fold {
+            key,
+            blocks,
+            steps,
+            took_ms,
+        }) => worked(s, theme, key, blocks, *steps, *took_ms, column),
+        None => row_of(s, &s.thread, theme, s.thread.blocks.len(), column),
+    }
+}
+
+/// How long a turn worked: `7m 24s` under an hour, `1h 26m` past it.
+fn worked_time(ms: i64) -> String {
+    let minutes = ms / 60_000;
+    if minutes >= 60 {
+        format!("{}h {}m", minutes / 60, minutes % 60)
+    } else {
+        moxen_agent_data::transcript::duration(ms)
+    }
+}
+
+/// A finished turn's folded work: "Worked for 7m 24s · 142 steps", and the
+/// notes and tool calls it stands for once opened.
+fn worked(
+    s: &State,
+    theme: Theme,
+    key: &str,
+    folded: &[usize],
+    steps: usize,
+    took_ms: Option<i64>,
+    column: f32,
+) -> El {
+    let t = theme.palette();
+    let open = s.thread.is_open(key);
+    let mut label = match took_ms {
+        Some(ms) => format!("{} {}", words::worked_for(), worked_time(ms)),
+        None => words::worked().to_string(),
+    };
+    if steps > 0 {
+        label.push_str(&format!(" · {}", words::steps(steps)));
+    }
+    let head = controls::button(
+        row()
+            .w_full()
+            .h(30.)
+            .px(2.)
+            .items_center()
+            .gap(8.)
+            .child(
+                icon(
+                    if open {
+                        &moxen_ui::icons::DOWN
+                    } else {
+                        &moxen_ui::icons::RIGHT
+                    },
+                    14.,
+                )
+                .color(t.ink_3),
+            )
+            .child(
+                text(label.clone())
+                    .font(type_::UI)
+                    .color(t.ink_3)
+                    .truncate(),
+            ),
+        key,
+        &label,
+        t,
+    )
+    .radius(radius::SM)
+    .hover_fill(t.overlay_hover)
+    .expanded(open)
+    .on_press({
+        let key = key.to_string();
+        move |s: &mut State| s.thread.toggle(&key)
+    });
+    let mut out = col().key(format!("{key}-fold")).w_full().py(6.).child(head);
+    if open {
+        let mut work = col()
+            .w_full()
+            .pl(12.)
+            .ml(8.)
+            .border_sides([0., 0., 0., 1.], t.line_1);
+        for &at in folded {
+            work = work.child(col().key(format!("{key}-{at}")).w_full().child(block_of(
+                s,
+                &s.thread,
+                theme,
+                at,
+                column - 21.,
+                false,
+            )));
+        }
+        out = out.child(work);
+    }
+    out
 }
 
 /// Row `i` of `thread`'s transcript: the same drawing the screen's rows get,
 /// for a pane or the dock that shows another thread than the open one.
 pub fn row_of(s: &State, thread: &Thread, theme: Theme, i: usize, column: f32) -> El {
+    block_of(s, thread, theme, i, column, false)
+}
+
+/// Block `i` of `thread`; `head` gives an answer the model header its folded
+/// turn's first block would have carried.
+fn block_of(
+    s: &State,
+    thread: &Thread,
+    theme: Theme,
+    i: usize,
+    column: f32,
+    head_over: bool,
+) -> El {
     match thread.blocks.get(i) {
         Some(Block::ResearchPlan { plan, .. }) => {
             crate::research_run::plan_block(s, theme, plan, column)
@@ -636,7 +747,7 @@ pub fn row_of(s: &State, thread: &Thread, theme: Theme, i: usize, column: f32) -
             head,
             streaming,
             ..
-        }) => assistant(s, theme, body, at, *head, *streaming, column),
+        }) => assistant(s, theme, body, at, *head || head_over, *streaming, column),
         Some(Block::Plan {
             text: body,
             implemented,

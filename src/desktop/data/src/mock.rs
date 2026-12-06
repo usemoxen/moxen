@@ -955,6 +955,7 @@ impl MockSource {
                 vec![Message::User {
                     text: title,
                     images: vec![],
+                    ms: 0,
                 }]
             })
             .collect();
@@ -1074,8 +1075,8 @@ impl MockSource {
             )
             .collect();
         let messages = threads.iter().map(|t| vec![
-            Message::User { text: format!("Please investigate: {}. Keep the change focused and verify the result.", t.title), images: vec![] },
-            Message::Assistant{ text: "I traced the event from the control to its view state. The state updates correctly; I’m checking the layout and keyboard path before changing the presentation.".into(), at: "Thu 09:38".into() },
+            Message::User { text: format!("Please investigate: {}. Keep the change focused and verify the result.", t.title), images: vec![], ms: MOCK_SENT_MS },
+            Message::Assistant{ text: "I traced the event from the control to its view state. The state updates correctly; I’m checking the layout and keyboard path before changing the presentation.".into(), at: "Thu 09:38".into(), ms: MOCK_SENT_MS + 20_000 },
             tool("read", "src/model_picker.rs", "124 lines · src/model_picker.rs\n\nfn open_picker(&mut self) {\n    self.picker_open = true;\n    self.search.focus();\n}"),
             tool("thought", "Keep focus inside the picker until a selection is made.", "Opening a picker should put focus in search. Escape returns focus to the trigger; choosing a model should preserve the draft and effort. I’ll verify each path independently."),
             tool("command", "cargo test model_picker", "running 3 tests\ntest opens_with_search_focus ... ok\ntest escape_restores_trigger ... ok\ntest selection_preserves_draft ... ok\n\n3 passed; 0 failed"),
@@ -1457,6 +1458,10 @@ fn tool(name: &str, summary: &str, output: &str) -> Message {
         running: false,
     }
 }
+/// When the mock's opening prompt was sent: Thursday 09:38 local is what its
+/// rows say, and the instant only feeds a turn's working time.
+const MOCK_SENT_MS: i64 = 1_763_000_000_000;
+
 impl ThreadSource for MockSource {
     fn has_family_work(&self, id: ThreadId) -> bool {
         std::iter::once(id)
@@ -1653,6 +1658,7 @@ impl ThreadSource for MockSource {
             Message::Assistant {
                 text: "Started. This is the mock source, so nothing runs.".into(),
                 at: "Thu 09:38".into(),
+                ms: 0,
             },
         ]);
         self.running.push(None);
@@ -1971,6 +1977,7 @@ impl ThreadSource for MockSource {
         self.messages[id].push(Message::Assistant {
             text: String::new(),
             at: "Thu 09:38".into(),
+            ms: 0,
         });
         self.running[id] = Some(message);
         Some(Reply { message, words: "The keyboard path is verified. Search receives focus on open, selection preserves the draft, and Escape returns to the trigger. The targeted tests pass; I’m checking the native window next.".split_inclusive(' ').map(str::to_string).collect() })
@@ -3088,7 +3095,11 @@ impl MockSource {
                 Some(Thumbnail { name, source })
             })
             .collect();
-        Message::User { text, images }
+        Message::User {
+            text,
+            images,
+            ms: 0,
+        }
     }
 }
 

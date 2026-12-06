@@ -15,6 +15,7 @@
 mod approval;
 mod blocks;
 mod composer;
+pub mod fold;
 pub mod markdown;
 pub mod question;
 #[cfg(test)]
@@ -95,6 +96,12 @@ pub struct Thread {
     /// The last link the reader pressed: the preview records it rather than
     /// opening it.
     pub opened: Option<String>,
+    /// The rows the list shows: the blocks, with each finished turn's work
+    /// folded into one row (`fold::layout`). Rebuilt with the blocks.
+    pub shown: Vec<fold::Shown>,
+    /// Tool groups the reader closed by hand. A group still running stands
+    /// open on its own; this keeps one closed that was closed while it ran.
+    pub closed: HashSet<String>,
 }
 
 impl Default for Thread {
@@ -138,7 +145,10 @@ impl Thread {
             far: false,
             stage,
             opened: None,
+            shown: vec![],
+            closed: HashSet::new(),
         }
+        .relaid()
     }
 
     /// A thread from a fixture the app built rather than named: a run's
@@ -169,7 +179,10 @@ impl Thread {
             at_bottom: true,
             far: false,
             opened: None,
+            shown: vec![],
+            closed: HashSet::new(),
         }
+        .relaid()
     }
 
     /// Reads the conversation again after the mock rewrote it: the rows are
@@ -177,6 +190,51 @@ impl Thread {
     pub fn reload(&mut self) {
         self.rows = self.fixture.rows();
         self.blocks = blocks::project(&self.rows, &self.fixture);
+        self.relayout();
+    }
+
+    /// Builds the list's rows from the blocks: a finished turn's work folds
+    /// into one row above its answer.
+    pub fn relayout(&mut self) {
+        // A turn waiting on the person (an approval, a question) is not done.
+        let running = matches!(
+            self.fixture.status,
+            moxen_agent_data::model::Status::Running | moxen_agent_data::model::Status::Held
+        ) || !self.fixture.permissions.is_empty()
+            || !self.fixture.asks.is_empty();
+        self.shown = fold::layout(&self.blocks, &self.rows, running);
+    }
+
+    fn relaid(mut self) -> Self {
+        self.relayout();
+        self
+    }
+
+    /// Whether a tool group shows its steps: as the reader left it, or, if
+    /// they never touched it, open while it is the newest thing a running
+    /// turn did and closed once anything follows it.
+    pub fn group_open(&self, key: &str) -> bool {
+        if self.open.contains(key) {
+            return true;
+        }
+        if self.closed.contains(key) {
+            return false;
+        }
+        matches!(
+            self.fixture.status,
+            moxen_agent_data::model::Status::Running | moxen_agent_data::model::Status::Held
+        ) && self.blocks.last().is_some_and(|block| block.key() == key)
+    }
+
+    /// Opens or closes a tool group from where it stands now.
+    pub fn toggle_group(&mut self, key: &str) {
+        if self.group_open(key) {
+            self.open.remove(key);
+            self.closed.insert(key.to_string());
+        } else {
+            self.closed.remove(key);
+            self.open.insert(key.to_string());
+        }
     }
 
     /// Rewrites the reply that carries `moxen-research-plan`, which is how the
@@ -231,7 +289,10 @@ impl Thread {
             at_bottom: true,
             far: false,
             opened: None,
+            shown: vec![],
+            closed: HashSet::new(),
         }
+        .relaid()
     }
 
     /// Applies what the source holds now, appending what is new. Rows never
@@ -259,6 +320,12 @@ impl Thread {
             )
         };
         if same_rows && asked(&facts) == asked(&self.fixture) {
+            // A turn that ends without a new row still folds its work.
+            if facts.status != self.fixture.status {
+                self.fixture.status = facts.status;
+                self.relayout();
+                return true;
+            }
             return false;
         }
         self.rows = arrived;
@@ -273,6 +340,7 @@ impl Thread {
         // the reply stream and the status line say how long it has run.
         self.fixture = facts;
         self.blocks = blocks::project(&self.rows, &self.fixture);
+        self.relayout();
         // An answer given here lasts until its source stops asking: a request
         // the server has settled is forgotten, and a new one shows at once.
         let open = self
@@ -488,7 +556,7 @@ impl Thread {
     /// Rows the list holds: the conversation, plus the inline marker under it
     /// while an approval waits.
     fn count(&self) -> usize {
-        self.blocks.len() + usize::from(self.waiting() || self.asking())
+        self.shown.len() + usize::from(self.waiting() || self.asking())
     }
 
     /// The elapsed time of the running turn, as the status line reads it.

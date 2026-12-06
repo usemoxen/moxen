@@ -88,11 +88,16 @@ pub enum Message {
     User {
         text: String,
         images: Vec<Thumbnail>,
+        /// When it was sent, in Unix milliseconds; 0 when unknown.
+        ms: i64,
     },
     Assistant {
         text: String,
         /// When it was written, as the header shows it ("Thu 09:38").
         at: String,
+        /// The same instant in Unix milliseconds; 0 when unknown. A finished
+        /// turn reads how long it worked from these.
+        ms: i64,
     },
     /// One step of the agent's run: a command, a read, an edit, a thought or
     /// another tool call.

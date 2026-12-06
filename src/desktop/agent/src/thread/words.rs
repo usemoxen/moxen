@@ -449,3 +449,23 @@ pub fn picture_unreadable() -> &'static str {
         "No se pudo mostrar la imagen.",
     )
 }
+
+/// A finished turn's folded work, with its time: "Worked for 7m 24s".
+pub fn worked_for() -> &'static str {
+    crate::words::own("Worked for", "Trabajó durante")
+}
+
+/// A finished turn's folded work when its time is unknown.
+pub fn worked() -> &'static str {
+    crate::words::own("Worked", "Trabajó")
+}
+
+/// How many tool steps a folded turn holds.
+pub fn steps(count: usize) -> String {
+    match (count, crate::language::spanish()) {
+        (1, false) => "1 step".to_string(),
+        (n, false) => format!("{n} steps"),
+        (1, true) => "1 paso".to_string(),
+        (n, true) => format!("{n} pasos"),
+    }
+}

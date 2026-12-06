@@ -1219,6 +1219,7 @@ mod tests {
             Arc::new(vec![Message::User {
                 text: "Retry the uploads".into(),
                 images: vec![],
+                ms: 0,
             }])
         }
 

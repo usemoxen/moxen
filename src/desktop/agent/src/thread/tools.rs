@@ -39,7 +39,7 @@ fn shell_spans_at(theme: Theme, kind: Kind, code: &str, at: usize, el: El) -> El
 
 /// A run of tool calls: a summary row, and its steps once opened.
 pub fn group(s: &State, theme: Theme, key: &str, steps: &[Step], column: f32) -> El {
-    let open = s.thread.is_open(key);
+    let open = s.thread.group_open(key);
     let running = steps.iter().any(|step| step.running);
     let failed = steps.iter().any(|step| step.failed);
     let head = head(theme, key, steps, open, running, failed);
@@ -150,7 +150,7 @@ fn head(theme: Theme, key: &str, steps: &[Step], open: bool, running: bool, fail
         .expanded(open)
         .on_press({
             let key = key.to_string();
-            move |s: &mut State| s.thread.toggle(&key)
+            move |s: &mut State| s.thread.toggle_group(&key)
         })
 }
 
