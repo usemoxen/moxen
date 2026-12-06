@@ -441,6 +441,11 @@ fn card(s: &State, choice: &Choice, editing_light: bool, t: Palette) -> El {
         t,
     )
     .checked(chosen_here)
+    // The ring is the tile's own fill: the shared button hover would paint
+    // over it, so the chosen tile keeps its accent under the pointer and an
+    // unchosen one only brightens its edge.
+    .hover_fill(if chosen_here { t.accent } else { t.line_2 })
+    .press_fill(if chosen_here { t.accent } else { t.line_2 })
     .on_press(move |s: &mut State| {
         if light {
             s.theme_light = id;
