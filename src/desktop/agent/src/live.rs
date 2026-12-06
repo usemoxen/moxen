@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use moxen_agent_data::{
-    catalog::CatalogState,
+    catalog::{Catalog, CatalogState},
     live::ServerSource,
     model::{Connection, NewThread, ThreadId, ThreadSource as Source},
     wire::WireError,
@@ -70,19 +70,12 @@ impl Live {
     }
 
     /// The provider a row's mark draws, from the catalog's own instance:
-    /// `claudeAgent` is the `claude` mark, and a provider Moxen does not
-    /// know yet draws its monogram or the bare placeholder.
-    fn provider_of(&self, id: ThreadId) -> String {
+    /// `claudeAgent` is the `claude` mark.
+    fn provider_of(&self, id: ThreadId, catalog: Option<&Catalog>) -> String {
         let Some(selection) = self.server.selection(id) else {
             return String::new();
         };
-        let CatalogState::Ready(catalog) = self.server.catalog() else {
-            return String::new();
-        };
-        catalog
-            .provider(&selection.instance)
-            .map(|provider| provider.settings_kind().to_string())
-            .unwrap_or_default()
+        provider_kind(&selection.instance, catalog)
     }
 
     /// The branch a row shows, when a read of the thread's Git has answered:
@@ -102,24 +95,32 @@ impl Live {
     /// than the revision recorded here, so the next frame picks it up instead
     /// of the change being lost.
     fn rebuild(&mut self, revision: u64) {
-        let projects: Vec<Project> = self
-            .server
-            .projects()
-            .into_iter()
+        // Each of these locks the connection's state and copies it out, so
+        // they are read once here, never once per row: a rebuild runs on
+        // every update, and with hundreds of threads the per-row copies (and
+        // a scan of every thread for each one's children) kept the UI thread
+        // busy for longer than the updates were apart.
+        let source_projects = self.server.projects();
+        let project_at: HashMap<&str, usize> = source_projects
+            .iter()
+            .enumerate()
+            .map(|(at, project)| (project.id.as_str(), at))
+            .collect();
+        let catalog = match self.server.catalog() {
+            CatalogState::Ready(catalog) => Some(catalog),
+            _ => None,
+        };
+        let listed = self.server.list_threads();
+        let order = self.server.order(false);
+        // A row names its parent only when the parent is listed too.
+        let listed_ids: std::collections::HashSet<ThreadId> = order.iter().copied().collect();
+        let projects: Vec<Project> = source_projects
+            .iter()
             .map(|project| Project {
-                name: project.title,
+                name: project.title.clone(),
                 branch: String::new(),
             })
             .collect();
-        let listed = self.server.list_threads();
-        let order = self.server.order(false);
-        let mut parent: HashMap<ThreadId, String> = HashMap::new();
-        for &id in &order {
-            let uuid = self.server.thread_uuid(id).unwrap_or_default();
-            for child in self.server.children(id) {
-                parent.entry(child).or_insert_with(|| uuid.clone());
-            }
-        }
         let mut threads = Vec::with_capacity(order.len());
         let mut rows = HashMap::with_capacity(order.len());
         let mut back = HashMap::with_capacity(order.len());
@@ -135,12 +136,7 @@ impl Live {
             let project = self
                 .server
                 .project_id(id)
-                .and_then(|wanted| {
-                    self.server
-                        .projects()
-                        .iter()
-                        .position(|project| project.id == wanted)
-                })
+                .and_then(|wanted| project_at.get(wanted.as_str()).copied())
                 .unwrap_or(0);
             rows.insert(uuid.clone(), id);
             back.insert(id, uuid.clone());
@@ -155,8 +151,14 @@ impl Live {
                 status: status(thread.status),
                 branch: self.branch_of(id),
                 worktree: false,
-                provider: self.provider_of(id),
-                parent: parent.get(&id).cloned(),
+                provider: self.provider_of(id, catalog.as_deref()),
+                parent: self
+                    .server
+                    .delegated(id)
+                    .and_then(|delegated| delegated.parent)
+                    .filter(|parent| listed_ids.contains(parent))
+                    .and_then(|parent| self.server.thread_uuid(parent))
+                    .filter(|uuid| !uuid.is_empty()),
                 settled: self.server.sidebar_section(id).unwrap_or(thread.settled),
             });
         }
@@ -186,6 +188,14 @@ fn new_thread(draft: Draft, project: Option<String>) -> Result<NewThread, String
             .selection
             .filter(|selection| !selection.instance.is_empty() && !selection.model.is_empty()),
     })
+}
+
+/// The mark kind of a model instance, as the catalog lists it.
+fn provider_kind(instance: &str, catalog: Option<&Catalog>) -> String {
+    catalog
+        .and_then(|catalog| catalog.provider(instance))
+        .map(|provider| crate::look::provider_kind(&provider.driver).to_string())
+        .unwrap_or_default()
 }
 
 /// The sidebar's own four states, from the source's six.

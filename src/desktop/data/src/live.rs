@@ -37,7 +37,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -1059,12 +1059,19 @@ pub fn on_change(wake: impl Fn() + Send + Sync + 'static) {
 struct Shared {
     state: Mutex<State>,
     revision: AtomicU64,
+    /// Set by the update that wakes the window, cleared when the window reads
+    /// the revision: a burst of updates between two of its reads wakes it
+    /// once. A hidden window polls once per wake, with no frame rate to pace
+    /// it, so a wake per streamed delta kept its UI thread from ever idling.
+    wake_pending: AtomicBool,
 }
 impl Shared {
     fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
         let changed = change(&mut self.state.lock().expect("live state"));
         self.revision.fetch_add(1, Ordering::SeqCst);
-        if let Some(wake) = WAKE.get() {
+        if !self.wake_pending.swap(true, Ordering::SeqCst)
+            && let Some(wake) = WAKE.get()
+        {
             wake();
         }
         changed
@@ -1268,6 +1275,7 @@ impl ServerSource {
             shared: Arc::new(Shared {
                 state: Mutex::new(State::default()),
                 revision: AtomicU64::new(0),
+                wake_pending: AtomicBool::new(false),
             }),
             target,
         };
@@ -2048,6 +2056,9 @@ impl ThreadSource for ServerSource {
             .clone()
     }
     fn revision(&self) -> u64 {
+        // Cleared before the read: an update after it wakes the window again,
+        // and one before it is in the revision read here.
+        self.shared.wake_pending.store(false, Ordering::SeqCst);
         self.shared.revision.load(Ordering::SeqCst)
     }
     fn retry(&mut self) {
@@ -6897,6 +6908,7 @@ mod tests {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             revision: AtomicU64::new(0),
+            wake_pending: AtomicBool::new(false),
         });
         let ran = Arc::new(AtomicBool::new(false));
         let ran_job = ran.clone();
@@ -6951,6 +6963,7 @@ mod tests {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             revision: AtomicU64::new(0),
+            wake_pending: AtomicBool::new(false),
         });
         let dir = std::env::temp_dir().join(format!("moxen-context-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
@@ -7026,6 +7039,7 @@ mod tests {
             shared: Arc::new(Shared {
                 state: Mutex::new(State::default()),
                 revision: AtomicU64::new(0),
+                wake_pending: AtomicBool::new(false),
             }),
         }
     }
