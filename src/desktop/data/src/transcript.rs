@@ -561,6 +561,7 @@ fn step(
     Message::Tool {
         name: name.into(),
         summary,
+        asked: String::new(),
         output,
         meta,
         failed,
@@ -616,14 +617,20 @@ fn call_step(call: &Call) -> Message {
                 .lines()
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or(command);
-            step(
+            let mut row = step(
                 "command",
                 clip(first.trim()),
                 cap(output),
                 meta(elapsed(None)),
                 failed,
                 running,
-            )
+            );
+            // The row shows the command's first line; its detail shows it
+            // whole, so a long or multi-line command can be read.
+            if let Message::Tool { asked, .. } = &mut row {
+                *asked = command.trim().to_string();
+            }
+            row
         }
         "file_change" => {
             let path = text(input, &["file_path"])
@@ -1676,6 +1683,22 @@ mod tests {
                 activity("a7", "tool-call.started", "2026-11-16T10:00:25.000Z", json!({"itemType": "dynamic_tool_call", "status": "inProgress", "toolCallId": "c3", "title": "mcp__linear__get_issue", "data": {"tool": "mcp__linear__get_issue", "state": {"input": {"id": "MXN-30"}}}})),
             ],
         })
+    }
+
+    /// A command's row shows its first line, and the row keeps the command
+    /// whole for its detail: a long or multi-line command could not be read.
+    #[test]
+    fn a_command_keeps_its_whole_text() {
+        let rows = project(&thread());
+        let Some(Message::Tool { summary, asked, .. }) = rows
+            .iter()
+            .map(|r| &r.message)
+            .find(|m| matches!(m, Message::Tool { name, .. } if name == "command"))
+        else {
+            panic!("a command row");
+        };
+        assert_eq!(summary, "cargo test");
+        assert_eq!(asked, "cargo test\nmore");
     }
 
     /// Moxen's own tools read as the TUI titles them, and their details as

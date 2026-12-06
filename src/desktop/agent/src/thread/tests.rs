@@ -105,6 +105,7 @@ fn a_groups_duration_adds_up_its_steps() {
             key: "s".into(),
             kind: Kind::Command,
             summary: String::new(),
+            asked: String::new(),
             output: String::new(),
             meta: meta.into(),
             failed: false,
@@ -418,6 +419,7 @@ fn a_streamed_transcript_is_appended_to_and_keeps_what_the_reader_opened() {
     source.push(Message::Tool {
         name: "command".into(),
         summary: "bun test src/uploads".into(),
+        asked: String::new(),
         output: String::new(),
         meta: String::new(),
         failed: false,
@@ -816,6 +818,7 @@ fn a_moxen_tool_reads_its_name_as_the_verb() {
         key: "k".into(),
         kind,
         summary: summary.into(),
+        asked: String::new(),
         output: String::new(),
         meta: String::new(),
         failed: false,

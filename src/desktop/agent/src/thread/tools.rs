@@ -16,6 +16,26 @@ use super::words;
 const WHOLE: usize = 2000;
 /// The tallest an output box grows before it scrolls inside itself.
 const OUTPUT_MAX_H: f32 = 280.;
+/// The tallest a command grows above its output before it scrolls.
+const COMMAND_MAX_H: f32 = 160.;
+
+/// A command's text coloured as shell, as a code fence would colour it;
+/// any other step's text as it is.
+fn shell_spans(theme: Theme, kind: Kind, code: &str, el: El) -> El {
+    shell_spans_at(theme, kind, code, 0, el)
+}
+
+/// [`shell_spans`] for code that starts `at` bytes into the element's text
+/// (after a `$ ` prompt).
+fn shell_spans_at(theme: Theme, kind: Kind, code: &str, at: usize, el: El) -> El {
+    if kind != Kind::Command || code.is_empty() {
+        return el;
+    }
+    let found = rune_kit::syntax::highlight(Some("shell"), code);
+    let spans =
+        rune_kit::syntax::SyntaxTheme::from_kit(&moxen_ui::kit::kit(theme)).spans(&found, at);
+    el.spans(spans)
+}
 
 /// A run of tool calls: a summary row, and its steps once opened.
 pub fn group(s: &State, theme: Theme, key: &str, steps: &[Step], column: f32) -> El {
@@ -29,7 +49,7 @@ pub fn group(s: &State, theme: Theme, key: &str, steps: &[Step], column: f32) ->
             // A group of one call has no list of its own: its head is its row,
             // so opening it shows the output under that row.
             [step] => {
-                if !step.output.is_empty() {
+                if step.has_detail() {
                     block = block.child(detail(theme, step, column));
                 }
             }
@@ -62,7 +82,10 @@ fn head(theme: Theme, key: &str, steps: &[Step], open: bool, running: bool, fail
         line = line
             .child(glyph(theme, step.kind, step.running, step.failed, 15.))
             .child(text(verb).font(type_::UI).color(t.ink_2))
-            .child(
+            .child(shell_spans(
+                theme,
+                step.kind,
+                target,
                 text(target)
                     .font(if step.kind == Kind::Thought {
                         type_::UI.italic()
@@ -75,7 +98,7 @@ fn head(theme: Theme, key: &str, steps: &[Step], open: bool, running: bool, fail
                         t.ink_1
                     })
                     .truncate(),
-            );
+            ));
     } else {
         line = line.child(
             text(summary(steps))
@@ -130,7 +153,7 @@ fn head(theme: Theme, key: &str, steps: &[Step], open: bool, running: bool, fail
 fn step_row(s: &State, theme: Theme, step: &Step, column: f32) -> El {
     let t = theme.palette();
     let open = s.thread.is_open(&step.key);
-    let has_detail = !step.output.is_empty();
+    let has_detail = step.has_detail();
     let (verb_text, target) = step.verb_and_target();
     // The harness's verbs share one column; a tool's own name is as wide as
     // it is.
@@ -155,7 +178,10 @@ fn step_row(s: &State, theme: Theme, step: &Step, column: f32) -> El {
             14.,
         )))
         .child(verb)
-        .child(
+        .child(shell_spans(
+            theme,
+            step.kind,
+            target,
             text(target)
                 .font(if step.kind == Kind::Thought {
                     type_::UI.italic()
@@ -168,7 +194,7 @@ fn step_row(s: &State, theme: Theme, step: &Step, column: f32) -> El {
                     t.ink_1
                 })
                 .truncate(),
-        )
+        ))
         .child(el().grow(1.));
     if let Some((added, removed)) = diffstat(&step.meta) {
         line = line.child(
@@ -265,27 +291,61 @@ fn detail(theme: Theme, step: &Step, column: f32) -> El {
                 ),
         );
     } else {
-        // The whole output in a box of fixed height that scrolls, as a
-        // desktop reads it: no "Show all", nothing cut short.
-        let boxed = col()
-            .key(format!("output-{}", step.key))
+        // A command reads whole above what it printed, coloured as shell:
+        // the row shows only its first line. It scrolls on its own, as the
+        // output under it does.
+        let mut card = col()
             .w_full()
-            .max_h(OUTPUT_MAX_H)
             .radius(radius::MD)
             .fill(t.surface_sunk)
             .border(1., t.line_1)
-            .clip_rounded(radius::MD)
-            .scroll(rune::ScrollSpec::default())
-            .child(
-                text(lines[..shown].join("\n"))
-                    .font(type_::CODE_UI)
-                    .color(t.ink_2)
+            .clip_rounded(radius::MD);
+        if !step.asked.is_empty() {
+            // The prompt is two bytes, `$ `; the colours start after it.
+            let command = format!("$ {}", step.asked);
+            card = card.child(
+                col()
+                    .key(format!("command-{}", step.key))
                     .w_full()
-                    .wrap_anywhere()
-                    .padding(10.)
-                    .selectable(true),
+                    .max_h(COMMAND_MAX_H)
+                    .scroll(rune::ScrollSpec::default())
+                    .border_sides([0., 0., if shown > 0 { 1. } else { 0. }, 0.], t.line_1)
+                    .child(shell_spans_at(
+                        theme,
+                        Kind::Command,
+                        &step.asked,
+                        2,
+                        text(command.clone())
+                            .font(type_::CODE_UI)
+                            .color(t.ink_1)
+                            .w_full()
+                            .wrap_anywhere()
+                            .padding(10.)
+                            .selectable(true),
+                    )),
             );
-        body = body.child(boxed);
+        }
+        // The whole output in a box of fixed height that scrolls on its
+        // own, as a desktop reads it: no "Show all", nothing cut short.
+        if shown > 0 {
+            card = card.child(
+                col()
+                    .key(format!("output-{}", step.key))
+                    .w_full()
+                    .max_h(OUTPUT_MAX_H)
+                    .scroll(rune::ScrollSpec::default())
+                    .child(
+                        text(lines[..shown].join("\n"))
+                            .font(type_::CODE_UI)
+                            .color(t.ink_2)
+                            .w_full()
+                            .wrap_anywhere()
+                            .padding(10.)
+                            .selectable(true),
+                    ),
+            );
+        }
+        body = body.child(card);
     }
     let _ = column;
     // Indented to the step's verb, with no divider: the row above is its

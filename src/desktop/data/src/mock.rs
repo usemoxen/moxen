@@ -1439,6 +1439,12 @@ fn tool(name: &str, summary: &str, output: &str) -> Message {
     Message::Tool {
         name: name.into(),
         summary: summary.into(),
+        // A command's detail shows it whole, as a live one does.
+        asked: if name == "command" {
+            summary.to_string()
+        } else {
+            String::new()
+        },
         output: output.into(),
         meta: meta.into(),
         failed: false,

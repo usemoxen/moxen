@@ -93,6 +93,8 @@ pub struct Step {
     pub key: String,
     pub kind: Kind,
     pub summary: String,
+    /// What the call was asked, whole (a command's full text), or empty.
+    pub asked: String,
     pub output: String,
     pub meta: String,
     pub failed: bool,
@@ -100,6 +102,12 @@ pub struct Step {
 }
 
 impl Step {
+    /// Whether opening the step shows anything: what it printed, or the
+    /// whole of what it was asked.
+    pub fn has_detail(&self) -> bool {
+        !self.output.is_empty() || !self.asked.is_empty()
+    }
+
     /// What the row reads as its verb, and what it acts on. A harness step's
     /// verb is its kind's ("Ran"); any other tool names itself, as its
     /// summary spells it before the two spaces (`Moxen · Memory read  main`),
@@ -498,6 +506,7 @@ fn step(key: &str, message: &Message) -> Option<Step> {
     let Message::Tool {
         name,
         summary,
+        asked,
         output,
         meta,
         failed,
@@ -524,6 +533,7 @@ fn step(key: &str, message: &Message) -> Option<Step> {
         key: key.to_string(),
         kind,
         summary: summary.clone(),
+        asked: asked.clone(),
         output: output.clone(),
         meta: meta.clone(),
         failed: *failed,

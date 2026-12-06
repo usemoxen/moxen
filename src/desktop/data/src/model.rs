@@ -100,6 +100,9 @@ pub enum Message {
         /// `command`, `read`, `edit`, `thought` or `tool`.
         name: String,
         summary: String,
+        /// What the call was asked, whole, where the summary cuts it to a
+        /// line: a command's full text. Empty when the summary says it all.
+        asked: String,
         output: String,
         /// The right-hand column: how long it took, lines read, or lines changed.
         meta: String,

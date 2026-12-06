@@ -460,6 +460,7 @@ fn tool_line(message: &Message) -> Option<String> {
     let Message::Tool {
         name,
         summary,
+        asked,
         meta,
         failed,
         running,
@@ -468,7 +469,12 @@ fn tool_line(message: &Message) -> Option<String> {
     else {
         return None;
     };
-    let detail = summary.trim();
+    // A command exports whole; its summary is only its first line.
+    let detail = if asked.trim().is_empty() {
+        summary.trim()
+    } else {
+        asked.trim()
+    };
     let state = if *running {
         " · running"
     } else if *failed {
@@ -647,7 +653,8 @@ mod tests {
     fn a_multi_line_command_keeps_its_shape() {
         let call = Message::Tool {
             name: "command".into(),
-            summary: "bun test\necho done".into(),
+            summary: "bun test".into(),
+            asked: "bun test\necho done".into(),
             output: "should never be exported".into(),
             meta: String::new(),
             failed: false,
