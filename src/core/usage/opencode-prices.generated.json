@@ -89,6 +89,11 @@
     "cacheRead": 0.03,
     "output": 0.5
   },
+  "opencode-go/glm-5.4": {
+    "input": 1.4,
+    "cacheRead": 0.26,
+    "output": 4.4
+  },
   "opencode-go/gpt-5.6-luna": {
     "input": 0.2,
     "cacheRead": 0.02,
@@ -314,6 +319,11 @@
     "cacheRead": 0,
     "output": 0
   },
+  "opencode-go/minimax-m4": {
+    "input": 0.8,
+    "cacheRead": 0.05,
+    "output": 3.1
+  },
   "opencode-go/muse-spark-1.2-contributor": {
     "input": 0.1,
     "cacheRead": 0.002,
@@ -414,6 +424,17 @@
     "input": 0,
     "cacheRead": 0,
     "output": 0
+  },
+  "opencode-go/subq-savant-1.4-free": {
+    "input": 0,
+    "cacheRead": 0,
+    "output": 0
+  },
+  "opencode/amazon-ergo-1.0": {
+    "input": 1.1,
+    "cacheRead": 0.033,
+    "cacheWrite": 1.375,
+    "output": 3.3
   },
   "opencode/beam-free": {
     "input": 0,
@@ -600,6 +621,11 @@
     "input": 0,
     "cacheRead": 0,
     "output": 0
+  },
+  "opencode/deepseek-v4.1-flash-ultra-fast": {
+    "input": 1.2,
+    "cacheRead": 0.024,
+    "output": 4.8
   },
   "opencode/exo-free": {
     "input": 0,
@@ -1340,7 +1366,17 @@
     "cacheRead": 0,
     "output": 0
   },
+  "opencode/subq-savant-1.4-free": {
+    "input": 0,
+    "cacheRead": 0,
+    "output": 0
+  },
   "opencode/tidepool-alpha-free": {
+    "input": 0,
+    "cacheRead": 0,
+    "output": 0
+  },
+  "opencode/tinsel-alpha-free": {
     "input": 0,
     "cacheRead": 0,
     "output": 0
