@@ -8,6 +8,7 @@ use rune::wgpu;
 use crate::bloom::{PostPipeline, PostTargets, PostUniforms};
 use crate::catalog::{SceneId, SceneVariant};
 use crate::scenes::{SceneRegistry, SceneUniforms};
+use crate::sky;
 use crate::textures::ProceduralTextures;
 use crate::{BackdropTheme, PointerState, Quality};
 
@@ -33,6 +34,8 @@ pub struct FrameInput {
     pub opacity: f32,
     pub pointer: PointerState,
     pub variant: SceneVariant,
+    /// Optional wall-clock Unix timestamp (seconds) for deterministic captures; `None` uses live time.
+    pub wall_clock_s: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -262,16 +265,10 @@ impl BackdropEngine {
         }
 
         let quality = self.effective_quality;
-        // Adaptive resolution scale: High = 1.0x, Standard = 0.75x at Retina (>=2x) else 1.0x, Low = 0.5x
+        // Full native Retina resolution for Standard and High so sharp geometry & SDFs stay crisp;
+        // Low steps down to 0.5x when GPU budget is exceeded.
         let res_scale = match quality {
-            Quality::High => 1.0,
-            Quality::Standard => {
-                if input.scale >= 1.75 {
-                    0.75
-                } else {
-                    1.0
-                }
-            }
+            Quality::High | Quality::Standard => 1.0,
             Quality::Low => 0.5,
         };
         let off_w = ((input.width_px as f32 * res_scale).round() as u32).max(1);
@@ -328,6 +325,7 @@ impl BackdropEngine {
             self.since_hdr_render = 0.0;
             self.last_render_key = Some(state_key);
 
+            let wall_s = input.wall_clock_s.unwrap_or_else(sky::now_unix_seconds);
             let mut uniforms = SceneUniforms::from_input(
                 width_pt,
                 height_pt,
@@ -337,6 +335,7 @@ impl BackdropEngine {
                 quality,
                 input.variant,
                 pointer,
+                sky::sky_uniforms(wall_s, input.variant),
             );
             uniforms.extra = [
                 input.dt.clamp(0.0, 0.05),
@@ -394,14 +393,14 @@ impl BackdropEngine {
                 has_prev: if has_prev { 1.0 } else { 0.0 },
                 bloom_strength: if bloom_enabled {
                     if input.theme == BackdropTheme::Dark {
-                        0.28
+                        0.20
                     } else {
-                        0.10
+                        0.08
                     }
                 } else {
                     0.0
                 },
-                bloom_threshold: 0.85,
+                bloom_threshold: 0.92,
                 srgb_blend: if input.srgb_blend { 1.0 } else { 0.0 },
                 time: pose_time,
                 opacity: input.opacity,

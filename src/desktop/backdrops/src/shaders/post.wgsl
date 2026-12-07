@@ -117,12 +117,12 @@ fn aces_filmic(x: vec3f) -> vec3f {
 }
 
 fn reading_scrim(uv: vec2f) -> f32 {
-    // Calm ellipse behind the centered reading column (headline + composer + recent)
+    // Calm ellipse behind the centered reading column (headline + composer + recent list)
     let pt = uv * post.size;
-    let delta = (pt - post.size * 0.5) / vec2f(1.0, 1.25);
-    let r = length(delta) / max(min(post.size.x * 0.34, 460.0), 1.0);
-    let strength = select(0.76, 0.72, post.dark > 0.5);
-    return (1.0 - smoothstep(0.10, 1.05, r)) * strength;
+    let delta = (pt - vec2f(post.size.x * 0.49, post.size.y * 0.54)) / vec2f(1.0, 1.38);
+    let r = length(delta) / max(min(post.size.x * 0.36, 490.0), 1.0);
+    let strength = select(0.76, 0.74, post.dark > 0.5);
+    return (1.0 - smoothstep(0.12, 1.08, r)) * strength;
 }
 
 @fragment fn fs_composite(v: VsOut) -> @location(0) vec4f {

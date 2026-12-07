@@ -13,14 +13,18 @@ pub struct LunaPipeline {
 }
 
 impl LunaPipeline {
-    pub fn new(device: &wgpu::Device, scene_bgl: &wgpu::BindGroupLayout) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        scene_bgl: &wgpu::BindGroupLayout,
+        earth_bgl: &wgpu::BindGroupLayout,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("backdrop-luna-wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/luna.wgsl").into()),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("backdrop-luna-layout"),
-            bind_group_layouts: &[Some(scene_bgl)],
+            bind_group_layouts: &[Some(scene_bgl), Some(earth_bgl)],
             immediate_size: 0,
         });
         let hdr_fmt = wgpu::TextureFormat::Rgba16Float;
@@ -71,18 +75,20 @@ impl LunaPipeline {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         bg: &wgpu::BindGroup,
+        earth_bg: &wgpu::BindGroup,
         dark: bool,
         quality: Quality,
         ts: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         let layers = match quality {
-            Quality::High => 5,
-            Quality::Standard => 4,
+            Quality::High => 4,
+            Quality::Standard => 3,
             Quality::Low => 2,
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -102,6 +108,7 @@ impl LunaPipeline {
             multiview_mask: None,
         });
         pass.set_bind_group(0, bg, &[]);
+        pass.set_bind_group(1, earth_bg, &[]);
         pass.set_pipeline(&self.sky);
         pass.draw(0..3, 0..1);
         pass.set_pipeline(if dark {

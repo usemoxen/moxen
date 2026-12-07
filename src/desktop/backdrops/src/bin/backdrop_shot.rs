@@ -243,6 +243,7 @@ fn run_single(gpu: &Gpu, renderer: &Renderer, cfg: &Config, out: &Path) -> Resul
             vy: -2.0,
             active: true,
             idle_seconds: 0.0,
+            strength: 1.0,
         },
         None => PointerState::default(),
     };
@@ -258,6 +259,7 @@ fn run_single(gpu: &Gpu, renderer: &Renderer, cfg: &Config, out: &Path) -> Resul
         opacity: 1.0,
         pointer,
         variant: cfg.variant,
+        wall_clock_s: None,
     };
     let (pixels, gpu_ms) = render_frame_pixels(gpu, renderer, &mut engine, &target, input, true);
     if let Some(parent) = out.parent()
@@ -325,6 +327,7 @@ fn run_contact_sheet(
                 opacity: 1.0,
                 pointer: PointerState::default(),
                 variant: SceneVariant::Default,
+                wall_clock_s: None,
             };
             let (pixels, _) =
                 render_frame_pixels(gpu, renderer, &mut engine, &target, input, false);
@@ -385,8 +388,10 @@ fn run_bench(gpu: &Gpu, renderer: &Renderer, cfg: &Config) -> Result<(), String>
                     vy: 0.0,
                     active: true,
                     idle_seconds: 0.0,
+                    strength: 1.0,
                 },
                 variant: SceneVariant::Default,
+                wall_clock_s: None,
             };
             let mut enc = gpu.device.create_command_encoder(&Default::default());
             engine.encode_offscreen(

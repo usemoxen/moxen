@@ -226,6 +226,84 @@ fn diamond_env(dir: vec3f, light_dir: vec3f, t: f32) -> f32 {
     return k1 + k2 + k3 + k4 + bands;
 }
 
+// Evaluates one supersampled ray against the 17-facet brilliant-cut diamond.
+// Returns vec4f(crystal_rgb, hit_alpha).
+fn shade_diamond_sample(
+    rel_d: vec2f,
+    d_radius: f32,
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
+    light_d: vec3f,
+    t: f32,
+    dark: bool,
+) -> vec4f {
+    let local_uv = rel_d / max(d_radius, 1.0);
+    let ro_w = vec3f(local_uv.x * 1.08, -local_uv.y * 1.08, 3.0);
+    let rd_w = normalize(vec3f(local_uv.x * 0.14, -local_uv.y * 0.14, -1.0));
+
+    let ro = rot_diamond(ro_w, yaw, pitch, roll);
+    let rd = normalize(rot_diamond(rd_w, yaw, pitch, roll));
+
+    let hit = intersect_diamond(ro, rd);
+    if !hit.hit {
+        return vec4f(0.0);
+    }
+
+    let n = hit.n_near;
+    let v = -rd;
+    let ndotv = max(dot(n, v), 0.0);
+    let fresnel = 0.172 + 0.828 * pow(max(1.0 - ndotv, 0.0), 4.0);
+
+    let refl_ext = reflect(rd, n);
+    let spec_ext = diamond_env(refl_ext, light_d, t);
+
+    let refr_r = refract(rd, n, 1.0 / 2.16);
+    let refr_g = refract(rd, n, 1.0 / 2.42);
+    let refr_b = refract(rd, n, 1.0 / 2.74);
+
+    let bounce_r = reflect(refr_r, -hit.n_far);
+    let bounce_g = reflect(refr_g, -hit.n_far);
+    let bounce_b = reflect(refr_b, -hit.n_far);
+
+    let fire_raw = vec3f(
+        diamond_env(bounce_r, light_d, t),
+        diamond_env(bounce_g, light_d, t + 0.18),
+        diamond_env(bounce_b, light_d, t + 0.36),
+    );
+    let avg_f = (fire_raw.r + fire_raw.g + fire_raw.b) / 3.0;
+    let prism_glint = prism_color(fract(dot(bounce_g, vec3f(0.6, 0.8, 0.4)) * 1.6 + hit.facet_id * 0.19));
+    let fire_vivid = mix(vec3f(avg_f), fire_raw, 2.2) + prism_glint * pow(max(avg_f * 0.45, 0.0), 1.4) * 0.78;
+
+    let facet_l = max(dot(n, light_d), 0.0);
+    let facet_contrast = 0.08 + 0.42 * pow(facet_l, 1.4) + 0.15 * fract(hit.facet_id * 0.417);
+    let bevel = hit.edge_sharp;
+    let bevel_fire = mix(vec3f(0.94, 0.97, 1.00), prism_color(fract(hit.facet_id * 0.17 + t * 0.08)), 0.40);
+
+    if dark {
+        let body = srgb_to_linear(vec3f(0.035, 0.06, 0.115)) * (0.42 + facet_contrast * 1.4);
+        let crystal = body * (1.0 - fresnel * 0.65)
+            + vec3f(0.92, 0.96, 1.00) * spec_ext * (0.34 + fresnel * 0.82)
+            + fire_vivid * 0.62
+            + bevel_fire * bevel * 0.95;
+        return vec4f(crystal, 1.0);
+    } else {
+        let sky_tint = mix(
+            srgb_to_linear(vec3f(0.76, 0.84, 0.96)),
+            vec3f(1.0),
+            clamp(facet_contrast * 1.65, 0.0, 1.0),
+        );
+        let dark_pavilion = srgb_to_linear(vec3f(0.18, 0.24, 0.38));
+        let shadow_f = clamp(1.0 - facet_l * 0.95 - avg_f * 0.32, 0.0, 1.0);
+        var crystal_l = mix(sky_tint, dark_pavilion, pow(shadow_f, 1.4) * 0.56);
+        let fire_norm = fire_vivid / max(max(max(fire_vivid.r, fire_vivid.g), fire_vivid.b), 1e-4);
+        crystal_l = mix(crystal_l, fire_norm * 0.88, clamp(avg_f * 0.42, 0.0, 0.62));
+        crystal_l = mix(crystal_l, vec3f(1.0), clamp(spec_ext * 0.58 + fresnel * 0.28, 0.0, 0.95));
+        crystal_l = mix(crystal_l, srgb_to_linear(vec3f(0.16, 0.22, 0.36)), clamp(bevel * 0.68, 0.0, 0.80));
+        return vec4f(crystal_l, 1.0);
+    }
+}
+
 @fragment fn fs_main(in: VsOut) -> @location(0) vec4f {
     let dark = u.dark > 0.5;
     let canvas_lin = select(vec3f(1.0), srgb_to_linear(vec3f(16.0, 17.0, 20.0) / 255.0), dark);
@@ -233,24 +311,27 @@ fn diamond_env(dir: vec3f, light_dir: vec3f, t: f32) -> f32 {
     let h = max(u.size.y, 1.0);
     let min_dim = min(w, h);
     let t = u.time;
+    let px = 1.0 / max(u.scale, 1.0);
 
     var col = canvas_lin;
 
-    // Diamond anchor in upper-right
-    let d_center = vec2f(w * 0.78, h * 0.36);
-    let d_radius = min_dim * 0.245;
+    // Diamond anchor in upper-right, clear of the heading comma
+    let d_center = vec2f(w * 0.815, h * 0.34);
+    let d_radius = min_dim * 0.225;
 
     // -------------------------------------------------------------------------
     // 1. Architectural sp2 graphene honeycomb lattice across the field
     // -------------------------------------------------------------------------
     let hex_scale = max(min_dim * 0.058, 36.0);
     let hex = hex_lattice(in.pt - vec2f(w * 0.5, h * 0.5) + vec2f(t * 2.2, -t * 1.1), hex_scale);
-    let bond = exp(-pow(hex.x / 1.15, 2.0));
-    let vertex = exp(-pow(hex.y / 2.25, 2.0));
+    let bond_w = max(1.05, px * 1.25);
+    let vert_w = max(2.15, px * 2.2);
+    let bond = exp(-pow(hex.x / bond_w, 2.0));
+    let vertex = exp(-pow(hex.y / vert_w, 2.0));
 
     // Calm center reading-column vignette so headline & composer stay serene
     let vc = (in.pt - vec2f(w * 0.44, h * 0.50)) / vec2f(w * 0.34, h * 0.38);
-    let read_calm = 0.28 + 0.72 * smoothstep(0.35, 1.35, length(vc));
+    let read_calm = 0.22 + 0.78 * smoothstep(0.35, 1.35, length(vc));
 
     // Two slow sweeping diagonal caustic light beams catching graphene bonds
     let u_diag1 = (in.pt.x * 0.74 + in.pt.y * 0.67) / w;
@@ -264,10 +345,10 @@ fn diamond_env(dir: vec3f, light_dir: vec3f, t: f32) -> f32 {
     // Pointer pinpoint inspection light refracting caustics across the hex lattice
     var ptr_caustic = 0.0;
     var ptr_hue = 0.0;
-    if u.pointer_active > 0.5 {
+    if u.pointer_active > 0.01 {
         let dp = in.pt - u.pointer;
         let pd = length(dp);
-        ptr_caustic = exp(-pd / 165.0) * 1.15 + exp(-(pd * pd) / 1400.0) * 0.65;
+        ptr_caustic = (exp(-pd / 165.0) * 1.15 + exp(-(pd * pd) / 1400.0) * 0.65) * u.pointer_active;
         ptr_hue = atan2(dp.y, dp.x) / TAU + pd * 0.003;
     }
 
@@ -276,19 +357,18 @@ fn diamond_env(dir: vec3f, light_dir: vec3f, t: f32) -> f32 {
     let disp_c = prism_color(spec_hue);
 
     if dark {
-        let graphite_bond = srgb_to_linear(vec3f(0.13, 0.15, 0.20));
+        let graphite_bond = srgb_to_linear(vec3f(0.11, 0.13, 0.18));
         let silver_glint = srgb_to_linear(vec3f(0.84, 0.89, 0.98));
-        col += graphite_bond * (bond * 0.36 + vertex * 0.48) * read_calm;
-        // Caustic specular reflection + chromatic diamond dispersion along illuminated bonds
-        let lit = (bond * 0.82 + vertex * 1.28) * caustic;
-        col += mix(silver_glint, disp_c, 0.50) * lit * 0.54;
-        // Whisper-soft atmospheric silver-indigo glow around the sweeping beam
-        col += mix(srgb_to_linear(vec3f(0.08, 0.11, 0.20)), disp_c * 0.14, 0.35) * caustic * 0.045;
+        // Quiet dark-graphite base receding softly when unlit, crisp glints under sweeping caustics
+        col += graphite_bond * (bond * 0.22 + vertex * 0.30) * read_calm;
+        let lit = (bond * 0.80 + vertex * 1.24) * caustic;
+        col += mix(silver_glint, disp_c, 0.48) * lit * 0.48;
+        col += mix(srgb_to_linear(vec3f(0.08, 0.11, 0.20)), disp_c * 0.14, 0.35) * caustic * 0.038;
     } else {
         let slate_bond = srgb_to_linear(vec3f(0.70, 0.73, 0.80));
         let lit_ink = mix(srgb_to_linear(vec3f(0.24, 0.28, 0.38)), disp_c * 0.78, 0.55);
-        col = mix(col, slate_bond, clamp((bond * 0.22 + vertex * 0.30) * read_calm, 0.0, 0.34));
-        col = mix(col, lit_ink, clamp((bond * 0.48 + vertex * 0.72) * caustic * 0.46, 0.0, 0.58));
+        col = mix(col, slate_bond, clamp((bond * 0.20 + vertex * 0.28) * read_calm, 0.0, 0.32));
+        col = mix(col, lit_ink, clamp((bond * 0.46 + vertex * 0.68) * caustic * 0.44, 0.0, 0.56));
     }
 
     // -------------------------------------------------------------------------
@@ -304,114 +384,60 @@ fn diamond_env(dir: vec3f, light_dir: vec3f, t: f32) -> f32 {
             let fk = f32(k);
             let r_ang = fk * (TAU / 6.0) + t * 0.09 + sin(t * 0.22 + fk) * 0.12;
             let da = atan2(sin(ang - r_ang), cos(ang - r_ang));
-            // Razor-sleek separated R/G/B angles for crisp optical diamond prism caustics
             let r_w = exp(-pow((da - 0.018) * 28.0, 2.0));
             let g_w = exp(-pow(da * 28.0, 2.0));
             let b_w = exp(-pow((da + 0.018) * 28.0, 2.0));
             let falloff = exp(-max(rn - 0.88, 0.0) * 2.15) * smoothstep(0.60, 0.96, rn) * smoothstep(2.5, 1.1, rn);
             let shimmer = 0.55 + 0.45 * sin(t * 1.1 + fk * 2.4);
-            ray_acc += vec3f(r_w, g_w, b_w) * falloff * shimmer * 0.17;
+            ray_acc += vec3f(r_w, g_w, b_w) * falloff * shimmer * 0.15;
         }
-        // Subtle cool-diamond studio halo behind crystal
         let halo_d = exp(-rn * rn * 0.95);
         if dark {
-            col += srgb_to_linear(vec3f(0.14, 0.18, 0.28)) * halo_d * 0.20;
-            col += ray_acc * 1.35;
+            col += srgb_to_linear(vec3f(0.14, 0.18, 0.28)) * halo_d * 0.16;
+            col += ray_acc * 1.20;
         } else {
-            col = mix(col, srgb_to_linear(vec3f(0.92, 0.94, 0.98)), halo_d * 0.24);
+            col = mix(col, srgb_to_linear(vec3f(0.92, 0.94, 0.98)), halo_d * 0.22);
             let re = max(max(ray_acc.r, ray_acc.g), ray_acc.b);
-            col = mix(col, (ray_acc / max(re, 1e-4)) * 0.78, clamp(re * 1.6, 0.0, 0.34));
+            col = mix(col, (ray_acc / max(re, 1e-4)) * 0.78, clamp(re * 1.5, 0.0, 0.32));
         }
     }
 
     // -------------------------------------------------------------------------
-    // 3. Exact 3D ray-traced 17-facet brilliant-cut diamond crystal
+    // 3. Exact 3D ray-traced 17-facet brilliant-cut diamond with 2x2 RGSS AA
     // -------------------------------------------------------------------------
     if dist_d < d_radius * 1.15 {
-        let local_uv = rel_d / max(d_radius, 1.0);
-        // Orthographic-perspective camera looking at the spinning diamond
-        let ro_w = vec3f(local_uv.x * 1.08, -local_uv.y * 1.08, 3.0);
-        let rd_w = normalize(vec3f(local_uv.x * 0.14, -local_uv.y * 0.14, -1.0));
-
-        // Smooth architectural tumbling rotation (tilted so crown & pavilion both sparkle)
         let yaw = t * 0.26 + 0.45;
         let pitch = 0.46 + 0.11 * sin(t * 0.19);
         let roll = -0.22 + 0.05 * cos(t * 0.15);
 
-        let ro = rot_diamond(ro_w, yaw, pitch, roll);
-        let rd = normalize(rot_diamond(rd_w, yaw, pitch, roll));
+        var light_w = normalize(vec3f(-0.55, 0.68, 0.48));
+        if u.pointer_active > 0.01 {
+            let p_off = clamp((u.pointer - d_center) / (min_dim * 0.6), vec2f(-1.0), vec2f(1.0));
+            let ptr_l = normalize(vec3f(p_off.x * 0.85, -p_off.y * 0.85 + 0.35, 0.62));
+            light_w = normalize(mix(light_w, ptr_l, u.pointer_active));
+        }
+        let light_d = normalize(rot_diamond(light_w, yaw, pitch, roll));
 
-        let hit = intersect_diamond(ro, rd);
-        if hit.hit {
-            // Dynamic studio light steered gently by the pointer
-            var light_w = normalize(vec3f(-0.55, 0.68, 0.48));
-            if u.pointer_active > 0.5 {
-                let p_off = clamp((u.pointer - d_center) / (min_dim * 0.6), vec2f(-1.0), vec2f(1.0));
-                light_w = normalize(vec3f(p_off.x * 0.85, -p_off.y * 0.85 + 0.35, 0.62));
-            }
-            let light_d = normalize(rot_diamond(light_w, yaw, pitch, roll));
-
-            let n = hit.n_near;
-            let v = -rd;
-            let ndotv = max(dot(n, v), 0.0);
-            // Diamond refractive index n ≈ 2.417 -> Schlick F0 ≈ 0.172 (high brilliance!)
-            let fresnel = 0.172 + 0.828 * pow(max(1.0 - ndotv, 0.0), 4.0);
-
-            // External specular crown reflection
-            let refl_ext = reflect(rd, n);
-            let spec_ext = diamond_env(refl_ext, light_d, t);
-
-            // Artistic Cauchy R / G / B refracted internal bounce off pavilion back-facet
-            let refr_r = refract(rd, n, 1.0 / 2.16);
-            let refr_g = refract(rd, n, 1.0 / 2.42);
-            let refr_b = refract(rd, n, 1.0 / 2.74);
-
-            let bounce_r = reflect(refr_r, -hit.n_far);
-            let bounce_g = reflect(refr_g, -hit.n_far);
-            let bounce_b = reflect(refr_b, -hit.n_far);
-
-            // Second internal reflection gives vivid diamond rainbow fire (sapphire, cyan, emerald, ruby)
-            let fire_raw = vec3f(
-                diamond_env(bounce_r, light_d, t),
-                diamond_env(bounce_g, light_d, t + 0.18),
-                diamond_env(bounce_b, light_d, t + 0.36),
+        if u.quality < 0.5 {
+            let s0 = shade_diamond_sample(rel_d, d_radius, yaw, pitch, roll, light_d, t, dark);
+            col = mix(col, s0.rgb, s0.a);
+        } else {
+            // 4-tap Rotated Grid Super-Sampling (RGSS) for glass-smooth facet silhouettes & bevels
+            let offs = array<vec2f, 4>(
+                vec2f(-0.375, -0.125),
+                vec2f( 0.125, -0.375),
+                vec2f( 0.375,  0.125),
+                vec2f(-0.125,  0.375),
             );
-            let avg_f = (fire_raw.r + fire_raw.g + fire_raw.b) / 3.0;
-            // Combine physical R/G/B separation with facet-angle prismatic glint
-            let prism_glint = prism_color(fract(dot(bounce_g, vec3f(0.6, 0.8, 0.4)) * 1.6 + hit.facet_id * 0.19));
-            let fire_vivid = mix(vec3f(avg_f), fire_raw, 2.3) + prism_glint * pow(max(avg_f * 0.45, 0.0), 1.4) * 0.85;
-
-            // High-contrast jewel facet contrast (crisp dark internal reflections vs bright crown flashes)
-            let facet_l = max(dot(n, light_d), 0.0);
-            let facet_contrast = 0.08 + 0.42 * pow(facet_l, 1.4) + 0.16 * fract(hit.facet_id * 0.417);
-            let bevel = hit.edge_sharp;
-            let bevel_fire = mix(vec3f(0.94, 0.97, 1.00), prism_color(fract(hit.facet_id * 0.17 + t * 0.08)), 0.42);
-
-            if dark {
-                let body = srgb_to_linear(vec3f(0.04, 0.07, 0.13)) * (0.45 + facet_contrast * 1.5);
-                let crystal = body * (1.0 - fresnel * 0.65)
-                    + vec3f(0.92, 0.96, 1.00) * spec_ext * (0.38 + fresnel * 0.92)
-                    + fire_vivid * 0.68
-                    + bevel_fire * bevel * 1.15;
-                col = crystal;
-            } else {
-                // Light theme: transparent sparkling jewel crystal on white paper
-                // Crisp high-contrast glass facets (bright white crown + dark sapphire-slate pavilion shadows + rainbow fire)
-                let sky_tint = mix(
-                    srgb_to_linear(vec3f(0.76, 0.84, 0.96)),
-                    vec3f(1.0),
-                    clamp(facet_contrast * 1.65, 0.0, 1.0),
-                );
-                let dark_pavilion = srgb_to_linear(vec3f(0.18, 0.24, 0.38));
-                let shadow_f = clamp(1.0 - facet_l * 0.95 - avg_f * 0.32, 0.0, 1.0);
-                var crystal_l = mix(sky_tint, dark_pavilion, pow(shadow_f, 1.4) * 0.56);
-                // Vivid sapphire / emerald / ruby internal rainbow flashes
-                let fire_norm = fire_vivid / max(max(max(fire_vivid.r, fire_vivid.g), fire_vivid.b), 1e-4);
-                crystal_l = mix(crystal_l, fire_norm * 0.88, clamp(avg_f * 0.42, 0.0, 0.62));
-                // Brilliant white studio crown reflection + razor-sharp crystal bevel edges
-                crystal_l = mix(crystal_l, vec3f(1.0), clamp(spec_ext * 0.58 + fresnel * 0.28, 0.0, 0.95));
-                crystal_l = mix(crystal_l, srgb_to_linear(vec3f(0.16, 0.22, 0.36)), clamp(bevel * 0.72, 0.0, 0.82));
-                col = crystal_l;
+            var acc = vec3f(0.0);
+            var cov = 0.0;
+            for (var si = 0; si < 4; si++) {
+                let s = shade_diamond_sample(rel_d + offs[si] * px, d_radius, yaw, pitch, roll, light_d, t, dark);
+                acc += s.rgb * s.a;
+                cov += s.a;
+            }
+            if cov > 0.001 {
+                col = mix(col, acc / cov, cov * 0.25);
             }
         }
     }

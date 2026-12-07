@@ -16,6 +16,7 @@ struct SceneUniforms {
     pointer_active: f32,
     scale: f32,
     extra: vec4f, // x = dt, y = reset_flag
+    sky: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> u: SceneUniforms;
@@ -54,7 +55,7 @@ fn cs_pond(@builtin(global_invocation_id) gid: vec3u) {
     let uv = (vec2f(f32(gid.x), f32(gid.y)) + 0.5) / vec2f(f32(dims.x), f32(dims.y));
     let w = max(u.size.x, 1.0);
     let h = max(u.size.y, 1.0);
-    let water_y = h * 0.80;
+    let water_y = h * 0.83;
     let pond_h = max(h - water_y, 1.0);
     // Perspective foreshortening: pond ripples appear ~4.4x wider than tall
     let aspect = (w / pond_h) / 4.4;
@@ -75,17 +76,17 @@ fn cs_pond(@builtin(global_invocation_id) gid: vec3u) {
         h_dy += (seed_ring(uv + vec2f(0.0, 0.016), vec2f(0.32, 0.56), a2, aspect)
             - seed_ring(uv - vec2f(0.0, 0.016), vec2f(0.32, 0.56), a2, aspect)) * 1.0;
 
-        if u.pointer_active > 0.5 {
+        if u.pointer_active > 0.01 {
             let p_uv = vec2f(
                 clamp(u.pointer.x / w, 0.0, 1.0),
                 clamp((u.pointer.y - water_y) / pond_h, 0.0, 1.0),
             );
             let pa = 0.85 + 0.35 * sin(u.time * 1.4);
-            h0 += seed_ring(uv, p_uv, pa, aspect) * 0.52;
+            h0 += seed_ring(uv, p_uv, pa, aspect) * 0.38 * u.pointer_active;
             h_dx += (seed_ring(uv + vec2f(0.004, 0.0), p_uv, pa, aspect)
-                - seed_ring(uv - vec2f(0.004, 0.0), p_uv, pa, aspect)) * 1.6;
+                - seed_ring(uv - vec2f(0.004, 0.0), p_uv, pa, aspect)) * 1.1 * u.pointer_active;
             h_dy += (seed_ring(uv + vec2f(0.0, 0.016), p_uv, pa, aspect)
-                - seed_ring(uv - vec2f(0.0, 0.016), p_uv, pa, aspect)) * 1.6;
+                - seed_ring(uv - vec2f(0.0, 0.016), p_uv, pa, aspect)) * 1.1 * u.pointer_active;
         }
         textureStore(pond_out, vec2i(ix, iy), vec4f(h0, h0 * 0.96, h_dx, h_dy));
         return;
@@ -122,15 +123,15 @@ fn cs_pond(@builtin(global_invocation_id) gid: vec3u) {
         h_next += exp(-(dist2 * dist2) / 0.005) * 0.42 * sin(f2 * PI / 0.12);
     }
 
-    // Live pointer water touch ripples
-    if u.pointer_active > 0.5 && u.pointer.y > water_y - 24.0 {
+    // Live pointer water touch ripples (fades smoothly to 0 when cursor stops)
+    if u.pointer_active > 0.01 && u.pointer.y > water_y - 24.0 {
         let p_uv = vec2f(
             clamp(u.pointer.x / w, 0.0, 1.0),
             clamp((u.pointer.y - water_y) / pond_h, 0.0, 1.0),
         );
         let dp = length(vec2f((uv.x - p_uv.x) * aspect, uv.y - p_uv.y));
         let speed_boost = clamp(length(u.pointer_vel) * 0.002 + 0.25, 0.25, 0.9);
-        h_next += exp(-(dp * dp) / 0.0045) * 0.38 * speed_boost * sin(u.time * 9.0);
+        h_next += exp(-(dp * dp) / 0.0045) * 0.28 * speed_boost * sin(u.time * 9.0) * u.pointer_active;
     }
 
     let dh_dx = (r - l) * 1.5;

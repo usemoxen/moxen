@@ -180,21 +180,26 @@ impl<S: 'static> Compositor<S> for BackdropCompositor {
                 };
                 if vx.hypot(vy) > 0.25 {
                     self.pointer.idle_seconds = 0.0;
+                    self.pointer.strength = (self.pointer.strength + dt * 6.0).min(1.0);
                 } else {
                     self.pointer.idle_seconds += dt;
+                    if self.pointer.idle_seconds > 0.35 {
+                        self.pointer.strength = (self.pointer.strength - dt * 0.85).max(0.0);
+                    }
                 }
                 self.pointer.x = lx;
                 self.pointer.y = ly;
                 self.pointer.vx = vx;
                 self.pointer.vy = vy;
-                self.pointer.active = true;
+                self.pointer.active = self.pointer.strength > 0.001;
                 self.last_pointer_pos = Some((lx, ly));
             }
             None => {
-                self.pointer.active = false;
                 self.pointer.vx = 0.0;
                 self.pointer.vy = 0.0;
                 self.pointer.idle_seconds += dt;
+                self.pointer.strength = (self.pointer.strength - dt * 1.4).max(0.0);
+                self.pointer.active = self.pointer.strength > 0.001;
                 self.last_pointer_pos = None;
             }
         }
@@ -211,6 +216,7 @@ impl<S: 'static> Compositor<S> for BackdropCompositor {
             opacity,
             pointer: self.pointer,
             variant,
+            wall_clock_s: None,
         };
         let key = f.device_key();
         // Record timestamps for headless summary diagnostics

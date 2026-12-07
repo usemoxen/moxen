@@ -13,6 +13,7 @@ struct SceneUniforms {
     pointer_active: f32,
     scale: f32,
     extra: vec4f, // x = dt, y = reset_flag
+    sky: vec4f,
 };
 
 struct WindParticle {
@@ -66,9 +67,9 @@ fn cs_wind(@builtin(global_invocation_id) gid: vec3u) {
 
     let w = max(u.size.x, 1.0);
     let h = max(u.size.y, 1.0);
-    let rad = min(w, h) * 0.47;
-    let sun_c = vec2f(w * 0.99, h * 1.12);
-    let erupt = select(0.0, 1.0, u.variant > 6.5 && u.variant < 7.5);
+    let rad = min(w, h) * 0.62;
+    let sun_c = vec2f(w * 0.94, h * 1.24);
+    let erupt = select(0.0, 1.0, u.variant > 8.5 && u.variant < 9.5);
     let dt = select(u.extra.x, 1.0 / 60.0, u.extra.x <= 0.0001);
 
     var p = wind[id];
@@ -76,17 +77,18 @@ fn cs_wind(@builtin(global_invocation_id) gid: vec3u) {
     if reset {
         let phase = fract(hash(id * 31u + 7u) + u.time * (0.18 + hash(id * 13u + 5u) * 0.16));
         p = spawn_particle(id, sun_c, rad, phase, erupt);
-        if u.pointer_active > 0.5 {
+        if u.pointer_active > 0.01 {
             let dp = p.pos - u.pointer;
             let d = length(dp);
             let bow_r = 46.0;
             if d < bow_r && d > 0.5 {
                 let n = dp / d;
-                p.pos += n * (bow_r - d) * 0.85;
+                let str = smoothstep(bow_r, 16.0, d) * u.pointer_active;
+                p.pos += n * (bow_r - d) * 0.85 * u.pointer_active;
                 let tang = vec2f(-n.y, n.x);
                 let sgn = select(-1.0, 1.0, dot(p.vel, tang) >= 0.0);
-                p.vel = normalize(p.vel + tang * sgn * 240.0 + n * 160.0) * length(p.vel) * 1.25;
-                p.shock_heat = smoothstep(bow_r, 16.0, d);
+                p.vel = normalize(p.vel + (tang * sgn * 240.0 + n * 160.0) * u.pointer_active) * length(p.vel) * (1.0 + 0.25 * u.pointer_active);
+                p.shock_heat = str;
             }
         }
         wind[id] = p;
@@ -112,13 +114,13 @@ fn cs_wind(@builtin(global_invocation_id) gid: vec3u) {
     p.vel += (radial * 42.0 + spiral_t * 14.0) * dt;
 
     var heat_target = 0.0;
-    if u.pointer_active > 0.5 {
+    if u.pointer_active > 0.01 {
         let dp = p.pos - u.pointer;
         let d = length(dp);
         let bow_r = 52.0;
         if d < bow_r && d > 1.0 {
             let n = dp / d;
-            let str = smoothstep(bow_r, 16.0, d);
+            let str = smoothstep(bow_r, 16.0, d) * u.pointer_active;
             let tang = vec2f(-n.y, n.x);
             let sgn = select(-1.0, 1.0, dot(p.vel, tang) >= 0.0);
             p.vel += (n * 1100.0 + tang * sgn * 820.0) * str * dt;

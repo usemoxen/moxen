@@ -77,18 +77,20 @@ fn voyage_state() -> vec4f {
 
 fn vanishing_point() -> vec2f {
     // Vanishing point sits cleanly in the upper-right, steered subtly by pointer
-    let base = u.size * vec2f(0.78, 0.30);
-    if u.pointer_active > 0.5 {
-        return mix(base, u.pointer, 0.14);
+    let base = u.size * vec2f(0.81, 0.28);
+    if u.pointer_active > 0.01 {
+        return mix(base, u.pointer, 0.14 * u.pointer_active);
     }
     return base;
 }
 
 fn flight_bank() -> f32 {
-    if u.pointer_active > 0.5 {
-        return (u.pointer.x / max(u.size.x, 1.0) - 0.5) * 0.16;
+    let idle_bank = 0.03 * sin(u.time * 0.18);
+    if u.pointer_active > 0.01 {
+        let ptr_bank = (u.pointer.x / max(u.size.x, 1.0) - 0.5) * 0.16;
+        return mix(idle_bank, ptr_bank, u.pointer_active);
     }
-    return 0.03 * sin(u.time * 0.18);
+    return idle_bank;
 }
 
 struct SkyOut {
@@ -106,12 +108,12 @@ struct SkyOut {
 // Cool horizontal anamorphic lens flare + optical core
 fn anamorphic_flare(dp: vec2f, radius: f32, col_tint: vec3f, power: f32) -> vec3f {
     let d = length(dp);
-    let core = exp(-(d * d) / (radius * radius * 0.65)) * 1.45;
-    let halo = exp(-d / (radius * 2.6)) * 0.38;
-    // Razor-thin horizontal cyan-blue anamorphic cinema streak
-    let streak_x = exp(-abs(dp.x) / (radius * 14.0));
-    let streak_y = exp(-(dp.y * dp.y) / max(radius * radius * 0.09, 1.2));
-    let streak = streak_x * streak_y * 0.85;
+    let core = exp(-(d * d) / (radius * radius * 0.58)) * 1.18;
+    let halo = exp(-d / (radius * 2.4)) * 0.30;
+    // Delicate horizontal cyan-blue anamorphic cinema streak
+    let streak_x = exp(-abs(dp.x) / (radius * 11.5));
+    let streak_y = exp(-(dp.y * dp.y) / max(radius * radius * 0.075, 1.0));
+    let streak = streak_x * streak_y * 0.52;
     let blue_tint = srgb_to_linear(vec3f(0.38, 0.72, 1.00));
     return (vec3f(1.0, 0.98, 0.96) * core + col_tint * halo + blue_tint * streak) * power;
 }
@@ -196,9 +198,9 @@ fn anamorphic_flare(dp: vec2f, radius: f32, col_tint: vec3f, power: f32) -> vec3
             let cone = exp(-(across * across) / (18.0 + along * along * 0.008)) * exp(-along / 260.0);
             let p_c = select(srgb_to_linear(vec3f(0.24, 0.52, 0.90)), srgb_to_linear(vec3f(0.42, 0.80, 1.00)), dark);
             if dark {
-                col += p_c * cone * dest_vis * 0.45;
+                col += p_c * cone * dest_vis * 0.28;
             } else {
-                col = mix(col, p_c, clamp(cone * dest_vis * 0.22, 0.0, 0.25));
+                col = mix(col, p_c, clamp(cone * dest_vis * 0.18, 0.0, 0.22));
             }
         }
     }

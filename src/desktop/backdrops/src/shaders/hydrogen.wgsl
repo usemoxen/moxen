@@ -79,14 +79,14 @@ fn nebula_fbm(p: vec2f, t: f32) -> f32 {
     let fbm_sec  = nebula_fbm(q * 1.25 + vec2f(3.7, 1.9), t * 0.8);
 
     // Tight, graceful spatial envelope so the left & reading column stay calm cosmic dark
-    let main_env = exp(-r_cav * r_cav * 1.25);
-    let rim_env  = exp(-pow((r_cav - 0.62) / 0.38, 2.0));
-    let tail_env = exp(-length((in.pt - vec2f(w * 0.64, h * 0.82)) / vec2f(w * 0.34, h * 0.28))) * 0.52;
-    let total_env = clamp(main_env + tail_env, 0.0, 1.2);
+    let main_env = exp(-r_cav * r_cav * 1.32);
+    let rim_env  = exp(-pow((r_cav - 0.60) / 0.36, 2.0));
+    let tail_env = exp(-length((in.pt - vec2f(w * 0.68, h * 0.84)) / vec2f(w * 0.30, h * 0.24))) * 0.34;
+    let total_env = clamp(main_env + tail_env, 0.0, 1.15);
 
     // Volumetric glowing gas cloud + inner H-beta cyan heart
-    let cloud = smoothstep(0.24, 0.82, fbm_main) * (0.48 * main_env + 0.62 * rim_env + 0.55 * tail_env);
-    let inner_cyan = exp(-r_cav * r_cav * 3.1) * (0.45 + 0.65 * fbm_sec);
+    let cloud = smoothstep(0.26, 0.84, fbm_main) * (0.44 * main_env + 0.56 * rim_env + 0.45 * tail_env);
+    let inner_cyan = exp(-r_cav * r_cav * 3.3) * (0.42 + 0.62 * fbm_sec);
 
     // Organic dark molecular-dust pillars with real directional backlit UV ionization rims
     let dust_here = smoothstep(0.50, 0.78, nebula_fbm(q * 1.35 + vec2f(1.3, 4.2), t * 0.5));
@@ -104,15 +104,15 @@ fn nebula_fbm(p: vec2f, t: f32) -> f32 {
     // Pointer hot O-type star UV ionization field
     var ptr_ion = 0.0;
     var ptr_star = 0.0;
-    if u.pointer_active > 0.5 {
+    if u.pointer_active > 0.01 {
         let dp = in.pt - u.pointer;
         let pd = length(dp);
         if pd < 230.0 {
-            let fade = smoothstep(230.0, 16.0, pd);
+            let fade = smoothstep(230.0, 16.0, pd) * u.pointer_active;
             ptr_ion = exp(-pd / 88.0) * fade * (0.55 + 0.65 * fbm_main);
-            let sx = exp(-abs(dp.y) * 0.72) * exp(-abs(dp.x) / 28.0);
-            let sy = exp(-abs(dp.x) * 0.72) * exp(-abs(dp.y) / 28.0);
-            ptr_star = exp(-(pd * pd) / 14.0) * 1.45 + (sx + sy) * 0.65;
+            let sx = exp(-abs(dp.y) * 0.85) * exp(-abs(dp.x) / 22.0);
+            let sy = exp(-abs(dp.x) * 0.85) * exp(-abs(dp.y) / 22.0);
+            ptr_star = (exp(-(pd * pd) / 12.0) * 1.2 + (sx + sy) * 0.45) * u.pointer_active;
         }
     }
 
@@ -126,11 +126,11 @@ fn nebula_fbm(p: vec2f, t: f32) -> f32 {
     var col = canvas_lin;
     if dark {
         let veil_c = mix(h_gamma, h_alpha, smoothstep(0.28, 0.76, fbm_sec));
-        var neb = veil_c * cloud * 0.40;
-        neb += h_beta * inner_cyan * 0.44 * pulse;
+        var neb = veil_c * cloud * 0.34;
+        neb += h_beta * inner_cyan * 0.36 * pulse;
         neb *= (1.0 - dust_absorb);
-        neb += mix(h_coral, h_beta, smoothstep(0.75, 0.20, r_cav) * 0.6) * backlit_rim * pulse * 0.72;
-        neb += mix(h_beta, h_alpha, 0.35) * ptr_ion * 0.48 + o_star * ptr_star * 1.25;
+        neb += mix(h_coral, h_beta, smoothstep(0.75, 0.20, r_cav) * 0.6) * backlit_rim * pulse * 0.58;
+        neb += mix(h_beta, h_alpha, 0.35) * ptr_ion * 0.42 + o_star * ptr_star * 1.05;
         col += neb;
     } else {
         // Airy watercolor rose & turquoise emission washes on pure white
@@ -159,25 +159,25 @@ fn nebula_fbm(p: vec2f, t: f32) -> f32 {
         }
     }
 
-    // Five unclipped newborn O-type hero stars with optical 4-point diffraction spikes
+    // Five unclipped newborn O-type hero stars with delicate optical 4-point diffraction spikes
     let h_pos = array<vec2f, 5>(
         vec2f(0.84, 0.24), vec2f(0.77, 0.34), vec2f(0.91, 0.38),
-        vec2f(0.68, 0.20), vec2f(0.87, 0.54),
+        vec2f(0.69, 0.20), vec2f(0.87, 0.54),
     );
-    let h_span = array<f32, 5>(26.0, 20.0, 18.0, 15.0, 17.0);
+    let h_span = array<f32, 5>(17.0, 14.0, 13.0, 11.0, 12.0);
     for (var hs = 0; hs < 5; hs++) {
         let dp = in.pt - vec2f(h_pos[hs].x * w, h_pos[hs].y * h);
         let sd = length(dp);
-        if sd < 64.0 {
-            let tw = 0.74 + 0.26 * sin(t * (0.9 + f32(hs) * 0.35) + f32(hs) * 2.1);
-            let core = exp(-sd * sd / 8.0) * 1.35 + exp(-sd / 14.0) * 0.22;
-            let sx = exp(-abs(dp.y) * 0.90) * exp(-abs(dp.x) / h_span[hs]);
-            let sy = exp(-abs(dp.x) * 0.90) * exp(-abs(dp.y) / h_span[hs]);
-            let sv = (core + (sx + sy) * 0.62) * tw;
+        if sd < 52.0 {
+            let tw = 0.76 + 0.24 * sin(t * (0.9 + f32(hs) * 0.35) + f32(hs) * 2.1);
+            let core = exp(-sd * sd / 6.2) * 0.96 + exp(-sd / 11.0) * 0.16;
+            let sx = exp(-abs(dp.y) * 1.25) * exp(-abs(dp.x) / h_span[hs]);
+            let sy = exp(-abs(dp.x) * 1.25) * exp(-abs(dp.y) / h_span[hs]);
+            let sv = (core + (sx + sy) * 0.36) * tw;
             if dark {
                 col += o_star * sv;
             } else {
-                col = mix(col, srgb_to_linear(vec3f(0.16, 0.42, 0.78)), clamp(sv * 0.42, 0.0, 0.60));
+                col = mix(col, srgb_to_linear(vec3f(0.16, 0.42, 0.78)), clamp(sv * 0.38, 0.0, 0.55));
             }
         }
     }

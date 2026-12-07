@@ -8,6 +8,8 @@
 
 use rune::wgpu;
 
+use crate::sky;
+
 const NOISE_SIZE: u32 = 256;
 const NOISE_MIPS: u32 = 9; // 256 -> 1
 const DITHER_SIZE: u32 = 64;
@@ -17,8 +19,11 @@ pub struct ProceduralTextures {
     pub noise_view: wgpu::TextureView,
     pub _dither: wgpu::Texture,
     pub dither_view: wgpu::TextureView,
+    pub _earth: wgpu::Texture,
+    pub earth_view: wgpu::TextureView,
     pub linear_repeat: wgpu::Sampler,
     pub linear_clamp: wgpu::Sampler,
+    pub earth_sampler: wgpu::Sampler,
 }
 
 impl ProceduralTextures {
@@ -101,6 +106,41 @@ impl ProceduralTextures {
             },
         );
 
+        let earth_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("backdrop-natural-earth-mask"),
+            size: wgpu::Extent3d {
+                width: sky::EARTH_TEX_W,
+                height: sky::EARTH_TEX_H,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let earth_data = sky::generate_earth_mask_rgba();
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &earth_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &earth_data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(sky::EARTH_TEX_W * 4),
+                rows_per_image: Some(sky::EARTH_TEX_H),
+            },
+            wgpu::Extent3d {
+                width: sky::EARTH_TEX_W,
+                height: sky::EARTH_TEX_H,
+                depth_or_array_layers: 1,
+            },
+        );
+
         let linear_repeat = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("backdrop-linear-repeat"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -121,16 +161,30 @@ impl ProceduralTextures {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let earth_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("backdrop-earth-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
 
         let noise_view = noise_tex.create_view(&Default::default());
         let dither_view = dither_tex.create_view(&Default::default());
+        let earth_view = earth_tex.create_view(&Default::default());
         Self {
             _noise: noise_tex,
             noise_view,
             _dither: dither_tex,
             dither_view,
+            _earth: earth_tex,
+            earth_view,
             linear_repeat,
             linear_clamp,
+            earth_sampler,
         }
     }
 }

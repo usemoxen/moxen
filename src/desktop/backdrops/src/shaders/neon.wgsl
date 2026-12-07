@@ -1,8 +1,9 @@
-// Neon (Ne, Z=10) — high-voltage noble-gas discharge (585-640 nm) in a
-// midnight-cobalt obsidian darkroom. Three interlocking 3D-projected precessing
-// neon orbital rings with moving plasma striations around a pulsing cathode core,
-// braided left-flank plasma tubes, rippled obsidian floor reflections, and forked
-// capacitive high-voltage plasma arcs leaping to the pointer.
+// Neon (Ne, Z=10) — architectural noble-gas light sculpture in a quiet obsidian gallery.
+// Uses analytical gradient-normalized smooth curves (zero polyline kinks, <1 ms GPU) for
+// two hand-bent continuous neon glass tubes sweeping across the right flank in authentic
+// 585–640 nm vermilion-scarlet, coral-amber, and electric crimson-magenta halation,
+// carrying slow-drifting Liesegang plasma striations, soft midnight-cobalt gallery haze,
+// a seamless diffused matte-glass floor sheen, and smooth-fading pointer ionization.
 
 struct SceneUniforms {
     size: vec2f,
@@ -15,6 +16,7 @@ struct SceneUniforms {
     pointer_active: f32,
     scale: f32,
     extra: vec4f,
+    sky: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> u: SceneUniforms;
@@ -42,129 +44,109 @@ fn srgb_to_linear(c: vec3f) -> vec3f {
     return select(hi, lo, c < vec3f(0.04045));
 }
 
-// Evaluate distance and plasma striation on a 3D-tilted projected orbital ring.
-// Returns vec3f(core_intensity, halo_intensity, depth_factor)
-fn eval_ring(
-    pt: vec2f,
-    center: vec2f,
-    rad: f32,
-    roll: f32,
-    squash: f32,
-    striation_freq: f32,
-    striation_speed: f32,
-    t: f32,
-    s_px: f32,
-) -> vec3f {
-    let rel = pt - center;
-    let cr = cos(roll);
-    let sr = sin(roll);
-    // Rotate into ellipse local frame
-    let ex = rel.x * cr + rel.y * sr;
-    let ey = -rel.x * sr + rel.y * cr;
-
-    // Distance to ellipse (rad, rad * squash) via accurate gradient normalization
-    let rx = rad;
-    let ry = max(rad * squash, 8.0 * s_px);
-    let nx = ex / rx;
-    let ny = ey / ry;
-    let ell = sqrt(nx * nx + ny * ny);
-    let grad_len = max(length(vec2f(nx / rx, ny / ry)), 1e-4);
-    let dist = abs(ell - 1.0) / grad_len;
-
-    let ang = atan2(ny, nx);
-    // Depth cue: lower-front half (sin(ang) > 0) sits closer to viewer than back half
-    let depth = 0.68 + 0.36 * sin(ang);
-    // Counter-rotating moving plasma striations (classic neon discharge beads)
-    let stria = 0.72 + 0.34 * sin(ang * striation_freq - t * striation_speed);
-    // High-energy orbiting discharge packet
-    let packet = pow(max(0.5 + 0.5 * cos(ang - t * striation_speed * 0.25), 0.0), 10.0) * 0.95;
-    let mod_val = (stria + packet) * depth;
-
-    let core_w = 1.65 * max(s_px, 0.55) * depth;
-    let core = exp(-(dist * dist) / (core_w * core_w)) * mod_val;
-    let halo = (exp(-dist / (11.0 * s_px * depth)) * 0.40 + exp(-dist / (32.0 * s_px)) * 0.11) * mod_val;
-    return vec3f(core, halo, depth);
+fn tube_a_x(s: f32, w: f32, t: f32) -> f32 {
+    let ph = 0.25 + t * 0.07;
+    return w * (0.77 + 0.105 * sin(s * PI * 1.45 + ph) - 0.032 * cos(s * PI * 2.0 + 0.3));
 }
 
-// Evaluates the entire neon tube assembly (rings + cathode core + left braided filaments)
-// at any point `p` — called both directly above floor and mirrored for glossy floor reflections!
-fn eval_neon_scene(p: vec2f, w: f32, h: f32, t: f32, dark: bool) -> vec3f {
-    let min_dim = min(w, h);
-    let s_px = clamp(min_dim / 900.0, 0.32, 1.5);
-    let c = vec2f(w * 0.80, h * 0.35);
-    let r_main = min_dim * 0.255;
+fn tube_a_dx_ds(s: f32, w: f32, t: f32) -> f32 {
+    let ph = 0.25 + t * 0.07;
+    return w * (0.105 * PI * 1.45 * cos(s * PI * 1.45 + ph) + 0.032 * PI * 2.0 * sin(s * PI * 2.0 + 0.3));
+}
 
-    // Periodic high-voltage excitation surge every 18 s
-    let surge = pow(max(sin(t * (TAU / 18.0)), 0.0), 12.0) * 0.45;
-
-    let vermilion = srgb_to_linear(vec3f(1.00, 0.16, 0.04)); // 640 nm neon scarlet
-    let magenta   = srgb_to_linear(vec3f(0.98, 0.08, 0.44)); // electric crimson-magenta halo
-    let amber     = srgb_to_linear(vec3f(1.00, 0.48, 0.08)); // 585 nm hot yellow-orange sheath
-    let hot_core  = select(
-        srgb_to_linear(vec3f(0.96, 0.10, 0.16)),
-        srgb_to_linear(vec3f(1.00, 0.95, 0.84)),
-        dark,
-    ); // incandescent plasma centerline (crisp crimson core in light theme)
-
-    var acc = vec3f(0.0);
-
-    // Ring 1: steeply tilted 640 nm vermilion-scarlet primary orbital
-    let r1 = eval_ring(
-        p, c, r_main,
-        -0.44 + 0.09 * sin(t * 0.17),
-        0.38 + 0.06 * sin(t * 0.23),
-        8.0, 3.8, t, s_px,
-    );
-    acc += vermilion * (r1.x * 1.45 + r1.y * 0.55) + magenta * (r1.y * 0.52) + hot_core * pow(max(r1.x, 0.0), 2.4) * 0.85;
-
-    // Ring 2: counter-tilted interlocking electric-magenta orbital
-    let r2 = eval_ring(
-        p, c, r_main * 0.94,
-        0.54 + 0.09 * cos(t * 0.15),
-        0.41 + 0.06 * cos(t * 0.21 + 1.1),
-        7.0, -4.2, t, s_px,
-    );
-    acc += magenta * (r2.x * 1.35 + r2.y * 0.62) + vermilion * (r2.y * 0.28) + hot_core * pow(max(r2.x, 0.0), 2.4) * 0.78;
-
-    // Ring 3: sleek equatorial 585 nm amber-vermilion plasma belt
-    let r3 = eval_ring(
-        p, c, r_main * 0.76,
-        0.04 + 0.07 * sin(t * 0.19 + 2.0),
-        0.24 + 0.05 * sin(t * 0.27),
-        6.0, 5.2, t, s_px,
-    );
-    acc += amber * (r3.x * 1.30 + r3.y * 0.45) + vermilion * (r3.y * 0.40) + hot_core * pow(max(r3.x, 0.0), 2.4) * 0.82;
-
-    // Pulsing cathode nucleus at center of the interlocking rings
-    let dc = length(p - c) / s_px;
-    if dc < 240.0 {
-        let pulse = 0.85 + 0.15 * sin(t * 2.2) + surge;
-        let core_orb = exp(-(dc * dc) / 55.0) * 1.6 + exp(-dc / 24.0) * 0.46;
-        acc += (hot_core * exp(-(dc * dc) / 28.0) * 1.45 + mix(vermilion, magenta, 0.42) * core_orb) * pulse;
+// Analytical Tube A: sweeping vertical architectural S-arch in the right third.
+// Uses two Newton closest-point projections onto the clamped curve for C1-seamless Euclidean distance.
+fn eval_tube_a(p: vec2f, w: f32, h: f32, t: f32) -> vec4f {
+    let y0 = h * 0.09;
+    let y1 = h * 0.83;
+    let span = max(y1 - y0, 1.0);
+    let s_raw = (p.y - y0) / span;
+    var s = clamp(s_raw, 0.0, 1.0);
+    for (var it = 0; it < 2; it++) {
+        let cx = tube_a_x(s, w, t);
+        let cy = y0 + s * span;
+        let tx = tube_a_dx_ds(s, w, t);
+        let ty = span;
+        let step = ((p.x - cx) * tx + (p.y - cy) * ty) / max(tx * tx + ty * ty, 1.0);
+        s = clamp(s + step, 0.0, 1.0);
     }
+    let pt_c = vec2f(tube_a_x(s, w, t), y0 + s * span);
+    let d = length(p - pt_c);
+    let z = sin(s * PI * 1.5 - 0.3 + t * 0.09);
+    return vec4f(d, s, z, s_raw);
+}
 
-    // Slender braided pair of undulating plasma filaments sweeping up the far-left flank
-    if p.x < w * 0.22 {
-        let uy = p.y / h;
-        let base_x = w * (0.075 + 0.022 * sin(uy * 4.5 + t * 0.28));
-        for (var k = 0; k < 2; k++) {
-            let sgn = select(-1.0, 1.0, k == 0);
-            let fx = base_x + sgn * (14.0 * s_px) * sin(uy * 10.5 - t * 0.85 + f32(k) * 0.6);
-            let dx = abs(p.x - fx) / s_px;
-            let wave = 0.70 + 0.38 * sin(uy * 18.0 - t * 3.8 * sgn);
-            let fade_ends = smoothstep(0.02, 0.16, uy) * smoothstep(0.84, 0.70, uy);
-            let tube_core = exp(-(dx * dx) / 2.2) * wave * fade_ends;
-            let tube_halo = (exp(-dx / 10.5) * 0.32 + exp(-dx / 28.0) * 0.08) * wave * fade_ends;
-            let tc = select(magenta, vermilion, k == 0);
-            acc += tc * (tube_core * 1.2 + tube_halo * 0.62) + hot_core * pow(max(tube_core, 0.0), 2.5) * 0.65;
-        }
-    }
+fn tube_b_y(s: f32, h: f32, t: f32) -> f32 {
+    let ph = 0.20 + t * 0.08;
+    return h * (0.69 - 0.48 * s + 0.105 * sin(s * PI * 1.25 + ph));
+}
 
-    acc *= (1.0 + surge);
-    if !dark {
-        acc *= 0.85;
+fn tube_b_dy_ds(s: f32, h: f32, t: f32) -> f32 {
+    let ph = 0.20 + t * 0.08;
+    return h * (-0.48 + 0.105 * PI * 1.25 * cos(s * PI * 1.25 + ph));
+}
+
+// Analytical Tube B: companion sweeping diagonal arc weaving across Tube A.
+fn eval_tube_b(p: vec2f, w: f32, h: f32, t: f32) -> vec4f {
+    let x0 = w * 0.59;
+    let x1 = w * 0.94;
+    let span = max(x1 - x0, 1.0);
+    let s_raw = (p.x - x0) / span;
+    var s = clamp(s_raw, 0.0, 1.0);
+    for (var it = 0; it < 2; it++) {
+        let cx = x0 + s * span;
+        let cy = tube_b_y(s, h, t);
+        let tx = span;
+        let ty = tube_b_dy_ds(s, h, t);
+        let step = ((p.x - cx) * tx + (p.y - cy) * ty) / max(tx * tx + ty * ty, 1.0);
+        s = clamp(s + step, 0.0, 1.0);
     }
-    return acc;
+    let pt_c = vec2f(x0 + s * span, tube_b_y(s, h, t));
+    let d = length(p - pt_c);
+    let z = cos(s * PI * 1.4 + 0.4 - t * 0.08);
+    return vec4f(d, s, z, s_raw);
+}
+
+fn shade_tube(
+    res: vec4f,
+    primary: vec3f,
+    halo_c: vec3f,
+    core_c: vec3f,
+    t: f32,
+    phase: f32,
+    surge: f32,
+    s_px: f32,
+    px: f32,
+    dark: bool,
+) -> vec3f {
+    let d = res.x;
+    let s = res.y;
+    let s_raw = res.w;
+    let depth = 0.80 + 0.22 * res.z;
+    // Taper ONLY the tight glass bore at the tips using projected `s`;
+    // outer volumetric halo uses purely continuous Euclidean distance `d` (zero cutoff seams!)
+    let tip_fade = smoothstep(0.0, 0.12, s) * smoothstep(1.0, 0.88, s);
+    let stria = 0.86 + 0.14 * sin(s * 32.0 - t * 2.1 + phase);
+    let wave = 1.0 + surge * 0.50 * exp(-pow((s - fract(t * 0.20 + phase)) * 5.0, 2.0));
+    let mod_bore = tip_fade * stria * wave * depth;
+    let mod_halo = wave * depth;
+
+    let bore_w = max(4.2 * s_px * depth, px * 2.2);
+    let inner_w = bore_w * 0.45;
+    let bore = exp(-(d * d) / (bore_w * bore_w));
+    let inner = exp(-(d * d) / (inner_w * inner_w));
+    let near_halo = exp(-d / (22.0 * s_px * depth));
+    let wide_halo = exp(-d / (74.0 * s_px));
+    let room_spill = exp(-d / (185.0 * s_px));
+
+    if dark {
+        return primary * (bore * 0.88 * mod_bore + near_halo * 0.32 * mod_halo)
+            + halo_c * (wide_halo * 0.17 + room_spill * 0.05) * mod_halo
+            + core_c * inner * 0.58 * mod_bore;
+    } else {
+        return primary * (bore * 0.78 * mod_bore + near_halo * 0.20 * mod_halo)
+            + halo_c * (wide_halo * 0.09) * mod_halo;
+    }
 }
 
 @fragment fn fs_main(in: VsOut) -> @location(0) vec4f {
@@ -172,92 +154,75 @@ fn eval_neon_scene(p: vec2f, w: f32, h: f32, t: f32, dark: bool) -> vec3f {
     let canvas_lin = select(vec3f(1.0), srgb_to_linear(vec3f(16.0, 17.0, 20.0) / 255.0), dark);
     let w = max(u.size.x, 1.0);
     let h = max(u.size.y, 1.0);
+    let min_dim = min(w, h);
+    let s_px = clamp(min_dim / 900.0, 0.55, 1.35);
+    let px = 1.0 / max(u.scale, 1.0);
     let t = u.time;
-    let floor_y = h * 0.82;
+
+    let surge = pow(max(sin(t * (TAU / 18.0)), 0.0), 10.0);
+
+    // Authentic Ne 585–640 nm spectral palette
+    let vermilion = srgb_to_linear(vec3f(1.00, 0.22, 0.08)); // 640 nm neon red-orange
+    let coral     = srgb_to_linear(vec3f(1.00, 0.46, 0.16)); // 585 nm warm amber-coral
+    let magenta   = srgb_to_linear(vec3f(0.88, 0.10, 0.36)); // electric crimson-rose halation
+    let core_hot  = srgb_to_linear(vec3f(1.00, 0.92, 0.84)); // warm incandescent plasma centerline
+    let cobalt    = srgb_to_linear(vec3f(0.08, 0.15, 0.32)); // cool midnight-cobalt room contrast
 
     var col = canvas_lin;
 
-    // Cool midnight-cobalt darkroom atmosphere tightly hugged to the tubes so the reading column stays crisp
-    let c = vec2f(w * 0.80, h * 0.35);
-    let d_c = length((in.pt - c) / (min(w, h) * 0.52));
+    // Quiet midnight-cobalt architectural atmosphere so warm neon stays vibrant, never brown
+    let room_n = textureSampleLevel(noise_tex, smp_repeat, in.pt / (min_dim * 0.85) + vec2f(t * 0.003, 0.0), 2.2).rg;
+    let sculpt_d = length((in.pt - vec2f(w * 0.78, h * 0.44)) / vec2f(w * 0.34, h * 0.50));
+    let room_env = exp(-sculpt_d * sculpt_d * 1.15);
     if dark {
-        let cobalt = srgb_to_linear(vec3f(0.03, 0.14, 0.38)) * exp(-d_c * d_c * 1.35) * 0.22;
-        let mag_haze = srgb_to_linear(vec3f(0.58, 0.04, 0.26)) * exp(-d_c * d_c * 2.8) * 0.055;
-        col += cobalt + mag_haze;
+        col += cobalt * (0.14 + 0.10 * room_n.r) * exp(-length((in.pt - vec2f(w * 0.65, h * 0.30)) / (min_dim * 0.85)));
+        col += magenta * room_env * (0.042 + 0.022 * room_n.g + surge * 0.014);
     } else {
-        let cool_wash = srgb_to_linear(vec3f(0.94, 0.95, 0.98));
-        col = mix(col, cool_wash, exp(-d_c * d_c * 1.6) * 0.26);
+        col = mix(col, srgb_to_linear(vec3f(0.98, 0.91, 0.90)), clamp(room_env * 0.24, 0.0, 0.26));
     }
 
-    if in.pt.y < floor_y {
-        let neon = eval_neon_scene(in.pt, w, h, t, dark);
+    // Analytical evaluation of both infinitely-smooth bent neon tubes
+    let ta = eval_tube_a(in.pt, w, h, t);
+    let tb = eval_tube_b(in.pt, w, h, t);
+    let light_a = shade_tube(ta, vermilion, magenta, core_hot, t, 0.0, surge, s_px, px, dark);
+    let light_b = shade_tube(tb, coral, vermilion, core_hot, t, 2.3, surge, s_px, px, dark);
 
-        // Pointer high-voltage capacitive discharge arc from cathode core to cursor
-        var arc_col = vec3f(0.0);
-        if u.pointer_active > 0.5 {
-            let a = c;
-            let b = u.pointer;
-            let ab = b - a;
-            let len = max(length(ab), 1.0);
-            let dir = ab / len;
-            let perp = vec2f(-dir.y, dir.x);
-            let proj = dot(in.pt - a, dir);
-            let u_seg = clamp(proj / len, 0.0, 1.0);
-            if proj > -16.0 && proj < len + 16.0 {
-                let env = sin(u_seg * PI);
-                let n_arc = textureSampleLevel(noise_tex, smp_repeat, vec2f(u_seg * 2.8 - t * 1.6, 0.37), 0.2).b - 0.5;
-                let jag = (n_arc * 42.0 + sin(u_seg * 22.0 - t * 14.0) * 6.0) * env;
-                let across = abs(dot(in.pt - a, perp) - jag);
-                let bolt = exp(-(across * across) / 2.2) * 1.6 + exp(-across / 12.0) * 0.42;
-                let end_mask = smoothstep(-8.0, 6.0, proj) * smoothstep(len + 8.0, len - 6.0, proj);
-                let verm = srgb_to_linear(vec3f(1.00, 0.20, 0.08));
-                let pink = srgb_to_linear(vec3f(1.00, 0.14, 0.52));
-                arc_col += (mix(verm, pink, u_seg) * bolt + vec3f(1.0, 0.94, 0.86) * exp(-(across * across) / 0.8)) * end_mask;
-            }
-            // Hot capacitive contact glow at pointer tip
-            let dp = length(in.pt - b);
-            if dp < 60.0 {
-                let tip = (exp(-(dp * dp) / 36.0) * 1.5 + exp(-dp / 16.0) * 0.45) * smoothstep(60.0, 6.0, dp);
-                arc_col += srgb_to_linear(vec3f(1.00, 0.22, 0.52)) * tip;
-            }
-        }
+    // Seamless velvety matte-glass floor sheen along the bottom (no hard horizon line)
+    let floor_zone = smoothstep(h * 0.76, h * 0.99, in.pt.y);
+    var floor_spill = vec3f(0.0);
+    if floor_zone > 0.005 {
+        let refl_y = h * 0.84 - (in.pt.y - h * 0.84) * 1.55;
+        let blur_off = (room_n.r - 0.5) * 34.0 * floor_zone;
+        let refl_pt = vec2f(in.pt.x + blur_off, refl_y);
+        let ra = eval_tube_a(refl_pt, w, h, t);
+        let rb = eval_tube_b(refl_pt, w, h, t);
+        let ga = exp(-ra.x / (56.0 * s_px)) * 0.42 + exp(-ra.x / (145.0 * s_px)) * 0.15;
+        let gb = exp(-rb.x / (56.0 * s_px)) * 0.36 + exp(-rb.x / (145.0 * s_px)) * 0.13;
+        floor_spill = (mix(vermilion, magenta, 0.44) * ga + mix(coral, vermilion, 0.45) * gb) * floor_zone * 0.24;
+    }
 
-        let total = neon + arc_col;
-        if dark {
-            col += total;
-        } else {
-            let energy = max(max(total.r, total.g), total.b);
-            let ink_a = clamp(1.0 - exp(-energy * 1.15), 0.0, 0.96);
-            let norm_c = total / max(energy, 1e-4);
-            col = mix(col, norm_c * 0.86, ink_a);
+    // Subtle capacitive ionized glow under moving pointer (fades cleanly to zero when idle)
+    var ptr_glow = vec3f(0.0);
+    if u.pointer_active > 0.01 {
+        let dp = length(in.pt - u.pointer);
+        if dp < 170.0 {
+            let fade = smoothstep(170.0, 14.0, dp) * u.pointer_active;
+            let ion = (exp(-(dp * dp) / 360.0) * 0.44 + exp(-dp / 44.0) * 0.22) * fade;
+            ptr_glow = mix(vermilion, magenta, 0.48) * ion * 0.70 + core_hot * exp(-(dp * dp) / 52.0) * fade * 0.24;
         }
+    }
+
+    if dark {
+        let total = light_a + light_b * 0.84 + floor_spill + ptr_glow;
+        let peak = max(max(total.r, total.g), total.b);
+        col += total / (1.0 + peak * 0.24);
     } else {
-        // Glossy rippled obsidian floor reflecting the neon tubes in liquid-glass streaks
-        let depth = clamp((in.pt.y - floor_y) / max(h - floor_y, 1.0), 0.0, 1.0);
-        let rn = textureSampleLevel(
-            noise_tex,
-            smp_repeat,
-            vec2f(in.pt.x / 180.0, (in.pt.y - floor_y) / 22.0 - t * 0.02),
-            0.7,
-        ).rg;
-        let rx = in.pt.x + (rn.r - 0.5) * (24.0 + depth * 36.0);
-        let ry = floor_y - (in.pt.y - floor_y) * 3.35 + (rn.g - 0.5) * 14.0;
-        let refl = eval_neon_scene(vec2f(rx, ry), w, h, t, dark);
-        let atten = exp(-depth * 1.45) * (0.44 + 0.20 * rn.r);
-
-        // Subtle darkroom floor horizon gleam
-        let seam = exp(-pow((in.pt.y - floor_y) / 1.4, 2.0));
-        if dark {
-            col = mix(col, srgb_to_linear(vec3f(0.02, 0.03, 0.07)), 0.65);
-            col += refl * atten;
-            col += srgb_to_linear(vec3f(0.24, 0.36, 0.64)) * seam * 0.20;
-        } else {
-            col = mix(col, srgb_to_linear(vec3f(0.94, 0.95, 0.97)), 0.65);
-            let r_e = max(max(refl.r, refl.g), refl.b);
-            let ra = clamp(1.0 - exp(-r_e * atten * 1.05), 0.0, 0.52);
-            col = mix(col, (refl / max(r_e, 1e-4)) * 0.85, ra);
-            col = mix(col, srgb_to_linear(vec3f(0.76, 0.78, 0.84)), seam * 0.45);
-        }
+        let ink_a = clamp(length(light_a) * 0.74, 0.0, 0.85);
+        let ink_b = clamp(length(light_b) * 0.64, 0.0, 0.78);
+        let ink_p = clamp(length(ptr_glow) * 0.45, 0.0, 0.45);
+        col = mix(col, srgb_to_linear(vec3f(0.86, 0.20, 0.12)), ink_a);
+        col = mix(col, srgb_to_linear(vec3f(0.88, 0.36, 0.14)), ink_b);
+        col = mix(col, srgb_to_linear(vec3f(0.82, 0.16, 0.36)), ink_p);
     }
 
     return vec4f(col, 1.0);

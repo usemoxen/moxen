@@ -13,7 +13,7 @@ use crate::catalog::{SceneId, SceneVariant};
 use crate::textures::ProceduralTextures;
 use crate::{BackdropTheme, PointerState, Quality};
 
-/// 64-byte uniform buffer shared by every scene shader.
+/// 80-byte uniform buffer shared by every scene shader.
 #[derive(Clone, Copy, Debug)]
 pub struct SceneUniforms {
     pub size: [f32; 2],
@@ -26,10 +26,12 @@ pub struct SceneUniforms {
     pub pointer_active: f32,
     pub scale: f32,
     pub extra: [f32; 4],
+    /// Live astronomical & calendar uniforms: `(subsolar_lat_rad, subsolar_lon_rad, moon_phase_rad, haiku_season_1_to_4)`.
+    pub sky: [f32; 4],
 }
 
 impl SceneUniforms {
-    pub const BYTE_SIZE: u64 = 64;
+    pub const BYTE_SIZE: u64 = 80;
 
     #[allow(clippy::too_many_arguments)]
     pub fn from_input(
@@ -41,7 +43,15 @@ impl SceneUniforms {
         quality: Quality,
         variant: SceneVariant,
         pointer: PointerState,
+        sky: [f32; 4],
     ) -> Self {
+        let ptr_strength = if pointer.strength > 0.0 {
+            pointer.strength.clamp(0.0, 1.0)
+        } else if pointer.active {
+            1.0
+        } else {
+            0.0
+        };
         Self {
             size: [width_pt.max(1.0), height_pt.max(1.0)],
             time,
@@ -57,13 +67,14 @@ impl SceneUniforms {
             variant: (variant as u32) as f32,
             pointer: [pointer.x, pointer.y],
             pointer_vel: [pointer.vx, pointer.vy],
-            pointer_active: if pointer.active { 1.0 } else { 0.0 },
+            pointer_active: ptr_strength,
             scale,
             extra: [0.0; 4],
+            sky,
         }
     }
 
-    pub fn to_bytes(self) -> [u8; 64] {
+    pub fn to_bytes(self) -> [u8; 80] {
         let vals = [
             self.size[0],
             self.size[1],
@@ -81,8 +92,12 @@ impl SceneUniforms {
             self.extra[1],
             self.extra[2],
             self.extra[3],
+            self.sky[0],
+            self.sky[1],
+            self.sky[2],
+            self.sky[3],
         ];
-        let mut out = [0u8; 64];
+        let mut out = [0u8; 80];
         for (v, chunk) in vals.iter().zip(out.as_chunks_mut::<4>().0.iter_mut()) {
             chunk.copy_from_slice(&v.to_ne_bytes());
         }
@@ -105,13 +120,29 @@ impl FullscreenScene {
         label: &'static str,
         wgsl: &str,
     ) -> Self {
+        Self::new_with_group1(device, scene_bgl, None, label, wgsl)
+    }
+
+    pub fn new_with_group1(
+        device: &wgpu::Device,
+        scene_bgl: &wgpu::BindGroupLayout,
+        group1_bgl: Option<&wgpu::BindGroupLayout>,
+        label: &'static str,
+        wgsl: &str,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl(wgsl.into()),
         });
+        let layouts_one = [Some(scene_bgl)];
+        let layouts_two = [Some(scene_bgl), group1_bgl];
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(label),
-            bind_group_layouts: &[Some(scene_bgl)],
+            bind_group_layouts: if group1_bgl.is_some() {
+                &layouts_two
+            } else {
+                &layouts_one
+            },
             immediate_size: 0,
         });
         let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -150,6 +181,18 @@ impl FullscreenScene {
         bg: &wgpu::BindGroup,
         ts: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
+        self.draw_with_group1(encoder, target, bg, None, ts);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_with_group1(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        bg: &wgpu::BindGroup,
+        group1: Option<&wgpu::BindGroup>,
+        ts: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(self.label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -167,6 +210,9 @@ impl FullscreenScene {
             multiview_mask: None,
         });
         pass.set_bind_group(0, bg, &[]);
+        if let Some(g1) = group1 {
+            pass.set_bind_group(1, g1, &[]);
+        }
         pass.set_pipeline(&self.pipe);
         pass.draw(0..3, 0..1);
     }
@@ -174,6 +220,8 @@ impl FullscreenScene {
 
 pub struct SceneRegistry {
     pub bgl: wgpu::BindGroupLayout,
+    pub earth_bgl: wgpu::BindGroupLayout,
+    pub earth_bg: wgpu::BindGroup,
     pub ubuf_curr: wgpu::Buffer,
     pub ubuf_prev: wgpu::Buffer,
     pub bg_curr: wgpu::BindGroup,
@@ -258,8 +306,45 @@ impl SceneRegistry {
         };
         let bg_curr = mk_bg("backdrop-scene-bg-curr", &ubuf_curr);
         let bg_prev = mk_bg("backdrop-scene-bg-prev", &ubuf_prev);
+        let earth_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("backdrop-earth-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let earth_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("backdrop-earth-bg"),
+            layout: &earth_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&textures.earth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&textures.earth_sampler),
+                },
+            ],
+        });
         Self {
             bgl,
+            earth_bgl,
+            earth_bg,
             ubuf_curr,
             ubuf_prev,
             bg_curr,
@@ -336,7 +421,7 @@ impl SceneRegistry {
                         &self.bgl,
                         "backdrop-fable",
                         include_str!("../shaders/fable.wgsl"),
-                        22,
+                        26,
                         false,
                     )
                 });
@@ -349,7 +434,7 @@ impl SceneRegistry {
                         &self.bgl,
                         "backdrop-mythos",
                         include_str!("../shaders/mythos.wgsl"),
-                        20,
+                        26,
                         true,
                     )
                 });
@@ -363,20 +448,21 @@ impl SceneRegistry {
             }
             SceneId::Terra => {
                 let pipe = self.terra.get_or_insert_with(|| {
-                    FullscreenScene::new(
+                    FullscreenScene::new_with_group1(
                         device,
                         &self.bgl,
+                        Some(&self.earth_bgl),
                         "backdrop-terra",
                         include_str!("../shaders/terra.wgsl"),
                     )
                 });
-                pipe.draw(encoder, target, bg, ts);
+                pipe.draw_with_group1(encoder, target, bg, Some(&self.earth_bg), ts);
             }
             SceneId::Luna => {
-                let pipe = self
-                    .luna
-                    .get_or_insert_with(|| luna::LunaPipeline::new(device, &self.bgl));
-                pipe.draw(encoder, target, bg, dark, quality, ts);
+                let pipe = self.luna.get_or_insert_with(|| {
+                    luna::LunaPipeline::new(device, &self.bgl, &self.earth_bgl)
+                });
+                pipe.draw(encoder, target, bg, &self.earth_bg, dark, quality, ts);
             }
             SceneId::Hydrogen => {
                 let pipe = self.hydrogen.get_or_insert_with(|| {

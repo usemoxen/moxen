@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod compositor;
 pub mod engine;
 pub mod scenes;
+pub mod sky;
 pub mod textures;
 
 pub use catalog::{SceneId, SceneVariant, scene_for_model};
@@ -43,7 +44,7 @@ impl BackdropTheme {
 pub enum Quality {
     /// Ultra-cheap tier: half-res, no bloom, no compute, reduced particles/octaves.
     Low,
-    /// Default balanced tier: 0.75× Retina HDR + Dual-Kawase bloom.
+    /// Default balanced tier: native resolution HDR + Dual-Kawase bloom.
     #[default]
     Standard,
     /// Full Retina HDR + full particles + compute + Dual-Kawase bloom.
@@ -68,7 +69,7 @@ impl Quality {
     }
 }
 
-/// Pointer position, velocity, and idle age in logical slot points.
+/// Pointer position, velocity, idle age, and smooth visibility strength (`0..=1`) in logical slot points.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PointerState {
     pub x: f32,
@@ -77,4 +78,6 @@ pub struct PointerState {
     pub vy: f32,
     pub active: bool,
     pub idle_seconds: f32,
+    /// Smoothly decays to `0.0` once the pointer stops moving so idle cursors never leave frozen artifacts.
+    pub strength: f32,
 }
