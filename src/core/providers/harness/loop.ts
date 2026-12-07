@@ -96,6 +96,7 @@ export interface TurnConfig {
 export interface TurnUsageTotals {
   input: number;
   cacheRead: number;
+  cacheCreate: number;
   output: number;
   thinking: number;
 }
@@ -144,7 +145,7 @@ export async function runTurn(
   const toolContext: ToolContext = { ...config.toolContext, signal };
   const guard = new LoopGuard(config.loopGuard);
   const pollGuard = new BackgroundPollGuard();
-  const usage: TurnUsageTotals = { input: 0, cacheRead: 0, output: 0, thinking: 0 };
+  const usage: TurnUsageTotals = { input: 0, cacheRead: 0, cacheCreate: 0, output: 0, thinking: 0 };
   let contextTokens: number | null = null;
   let lastUsage: ModelUsage | null = null;
   let finalText = "";
@@ -272,8 +273,10 @@ export async function runTurn(
           } else if (event.type === "reasoning.item") {
             reasoningItems.push(event.item);
           } else if (event.type === "usage") {
-            usage.input += Math.max(0, event.usage.inputTokens - event.usage.cachedInputTokens);
+            const cacheWrite = event.usage.cacheWriteTokens ?? 0;
+            usage.input += Math.max(0, event.usage.inputTokens - event.usage.cachedInputTokens - cacheWrite);
             usage.cacheRead += event.usage.cachedInputTokens;
+            usage.cacheCreate += cacheWrite;
             usage.output += event.usage.outputTokens;
             usage.thinking += event.usage.reasoningTokens;
             contextTokens = event.usage.inputTokens + event.usage.outputTokens;

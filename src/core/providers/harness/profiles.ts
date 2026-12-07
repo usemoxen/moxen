@@ -361,6 +361,44 @@ function isMistralCloud(baseUrl: string | undefined): boolean {
   }
 }
 
+const BEDROCK_HOST = /^(?:bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?|bedrock-mantle\.[a-z0-9-]+\.api\.aws)$/i;
+const BEDROCK_CRIS_PREFIX = /^(?:global|us|eu|ap|apac|in|jp|au|us-gov)\./i;
+const BEDROCK_EXPLICIT_CACHE_MODEL = /^(?:(?:moonshotai\.)?kimi-k3(?:\.|[-_]|$)|(?:openai\.)?gpt-(?:5\.6|6)(?:\.|[-_]|$))/i;
+
+/** Whether a base URL targets an Amazon Bedrock inference endpoint (`bedrock-runtime` or `bedrock-mantle`). */
+export function isBedrockEndpoint(baseUrl: string | undefined): boolean {
+  if (!baseUrl) return false;
+  try {
+    return BEDROCK_HOST.test(new URL(baseUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a Bedrock OpenAI-compatible request supports explicit `prompt_cache_breakpoint`
+ * content blocks (`moonshotai.kimi-k3*` and `openai.gpt-5.6*` / `openai.gpt-6*`).
+ * Kept in Bedrock's default `implicit` cache mode so both the pinned static system prefix
+ * and Bedrock's automatic rolling breakpoint on the latest message apply together.
+ */
+export function supportsBedrockExplicitPromptCache(baseUrl: string | undefined, modelId: string): boolean {
+  if (!isBedrockEndpoint(baseUrl)) return false;
+  const bare = modelId.trim().replace(BEDROCK_CRIS_PREFIX, "");
+  return BEDROCK_EXPLICIT_CACHE_MODEL.test(bare);
+}
+
+/** Whether a Chat Completions endpoint accepts OpenAI's top-level `prompt_cache_key` without rejecting unknown fields. */
+export function supportsChatPromptCacheKey(baseUrl: string | undefined): boolean {
+  if (isBedrockEndpoint(baseUrl)) return true;
+  if (!baseUrl) return false;
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === "api.openai.com";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The quirk family a profile's server forces for a model, or undefined when the model's own name decides.
  * Anthropic's API serves Claude models whatever the id is called (a proxy may rename them), unless the id names another known family.

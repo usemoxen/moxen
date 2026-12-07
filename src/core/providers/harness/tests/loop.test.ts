@@ -275,12 +275,15 @@ describe("runTurn", () => {
   });
 
   it("records the usage of every request and what the last one held", async () => {
-    const usage = (inputTokens: number, outputTokens: number, cachedInputTokens: number): ModelEvent => ({ type: "usage", usage: { inputTokens, outputTokens, cachedInputTokens, reasoningTokens: 5 } });
+    const usage = (inputTokens: number, outputTokens: number, cachedInputTokens: number, cacheWriteTokens = 0): ModelEvent => ({
+      type: "usage",
+      usage: { inputTokens, outputTokens, cachedInputTokens, ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}), reasoningTokens: 5 },
+    });
     const file = path.join(dir, "u.txt");
     fs.writeFileSync(file, "x");
-    const { run } = setup([[...toolCall("read", { file_path: file }), usage(100, 10, 0)], [...text("done"), usage(150, 20, 100)]]);
+    const { run } = setup([[...toolCall("read", { file_path: file }), usage(100, 10, 0, 40)], [...text("done"), usage(150, 20, 100)]]);
     const result = await run();
-    expect(result.usage).toEqual({ input: 150, cacheRead: 100, output: 30, thinking: 10 });
+    expect(result.usage).toEqual({ input: 110, cacheRead: 100, cacheCreate: 40, output: 30, thinking: 10 });
     expect(result.contextTokens).toBe(170);
   });
 

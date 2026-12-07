@@ -198,7 +198,13 @@ async function* once(request: ChatRequest, replayReasoning: boolean, options?: {
   }
   if (!finished && stopReason === null) throw new ChatHttpError("The model endpoint ended the stream before the reply was complete.", null, false, true);
 
-  const usage: ModelUsage = { inputTokens: input + cacheRead + cacheWrite, outputTokens: output, cachedInputTokens: cacheRead, reasoningTokens: 0 };
+  const usage: ModelUsage = {
+    inputTokens: input + cacheRead + cacheWrite,
+    outputTokens: output,
+    cachedInputTokens: cacheRead,
+    ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
+    reasoningTokens: 0,
+  };
   yield { type: "usage", usage };
   yield { type: "finish", reason: sawCall && stopReason !== "max_tokens" ? "tool-calls" : finishFrom(stopReason) };
 }

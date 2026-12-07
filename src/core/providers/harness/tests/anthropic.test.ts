@@ -189,7 +189,7 @@ describe("streamAnthropic", () => {
       { type: "text.delta", text: "Reading." },
       { type: "tool.call", call: { id: "toolu_1", name: "read", arguments: '{"file_path":"/x"}' } },
       { type: "reasoning.item", item: { format: "anthropic", item: { type: "redacted_thinking", data: "ENC" } } },
-      { type: "usage", usage: { inputTokens: 95, outputTokens: 42, cachedInputTokens: 80, reasoningTokens: 0 } },
+      { type: "usage", usage: { inputTokens: 95, outputTokens: 42, cachedInputTokens: 80, cacheWriteTokens: 5, reasoningTokens: 0 } },
       { type: "finish", reason: "tool-calls" },
     ]);
     expect(seen[0]!.url).toBe("https://api.anthropic.com/v1/messages");

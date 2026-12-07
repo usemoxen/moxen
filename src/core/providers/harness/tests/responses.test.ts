@@ -163,6 +163,59 @@ describe("responsesRequestBody", () => {
     expect(oauth.prompt_cache_key).toBe("sess-456");
     expect((oauth.input as Array<{ role?: string }>)[0]?.role).toBe("developer");
   });
+
+  it("pins the static system prompt with Bedrock explicit prompt_cache_breakpoint on supported Bedrock models while keeping implicit rolling cache", () => {
+    const kimi = responsesRequestBody(
+      request(() => sse([]), {
+        baseUrl: "https://bedrock-runtime.eu-north-1.amazonaws.com/openai/v1",
+        model: "global.moonshotai.kimi-k3.1",
+        promptCacheKey: "sess-kimi",
+        serviceTier: "flex",
+      }),
+    );
+    expect(kimi.instructions).toBeUndefined();
+    expect(kimi.prompt_cache_key).toBe("sess-kimi");
+    expect(kimi.prompt_cache_options).toBeUndefined();
+    expect(kimi.service_tier).toBe("flex");
+    expect(kimi.input).toEqual([
+      {
+        role: "system",
+        content: [{ type: "input_text", text: "SYS", prompt_cache_breakpoint: { mode: "explicit" } }],
+      },
+      { role: "user", content: [{ type: "input_text", text: "hi" }] },
+    ]);
+
+    const gpt62 = responsesRequestBody(
+      request(() => sse([]), {
+        baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+        model: "global.openai.gpt-6.2-sol",
+        promptCacheKey: "sess-gpt62",
+      }),
+    );
+    expect(gpt62.input).toEqual([
+      {
+        role: "developer",
+        content: [{ type: "input_text", text: "SYS", prompt_cache_breakpoint: { mode: "explicit" } }],
+      },
+      { role: "user", content: [{ type: "input_text", text: "hi" }] },
+    ]);
+
+    // Unsupported Bedrock model or non-Bedrock host: no Bedrock-only breakpoint field.
+    const glm = responsesRequestBody(
+      request(() => sse([]), {
+        baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+        model: "global.zai.glm-5.4",
+      }),
+    );
+    expect(glm.instructions).toBe("SYS");
+    const nonBedrock = responsesRequestBody(
+      request(() => sse([]), {
+        baseUrl: "https://api.openai.com/v1",
+        model: "moonshotai.kimi-k3.1",
+      }),
+    );
+    expect(nonBedrock.instructions).toBe("SYS");
+  });
 });
 
 describe("streamResponses", () => {
@@ -205,6 +258,30 @@ describe("streamResponses", () => {
       { type: "usage", usage: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 60, reasoningTokens: 12 } },
       { type: "finish", reason: "tool-calls" },
     ]);
+  });
+
+  it("reports Bedrock cache_write_tokens in ModelUsage when present", async () => {
+    const events = await collect(
+      request(() =>
+        sse([
+          {
+            type: "response.completed",
+            response: {
+              usage: {
+                input_tokens: 2048,
+                input_tokens_details: { cached_tokens: 512, cache_write_tokens: 1024 },
+                output_tokens: 64,
+                output_tokens_details: { reasoning_tokens: 16 },
+              },
+            },
+          },
+        ]),
+      ),
+    );
+    expect(events).toContainEqual({
+      type: "usage",
+      usage: { inputTokens: 2048, outputTokens: 64, cachedInputTokens: 512, cacheWriteTokens: 1024, reasoningTokens: 16 },
+    });
   });
 
   it("maps an incomplete response to its reason, and a failure to an error the loop can read", async () => {

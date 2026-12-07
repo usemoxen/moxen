@@ -93,10 +93,13 @@ function abortError(): Error {
 function usageFrom(response: Record<string, unknown>): ModelUsage | null {
   const usage = asRecord(response.usage);
   if (!usage) return null;
+  const inputDetails = asRecord(usage.input_tokens_details);
+  const cacheWrite = asNumber(inputDetails?.cache_write_tokens);
   return {
     inputTokens: asNumber(usage.input_tokens),
     outputTokens: asNumber(usage.output_tokens),
-    cachedInputTokens: asNumber(asRecord(usage.input_tokens_details)?.cached_tokens),
+    cachedInputTokens: asNumber(inputDetails?.cached_tokens),
+    ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
     reasoningTokens: asNumber(asRecord(usage.output_tokens_details)?.reasoning_tokens),
   };
 }

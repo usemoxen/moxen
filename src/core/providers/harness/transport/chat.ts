@@ -10,7 +10,7 @@
  */
 import { CliError } from "../../../errors.js";
 import type { HarnessApiFormat, HarnessServiceTier } from "../../../types.js";
-import { chatCompletionsUrl } from "../profiles.js";
+import { chatCompletionsUrl, supportsBedrockExplicitPromptCache, supportsChatPromptCacheKey } from "../profiles.js";
 import type { ModelQuirks } from "../quirks.js";
 import type { WireMessage } from "../normalize.js";
 import type { ResponsesWsSession } from "./responses-ws.js";
@@ -91,14 +91,48 @@ export function retryDelayMs(attempt: number, retryAfterMs: number | null, rando
 
 export const OVERFLOW = /context (?:length|window|size)|too (?:long|many tokens|large)|exceed(?:s|ed)? .*(?:context|token|limit)|maximum context|n_ctx|prompt is too long/i;
 
+/** Mark the static leading system/developer prompt with Bedrock's explicit cache breakpoint without mutating caller messages. */
+function withBedrockExplicitBreakpoint(messages: readonly WireMessage[]): readonly WireMessage[] {
+  const first = messages[0];
+  if (!first || (first.role !== "system" && first.role !== "developer")) return messages;
+  const breakpoint = { mode: "explicit" };
+  let content: unknown = first.content;
+  if (typeof content === "string") {
+    if (content === "") return messages;
+    content = [{ type: "text", text: content, prompt_cache_breakpoint: breakpoint }];
+  } else if (Array.isArray(content)) {
+    const parts = content.map((part) => (typeof part === "object" && part !== null ? { ...(part as Record<string, unknown>) } : part));
+    let marked = false;
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      const part = asRecord(parts[i]);
+      if (part?.type === "text") {
+        part.prompt_cache_breakpoint = breakpoint;
+        marked = true;
+        break;
+      }
+    }
+    if (!marked) return messages;
+    content = parts;
+  } else {
+    return messages;
+  }
+  return [{ ...first, content }, ...messages.slice(1)];
+}
+
 export function chatRequestBody(request: ChatRequest): Record<string, unknown> {
   const { quirks } = request;
+  const messages = supportsBedrockExplicitPromptCache(request.baseUrl, request.model)
+    ? withBedrockExplicitBreakpoint(request.messages)
+    : request.messages;
   const body: Record<string, unknown> = {
     model: request.model,
-    messages: request.messages,
+    messages,
     stream: true,
     stream_options: { include_usage: true },
   };
+  if (request.promptCacheKey && request.promptCacheKey.trim() !== "" && supportsChatPromptCacheKey(request.baseUrl)) {
+    body.prompt_cache_key = request.promptCacheKey.trim();
+  }
   if (request.tools.length > 0) {
     body.tools = request.tools.map((tool) => ({
       type: "function",
@@ -239,11 +273,13 @@ function usageFrom(chunk: Record<string, unknown>): ModelUsage | null {
   const promptDetails = asRecord(usage.prompt_tokens_details);
   const completionDetails = asRecord(usage.completion_tokens_details);
   const timings = asRecord(chunk.timings);
+  const cacheWrite = asNumber(promptDetails?.cache_write_tokens) || asNumber(usage.cache_creation_input_tokens);
   return {
     inputTokens: asNumber(usage.prompt_tokens),
     outputTokens: asNumber(usage.completion_tokens),
     // llama.cpp reports the prefix-cache hit as `cache_n` in `timings`; OpenAI as `cached_tokens`.
     cachedInputTokens: asNumber(promptDetails?.cached_tokens) || asNumber(timings?.cache_n),
+    ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
     reasoningTokens: asNumber(completionDetails?.reasoning_tokens),
   };
 }

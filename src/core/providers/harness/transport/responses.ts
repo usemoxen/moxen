@@ -6,7 +6,7 @@
  * `previous_response_id` state so follow-up steps send only new items and keep
  * prompt-cache affinity.
  */
-import { responsesUrl } from "../profiles.js";
+import { responsesUrl, supportsBedrockExplicitPromptCache } from "../profiles.js";
 import { buildResponsesInput, responsesTools } from "../normalize-responses.js";
 import type { ModelEvent } from "../types.js";
 import { asRecord, ChatHttpError, failureFrom, sseData, type ChatRequest } from "./chat.js";
@@ -14,15 +14,17 @@ import { ResponsesEventReducer, ResponsesWsUpgradeError } from "./responses-ws.j
 
 /** GPT-6.2+ appends top-level `instructions` after `input` uncached; put static instructions in a leading `developer` message instead. */
 function usesDeveloperInstructions(request: ChatRequest): boolean {
-  return request.quirks.chatgptOAuth || /^gpt-6\.2(?:[.\-]|$)/i.test(request.model.trim());
+  return request.quirks.chatgptOAuth || /(?:^|\.)gpt-6\.2(?:[.\-]|$)/i.test(request.model.trim());
 }
 
 export function responsesRequestBody(request: ChatRequest, replayReasoning = true): Record<string, unknown> {
   const { quirks } = request;
   const developerInstructions = usesDeveloperInstructions(request);
+  const bedrockExplicitCache = !quirks.chatgptOAuth && supportsBedrockExplicitPromptCache(request.baseUrl, request.model);
   const { instructions, input } = buildResponsesInput(request.transcript ?? [], quirks, {
     replayReasoning,
     developerInstructions,
+    bedrockExplicitCache,
   });
   const body: Record<string, unknown> = { model: request.model, input, stream: true, store: false };
   if (instructions !== "") body.instructions = instructions;

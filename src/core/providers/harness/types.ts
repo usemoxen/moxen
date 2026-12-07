@@ -87,6 +87,8 @@ export interface ModelUsage {
   readonly outputTokens: number;
   /** Prompt tokens the server read from its cache, when it says. */
   readonly cachedInputTokens: number;
+  /** Prompt tokens the server wrote to its cache, when it says. */
+  readonly cacheWriteTokens?: number;
   readonly reasoningTokens: number;
 }
 

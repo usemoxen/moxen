@@ -98,12 +98,28 @@ describe("HarnessDriver", () => {
     await start(driver);
     const { turnId } = await run(driver.sendTurn({ threadId: "t1", prompt: "hi" }));
     const outcome = await driver.awaitTurn("t1", turnId);
-    expect(outcome).toMatchObject({ status: "completed", text: "Hello there.", usage: { input: 30, cacheRead: 20, output: 5, thinking: 1 } });
+    expect(outcome).toMatchObject({ status: "completed", text: "Hello there.", usage: { input: 30, cacheRead: 20, cacheCreate: 0, output: 5, thinking: 1 } });
     await new Promise((resolve) => setTimeout(resolve, 20));
     const types = events.map((event) => event.type);
     expect(types).toEqual(expect.arrayContaining(["reasoning.updated", "reasoning.delta", "message.part.updated", "token-usage.updated", "turn.completed"]));
     expect(events.filter((event) => event.type === "reasoning.updated").map((event) => (event as { status: string }).status)).toEqual(["running", "completed"]);
     await expect(driver.contextUsage("t1")).resolves.toMatchObject({ usedTokens: 55, maxTokens: 262144 });
+  });
+
+  it("tracks cacheWriteTokens separately in cacheCreate without double-counting them in uncached input", async () => {
+    const withCacheWrite: ModelEvent[] = [
+      { type: "text.delta", text: "Cached." },
+      { type: "usage", usage: { inputTokens: 2000, outputTokens: 40, cachedInputTokens: 500, cacheWriteTokens: 1200, reasoningTokens: 10 } },
+      { type: "finish", reason: "stop" },
+    ];
+    const { driver } = driverWith([withCacheWrite]);
+    await start(driver);
+    const { turnId } = await run(driver.sendTurn({ threadId: "t1", prompt: "hi" }));
+    const outcome = await driver.awaitTurn("t1", turnId);
+    expect(outcome).toMatchObject({
+      status: "completed",
+      usage: { input: 300, cacheRead: 500, cacheCreate: 1200, output: 40, thinking: 10 },
+    });
   });
 
   it("awaitTurn removes its abort listener when the turn settles", async () => {

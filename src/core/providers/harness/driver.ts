@@ -127,9 +127,9 @@ interface HarnessTurn {
   readonly controller: AbortController;
   readonly reasoningStarted: Set<string>;
   /** What the main loop has spent so far in this turn (cumulative across rounds). */
-  readonly liveUsage: { input: number; cacheRead: number; output: number; thinking: number };
+  readonly liveUsage: { input: number; cacheRead: number; cacheCreate: number; output: number; thinking: number };
   /** What the turn's subagents used, which the loop's own totals do not include. */
-  readonly subagentUsage: { input: number; cacheRead: number; output: number; thinking: number };
+  readonly subagentUsage: { input: number; cacheRead: number; cacheCreate: number; output: number; thinking: number };
   readonly waiters: Array<{ resolve: (outcome: HarnessTurnOutcome) => void; reject: (error: Error) => void; signal?: AbortSignal; onAbort?: () => void }>;
 }
 
@@ -607,8 +607,8 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
       usage: null,
       controller: new AbortController(),
       reasoningStarted: new Set(),
-      liveUsage: { input: 0, cacheRead: 0, output: 0, thinking: 0 },
-      subagentUsage: { input: 0, cacheRead: 0, output: 0, thinking: 0 },
+      liveUsage: { input: 0, cacheRead: 0, cacheCreate: 0, output: 0, thinking: 0 },
+      subagentUsage: { input: 0, cacheRead: 0, cacheCreate: 0, output: 0, thinking: 0 },
       waiters: [],
     };
     session.turns.set(turn.id, turn);
@@ -698,7 +698,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
         // Room is made while the turn is still open, so nothing else can start on the transcript meanwhile.
         if (result.status === "completed") await this.compactAfterTurn(session, turn, target);
         this.keepSteering(session);
-        this.settle(session, turn, { status: result.status, text: result.text, error: result.error, usage: { input: result.usage.input + turn.subagentUsage.input, cacheRead: result.usage.cacheRead + turn.subagentUsage.cacheRead, output: result.usage.output + turn.subagentUsage.output, thinking: result.usage.thinking + turn.subagentUsage.thinking, cacheCreate: 0 } });
+        this.settle(session, turn, { status: result.status, text: result.text, error: result.error, usage: { input: result.usage.input + turn.subagentUsage.input, cacheRead: result.usage.cacheRead + turn.subagentUsage.cacheRead, output: result.usage.output + turn.subagentUsage.output, thinking: result.usage.thinking + turn.subagentUsage.thinking, cacheCreate: result.usage.cacheCreate + turn.subagentUsage.cacheCreate } });
       })
       .catch((error: unknown) => {
         this.keepSteering(session);
@@ -893,10 +893,12 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
         if (SILENT_TOOLS.has(event.call.name)) break;
         this.publish({ ...base, type: "tool.execute.completed", tool: event.call.name, raw: toolRaw(event.call, event.args, event.result) });
         break;
-      case "usage":
+      case "usage": {
         session.lastUsage = event.usage;
-        turn.liveUsage.input += Math.max(0, event.usage.inputTokens - event.usage.cachedInputTokens);
+        const cacheWrite = event.usage.cacheWriteTokens ?? 0;
+        turn.liveUsage.input += Math.max(0, event.usage.inputTokens - event.usage.cachedInputTokens - cacheWrite);
         turn.liveUsage.cacheRead += event.usage.cachedInputTokens;
+        turn.liveUsage.cacheCreate += cacheWrite;
         turn.liveUsage.output += event.usage.outputTokens;
         turn.liveUsage.thinking += event.usage.reasoningTokens;
         this.publish({
@@ -906,6 +908,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
           usage: this.turnLiveUsage(turn),
         });
         break;
+      }
       case "retry":
       case "steered":
         break;
@@ -1063,9 +1066,11 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
           if (event.type === "tool.started") handle?.append(`[${event.call.name}] ${summarizeArguments(event.call.arguments)}\n`);
           if (event.type === "usage") {
             unit.lastUsage = event.usage;
-            const usage = { input: Math.max(0, event.usage.inputTokens - event.usage.cachedInputTokens), cacheRead: event.usage.cachedInputTokens, cacheCreate: 0, output: event.usage.outputTokens, thinking: event.usage.reasoningTokens };
+            const cacheWrite = event.usage.cacheWriteTokens ?? 0;
+            const usage = { input: Math.max(0, event.usage.inputTokens - event.usage.cachedInputTokens - cacheWrite), cacheRead: event.usage.cachedInputTokens, cacheCreate: cacheWrite, output: event.usage.outputTokens, thinking: event.usage.reasoningTokens };
             turn.subagentUsage.input += usage.input;
             turn.subagentUsage.cacheRead += usage.cacheRead;
+            turn.subagentUsage.cacheCreate += usage.cacheCreate;
             turn.subagentUsage.output += usage.output;
             turn.subagentUsage.thinking += usage.thinking;
             this.publish({ provider: "harness", threadId: session.threadId, type: "token-usage.updated", usage: this.turnLiveUsage(turn) });
@@ -1711,7 +1716,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
     return {
       input: turn.liveUsage.input + turn.subagentUsage.input,
       cacheRead: turn.liveUsage.cacheRead + turn.subagentUsage.cacheRead,
-      cacheCreate: 0,
+      cacheCreate: turn.liveUsage.cacheCreate + turn.subagentUsage.cacheCreate,
       output: turn.liveUsage.output + turn.subagentUsage.output,
       thinking: turn.liveUsage.thinking + turn.subagentUsage.thinking,
     };

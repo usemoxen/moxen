@@ -32,6 +32,12 @@ export interface BuildResponsesInputOptions {
    */
   readonly developerInstructions?: boolean | undefined;
   /**
+   * Place leading system instructions in a leading message block inside `input`
+   * with Bedrock's explicit `prompt_cache_breakpoint` marker so the static
+   * prefix stays pinned alongside Bedrock's default implicit rolling cache.
+   */
+  readonly bedrockExplicitCache?: boolean | undefined;
+  /**
    * Treat leading `system` messages as mid-conversation `<system-reminder>` user
    * items rather than extracting them into `instructions` (used for incremental
    * WebSocket `previous_response_id` continuation deltas).
@@ -64,8 +70,14 @@ export function buildResponsesInput(
     }
   }
   const leadText = lead.join("\n\n");
-  if (options.developerInstructions && leadText !== "") {
-    input.push({ role: "developer", content: [{ type: "input_text", text: leadText }] });
+  const inlineLead = options.developerInstructions || options.bedrockExplicitCache;
+  if (inlineLead && leadText !== "") {
+    const leadPart: ResponsesItem = {
+      type: "input_text",
+      text: leadText,
+      ...(options.bedrockExplicitCache ? { prompt_cache_breakpoint: { mode: "explicit" } } : {}),
+    };
+    input.push({ role: options.developerInstructions ? "developer" : "system", content: [leadPart] });
   }
   for (; index < transcript.length; index += 1) {
     const message = transcript[index]!;
@@ -105,7 +117,7 @@ export function buildResponsesInput(
       }
     }
   }
-  return { instructions: options.developerInstructions ? "" : leadText, input };
+  return { instructions: inlineLead ? "" : leadText, input };
 }
 
 export function responsesTools(tools: readonly ToolDefinition[]): ResponsesItem[] {

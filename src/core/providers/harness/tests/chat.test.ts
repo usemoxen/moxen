@@ -172,6 +172,65 @@ describe("chatRequestBody", () => {
     });
     expect(body).not.toHaveProperty("tool_choice");
   });
+
+  it("adds Bedrock explicit prompt_cache_breakpoint and forwards prompt_cache_key only on supported hosts", () => {
+    const original = [
+      { role: "system" as const, content: "You are a coding agent." },
+      { role: "user" as const, content: "hi" },
+    ];
+    const bedrock = chatRequestBody({
+      ...request(sseResponse([])),
+      baseUrl: "https://bedrock-runtime.eu-north-1.amazonaws.com/openai/v1",
+      model: "global.moonshotai.kimi-k3.1",
+      messages: original,
+      promptCacheKey: "sess-bedrock",
+      serviceTier: "flex",
+    });
+    expect(bedrock.prompt_cache_key).toBe("sess-bedrock");
+    expect(bedrock.service_tier).toBe("flex");
+    expect(bedrock.messages).toEqual([
+      {
+        role: "system",
+        content: [{ type: "text", text: "You are a coding agent.", prompt_cache_breakpoint: { mode: "explicit" } }],
+      },
+      { role: "user", content: "hi" },
+    ]);
+    // Caller's message array is never mutated.
+    expect(original[0]!.content).toBe("You are a coding agent.");
+
+    // Strict servers like Mistral must not receive prompt_cache_key or Bedrock breakpoints.
+    const mistral = chatRequestBody({
+      ...request(sseResponse([])),
+      baseUrl: "https://api.mistral.ai/v1",
+      model: "zai-glm-5-4",
+      messages: original,
+      promptCacheKey: "sess-mistral",
+    });
+    expect(mistral).not.toHaveProperty("prompt_cache_key");
+    expect(mistral.messages).toEqual(original);
+  });
+
+  it("decodes cache_write_tokens from prompt_tokens_details in chat stream usage", async () => {
+    const out = await collect(
+      request(
+        sseResponse([
+          { choices: [{ delta: { content: "ok" } }] },
+          {
+            choices: [{ delta: {}, finish_reason: "stop" }],
+            usage: {
+              prompt_tokens: 2048,
+              completion_tokens: 32,
+              prompt_tokens_details: { cached_tokens: 512, cache_write_tokens: 1024 },
+            },
+          },
+        ]),
+      ),
+    );
+    expect(out).toContainEqual({
+      type: "usage",
+      usage: { inputTokens: 2048, outputTokens: 32, cachedInputTokens: 512, cacheWriteTokens: 1024, reasoningTokens: 0 },
+    });
+  });
 });
 
 describe("ThinkTagSplitter", () => {
