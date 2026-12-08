@@ -1338,7 +1338,7 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                         false,
                     )
                     .on_press(|s: &mut State| {
-                        s.palette.show(s.source.server_mut());
+                        s.palette.show(s.open, s.source.server_mut());
                         s.palette.tab = crate::palette::Tab::Threads;
                     }),
                 )

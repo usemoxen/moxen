@@ -28,7 +28,7 @@ pub mod words;
 use std::collections::HashSet;
 
 use moxen_agent_data::{
-    model::{Answer, Ask, Message, Status, ThreadId, ThreadSource},
+    model::{Answer, Ask, Status, ThreadId, ThreadSource},
     thread_fixtures::{self, Fixture},
     transcript::Row,
 };
@@ -270,7 +270,7 @@ impl Thread {
     /// `messages`, and the facts beside them from the source's own thread.
     pub fn from_source(source: &dyn ThreadSource, id: ThreadId) -> Self {
         let fixture = fact_fixture(source, id);
-        let rows = sourced(&source.messages(id));
+        let rows = source.transcript(id).to_vec();
         let blocks = blocks::project(&rows, &fixture);
         let (open, full) = unfolded(&blocks);
         Self {
@@ -311,8 +311,7 @@ impl Thread {
         if self.origin != Origin::Source {
             return false;
         }
-        let messages = source.messages(self.source_id);
-        let arrived = sourced(&messages);
+        let arrived = source.transcript(self.source_id).to_vec();
         let facts = fact_fixture(source, self.source_id);
         let same_rows = arrived.len() == self.rows.len()
             && arrived
@@ -327,9 +326,11 @@ impl Thread {
             )
         };
         if same_rows && asked(&facts) == asked(&self.fixture) {
-            // A turn that ends without a new row still folds its work.
+            // A turn that ends without a new row still clears its streaming
+            // caret and folds its work.
             if facts.status != self.fixture.status {
                 self.fixture.status = facts.status;
+                self.blocks = blocks::project(&self.rows, &self.fixture);
                 self.relayout();
                 return true;
             }
@@ -600,20 +601,6 @@ fn unfolded(blocks: &[Block]) -> (HashSet<String>, HashSet<String>) {
     (open, full)
 }
 
-/// The rows a source's transcript projects: keys are the row's place in the
-/// conversation, so an appended row never renumbers the ones before it and a
-/// group the reader unrolled stays unrolled.
-fn sourced(messages: &[Message]) -> Vec<Row> {
-    messages
-        .iter()
-        .enumerate()
-        .map(|(at, message)| Row {
-            key: format!("row-{at}"),
-            message: message.clone(),
-        })
-        .collect()
-}
-
 /// The facts beside a live thread's rows, read off the source: what its title
 /// bar, status line and composer show. Everything a still carries that a source
 /// does not report stays empty rather than invented.
@@ -776,8 +763,8 @@ fn transcript(s: &State, theme: Theme, column: f32) -> El {
             }
         })
         .child(
-            col().w_full().items_center().child(
-                col().w(column).child(
+            col().w_full().px(32.).items_center().child(
+                col().w_full().max_w(720.).child(
                     col()
                         .key("thread-rows")
                         .w_full()

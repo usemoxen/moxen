@@ -75,6 +75,16 @@ impl Tab {
         Self::Background,
     ];
 
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Diff => "diff",
+            Self::Git => "git",
+            Self::Context => "context",
+            Self::Agents => "agents",
+            Self::Background => "background",
+        }
+    }
+
     fn from_arg(name: &str) -> Self {
         match name {
             "diff" => Self::Diff,
@@ -90,6 +100,10 @@ impl Tab {
 pub struct Ui {
     pub open: bool,
     pub tab: Tab,
+    /// Whether this session's first opening has taken its tab from "Side
+    /// panel on open" (`ui.defaultSidePanel`); a tab asked for by name
+    /// (the palette's panel commands) counts as that opening.
+    pub seeded: bool,
     /// The thread the panel reads, as the data crate numbers them.
     pub thread: ThreadId,
     /// The Diff tab's own state, rebuilt from the thread's patch on open.
@@ -133,6 +147,7 @@ impl Default for Ui {
     fn default() -> Self {
         Self {
             open: false,
+            seeded: false,
             tab: Tab::default(),
             thread: ThreadId::default(),
             diff: rune_kit::diff::DiffState::default(),
@@ -191,6 +206,7 @@ pub fn open(s: &mut State, tab: &str) {
         return;
     }
     s.inspector.tab = Tab::from_arg(tab);
+    s.inspector.seeded = true;
 }
 
 /// The thread the panel reads: the open one.
@@ -207,6 +223,27 @@ pub fn poll(s: &mut State) {
     use moxen_agent_data::work::Read;
     if !s.inspector.open {
         return;
+    }
+    // The first time the panel opens in a session it shows the tab "Side
+    // panel on open" names, once the settings table has been read.
+    if !s.inspector.seeded
+        && let Some(table) = s.source.server().settings()
+        && let Ok(table) = table.as_ref()
+    {
+        s.inspector.seeded = true;
+        if let Some(view) = table.find("ui.defaultSidePanel") {
+            let chosen = match &view.value {
+                moxen_agent_data::settings::SettingValue::Unset => view
+                    .effective
+                    .as_ref()
+                    .map(|e| e.value.wire())
+                    .unwrap_or_else(|| view.default.wire()),
+                value => value.wire(),
+            };
+            if !chosen.is_empty() {
+                s.inspector.tab = Tab::from_arg(&chosen);
+            }
+        }
     }
     let Some(id) = s.open else {
         return;

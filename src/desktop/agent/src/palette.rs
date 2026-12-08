@@ -12,18 +12,18 @@
 //! running work.
 
 use moxen_agent_data::{
-    attachments::Prompt,
+    export,
     git::Git,
-    model::{Delivery, Message, Status, ThreadId, ThreadSource},
+    model::{Message, Status, ThreadAction, ThreadId, ThreadSource},
     search::{self, SearchState},
     work::{Read, View},
 };
 use moxen_ui::{
-    Palette as Ink, Theme, controls, icons,
+    Palette as Ink, Theme, controls, field, icons,
     popover::{self, Item, Menu, Nav},
-    tokens::{radius, type_},
+    tokens::{Elevation, radius, type_},
 };
-use rune::{El, TextEdit, TextStyle, Tx, el, icon, row, text};
+use rune::{El, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 
 use crate::{experience_view, glyphs, inspector, look, queue, state::State, stats_view, words};
 
@@ -92,7 +92,17 @@ enum Action {
     CopyPath,
     CopyBranch,
     CopyReply,
-    Jump(usize),
+    Jump(String),
+    Settle,
+    Rename,
+    Regenerate,
+    Archive,
+    Delete,
+    Continue,
+    Export,
+    Memory,
+    ImportMemory,
+    UpdateProvider(&'static str),
     Panel(&'static str),
     Tasks,
     Stop(String),
@@ -148,7 +158,6 @@ pub struct Palette {
     selected: Option<ThreadId>,
     /// The wire id of the thread the last search hit named.
     found: Option<String>,
-    panel: Option<&'static str>,
     pub notice: Option<String>,
 }
 
@@ -174,22 +183,27 @@ impl Palette {
             cursor: 0,
             armed: None,
             found: None,
-            panel: None,
             notice: None,
         }
     }
 }
 
 impl Palette {
-    pub fn toggle(&mut self, source: &mut dyn ThreadSource) {
+    /// Keeps command targeting aligned with the thread the window opens.
+    pub fn follow(&mut self, selected: Option<ThreadId>) {
+        self.selected = selected;
+    }
+
+    pub fn toggle(&mut self, selected: Option<ThreadId>, source: &mut dyn ThreadSource) {
         if self.open {
             self.close();
         } else {
-            self.show(source);
+            self.show(selected, source);
         }
     }
 
-    pub fn show(&mut self, source: &mut dyn ThreadSource) {
+    pub fn show(&mut self, selected: Option<ThreadId>, source: &mut dyn ThreadSource) {
+        self.selected = selected.or(self.selected);
         self.open = true;
         self.query = TextEdit::default();
         self.cursor = 0;
@@ -232,79 +246,63 @@ impl Palette {
     }
 
     /// A press on a row: a row that confirms takes two.
-    fn pick(
-        &mut self,
-        key: &str,
-        action: Action,
-        confirm: bool,
-        source: &mut dyn ThreadSource,
-        tx: &mut Tx,
-    ) {
-        if confirm && self.armed.as_deref() != Some(key) {
-            self.armed = Some(key.to_string());
+    fn pick(state: &mut State, key: &str, action: Action, confirm: bool, tx: &mut Tx) {
+        if confirm && state.palette.armed.as_deref() != Some(key) {
+            state.palette.armed = Some(key.to_string());
             return;
         }
-        self.armed = None;
-        self.act(action, source, tx);
+        state.palette.armed = None;
+        Self::act(state, action, tx);
     }
 
-    fn act(&mut self, action: Action, source: &mut dyn ThreadSource, tx: &mut Tx) {
-        let selected = self.selected;
+    /// Runs a row against the thread open in the window. Mouse and keyboard
+    /// share this path, so a search result cannot leave commands targeting
+    /// whichever thread happened to be selected at startup.
+    fn act(state: &mut State, action: Action, tx: &mut Tx) {
+        let selected = state.palette.selected;
+        state.palette.close();
         match action {
             Action::Open(uuid) => {
-                if let Some(id) = source.thread_at_uuid(&uuid) {
-                    self.selected = Some(id);
+                if let Some(id) = state.source.server().thread_at_uuid(&uuid) {
+                    state.palette.selected = Some(id);
+                    state.palette.found = Some(uuid);
+                    state.open_server_thread(id);
+                } else {
+                    state.palette.notice = Some(words::no_thread_id().to_string());
                 }
-                self.found = Some(uuid);
-                self.close();
             }
             Action::NewThread(mode) => {
-                self.close();
-                self.selected = None;
-                if let Some(mode) = mode {
-                    self.notice = Some(words::mode(mode));
+                state.palette.selected = None;
+                state.new_thread(tx);
+                if let Some(mode) = mode
+                    && let Some(at) = moxen_agent_data::model::INTERACTION_MODES
+                        .iter()
+                        .position(|(id, _)| *id == mode)
+                {
+                    state.pickers.mode = at;
                 }
-                tx.focus_when_shown("message", false);
             }
             Action::Compact => {
                 if let Some(id) = selected {
-                    let running = source
-                        .list_threads()
-                        .get(id)
-                        .is_some_and(|thread| thread.status == Status::Running);
-                    source.send_message(
-                        id,
-                        Prompt::from("/compact"),
-                        if running {
-                            Delivery::Queue
-                        } else {
-                            Delivery::Steer
-                        },
-                    );
-                    self.notice = Some(words::message("app.compact_session_4ad9").to_string());
+                    state.source.server_mut().compact(id);
                 }
-                self.close();
             }
-            Action::CopyId => {
-                match self.found.clone() {
-                    Some(uuid) => tx.copy(uuid),
-                    None => self.notice = Some(words::no_thread_id().to_string()),
-                }
-                self.close();
-            }
+            Action::CopyId => match selected.and_then(|id| state.source.server().thread_uuid(id)) {
+                Some(uuid) => tx.copy(uuid),
+                None => state.palette.notice = Some(words::no_thread_id().to_string()),
+            },
             Action::CopyPath => {
-                match Self::checkout(source, selected).and_then(|git| {
+                match Self::checkout(state.source.server(), selected).and_then(|git| {
                     git.overview
                         .as_ref()
                         .and_then(|overview| overview.root.clone())
                 }) {
                     Some(root) => tx.copy(root),
-                    None => self.notice = Some(words::no_project_path().to_string()),
+                    None => state.palette.notice = Some(words::no_project_path().to_string()),
                 }
-                self.close();
             }
             Action::CopyBranch => {
-                let branch = Self::checkout(source, selected)
+                let branch = Self::checkout(state.source.server(), selected)
                     .and_then(|git| {
                         git.overview.as_ref().and_then(|overview| {
                             overview
@@ -314,62 +312,165 @@ impl Palette {
                                 .or_else(|| overview.branch.clone())
                         })
                     })
-                    .or_else(|| Self::branch(source, selected));
+                    .or_else(|| Self::branch(state.source.server(), selected));
                 match branch {
                     Some(branch) => tx.copy(branch),
-                    None => self.notice = Some(words::no_branch().to_string()),
+                    None => state.palette.notice = Some(words::no_branch().to_string()),
                 }
-                self.close();
             }
             Action::CopyReply => {
-                match selected.and_then(|id| Self::last_reply(source, id)) {
+                match selected.and_then(|id| Self::last_reply(state.source.server(), id)) {
                     Some(reply) => tx.copy(reply),
-                    None => self.notice = Some(words::no_reply().to_string()),
+                    None => state.palette.notice = Some(words::no_reply().to_string()),
                 }
-                self.close();
             }
-            Action::Jump(index) => {
-                self.notice = Some(words::jumped(index));
-                self.close();
+            Action::Jump(key) => {
+                state.thread.far = false;
+                tx.scroll_into_view(key);
+            }
+            Action::Settle => {
+                if let Some(id) = selected {
+                    let settled = state
+                        .source
+                        .server()
+                        .list_threads()
+                        .get(id)
+                        .is_some_and(|thread| thread.settled);
+                    state.source.server_mut().thread_action(
+                        id,
+                        if settled {
+                            ThreadAction::Unsettle
+                        } else {
+                            ThreadAction::Settle { stop: false }
+                        },
+                    );
+                }
+            }
+            Action::Rename => {
+                if let Some(id) = selected
+                    && let Some(thread) = state.source.server().list_threads().get(id).cloned()
+                {
+                    state.rename_thread = Some((id, TextEdit::new(thread.title)));
+                    tx.focus_when_shown("rename-thread", false);
+                }
+            }
+            Action::Regenerate => {
+                if let Some(id) = selected {
+                    state
+                        .source
+                        .server_mut()
+                        .thread_action(id, ThreadAction::RegenerateTitle);
+                }
+            }
+            Action::Archive | Action::Delete => {
+                if let Some(id) = selected {
+                    state.source.server_mut().thread_action(
+                        id,
+                        if matches!(action, Action::Archive) {
+                            ThreadAction::Archive
+                        } else {
+                            ThreadAction::Delete
+                        },
+                    );
+                }
+            }
+            Action::Continue => {
+                if let Some(id) = selected {
+                    let resets_at = state
+                        .source
+                        .server()
+                        .usage_limit(id)
+                        .and_then(|notice| notice.resets_at_ms);
+                    state.continue_modal = Some(crate::thread::usage_limit::ContinueModal::open(
+                        state, id, resets_at,
+                    ));
+                }
+            }
+            Action::Export => {
+                if let Some(transcript) = selected
+                    .and_then(|id| state.source.server().thread_envelope(id))
+                    .map(|envelope| export::Transcript::from_envelope(&envelope))
+                {
+                    let document = export::export_markdown(&transcript, &Default::default());
+                    let file_name = export::export_filename(&transcript);
+                    tx.pick_save_file(
+                        rune::FileDialogOptions {
+                            title: words::message("app.export_thread_to_markdown_34f7").into(),
+                            file_name: Some(file_name),
+                            ..Default::default()
+                        },
+                        move |state: &mut State, result, _| match result {
+                            Ok(Some(file)) => {
+                                if let Err(error) = file.write_bytes(document.as_bytes()) {
+                                    state.notice =
+                                        Some(crate::state::Notice::error(error.to_string()));
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                state.notice = Some(crate::state::Notice::error(error.to_string()));
+                            }
+                        },
+                    );
+                } else {
+                    state.palette.notice = Some(words::no_reply().to_string());
+                }
+            }
+            Action::Memory => {
+                if !state.settings.open {
+                    state.settings.toggle(state.source.server_mut());
+                }
+                state
+                    .settings
+                    .open_page(state.source.server_mut(), "memory");
+            }
+            Action::ImportMemory => {
+                state.source.server_mut().import_claude_memory(selected);
+            }
+            Action::UpdateProvider(provider) => {
+                if !state.settings.open {
+                    state.settings.toggle(state.source.server_mut());
+                }
+                state
+                    .settings
+                    .open_page(state.source.server_mut(), "providers");
+                state.source.server_mut().update_provider(provider);
             }
             Action::Panel(tab) => {
-                self.panel = (self.panel != Some(tab)).then_some(tab);
-                self.close();
+                if state.inspector.open && state.inspector.tab.id() == tab {
+                    state.inspector.open = false;
+                } else {
+                    inspector::open(state, tab);
+                }
             }
-            Action::Tasks => {
-                self.panel = Some("background");
-                self.close();
-            }
+            Action::Tasks => inspector::open(state, "background"),
             Action::Stop(task) => {
                 if let Some(id) = selected {
-                    source.stop_background(id, &task);
+                    state.source.server_mut().stop_background(id, &task);
                 }
-                self.close();
             }
             Action::Review => {
                 if let Some(id) = selected
-                    && let Some(permission) = source.permission(id)
+                    && let Some(permission) = state.source.server().permission(id)
                 {
-                    source.decide(
+                    state.source.server_mut().decide(
                         id,
                         &permission.request,
                         moxen_agent_data::model::Decision::Allow,
                     );
                 }
-                self.close();
             }
-            Action::Theme | Action::Setting(..) => self.close(),
-            // The screens themselves open from the caller, which holds the
-            // app's state; closing here is all this side does.
-            Action::Guide
-            | Action::Changelog
-            | Action::Update
-            | Action::Doctor
-            | Action::Servers
-            | Action::Queue
-            | Action::Stats => {
-                self.close();
+            Action::Theme => state.toggle_theme(state.theme(true), tx),
+            Action::Setting(page, setting) => {
+                crate::settings::search::reveal(state, &page, setting.as_deref(), tx)
             }
+            Action::Guide => experience_view::open_onboarding(state, None),
+            Action::Changelog => experience_view::open_changelog(state),
+            Action::Update => experience_view::open_update(state, None),
+            Action::Doctor => experience_view::open_doctor(state),
+            Action::Servers => experience_view::open_servers(state),
+            Action::Queue => queue::open(state),
+            Action::Stats => stats_view::open(state, None),
         }
     }
 
@@ -411,12 +512,16 @@ impl Palette {
     }
 
     /// The rows the palette shows this frame, filtered by the tab and ranked
-    /// when a query stands.
-    fn entries(&self, source: &dyn ThreadSource) -> Vec<Entry> {
-        let query = self.query.text.trim().to_lowercase();
+    /// when a query stands. Tests have no inspector; the window passes its own.
+    fn entries(
+        &self,
+        source: &dyn ThreadSource,
+        inspector: Option<(bool, &'static str)>,
+    ) -> Vec<Entry> {
         let search = source.search_state();
-        let mut entries = self.composed(source, &search);
+        let mut entries = self.composed(source, &search, inspector);
         entries.retain(|entry| self.tab.holds(entry.kind));
+        let query = self.query.text.trim().to_lowercase();
         if query.is_empty() {
             entries
         } else {
@@ -436,7 +541,12 @@ impl Palette {
         }
     }
 
-    fn composed(&self, source: &dyn ThreadSource, search: &SearchState) -> Vec<Entry> {
+    fn composed(
+        &self,
+        source: &dyn ThreadSource,
+        search: &SearchState,
+        inspector: Option<(bool, &'static str)>,
+    ) -> Vec<Entry> {
         let threads = source.list_threads();
         let selected = self.selected.and_then(|id| threads.get(id));
         let searching = !self.query.text.trim().is_empty();
@@ -515,7 +625,12 @@ impl Palette {
                         hint: Some(thread.activity.clone()),
                         keys: None,
                         confirm: false,
-                        action: Action::Open(format!("mock-{id}")),
+                        action: Action::Open(
+                            source
+                                .thread_uuid(id)
+                                .filter(|u| !u.is_empty())
+                                .unwrap_or_else(|| format!("thread-{id}")),
+                        ),
                         keywords: format!("thread {}", thread.title),
                     });
                 }
@@ -574,7 +689,9 @@ impl Palette {
                 kind: Kind::Command,
                 lead: Lead::Glyph(&icons::COPY),
                 subtitle: None,
-                hint: self.found.clone(),
+                hint: selected
+                    .and_then(|thread| source.thread_uuid(thread.id))
+                    .map(|uuid| uuid.chars().take(8).collect::<String>() + "…"),
                 keys: None,
                 confirm: false,
                 action: Action::CopyId,
@@ -614,18 +731,101 @@ impl Palette {
                     keywords: keywords.into(),
                 });
             }
-            for (index, line) in Self::turns(source, thread.id).into_iter().enumerate() {
+            for (key, label, action, confirm, keywords) in [
+                (
+                    "settle",
+                    if thread.settled {
+                        words::message("app.unsettle_thread_8bf3").to_string()
+                    } else {
+                        words::message("app.settle_thread_7401").to_string()
+                    },
+                    Action::Settle,
+                    false,
+                    "settle unsettle close reopen thread",
+                ),
+                (
+                    "regenerate",
+                    words::message("app.regenerate_title_ac4c").to_string(),
+                    Action::Regenerate,
+                    false,
+                    "regenerate title automatic name thread",
+                ),
+                (
+                    "rename",
+                    words::message("app.rename_thread_979d").to_string(),
+                    Action::Rename,
+                    false,
+                    "rename edit title name thread",
+                ),
+                (
+                    "archive",
+                    words::message("app.archive_thread_1c8a").to_string(),
+                    Action::Archive,
+                    false,
+                    "archive thread hide stored",
+                ),
+                (
+                    "delete",
+                    words::message("app.delete_thread_6bd4").to_string(),
+                    Action::Delete,
+                    true,
+                    "delete remove thread irreversible",
+                ),
+            ] {
+                push(Entry {
+                    key: key.into(),
+                    label,
+                    group: words::message("palette.thread").to_string(),
+                    kind: Kind::Command,
+                    lead: Lead::Glyph(&glyphs::THREAD),
+                    subtitle: None,
+                    hint: None,
+                    keys: None,
+                    confirm,
+                    action,
+                    keywords: keywords.into(),
+                });
+            }
+            for (key, label, action, keywords) in [
+                (
+                    "continue",
+                    words::message("app.continue_in_a_new_6599").to_string(),
+                    Action::Continue,
+                    "continue new thread fresh context handoff",
+                ),
+                (
+                    "export",
+                    words::message("app.export_thread_to_markdown_34f7").to_string(),
+                    Action::Export,
+                    "export thread markdown save download",
+                ),
+            ] {
+                push(Entry {
+                    key: key.into(),
+                    label,
+                    group: words::message("palette.export").to_string(),
+                    kind: Kind::Command,
+                    lead: Lead::Glyph(&glyphs::COMPASS),
+                    subtitle: None,
+                    hint: None,
+                    keys: None,
+                    confirm: false,
+                    action,
+                    keywords: keywords.into(),
+                });
+            }
+            for (index, (key, line)) in Self::turns(source, thread.id).into_iter().enumerate() {
                 push(Entry {
                     key: format!("jump-{index}"),
                     label: line,
-                    group: words::message("palette.thread").to_string(),
+                    group: words::message("app.jump_to_message_b628").to_string(),
                     kind: Kind::Command,
                     lead: Lead::Glyph(&glyphs::THREAD),
                     subtitle: None,
                     hint: Some(words::jump_hint(index)),
                     keys: None,
                     confirm: false,
-                    action: Action::Jump(index),
+                    action: Action::Jump(key),
                     keywords: "jump message scroll turn".into(),
                 });
             }
@@ -634,7 +834,7 @@ impl Palette {
         // Panels.
         for tab in PANELS {
             let name = words::panel(tab);
-            let open = self.panel == Some(tab);
+            let open = inspector.is_some_and(|(open, current)| open && current == tab);
             push(Entry {
                 key: format!("panel-{tab}"),
                 label: words::panel_toggle(name, open),
@@ -686,6 +886,68 @@ impl Palette {
                     });
                 }
             }
+        }
+
+        for (key, label, action, keywords) in [
+            (
+                "memory",
+                words::message("mem.manage").to_string(),
+                Action::Memory,
+                "memory manage project global",
+            ),
+            (
+                "import-memory",
+                words::message("app.import_claude_code_memory_1bf9").to_string(),
+                Action::ImportMemory,
+                "import claude code memory project",
+            ),
+        ] {
+            push(Entry {
+                key: key.into(),
+                label,
+                group: words::message("palette.memory").to_string(),
+                kind: Kind::Command,
+                lead: Lead::Glyph(&glyphs::BOOK),
+                subtitle: None,
+                hint: None,
+                keys: None,
+                confirm: false,
+                action,
+                keywords: keywords.into(),
+            });
+        }
+
+        // The same provider CLI updaters as the TUI, with their progress in
+        // Settings rather than a transient toast.
+        let updates = source.updates().and_then(|answer| match &*answer {
+            Ok(state) => Some(state.clone()),
+            Err(_) => None,
+        });
+        for (provider, label_key, command) in [
+            ("claude", "app.update_claude_code_fc8f", "claude update"),
+            ("opencode", "app.update_opencode_7246", "opencode upgrade"),
+            ("codex", "app.update_codex", "codex update"),
+            ("vibe", "app.update_vibe", "uv tool upgrade mistral-vibe"),
+        ] {
+            if updates.as_ref().is_some_and(|state| {
+                !state.providers.is_empty()
+                    && !state.providers.iter().any(|entry| entry.id == provider)
+            }) {
+                continue;
+            }
+            push(Entry {
+                key: format!("update-{provider}"),
+                label: words::message(label_key).to_string(),
+                group: words::message("palette.providers").to_string(),
+                kind: Kind::Command,
+                lead: Lead::Glyph(&glyphs::BOLT),
+                subtitle: Some(command.into()),
+                hint: None,
+                keys: None,
+                confirm: false,
+                action: Action::UpdateProvider(provider),
+                keywords: format!("update upgrade provider {provider}"),
+            });
         }
 
         // The work screens: the queue behind a running turn.
@@ -849,15 +1111,15 @@ impl Palette {
         entries
     }
 
-    /// The first line of each of the thread's recent prompts, newest last.
-    fn turns(source: &dyn ThreadSource, id: ThreadId) -> Vec<String> {
-        let messages = source.messages(id);
-        let mut lines: Vec<String> = messages
+    /// The first line and transcript key of each recent prompt, newest last.
+    fn turns(source: &dyn ThreadSource, id: ThreadId) -> Vec<(String, String)> {
+        let messages = source.transcript(id);
+        let mut lines: Vec<(String, String)> = messages
             .iter()
-            .filter_map(|message| match message {
+            .filter_map(|row| match &row.message {
                 Message::User { text, .. } => {
                     let line = text.lines().next().unwrap_or_default().trim();
-                    (!line.is_empty()).then(|| truncate(line, 48))
+                    (!line.is_empty()).then(|| (row.key.clone(), truncate(line, 48)))
                 }
                 _ => None,
             })
@@ -867,9 +1129,12 @@ impl Palette {
     }
 
     /// The palette itself, over the window.
-    pub fn view(&self, source: &dyn ThreadSource, theme: Theme, width: f32, height: f32) -> El {
+    pub fn view(&self, state: &State, theme: Theme, width: f32, height: f32) -> El {
         let t = theme.palette();
-        let entries = self.entries(source);
+        let entries = self.entries(
+            state.source.server(),
+            Some((state.inspector.open, state.inspector.tab.id())),
+        );
         let cursor = self.cursor.min(entries.len().saturating_sub(1));
         let current = entries.get(cursor);
         let mut menu = Menu::new("palette", words::palette_title())
@@ -939,34 +1204,8 @@ impl Palette {
                 item = item.tone(popover::Tone::Warn);
             }
             item = item.on_pick(move |state: &mut State, tx: &mut Tx| {
-                state
-                    .palette
-                    .pick(&key, action.clone(), confirm, state.source.server_mut(), tx);
-                if action == Action::Theme {
-                    state.toggle_theme(theme, tx);
-                }
-                // The screens the rows open: the state the palette cannot
-                // reach from its own side.
-                match &action {
-                    Action::Open(_) => {
-                        if let Some(id) = state.palette.selected {
-                            state.open_server_thread(id);
-                        }
-                    }
-                    Action::Panel(tab) => inspector::open(state, tab),
-                    Action::Tasks => inspector::open(state, "background"),
-                    Action::Guide => experience_view::open_onboarding(state, None),
-                    Action::Changelog => experience_view::open_changelog(state),
-                    Action::Update => experience_view::open_update(state, None),
-                    Action::Doctor => experience_view::open_doctor(state),
-                    Action::Servers => experience_view::open_servers(state),
-                    Action::Queue => queue::open(state),
-                    Action::Stats => stats_view::open(state, None),
-                    Action::Setting(page, setting) => {
-                        crate::settings::search::reveal(state, page, setting.as_deref(), tx)
-                    }
-                    _ => {}
-                }
+                let action = action.clone();
+                Palette::pick(state, &key, action, confirm, tx);
             });
             menu = menu.item(item);
         }
@@ -1048,6 +1287,80 @@ impl Palette {
                 .font(type_::SMALL.features("'tnum' 1"))
                 .color(t.ink_3),
         )
+    }
+}
+
+/// The title editor a palette Rename opens, matching the TUI's small modal.
+pub fn rename_view(state: &State, theme: Theme, width: f32, height: f32) -> El {
+    let t = theme.palette();
+    let Some((_, edit)) = &state.rename_thread else {
+        return el();
+    };
+    let modal_w = 440f32.min(width - 48.);
+    let modal_h = 154f32.min(height - 48.);
+    let card = Elevation::Modal.apply(
+        col()
+            .key("rename-thread-modal")
+            .role("dialog")
+            .label(words::message("app.rename_thread_979d"))
+            .absolute((width - modal_w) / 2., (height - modal_h) / 2.)
+            .w(modal_w)
+            .h(modal_h)
+            .padding(18.)
+            .gap(14.)
+            .radius(radius::XL)
+            .fill(t.surface_canvas)
+            .modal(true, |state: &mut State| state.rename_thread = None)
+            .child(
+                text(words::message("app.rename_thread_979d"))
+                    .font(type_::TITLE)
+                    .color(t.ink_1),
+            )
+            .child(
+                text_input(edit, type_::UI)
+                    .key("rename-thread")
+                    .w_full()
+                    .h(36.)
+                    .single_line()
+                    .caret(t.ink_1, t.accent_soft)
+                    .fill(t.surface_sunk)
+                    .radius(radius::SM)
+                    .border(1., t.line_2)
+                    .label(words::message("app.rename_thread_979d"))
+                    .on_edit(|state: &mut State| &mut state.rename_thread.as_mut().unwrap().1)
+                    .on_submit(save_rename),
+            )
+            .child(
+                row().w_full().justify_end().gap(8.).child(
+                    field::secondary_button(
+                        "rename-thread-save",
+                        words::message("app.rename_thread_979d"),
+                        theme,
+                    )
+                    .on_press_tx(save_rename),
+                ),
+            ),
+        theme,
+    );
+    row()
+        .key("rename-thread-scrim")
+        .w(width)
+        .h(height)
+        .fill(rune::Color::BLACK.alpha(0.54))
+        .child(card)
+}
+
+/// Saves the title from either Return or the Rename button.
+fn save_rename(state: &mut State, _: &mut Tx) {
+    let Some((id, edit)) = state.rename_thread.take() else {
+        return;
+    };
+    let title = edit.text.trim().to_string();
+    if !title.is_empty() {
+        state
+            .source
+            .server_mut()
+            .thread_action(id, ThreadAction::Rename(title));
     }
 }
 
@@ -1384,7 +1697,7 @@ mod tests {
     fn the_list_reads_in_the_prototypes_groups_with_a_thread_named_once() {
         let source = Script::new();
         let palette = Palette::new(&source);
-        let entries = palette.entries(&source);
+        let entries = palette.entries(&source, None);
         let groups = groups(&entries);
         assert_eq!(
             &groups[..4],
@@ -1416,7 +1729,7 @@ mod tests {
     fn a_settled_thread_is_listed_under_threads() {
         let source = Script::new();
         let palette = Palette::new(&source);
-        let entries = palette.entries(&source);
+        let entries = palette.entries(&source, None);
         let settled = entries
             .iter()
             .find(|entry| entry.label == "Contrast pass for the light theme")
@@ -1431,7 +1744,7 @@ mod tests {
     fn the_footer_reads_review_enter_and_the_result_count() {
         let source = Script::new();
         let palette = Palette::new(&source);
-        let entries = palette.entries(&source);
+        let entries = palette.entries(&source, None);
         let review = &entries[0];
         assert_eq!(hint(Some(review), false), Some(words::review()));
         assert_eq!(hint(Some(review), true), Some(words::confirm_again()));
@@ -1461,7 +1774,7 @@ mod tests {
         source.read_settings();
         let mut palette = Palette::new(&source);
         palette.tab = Tab::Settings;
-        let entries = palette.entries(&source);
+        let entries = palette.entries(&source, None);
         assert!(
             entries.len() > 10,
             "Settings tab should list pages and settings, got {}",
@@ -1477,7 +1790,7 @@ mod tests {
         // Searching from All also finds individual settings.
         palette.tab = Tab::All;
         palette.typed("compact", &mut source);
-        let hits = palette.entries(&source);
+        let hits = palette.entries(&source, None);
         assert!(
             hits.iter()
                 .any(|e| e.kind == Kind::Setting && e.key.contains("long-threads")),

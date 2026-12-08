@@ -10,6 +10,8 @@ fn app(width: f32) -> Runtime<State> {
     // control does not take.
     rt.poll = Some(crate::poll);
     rt.on_key = Some(crate::key);
+    // App-owned capture hooks are private to Rune's runtime; the focused
+    // shortcut test calls the same callback directly below.
     rt.frame(0.);
     rt
 }
@@ -83,7 +85,7 @@ fn headline_chips_wrap_inside_the_reading_column_and_are_clickable() {
         assert!(rt.presented("project-popup").is_some());
         press(&mut rt, Key::Down, Mods::default());
         press(&mut rt, Key::Enter, Mods::default());
-        assert_eq!(rt.state.project, 1);
+        assert_eq!(rt.state.project, Some(1));
         assert!(rt.state.picker.is_none());
     }
 }
@@ -98,7 +100,7 @@ fn footer_gear_opens_settings_and_palette_can_switch_theme() {
     assert!(rt.state.settings.open);
     rt.update(|s, _| {
         s.settings.close();
-        s.palette.show(s.source.server_mut());
+        s.palette.show(s.open, s.source.server_mut());
         s.palette.typed("switch theme", s.source.server_mut());
     });
     rt.frame(1. / 60.);
@@ -219,7 +221,7 @@ fn the_footer_reaches_stats_and_the_palette_reaches_the_work_screens() {
     assert!(!rt.state.stats.open, "a click outside closes the popover");
     // The palette reaches the stats popover like the other work screens.
     rt.update(|s, _| {
-        s.palette.show(s.source.server_mut());
+        s.palette.show(s.open, s.source.server_mut());
         s.palette.typed("stats usage", s.source.server_mut());
     });
     rt.frame(1. / 60.);
@@ -227,7 +229,7 @@ fn the_footer_reaches_stats_and_the_palette_reaches_the_work_screens() {
     assert!(rt.state.stats.open, "the palette opens the stats popover");
     rt.update(|s, _| {
         s.stats.open = false;
-        s.palette.show(s.source.server_mut());
+        s.palette.show(s.open, s.source.server_mut());
         s.palette.typed("work queue", s.source.server_mut());
     });
     rt.frame(1. / 60.);
@@ -235,7 +237,7 @@ fn the_footer_reaches_stats_and_the_palette_reaches_the_work_screens() {
     assert!(rt.state.queue.open, "the palette opens the queue modal");
     rt.update(|s, _| {
         crate::queue::close(s);
-        s.palette.show(s.source.server_mut());
+        s.palette.show(s.open, s.source.server_mut());
         s.palette.typed("doctor", s.source.server_mut());
     });
     rt.frame(1. / 60.);
@@ -243,7 +245,7 @@ fn the_footer_reaches_stats_and_the_palette_reaches_the_work_screens() {
     assert!(rt.state.experience.doctor_open, "the palette opens doctor");
     rt.update(|s, _| {
         s.experience.doctor_open = false;
-        s.palette.show(s.source.server_mut());
+        s.palette.show(s.open, s.source.server_mut());
         s.palette.typed("servers", s.source.server_mut());
     });
     rt.frame(1. / 60.);
@@ -254,7 +256,7 @@ fn the_footer_reaches_stats_and_the_palette_reaches_the_work_screens() {
     );
     rt.update(|s, _| {
         s.experience.servers_open = false;
-        s.palette.show(s.source.server_mut());
+        s.palette.show(s.open, s.source.server_mut());
         s.palette.typed("whats new", s.source.server_mut());
     });
     rt.frame(1. / 60.);
@@ -454,6 +456,8 @@ fn every_row_opens_the_source_thread_it_names() {
         prompt: Prompt::from("A new thread"),
         runtime_mode: None,
         interaction_mode: "default".into(),
+        env_mode: None,
+        branch: None,
         model: None,
     });
     assert!(ThreadSource::list_threads(s.source.server()).len() > listed);
@@ -1674,4 +1678,291 @@ fn settling_the_open_thread_advances_to_the_next_active_thread() {
         "settling the open thread advances to the next active thread"
     );
     assert_eq!(rt.state.screen, crate::state::Screen::Thread);
+}
+
+#[test]
+fn cmd_k_and_cmd_p_toggle_the_command_palette_via_key_command() {
+    let mut rt = app(1440.);
+    let cmd = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    assert!(!rt.state.palette.open);
+    press(&mut rt, Key::Command('k'), cmd);
+    assert!(
+        rt.state.palette.open,
+        "Cmd+K delivered as Key::Command('k') must open the command palette"
+    );
+    press(&mut rt, Key::Command('k'), cmd);
+    assert!(
+        !rt.state.palette.open,
+        "Cmd+K again must close the command palette"
+    );
+    press(&mut rt, Key::Command('p'), cmd);
+    assert!(
+        rt.state.palette.open,
+        "Cmd+P delivered as Key::Command('p') must open the command palette"
+    );
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.palette.open);
+
+    // Cmd+P reaches the capture callback while the composer owns the keyboard;
+    // the same event must not be inserted into the draft.
+    rt.update(|s, tx| {
+        s.edit = rune::TextEdit::new("keep me");
+        tx.focus("message", false);
+    });
+    rt.frame(0.);
+    rt.update(|s, tx| {
+        assert!(crate::global_shortcut(
+            s,
+            &KeyEvent {
+                key: Key::Command('p'),
+                mods: cmd,
+            },
+            tx,
+        ));
+    });
+    rt.frame(1. / 60.);
+    assert!(rt.state.palette.open);
+    assert_eq!(rt.state.edit.text, "keep me");
+}
+
+#[test]
+fn palette_commands_act_on_the_open_thread_instead_of_a_stale_selection() {
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        // The target must follow navigation, not the first thread the palette
+        // happened to prefer when it was constructed.
+        s.palette.follow(Some(0));
+        s.open_server_thread(2);
+    });
+    rt.update(|s, _| s.palette.show(s.open, s.source.server_mut()));
+    rt.update(|s, _| s.palette.typed("copy thread id", s.source.server_mut()));
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(
+        rt.copy_request
+            .as_ref()
+            .map(|request| request.content().text()),
+        Some("mock-2"),
+        "the command copies the open thread, not the first or last search result"
+    );
+
+    rt.update(|s, _| s.palette.show(s.open, s.source.server_mut()));
+    rt.update(|s, _| s.palette.typed("rename thread", s.source.server_mut()));
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Enter, Mods::default());
+    let (id, edit) = rt.state.rename_thread.as_mut().expect("rename dialog");
+    assert_eq!(*id, 2);
+    edit.text = "A title chosen in the palette".into();
+    rt.update(|_, tx| tx.focus("rename-thread", false));
+    rt.frame(0.);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(rt.state.rename_thread.is_none());
+    assert_eq!(
+        rt.state.source.server().list_threads()[2].title,
+        "A title chosen in the palette",
+        "Return submits the rename, as the TUI does"
+    );
+
+    // The button remains another route to exactly the same save.
+    rt.update(|s, _| s.palette.show(s.open, s.source.server_mut()));
+    rt.update(|s, _| s.palette.typed("rename thread", s.source.server_mut()));
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Enter, Mods::default());
+    rt.frame(1. / 60.);
+    let (x, y) = rt.find("rename-thread-save").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(rt.state.rename_thread.is_none());
+    assert_eq!(
+        rt.state.source.server().list_threads()[2].title,
+        "A title chosen in the palette",
+        "the button saves the same title as Return"
+    );
+
+    rt.update(|s, _| s.palette.show(s.open, s.source.server_mut()));
+    rt.update(|s, _| s.palette.typed("hide context", s.source.server_mut()));
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(!rt.state.inspector.open, "the open panel really closes");
+}
+
+#[test]
+fn palette_export_saves_the_full_thread_as_markdown() {
+    let mut rt = app(1440.);
+    rt.update(|s, _| s.open_server_thread(0));
+    rt.update(|s, _| s.palette.show(s.open, s.source.server_mut()));
+    rt.update(|s, _| {
+        s.palette
+            .typed("export thread markdown", s.source.server_mut())
+    });
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(
+        rt.file_dialog()
+            .map(|(kind, options)| (kind, options.file_name.as_deref())),
+        Some((
+            rune::FileDialogKind::Save,
+            Some("make-model-selection-keyboard-accessible-mock0.md")
+        )),
+        "export opens a real Save dialog with a thread-derived name"
+    );
+    let saved = rune::FileHandle::from_bytes("thread.md", Vec::new());
+    rt.resolve_file_dialog_handle(Some(saved.clone())).unwrap();
+    rt.frame(1. / 60.);
+    let document = String::from_utf8(saved.read_bytes().unwrap()).unwrap();
+    assert!(document.contains("# Thread export:"), "{document}");
+    assert!(document.contains("Please investigate:"), "{document}");
+    assert!(document.contains("I traced the event"), "{document}");
+    assert!(document.contains("State to continue"), "{document}");
+}
+
+#[test]
+fn new_thread_supports_no_project_scratch_and_worktree_choice() {
+    let mut rt = app(1440.);
+    let count = rt.state.source.snapshot().projects.len();
+    assert!(count > 0);
+    // Picking the trailing "No project (scratch)" index selects None.
+    rt.update(|s, tx| s.pick(crate::state::Picker::Project, count, tx));
+    rt.frame(1.);
+    assert_eq!(rt.state.project, None);
+    assert!(rt.state.project_chosen);
+    // Environment chip is hidden for scratch threads.
+    assert!(
+        rt.presented("environment").is_none(),
+        "scratch threads have no worktree/checkout chip"
+    );
+    // Switching back to project 0 restores the environment chip.
+    rt.update(|s, tx| s.pick(crate::state::Picker::Project, 0, tx));
+    rt.frame(1.);
+    assert_eq!(rt.state.project, Some(0));
+    assert!(
+        rt.presented("environment").is_some(),
+        "project threads keep the environment chip"
+    );
+}
+
+#[test]
+fn project_picker_searches_projects_and_environment_picker_shows_branches() {
+    let mut rt = app(1440.);
+    // Open the Project picker and verify the search field filters rows.
+    rt.update(|s, _| s.toggle_picker(crate::state::Picker::Project));
+    rt.frame(1. / 60.);
+    assert!(
+        rt.presented("project-popup-search").is_some(),
+        "project picker must expose a search input"
+    );
+    assert!(rt.presented("project-popup-choice-0").is_some());
+    assert!(rt.presented("project-popup-choice-1").is_some());
+
+    rt.update(|s, _| s.picker_query = rune::TextEdit::new("atlas"));
+    rt.frame(1.);
+    assert!(
+        rt.presented("project-popup-choice-0").is_none(),
+        "non-matching project must be filtered out"
+    );
+    assert!(
+        rt.presented("project-popup-choice-1").is_some(),
+        "matching project atlas-desktop must stay visible"
+    );
+
+    // Open the Environment picker and verify repo branches appear and can be picked.
+    rt.update(|s, _| s.toggle_picker(crate::state::Picker::Environment));
+    rt.frame(1. / 60.);
+    assert!(
+        rt.presented("environment-popup-search").is_some(),
+        "environment picker must expose branch search when branches exist"
+    );
+    assert!(
+        rt.presented("environment-popup-branch-local-0").is_some(),
+        "local branches must appear in the environment picker"
+    );
+    assert!(
+        rt.presented("environment-popup-branch-local-1").is_some(),
+        "second local branch must appear in the environment picker"
+    );
+    assert!(
+        rt.presented("environment-popup-branch-remote-0").is_some(),
+        "non-duplicate remote branch (origin/staging) must appear"
+    );
+
+    // Pick a branch and verify state records it.
+    rt.update(|s, tx| s.pick_branch("release/2.4".into(), tx));
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.branch.as_deref(), Some("release/2.4"));
+    assert!(rt.state.picker.is_none());
+}
+
+#[test]
+fn non_git_project_hides_worktree_environment_chip() {
+    use crate::fixtures::ThreadSource as _;
+    let mut fx = crate::fixtures::Fixtures::default();
+    fx.add_non_git_project("plain-notes");
+    let non_git_idx = fx.snapshot().projects.len() - 1;
+    let mut rt = Runtime::new(
+        State::over(Box::new(fx)),
+        view,
+        (1440., 900.),
+        Env::new(true, 2.),
+    );
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::key);
+    rt.frame(1.);
+    // Git project 0 shows the environment chip.
+    assert!(rt.presented("environment").is_some());
+
+    // Switching to the non-Git project hides the environment chip.
+    rt.update(|s, tx| s.pick(crate::state::Picker::Project, non_git_idx, tx));
+    rt.frame(1.);
+    assert_eq!(rt.state.project, Some(non_git_idx));
+    assert!(
+        rt.presented("environment").is_none(),
+        "non-Git projects must not show the worktree/checkout chip"
+    );
+}
+
+#[test]
+fn moxen_ui_image_renders_when_loaded_and_surfaces_errors_instead_of_loading() {
+    let img = (*moxen_agent_data::attachments::decode(&serde_json::json!({
+        "mimeType": "image/png",
+        "dataUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    }))
+    .unwrap())
+    .clone();
+    let path = "/tmp/moxen-ui-test.png";
+    let fx = crate::fixtures::Fixtures::with_picture(0, path, img);
+    let mut rt = Runtime::new(
+        State::over(Box::new(fx)),
+        view,
+        (1440., 900.),
+        Env::new(true, 2.),
+    );
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::key);
+    rt.update(|s, _| {
+        s.open_overlay_thread(None);
+        s.open = None;
+        s.thread.source_id = 0;
+        s.thread.origin = crate::thread::Origin::Fixture;
+        s.thread.blocks = vec![crate::thread::Block::Assistant {
+            key: "ui-img-test".into(),
+            text: format!(
+                "```moxen-ui\n{{\"v\":1,\"root\":{{\"type\":\"image\",\"src\":\"{path}\",\"caption\":\"Loaded\"}}}}\n```"
+            ),
+            at: "12:00".into(),
+            head: true,
+            streaming: false,
+        }];
+        s.thread.relayout();
+    });
+    rt.frame(1. / 60.);
+    assert!(
+        rt.presented("ui-image-ui-img-test-ui-0-0").is_some(),
+        "loaded moxen-ui image must render as clickable image button"
+    );
 }

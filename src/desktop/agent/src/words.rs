@@ -499,14 +499,6 @@ pub fn jump_hint(index: usize) -> String {
     }
 }
 
-pub fn jumped(index: usize) -> String {
-    if language::spanish() {
-        format!("Al mensaje {}", index + 1)
-    } else {
-        format!("Jumped to message {}", index + 1)
-    }
-}
-
 pub fn no_thread_id() -> &'static str {
     own(
         "Search the thread first: its id comes from the search answer",

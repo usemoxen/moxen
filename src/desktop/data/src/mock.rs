@@ -1585,6 +1585,8 @@ impl ThreadSource for MockSource {
                 prompt: format!("Continue {}", self.threads[id].title).into(),
                 runtime_mode: Some(self.threads[id].runtime_mode.clone()),
                 interaction_mode: self.threads[id].interaction_mode.clone(),
+                env_mode: None,
+                branch: None,
                 model: selection,
             }),
             ThreadAction::Handover { prompt, selection }
@@ -1596,6 +1598,8 @@ impl ThreadSource for MockSource {
                 prompt: prompt.into(),
                 runtime_mode: Some(self.threads[id].runtime_mode.clone()),
                 interaction_mode: self.threads[id].interaction_mode.clone(),
+                env_mode: None,
+                branch: None,
                 model: Some(selection),
             }),
         }
@@ -1673,6 +1677,34 @@ impl ThreadSource for MockSource {
                     .unwrap_or_else(|| id.into()),
             })
             .collect()
+    }
+    fn project_git(&self, project_id: &str) -> Option<ProjectGit> {
+        use crate::git::Branch;
+        Some(ProjectGit {
+            is_repository: true,
+            current_branch: Some("main".into()),
+            default_branch: Some("main".into()),
+            branches: vec![
+                Branch {
+                    name: "main".into(),
+                    current: true,
+                    remote: false,
+                    ahead: Some(0),
+                    behind: Some(0),
+                },
+                Branch {
+                    name: if project_id == "moxen-chat" {
+                        "feat/stream-view".into()
+                    } else {
+                        "feat/desktop-polish".into()
+                    },
+                    current: false,
+                    remote: false,
+                    ahead: None,
+                    behind: None,
+                },
+            ],
+        })
     }
     fn project_id(&self, id: ThreadId) -> Option<String> {
         self.threads.get(id).map(|thread| thread.project.clone())
@@ -2928,6 +2960,34 @@ impl ThreadSource for MockSource {
             .parse::<ThreadId>()
             .ok()
             .filter(|id| self.threads.get(*id).is_some())
+    }
+    fn thread_envelope(&self, id: ThreadId) -> Option<std::sync::Arc<serde_json::Value>> {
+        let thread = self.threads.get(id)?;
+        let messages = self
+            .messages
+            .get(id)?
+            .iter()
+            .enumerate()
+            .map(|(index, message)| {
+                let (role, text, at) = match message {
+                    Message::User { text, ms, .. } => ("user", text, *ms),
+                    Message::Assistant { text, ms, .. } => ("assistant", text, *ms),
+                    _ => return None,
+                };
+                Some(serde_json::json!({
+                    "id": format!("mock-message-{index}"),
+                    "role": role,
+                    "text": text,
+                    "createdAt": at,
+                }))
+            })
+            .collect::<Vec<_>>();
+        let mut envelope = crate::thread_fixtures::get("long").thread;
+        envelope["id"] = serde_json::json!(format!("mock-{id}"));
+        envelope["title"] = serde_json::json!(thread.title);
+        envelope["project"] = serde_json::json!({"title": thread.project});
+        envelope["messages"] = serde_json::json!(messages);
+        Some(std::sync::Arc::new(envelope))
     }
     fn watch_research(&mut self, _thread: Option<ThreadId>) {}
     fn proposal(&self, id: ThreadId) -> Option<ResearchProposal> {

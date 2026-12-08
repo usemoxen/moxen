@@ -358,7 +358,7 @@ fn escape_closes_the_runs_own_layers_first_and_never_stops_a_turn() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1. / 60.);
-    rt.update(|s, _| s.palette.show(s.source.server_mut()));
+    rt.update(|s, _| s.palette.show(s.open, s.source.server_mut()));
     rt.frame(1. / 60.);
     press(&mut rt, Key::Escape);
     assert!(!rt.state.palette.open, "the popover closed first");

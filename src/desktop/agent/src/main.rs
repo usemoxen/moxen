@@ -122,6 +122,86 @@ fn tasks_chip(s: &State, theme: Theme) -> Option<El> {
     )
 }
 
+fn key_name(key: &Key) -> Option<String> {
+    match key {
+        Key::Command(ch) => Some(ch.to_lowercase().to_string()),
+        Key::Text(text) => Some(text.to_lowercase()),
+        Key::Enter => Some("enter".into()),
+        Key::Tab => Some("tab".into()),
+        Key::Function(n) => Some(format!("f{n}")),
+        _ => None,
+    }
+}
+
+/// Window-wide command shortcuts: heard in capture phase before focused text
+/// fields (like the composer or palette search) so Cmd+K / Cmd+P / Cmd+N /
+/// Cmd+B / Cmd+, / Ctrl+T always work anywhere in the window.
+fn global_shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.settings.open && settings::search::focus_shortcut(s, ev, tx) {
+        return true;
+    }
+    let Some(name) = key_name(&ev.key) else {
+        return false;
+    };
+    let has_mod = ev.mods.primary() || ev.mods.ctrl || ev.mods.alt;
+    if !has_mod {
+        return false;
+    }
+    // The rebindable shortcuts (`ui.key*`, shared with the TUI): what the
+    // settings table holds, else the defaults. Cmd+K always toggles the
+    // palette too, alongside `ui.keyPalette` (default Cmd/Ctrl+P).
+    use moxen_agent_data::keys;
+    let mac = cfg!(target_os = "macos");
+    let pressed = |(setting, default): (&str, &str)| {
+        let snapshot = s.settings.snapshot(s.source.server());
+        let held = snapshot
+            .as_deref()
+            .and_then(|read| read.as_ref().ok())
+            .and_then(|table| table.find(setting))
+            .map(|view| view.value.wire())
+            .filter(|value| !value.trim().is_empty());
+        keys::chord(held.as_deref(), default).matches(
+            &name,
+            ev.mods.cmd,
+            ev.mods.ctrl,
+            ev.mods.alt,
+            ev.mods.shift,
+            mac,
+        )
+    };
+    let cmd_k = ev.mods.primary() && !ev.mods.shift && !ev.mods.alt && name == "k";
+    if cmd_k || pressed(keys::PALETTE) {
+        s.palette.toggle(s.open, s.source.server_mut());
+        if s.palette.open {
+            tx.focus_when_shown("palette-search", false);
+        }
+        return true;
+    }
+    if pressed(keys::NEW_THREAD) {
+        s.new_thread(tx);
+        return true;
+    }
+    if pressed(keys::SIDEBAR) {
+        let open = s.sidebar_open.unwrap_or(s.window_width >= SIDEBAR_MIN);
+        s.sidebar_open = Some(!open);
+        return true;
+    }
+    if pressed(keys::SETTINGS) {
+        s.settings.toggle(s.source.server_mut());
+        if s.settings.open {
+            tx.focus_when_shown("settings-search", false);
+        }
+        return true;
+    }
+    if pressed(keys::TASKS) {
+        // The Tasks chip's own toggle: show the tasks, or hide them whole
+        // when they already show.
+        inspector::toggle_tasks(s);
+        return true;
+    }
+    false
+}
+
 fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.settings.open && settings::search::keyboard(s, ev, tx) {
         return true;
@@ -144,60 +224,7 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return true;
     }
-    // The rebindable shortcuts (`ui.key*`, shared with the TUI): what the
-    // settings table holds, else the defaults. Cmd+K always opens the
-    // palette too.
-    use moxen_agent_data::keys;
-    let name = match &ev.key {
-        Key::Text(text) => text.to_lowercase(),
-        Key::Enter => "enter".into(),
-        Key::Tab => "tab".into(),
-        _ => return false,
-    };
-    let mac = cfg!(target_os = "macos");
-    let pressed = |(setting, default): (&str, &str)| {
-        let snapshot = s.settings.snapshot(s.source.server());
-        let held = snapshot
-            .as_deref()
-            .and_then(|read| read.as_ref().ok())
-            .and_then(|table| table.find(setting))
-            .map(|view| view.value.wire())
-            .filter(|value| !value.trim().is_empty());
-        keys::chord(held.as_deref(), default).matches(
-            &name,
-            ev.mods.cmd,
-            ev.mods.ctrl,
-            ev.mods.alt,
-            ev.mods.shift,
-            mac,
-        )
-    };
-    let cmd_k = ev.mods.primary() && !ev.mods.shift && !ev.mods.alt && name == "k";
-    if cmd_k || pressed(keys::PALETTE) {
-        s.palette.toggle(s.source.server_mut());
-        return true;
-    }
-    if pressed(keys::NEW_THREAD) {
-        s.new_thread(tx);
-        return true;
-    }
-    if pressed(keys::SIDEBAR) {
-        let open = s.sidebar_open.unwrap_or(s.window_width >= SIDEBAR_MIN);
-        s.sidebar_open = Some(!open);
-        return true;
-    }
-    if pressed(keys::SETTINGS) {
-        s.settings.toggle(s.source.server_mut());
-        tx.focus_when_shown("settings-search", false);
-        return true;
-    }
-    if pressed(keys::TASKS) {
-        // The Tasks chip's own toggle: show the tasks, or hide them whole
-        // when they already show.
-        inspector::toggle_tasks(s);
-        return true;
-    }
-    false
+    global_shortcut(s, ev, tx)
 }
 
 /// Escape closes the topmost overlay, in the order the layers stack: a
@@ -214,6 +241,10 @@ fn escape(s: &mut State) -> bool {
     // Popovers.
     if s.viewer.is_some() {
         s.viewer = None;
+        return true;
+    }
+    if s.rename_thread.is_some() {
+        s.rename_thread = None;
         return true;
     }
     if s.cancel_continue_confirm.is_some() {
@@ -234,6 +265,7 @@ fn escape(s: &mut State) -> bool {
     }
     if s.picker.is_some() {
         s.picker = None;
+        s.picker_query = rune::TextEdit::default();
         return true;
     }
     if s.stats.open {
@@ -307,6 +339,22 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // What the source holds now: a live connection re-lays the sidebar, the
     // titlebar and the composer's catalog as its snapshots arrive.
     let mut streamed = s.source.refresh();
+    let project_count = s.source.snapshot().projects.len();
+    if !s.project_chosen && s.project.is_none() && project_count > 0 {
+        s.project = Some(0);
+    } else if s.project.is_some_and(|i| i >= project_count) {
+        s.project = (project_count > 0).then_some(0);
+    }
+    s.ensure_project_git();
+    if s.picker == Some(state::Picker::Environment) {
+        let is_git = s
+            .project
+            .and_then(|i| s.source.snapshot().projects.get(i))
+            .is_some_and(|p| p.is_git_repo == Some(true));
+        if !is_git {
+            s.picker = None;
+        }
+    }
     // The settings table is read once up front, not only when Settings
     // opens: the shortcuts and the language follow it from the start.
     if s.source.server().settings().is_none() {
@@ -315,6 +363,11 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     streamed |= settings::search::expire(&mut s.settings);
     streamed |= s.settings.advance_reset(s.source.server_mut());
     if s.settings.open {
+        if s.settings.scrolled_page != s.settings.view_id() {
+            s.settings.scrolled_page = s.settings.view_id();
+            tx.scroll_to_instant("settings-page-scroll", 0., 0.);
+            streamed = true;
+        }
         streamed |= s.settings.poll(s.source.server_mut());
         if s.settings.needs_poll(s.source.server()) {
             tx.wake_after(std::time::Duration::from_millis(250));
@@ -853,7 +906,12 @@ fn initial() -> State {
     // what they were asked for. Rune consumes its own tooling flags before
     // `extra_args` sees them, so the headless markers are read from the
     // process's arguments themselves.
-    let headless = std::env::args().any(|arg| arg == "--snap" || arg.starts_with("--tree"));
+    let headless = std::env::args().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--snap" | "--strip" | "--script" | "--video" | "--out"
+        ) || arg.starts_with("--tree")
+    });
     if screen.is_none()
         && !headless
         && let Some(experience) = s.source.server().experience()
@@ -878,8 +936,8 @@ fn initial() -> State {
         experience_view::open_servers(&mut s);
         // The stills cannot click: the remote answer and a pairing code
         // are already there to read.
-        moxen_agent_data::model::ThreadSource::read_remote(&mut s.experience.servers);
-        s.experience.servers.pair_remote();
+        s.source.server_mut().read_remote();
+        s.source.server_mut().pair_remote();
     }
     // The orchestrated run's view over a parent thread. The children it tiles
     // are the mock run's own; `--children` picks how many of them there are.
@@ -904,11 +962,25 @@ fn initial() -> State {
     }
     if screen.as_deref() == Some("queue") {
         queue::open(&mut s);
+        // Seed extra preview entries for the headless queue still when running
+        // on fixtures; live windows always show the server's real queue.
+        if s.source.server().preview() && s.source.server().queued(0).is_empty() {
+            for extra in [
+                "Then rerun the desktop checks before the release.",
+                "Finally, update the release notes with the fix.",
+            ] {
+                let _ = s.source.server_mut().send_message(
+                    0,
+                    moxen_agent_data::attachments::Prompt::from(extra),
+                    moxen_agent_data::model::Delivery::Queue,
+                );
+            }
+        }
         // The stills cannot click: the first entry's conditions editor
         // stands open, one condition drafted and one being authored.
         let key = s
-            .queue
             .source
+            .server()
             .queued(0)
             .first()
             .map(|entry| entry.key.clone())
@@ -1077,6 +1149,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .threads
         .iter()
         .find(|thread| s.selected.as_ref() == Some(&thread.id));
+    let reduced = cx.is_reduced_motion();
+    let panel_spring = if reduced {
+        rune::Spring::NONE
+    } else {
+        rune::Spring::new(0.24, 0.0)
+    };
+    let panel_fade_in: rune::Anim = if reduced {
+        rune::Anim::INSTANT
+    } else {
+        rune::Curve::tween(0.18, rune::Easing::EASE_OUT).into()
+    };
+    let panel_fade_out: rune::Anim = if reduced {
+        rune::Anim::INSTANT
+    } else {
+        rune::Curve::tween(0.11, rune::Easing::EASE_IN).into()
+    };
     let mut bar = row()
         .key("titlebar")
         .w_full()
@@ -1091,6 +1179,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             toggle_x(chrome.leading) + 28. + 12.
         })
+        .motion(panel_spring)
         .window_drag()
         .border_sides([0., 0., 1., 0.], t.line_1);
     let bar_title = if s.research_run.open {
@@ -1218,30 +1307,47 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             } else {
                 0.
             };
+        let inspector_pane = rune::el()
+            .key("inspector-pane-body")
+            .w(inspector::WIDTH)
+            .h_full()
+            .pin(Some(0.), Some(0.), None, Some(0.))
+            .motion(rune::Spring::NONE)
+            .opacity(if s.inspector.open { 1. } else { 0. })
+            .opacity_motion(if s.inspector.open {
+                panel_fade_in
+            } else {
+                panel_fade_out
+            })
+            .child(inspector::view(s, theme, h - TITLEBAR));
+        let mut inspector_slot = rune::el()
+            .key("inspector-slot")
+            .w(if s.inspector.open {
+                inspector::WIDTH
+            } else {
+                0.
+            })
+            .h_full()
+            .clip_soft(0.)
+            .motion(panel_spring)
+            .child(inspector_pane);
+        if !s.inspector.open {
+            inspector_slot = inspector_slot.inert().a11y_hidden();
+        }
         row()
             .key("thread-with-inspector")
             .grow(1.)
             .min_w(0.)
+            .motion(panel_spring)
             .child(
                 col()
                     .key("thread-slot")
                     .grow(1.)
                     .min_w(0.)
+                    .motion(panel_spring)
                     .child(thread::view(s, theme, pane_w, h - TITLEBAR)),
             )
-            .child(
-                row()
-                    .key("inspector-slot")
-                    .w(if s.inspector.open {
-                        inspector::WIDTH
-                    } else {
-                        0.
-                    })
-                    .h_full()
-                    .clip_rounded(0.)
-                    .motion(rune::Spring::new(0.14, 0.0))
-                    .child(inspector::view(s, theme, h - TITLEBAR)),
-            )
+            .child(inspector_slot)
     } else {
         match title {
             None => new_thread::view(
@@ -1252,8 +1358,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 cx.is_reduced_motion(),
             ),
             Some(thread) => {
-                // The transcript view is another worker's; here it holds the
-                // thread's place while the inspector rides beside it.
                 let mut body = row().grow(1.).min_w(0.);
                 body = body.child(
                     col()
@@ -1263,12 +1367,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .gap(12.)
                         .child(text(&thread.title).font(type_::DISPLAY).color(t.ink_1))
                         .child(
-                            text(language::desktop(
-                                "Mock thread · transcript not connected",
-                                "Hilo de muestra · transcripción sin conectar",
-                            ))
-                            .font(type_::UI)
-                            .color(t.ink_3),
+                            text(language::desktop("Loading thread…", "Cargando hilo…"))
+                                .font(type_::UI)
+                                .color(t.ink_3),
                         ),
                 );
                 if s.inspector.open {
@@ -1289,21 +1390,30 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // can act on the layout the eye sees (Cmd/Ctrl+B).
     root = root.on_layout(|s: &mut State, rect| s.window_width = rect[2]);
     if !floating {
-        // The sidebar slides: it stays in the window, inside a slot whose
-        // width runs between its own and zero, pinned to the slot's trailing
-        // edge so it travels out to the left as the slot narrows. Nothing
-        // leaves the tree, so nothing fades, and the toggle drawn after it
-        // stays on top the whole way.
-        root = root.child(
-            row()
-                .key("sidebar-slot")
-                .w(if open { SIDEBAR } else { 0. })
-                .h_full()
-                .justify_end()
-                .clip_rounded(0.)
-                .motion(rune::Spring::new(0.14, 0.0))
-                .child(sidebar::view(s, theme, chrome.leading).min_w(SIDEBAR)),
-        );
+        // The sidebar slides as a fixed-width pane pinned to the slot's right
+        // edge (`pin(None, Some(0), Some(0), Some(0))`), clipped by the slot's
+        // animating width — matching `rune-kit::SplitView`'s dock pattern so
+        // the sidebar never squishes or reflows its rows while opening/closing.
+        let sidebar_pane = rune::el()
+            .key("sidebar-pane-body")
+            .w(SIDEBAR)
+            .h_full()
+            .pin(None, Some(0.), Some(0.), Some(0.))
+            .motion(panel_spring)
+            .opacity(if open { 1. } else { 0. })
+            .opacity_motion(if open { panel_fade_in } else { panel_fade_out })
+            .child(sidebar::view(s, theme, chrome.leading));
+        let mut sidebar_slot = rune::el()
+            .key("sidebar-slot")
+            .w(if open { SIDEBAR } else { 0. })
+            .h_full()
+            .clip_soft(0.)
+            .motion(panel_spring)
+            .child(sidebar_pane);
+        if !open {
+            sidebar_slot = sidebar_slot.inert().a11y_hidden();
+        }
+        root = root.child(sidebar_slot);
     }
     // Keyed, so the column stays the same element when the sidebar before it
     // comes or goes, instead of a new one fading in over the old.
@@ -1313,6 +1423,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .grow(1.)
             .min_w(0.)
             .h_full()
+            .motion(panel_spring)
             .child(bar)
             // Switching screens swaps the content at once: the screen being
             // left never lingers, fading, over the one being opened.
@@ -1377,7 +1488,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(experience_view::servers::view(s, theme, w, h));
     }
     if s.palette.open {
-        root = root.child(s.palette.view(s.source.server(), theme, w, h));
+        root = root.child(s.palette.view(s, theme, w, h));
+    }
+    if s.rename_thread.is_some() {
+        root = root.child(palette::rename_view(s, theme, w, h));
     }
     if let Some(modal) = thread::usage_limit::continue_modal_view(s, theme) {
         root = root.child(modal);
@@ -1502,8 +1616,9 @@ fn main() {
         ],
         poll: Some(poll),
         on_key: Some(key),
-        ..AppSpec::new("Moxen Agent — Mock", (1440., 900.), initial, view)
-    });
+        ..AppSpec::new("Moxen Agent", (1440., 900.), initial, view)
+    })
+    .on_key_capture(global_shortcut);
     // The connection answers on its own thread; without a wake an idle
     // window drew what it brought only once the pointer moved.
     let handle = app.handle();

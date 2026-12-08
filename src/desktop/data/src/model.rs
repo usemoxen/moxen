@@ -1,5 +1,5 @@
 pub use crate::catalog::{CatalogState, Selection};
-pub use crate::git::{Git, Patch, TurnDiff};
+pub use crate::git::{Git, Patch, ProjectGit, TurnDiff};
 pub use crate::research::{
     AgentRef, AgentState, PickerRow, PickerState, ResearchProposal, ResearchRole, ResearchSize,
     RoleModel, RunAgent, RunPhase, RunSummary,
@@ -637,6 +637,10 @@ pub struct NewThread {
     /// `None` leaves it to the server's setting.
     pub runtime_mode: Option<String>,
     pub interaction_mode: String,
+    /// `"local"` or `"worktree"`; `None` leaves it to the server's default.
+    pub env_mode: Option<String>,
+    /// Base branch for a new worktree, or checkout branch for local mode.
+    pub branch: Option<String>,
     /// The model picked for it; `None` starts it on the project's model, or
     /// the server's default.
     pub model: Option<Selection>,
@@ -894,6 +898,10 @@ pub trait ThreadSource {
     fn thread_at_uuid(&self, _uuid: &str) -> Option<ThreadId> {
         None
     }
+    /// The complete subscribed thread snapshot, for a full Markdown export.
+    fn thread_envelope(&self, _: ThreadId) -> Option<std::sync::Arc<serde_json::Value>> {
+        None
+    }
     fn edit_queued(&mut self, id: ThreadId, key: &str, edit: QueueEdit);
     /// Stops the running turn so the waiting message goes next.
     fn send_queued_now(&mut self, id: ThreadId, key: &str) -> Option<Reply>;
@@ -913,6 +921,19 @@ pub trait ThreadSource {
     fn stop_background(&mut self, _: ThreadId, _task: &str) {}
     fn cancel_task(&mut self, _: ThreadId, _notify_parent: bool) {}
     fn list_threads(&self) -> Vec<Thread>;
+    /// The transcript with the server ids that scrolling and exports need.
+    fn transcript(&self, id: ThreadId) -> std::sync::Arc<Vec<crate::transcript::Row>> {
+        std::sync::Arc::new(
+            self.messages(id)
+                .iter()
+                .enumerate()
+                .map(|(index, message)| crate::transcript::Row {
+                    key: format!("row-{index}"),
+                    message: message.clone(),
+                })
+                .collect(),
+        )
+    }
     fn messages(&self, id: ThreadId) -> std::sync::Arc<Vec<Message>>;
     /// What the Git tab shows for a thread: its checkout, branches, history,
     /// and the pull request with its CI.
@@ -1012,6 +1033,10 @@ pub trait ThreadSource {
         None
     }
     fn read_image(&mut self, _: &Picture) {}
+    /// Clear a failed image read and request it again from the server.
+    fn retry_image(&mut self, picture: &Picture) {
+        self.read_image(picture);
+    }
     fn image(&self, _: &Picture) -> Option<Result<Arc<Image>, String>> {
         None
     }
@@ -1029,6 +1054,13 @@ pub trait ThreadSource {
     fn projects(&self) -> Vec<Project> {
         vec![]
     }
+    /// Git repository status and branch list for a registered project.
+    /// `None` while the project has not been queried yet.
+    fn project_git(&self, _project_id: &str) -> Option<ProjectGit> {
+        None
+    }
+    /// Ask the server for a project's git repository status and branches.
+    fn read_project_git(&mut self, _project_id: &str) {}
     /// The connection generation the search answer belongs to: the palette
     /// re-issues its query when it changes, so a reconnect never leaves a
     /// stale error or empty result.

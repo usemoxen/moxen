@@ -184,6 +184,8 @@ pub struct State {
     pub dismissed_usage_limit: HashMap<ThreadId, String>,
     /// Open "Continue in a new thread" modal (provider, model, effort picker).
     pub continue_modal: Option<crate::thread::usage_limit::ContinueModal>,
+    /// A thread title being edited from the command palette.
+    pub rename_thread: Option<(ThreadId, TextEdit)>,
     /// Delegated thread awaiting confirmation on whether to notify its parent
     /// when cancelling a scheduled continuation.
     pub cancel_continue_confirm: Option<ThreadId>,
@@ -216,11 +218,19 @@ pub struct State {
     pub filter_anchor: [f32; 4],
     pub selected: Option<String>,
     pub picker: Option<Picker>,
+    /// Filter query for the open sentence chip's menu (project or branch search).
+    pub picker_query: TextEdit,
     /// The row the open sentence chip's menu has its cursor on.
     pub menu_cursor: usize,
-    pub project: usize,
+    pub project: Option<usize>,
+    /// True once the user explicitly picked a project (or "no project"), so a
+    /// live snapshot arriving later never overrides their choice.
+    pub project_chosen: bool,
     pub machine: usize,
     pub environment: usize,
+    /// Explicit base/checkout branch picked in the environment menu (`None`
+    /// uses the project's current branch).
+    pub branch: Option<String>,
     /// The backdrop scene a `--scene` asks for, whatever model is chosen.
     pub backdrop: Option<moxen_backdrops::SceneId>,
     pub greeting: &'static str,
@@ -289,13 +299,14 @@ impl State {
             Screen::Picker(kind) => pickers.open(kind),
             Screen::Slash => pickers.draft(&arg_value("--draft").unwrap_or_else(|| "/".into())),
             Screen::Palette => {
-                palette.show(source.server_mut());
+                palette.show(None, source.server_mut());
                 if let Some(query) = arg_value("--query") {
                     palette.typed(&query, source.server_mut());
                 }
             }
             Screen::Work | Screen::Thread => {}
         }
+        let initial_project = (!source.snapshot().projects.is_empty()).then_some(0);
         let mut s = Self {
             source,
             settings: crate::settings::Ui::default(),
@@ -332,6 +343,7 @@ impl State {
             viewer: None,
             dismissed_usage_limit: HashMap::new(),
             continue_modal: None,
+            rename_thread: None,
             cancel_continue_confirm: None,
             message: None,
             sidebar_open: None,
@@ -346,10 +358,13 @@ impl State {
             filter_provider: None,
             selected: None,
             picker: None,
+            picker_query: TextEdit::default(),
             menu_cursor: 0,
-            project: 0,
+            project: initial_project,
+            project_chosen: false,
             machine: 0,
             environment: 0,
+            branch: None,
             backdrop: None,
             notice: None,
             filter_open: false,
@@ -430,12 +445,55 @@ impl State {
 
     pub fn pick(&mut self, picker: Picker, i: usize, tx: &mut Tx) {
         match picker {
-            Picker::Project => self.project = i,
+            Picker::Project => {
+                let count = self.source.snapshot().projects.len();
+                let next = (i < count).then_some(i);
+                if next != self.project {
+                    self.branch = None;
+                }
+                self.project = next;
+                self.project_chosen = true;
+                self.ensure_project_git();
+            }
             Picker::Machine => self.machine = i,
             Picker::Environment => self.environment = i,
         }
         self.picker = None;
+        self.picker_query = TextEdit::default();
         tx.focus(picker.key(), true);
+    }
+
+    pub fn pick_branch(&mut self, branch: String, tx: &mut Tx) {
+        self.branch = Some(branch);
+        self.picker = None;
+        self.picker_query = TextEdit::default();
+        tx.focus(Picker::Environment.key(), true);
+    }
+
+    /// Ask the server for the selected project's git repository status and
+    /// branches if it hasn't been read yet.
+    pub fn ensure_project_git(&mut self) {
+        let project = self
+            .project
+            .and_then(|i| self.source.snapshot().projects.get(i))
+            .filter(|p| p.is_git_repo.is_none() && !p.id.is_empty())
+            .map(|p| p.id.clone());
+        if let Some(id) = project {
+            self.source.server_mut().read_project_git(&id);
+        }
+    }
+
+    /// Force-refresh the selected project's branch list (e.g. when opening the
+    /// environment/branch picker so newly created branches appear immediately).
+    pub fn refresh_project_git(&mut self) {
+        let project = self
+            .project
+            .and_then(|i| self.source.snapshot().projects.get(i))
+            .filter(|p| !p.id.is_empty())
+            .map(|p| p.id.clone());
+        if let Some(id) = project {
+            self.source.server_mut().read_project_git(&id);
+        }
     }
 
     /// Where the open sentence chip's menu cursor is, for popover's Nav.
@@ -449,7 +507,13 @@ impl State {
 
     pub fn toggle_picker(&mut self, picker: Picker) {
         self.picker = (self.picker != Some(picker)).then_some(picker);
+        self.picker_query = TextEdit::default();
         self.menu_cursor = 0;
+        if self.picker == Some(Picker::Environment) {
+            self.refresh_project_git();
+        } else if self.picker == Some(Picker::Project) {
+            self.ensure_project_git();
+        }
     }
 
     /// Settle a sidebar row's thread (and what it delegated), or bring it
@@ -630,6 +694,7 @@ impl State {
         self.picker = None;
         self.selected = Some(id.into());
         self.open = open;
+        self.palette.follow(open);
         self.screen = Screen::Thread;
         self.stream = None;
         // The composer shows this thread's own mode, model, effort and
@@ -646,6 +711,7 @@ impl State {
         self.switch_draft_to(DraftKey::Thread(id));
         self.picker = None;
         self.open = Some(id);
+        self.palette.follow(Some(id));
         self.screen = Screen::Thread;
         self.stream = None;
         self.selected = self.source.row_of(id);
@@ -844,6 +910,7 @@ impl State {
         self.switch_draft_to(DraftKey::NewThread);
         self.selected = None;
         self.open = None;
+        self.palette.follow(None);
         self.screen = Screen::Work;
         self.stream = None;
         self.picker = None;
@@ -1063,12 +1130,39 @@ impl State {
     /// row instead of the composer, so every role of a run chooses from the
     /// same list of every model Moxen offers.
     pub fn choose_model(&mut self, instance: &str, model: &str) {
+        // A settings row's picker writes the row's settings, not the
+        // composer's choice.
+        if let Some(target) = self.pickers.target.clone() {
+            let mut writes = vec![];
+            if let Some(key) = &target.provider_key {
+                writes.push((key.clone(), instance.to_string()));
+            }
+            writes.push((target.model_key.clone(), model.to_string()));
+            self.pickers.close();
+            self.settings.queue_writes(self.source.server_mut(), writes);
+            return;
+        }
         let label = self.pickers.model_label(instance, model);
         if self.research_run.card.set_model(instance, model, &label) {
             self.pickers.close();
             return;
         }
         self.pickers.choose_model(instance, model);
+    }
+
+    /// An effort picked in the model picker's footer: the composer keeps it
+    /// on its choice; a settings row writes it to its effort setting.
+    pub fn pick_effort(&mut self, knob: &str, value: &str) {
+        self.pickers.set_effort(knob, value);
+        if let Some(key) = self
+            .pickers
+            .target
+            .as_ref()
+            .and_then(|target| target.effort_key.clone())
+        {
+            self.settings
+                .queue_writes(self.source.server_mut(), vec![(key, value.to_string())]);
+        }
     }
 
     pub fn send(&mut self, _: &mut Tx) {
@@ -1079,14 +1173,26 @@ impl State {
             return;
         }
         let snap = self.source.snapshot();
-        let project = snap
-            .projects
-            .get(self.project)
-            .map(|project| project.name.clone());
+        let project_idx = self.project.filter(|&i| i < snap.projects.len());
+        let project_entry = project_idx.and_then(|i| snap.projects.get(i));
+        let project = project_entry.map(|project| project.name.clone());
+        let is_git_repo = project_entry.is_some_and(|p| p.is_git_repo == Some(true));
+        let worktree = is_git_repo && self.environment == 0;
+        let branch = if is_git_repo {
+            self.branch.clone()
+        } else {
+            None
+        };
         let draft = Draft {
-            project: self.project,
+            project: project_idx,
             machine: snap.machines.get(self.machine).cloned().unwrap_or_default(),
-            environment: environments()[self.environment].clone(),
+            environment: if is_git_repo {
+                environments()[self.environment].clone()
+            } else {
+                String::new()
+            },
+            worktree,
+            branch,
             mode: if self.pickers.mode_id() == "research" {
                 format!(
                     "{} · {}",

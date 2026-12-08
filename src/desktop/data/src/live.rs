@@ -18,8 +18,8 @@ use crate::{
         Answer, Ask, CardState, CatalogState, Connection, ContextData, Decision, Delivery,
         Embeddings, HarnessRun, Hold, LimitsData, ManagedSkill, MemoryDraft, MemoryEntry,
         MemoryList, MemorySearch, MergeStrategy, Message, NewRequest, NewThread, Permission,
-        Problem, Project, ProtectionData, QueueEdit, QueueMove, Queued, RemoteState, Reply,
-        ResearchProposal, ResearchSize, RunSummary, SearchResults, SearchState, Selection,
+        Problem, Project, ProjectGit, ProtectionData, QueueEdit, QueueMove, Queued, RemoteState,
+        Reply, ResearchProposal, ResearchSize, RunSummary, SearchResults, SearchState, Selection,
         SettingsNotice, SideAnswer, Snapshot, SnapshotUsage, StatsRange, StatsState, Status,
         Thread, ThreadAction, ThreadId, ThreadSource, UpdateState, UsageLimitNotice,
     },
@@ -527,6 +527,8 @@ struct Transcript {
     live: transcript::LiveStreams,
     /// `rows` as the window reads them, rebuilt when they change.
     messages: Option<Arc<Vec<Message>>>,
+    /// The subscribed thread's complete snapshot, retained for export.
+    envelope: Option<Arc<Value>>,
     revert: HashMap<String, usize>,
     usage_reset: Option<i64>,
     usage_limit: Option<LimitHit>,
@@ -570,6 +572,8 @@ struct State {
     arranged: Arranged,
     projects: Vec<Project>,
     project_roots: HashMap<String, String>,
+    project_git: HashMap<String, ProjectGit>,
+    project_git_reading: HashSet<String>,
     skills: HashMap<(String, String), SkillRead>,
     images: HashMap<Picture, Option<Result<Arc<Image>, String>>>,
     improvements: VecDeque<(Improvement, Option<String>)>,
@@ -1352,6 +1356,11 @@ impl ServerSource {
     /// Runs one connection to the server on its own thread: handshake,
     /// shell subscription, then each snapshot until the server hangs up.
     fn start(&self) {
+        if let ClientTarget::Desktop(Err(error)) = &self.target {
+            let failed = Connection::failed(error.code.clone(), error.message.clone());
+            self.shared.update(|state| state.connection = Some(failed));
+            return;
+        }
         self.shared
             .update(|state| state.connection = Some(Connection::Connecting));
         let shared = self.shared.clone();
@@ -1436,6 +1445,12 @@ fn session(target: ClientTarget, shared: &Arc<Shared>) -> Result<(), WireError> 
 fn end_session(state: &mut State) {
     state.wire = None;
     state.wire_epoch += 1;
+    // A pending or failed image read belongs to the dropped connection. Keep
+    // successful reads, and let the renderer re-request pending/failed ones
+    // after reconnecting.
+    state
+        .images
+        .retain(|_, result| matches!(result, Some(Ok(_))));
     // Ends the thread, research and role watchers, whose answers belong to this connection.
     state.watch += 1;
     state.research_token += 1;
@@ -1727,6 +1742,7 @@ fn watch(shared: &Arc<Shared>, wire: &Wire, id: ThreadId, uuid: &str, token: u64
             let entry = state.transcripts.entry(id).or_default();
             if frame["kind"] == "snapshot" {
                 let thread = &frame["snapshot"]["thread"];
+                entry.envelope = Some(Arc::new(thread.clone()));
                 entry.rows = entry.live.apply_snapshot(thread);
                 entry.revert = revert_targets(thread);
                 entry.usage_limit = usage_limit_of(thread);
@@ -2210,6 +2226,16 @@ impl ThreadSource for ServerSource {
             })
             .collect()
     }
+    fn transcript(&self, id: ThreadId) -> Arc<Vec<Row>> {
+        self.shared
+            .state
+            .lock()
+            .expect("live state")
+            .transcripts
+            .get(&id)
+            .map(|transcript| Arc::new(transcript.rows.clone()))
+            .unwrap_or_default()
+    }
     // Sending and the inspector arrive with their own issues; a real thread
     // shows none of them yet.
     fn messages(&self, id: ThreadId) -> Arc<Vec<Message>> {
@@ -2317,6 +2343,15 @@ impl ThreadSource for ServerSource {
             .ids
             .get(uuid)
             .cloned()
+    }
+    fn thread_envelope(&self, id: ThreadId) -> Option<Arc<Value>> {
+        self.shared
+            .state
+            .lock()
+            .expect("live state")
+            .transcripts
+            .get(&id)
+            .and_then(|transcript| transcript.envelope.clone())
     }
     fn edit_queued(&mut self, id: ThreadId, key: &str, edit: QueueEdit) {
         let Some((uuid, steps)) = ({
@@ -2842,16 +2877,32 @@ impl ThreadSource for ServerSource {
             request
         };
         let picture = picture.clone();
+        let requested = picture.clone();
         let shared = self.shared.clone();
-        with_wire(&self.shared, move |wire| {
+        if !with_wire(&self.shared, move |wire| {
             let result = wire
                 .query(request.0, request.1)
                 .map_err(|e| e.message)
                 .and_then(|value| attachments::decode(&value));
             shared.update(|state| {
-                state.images.insert(picture, Some(result));
+                state.images.insert(requested, Some(result));
             });
-        });
+        }) {
+            // A lost race with a reconnect must not leave this picture loading
+            // forever with no request on the new connection.
+            self.shared.update(|state| {
+                state.images.remove(&picture);
+            });
+        }
+    }
+    fn retry_image(&mut self, picture: &Picture) {
+        {
+            let mut state = self.shared.state.lock().expect("live state");
+            if matches!(state.images.get(picture), Some(Some(Err(_)))) {
+                state.images.remove(picture);
+            }
+        }
+        self.read_image(picture);
     }
     fn image(&self, picture: &Picture) -> Option<Result<Arc<Image>, String>> {
         self.shared
@@ -2938,6 +2989,41 @@ impl ThreadSource for ServerSource {
     fn projects(&self) -> Vec<Project> {
         let state = self.shared.state.lock().expect("live state");
         state.projects.clone()
+    }
+    fn project_git(&self, project_id: &str) -> Option<ProjectGit> {
+        let state = self.shared.state.lock().expect("live state");
+        state.project_git.get(project_id).cloned()
+    }
+    fn read_project_git(&mut self, project_id: &str) {
+        if project_id.is_empty() {
+            return;
+        }
+        let should_fetch = {
+            let mut state = self.shared.state.lock().expect("live state");
+            if state.wire.is_none() || state.project_git_reading.contains(project_id) {
+                false
+            } else {
+                state.project_git_reading.insert(project_id.to_string());
+                true
+            }
+        };
+        if !should_fetch {
+            return;
+        }
+        let id = project_id.to_string();
+        let shared = self.shared.clone();
+        if !with_wire(&self.shared, move |wire| {
+            let result = wire.query("project.git", json!({ "projectId": id }));
+            shared.update(|state| {
+                state.project_git_reading.remove(&id);
+                if let Ok(value) = result {
+                    state.project_git.insert(id, ProjectGit::from_json(&value));
+                }
+            });
+        }) {
+            let mut state = self.shared.state.lock().expect("live state");
+            state.project_git_reading.remove(project_id);
+        }
     }
     fn wire_epoch(&self) -> u64 {
         self.shared.state.lock().expect("live state").wire_epoch
@@ -3071,6 +3157,12 @@ impl ThreadSource for ServerSource {
             }
             if let Some(mode) = &draft.runtime_mode {
                 create["runtimeMode"] = mode.clone().into();
+            }
+            if let Some(env_mode) = &draft.env_mode {
+                create["envMode"] = env_mode.clone().into();
+            }
+            if let Some(branch) = &draft.branch {
+                create["branch"] = branch.clone().into();
             }
             let created = wire
                 .dispatch("thread.create", create)
@@ -6565,12 +6657,14 @@ mod tests {
         let seen = server.commands.clone();
         let subscriptions = server.subscriptions.clone();
         let seen_queries = server.queries.clone();
+        let hold_images = server.hold_images.clone();
         let remote_enabled = Arc::new(std::sync::atomic::AtomicBool::new(true));
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let stream = stream.expect("accept");
                 let seen = seen.clone();
                 let seen_queries = seen_queries.clone();
+                let hold_images = hold_images.clone();
                 let remote_enabled = remote_enabled.clone();
                 let subscriptions = subscriptions.clone();
                 std::thread::spawn(move || {
@@ -6759,6 +6853,10 @@ mod tests {
                                     }
                                     Some("attachment.read" | "image.read") => {
                                         seen.lock().unwrap().push(params.clone());
+                                        while hold_images.load(std::sync::atomic::Ordering::SeqCst)
+                                        {
+                                            std::thread::yield_now();
+                                        }
                                         json!({"mimeType":"image/png","dataUrl":attachments::SAMPLE})
                                     }
                                     Some("thread.delegation") => {
@@ -7216,11 +7314,24 @@ mod tests {
     /// What the fake server saw: commands and queries in order, and every
     /// subscription's exact params.
     #[cfg(unix)]
-    #[derive(Default)]
     struct FakeServer {
         commands: Recorded,
         queries: Recorded,
         subscriptions: Recorded,
+        /// Held only by the reconnect test, which releases responses explicitly.
+        hold_images: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[cfg(unix)]
+    impl Default for FakeServer {
+        fn default() -> Self {
+            Self {
+                commands: Recorded::default(),
+                queries: Recorded::default(),
+                subscriptions: Recorded::default(),
+                hold_images: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -7479,6 +7590,8 @@ mod tests {
             prompt: "first draft".into(),
             runtime_mode: None,
             interaction_mode: "default".into(),
+            env_mode: None,
+            branch: None,
             model: None,
         });
         wait_for("the first thread in a separate workspace", || {
@@ -7591,6 +7704,55 @@ mod tests {
         assert!(state.answered.is_empty());
         assert!(state.actions.is_empty());
         assert!(!state.asking_side_question);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_image_pending_during_a_reconnect_is_requested_on_the_new_wire() {
+        let mut source = settings_source();
+        let dir =
+            std::env::temp_dir().join(format!("moxen-image-reconnect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temporary image test directory");
+        let server = fake_server(dir.join("s.sock"));
+        server
+            .hold_images
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let hold = server.hold_images.clone();
+        let queries = server.commands.clone();
+        let (wire, _) =
+            Wire::connect(dir.join("s.sock").to_str().expect("socket path")).expect("connect");
+        source
+            .shared
+            .update(|state| state.wire = Some(Arc::new(wire)));
+        source.shared.update(|state| {
+            state.apply(&json!({
+                "projects": [{"id": "p", "title": "moxen", "workspaceRoot": "/fake/project"}],
+                "threads": [{"id": "t1", "projectId": "p", "title": "Images"}],
+            }));
+        });
+        let reply = Picture::Reply {
+            thread: 0,
+            path: "screenshot.png".into(),
+        };
+        source.read_image(&reply);
+        queried(&queries, "image.read");
+        assert_eq!(source.image(&reply), None, "the response is still held");
+        // The old request is still open when its connection goes away.
+        source.shared.update(end_session);
+        let (wire, _) =
+            Wire::connect(dir.join("s.sock").to_str().expect("socket path")).expect("reconnect");
+        source.shared.update(|state| {
+            state.wire = Some(Arc::new(wire));
+        });
+        assert_eq!(source.image(&reply), None, "the old pending read is gone");
+        source.read_image(&reply);
+        hold.store(false, std::sync::atomic::Ordering::SeqCst);
+        wait_for("the image on the new connection", || {
+            source.image(&reply).is_some()
+        });
+        source.image(&reply).unwrap().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -7899,6 +8061,8 @@ mod tests {
             prompt: "build it\nplease".into(),
             runtime_mode: Some("auto".into()),
             interaction_mode: "research".into(),
+            env_mode: None,
+            branch: None,
             model: None,
         });
         let create = sent(7);
@@ -7938,6 +8102,8 @@ mod tests {
             prompt: "again".into(),
             runtime_mode: None,
             interaction_mode: "default".into(),
+            env_mode: None,
+            branch: None,
             model: Some(max.clone()),
         });
         let create = sent(10);
@@ -8413,6 +8579,8 @@ mod tests {
             prompt: with("", "orchestrate"),
             runtime_mode: None,
             interaction_mode: "default".into(),
+            env_mode: None,
+            branch: None,
             model: Some(model),
         });
         expect(
@@ -8996,6 +9164,29 @@ mod tests {
                 "scheduleReason": "usage-reset",
             })
         );
+        std::fs::remove_dir_all(&dir).expect("remove test socket");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_followed_thread_retains_the_envelope_for_a_full_export() {
+        let dir = std::env::temp_dir().join(format!("moxen-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("s.sock");
+        let _ = std::fs::remove_file(&path);
+        let _server = fake_server(path.clone());
+        let mut source = ServerSource::connect(path.to_string_lossy().into_owned());
+        wait_for("the thread list", || !source.list_threads().is_empty());
+        source.focus(0);
+        wait_for("the export envelope", || {
+            source.thread_envelope(0).is_some()
+        });
+        let envelope = source.thread_envelope(0).expect("subscribed snapshot");
+        let transcript = crate::export::Transcript::from_envelope(&envelope);
+        let markdown = crate::export::export_markdown(&transcript, &Default::default());
+        assert!(markdown.contains("Pending first"));
+        assert!(markdown.contains("context: 663000/1000000 tokens"));
+        assert!(markdown.contains("src/a.rs"));
         std::fs::remove_dir_all(&dir).expect("remove test socket");
     }
 
