@@ -8,7 +8,7 @@ import type { InlineAttachmentUpload } from "../../../core/attachments.js";
 import type { ClientApi } from "../../../server/api.js";
 import type { CommandOf } from "../../../server/protocol.js";
 import type { PickerName } from "../../features/pickers/pickerTypes.js";
-import { promptWithPaths, type PathAttachment } from "../../model/pathattachments.js";
+import { mediaPaths, promptWithPaths, type PathAttachment } from "../../model/pathattachments.js";
 import { threadTitle } from "../utils.js";
 
 /** The composer draft key while drafting a new thread — never the last open thread's id. */
@@ -166,7 +166,8 @@ export function useThreadCreation(params: {
     writePending(draftKey, []);
     clearPaths?.(draftKey);
     const parsed = extractMentions(trimmed);
-    void buildAttachments(parsed.paths, cwd ?? process.cwd(), prepareImage).then((built) => {
+    // Recordings and videos picked with + attach go out as attachments too.
+    void buildAttachments([...parsed.paths, ...mediaPaths(pathsSnapshot ?? [])], cwd ?? process.cwd(), prepareImage).then((built) => {
       if (built.error !== null) {
         setError(built.error.slice(0, 120));
         restoreUnsentDraft(draftKey, trimmed);

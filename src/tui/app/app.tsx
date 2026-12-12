@@ -152,7 +152,7 @@ import { ImagePreviewLayer } from "../features/timeline/imagepreview.js";
 import { closeImageViewer, ImageViewer, ImageViewerDim, useImageViewer } from "../features/timeline/imageviewer.js";
 import { openImageExternally } from "../model/imageopen.js";
 import { shrinkImage } from "../model/imageshrink.js";
-import { promptWithPaths } from "../model/pathattachments.js";
+import { mediaPaths, promptWithPaths } from "../model/pathattachments.js";
 import { useFileAttachments } from "../features/composer/useFileAttachments.js";
 import { useTerminalVisible } from "../hooks/useTerminalVisible.js";
 import { useContextBreakdown, usePlanUsage, useSidePanel, useUsageProtection } from "../features/sidepanel/useSidePanel.js";
@@ -970,11 +970,13 @@ export function App({
     // why, except a hung switch, which names itself here. A dropped scheduled
     // or queued send says its schedule went with it, so the retry is a choice.
     void interaction.gateSend(() => {
-      if (parsed.paths.length === 0 && pendingAttachments.length === 0) {
+      // Recordings and videos picked with + attach go out as attachments too.
+      const media = [...parsed.paths, ...mediaPaths(attachedPaths)];
+      if (media.length === 0 && pendingAttachments.length === 0) {
         delivered(dispatchTurn(promptWithPaths(trimmed, attachedPaths), [], busyDelivery, scheduledFor, queue), restoreUnsent, busyDelivery, scheduledFor);
         return;
       }
-      void buildAttachments(parsed.paths, cwd ?? process.cwd(), (name, mimeType, bytes) =>
+      void buildAttachments(media, cwd ?? process.cwd(), (name, mimeType, bytes) =>
         shrinkForAttach(name, mimeType, bytes, pendingAttachments.length + parsed.paths.length > IMAGE_LIMITS.manyImages),
       ).then((built) => {
         if (built.error !== null) {

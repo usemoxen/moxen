@@ -65,7 +65,7 @@ high detail. The original image stays unchanged, and smaller images keep the
 model's default detail.
 
 Audio recordings (wav, mp3, m4a, webm, ogg; 50 MB encoded each) attach like
-images, with `@path` in the TUI or the file picker on the desktop, for models
+images, with + attach or `@path` in the TUI or the file picker on the desktop, for models
 that hear them, such as GPT-6.3 Astra. Moxen Harness sends them as
 `input_audio`: Sign in with ChatGPT when ChatGPT's model list says the model
 takes audio, and API-key profiles with `apiFormat: "responses"` when the model's

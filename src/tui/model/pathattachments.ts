@@ -5,6 +5,8 @@
  */
 import path from "node:path";
 
+import { audioMimeForPath, videoMimeForPath } from "../../core/attachments.js";
+
 export type PathKind = "file" | "folder";
 
 export interface PathAttachment {
@@ -16,6 +18,15 @@ export interface PathAttachment {
    * gutters: unique among the draft's attachments, since the message is put together by it.
    */
   label: string;
+}
+
+/**
+ * The picked files that also go out as attachments: recordings and videos,
+ * which the agent cannot read off the disk with its file tools. Their chips
+ * stay in the prompt too, so the agent knows where each came from.
+ */
+export function mediaPaths(items: readonly PathAttachment[]): string[] {
+  return items.filter((item) => item.kind === "file" && (audioMimeForPath(item.path) !== null || videoMimeForPath(item.path) !== null)).map((item) => item.path);
 }
 
 /** A path as a person would write it in a prompt: quoted when a space or a quote would otherwise split or end it. */

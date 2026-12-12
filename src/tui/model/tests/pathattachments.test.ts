@@ -4,7 +4,20 @@ import { describe, expect, it } from "vitest";
 
 import { tempDir } from "../../../core/testing/tmp.js";
 import { attachmentsFromPaths, parsePickerOutput, pickerCommand, WINDOWS_FOLDER_PLACEHOLDER } from "../filepicker.js";
-import { addPaths, pathLabel, promptWithPaths, quotePath } from "../pathattachments.js";
+import { addPaths, mediaPaths, pathLabel, promptWithPaths, quotePath } from "../pathattachments.js";
+
+describe("picked recordings and videos", () => {
+  it("also go out as attachments, while images, other files and folders stay paths the agent reads", () => {
+    const items = [
+      { path: "/m/call.MP3", kind: "file" as const, label: " 📄 call.MP3 " },
+      { path: "/m/demo.mov", kind: "file" as const, label: " 📄 demo.mov " },
+      { path: "/m/shot.png", kind: "file" as const, label: " 📄 shot.png " },
+      { path: "/m/notes.md", kind: "file" as const, label: " 📄 notes.md " },
+      { path: "/m/clips.mp4", kind: "folder" as const, label: " 📁 clips.mp4 " },
+    ];
+    expect(mediaPaths(items)).toEqual(["/m/call.MP3", "/m/demo.mov"]);
+  });
+});
 
 describe("paths in the prompt", () => {
   it("quotes a path with a space or a quote and leaves a plain one alone", () => {
