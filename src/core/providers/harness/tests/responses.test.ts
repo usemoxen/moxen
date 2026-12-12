@@ -197,12 +197,6 @@ describe("persistent reasoning on the wire", () => {
     expect(replayed).toEqual([deadline, { role: "assistant", content: "Working." }]);
   });
 
-  it("keeps side requests off the deadline: persistent reads as max for them", async () => {
-    const { fixedEffort } = await import("../persistent.js");
-    expect(fixedEffort("persistent")).toBe("max");
-    expect(fixedEffort("high")).toBe("high");
-    expect(fixedEffort(undefined)).toBeUndefined();
-  });
 });
 
 describe("responsesRequestBody", () => {

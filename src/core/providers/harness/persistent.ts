@@ -28,10 +28,24 @@ export function isPersistentEffort(effort: string | undefined): boolean {
   return effort === PERSISTENT_EFFORT;
 }
 
+/** Effort levels from least to most reasoning; anything else sorts after them in the order it came. */
+const EFFORT_ORDER = ["none", "off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 /**
- * The effort for a request that must not start a deadline of its own (a side
- * question, a title): persistent reads as `max`, anything else as it is.
+ * The least reasoning a model offers, for a quick side request (a `/btw`):
+ * no thinking when it can go without, else its lowest level; undefined when
+ * it lists no levels, so the server decides.
  */
-export function fixedEffort(effort: string | undefined): string | undefined {
-  return isPersistentEffort(effort) ? "max" : effort;
+export function lowestEffort(efforts: readonly string[] | undefined): string | undefined {
+  const fixed = (efforts ?? []).filter((effort) => !isPersistentEffort(effort));
+  const rank = (effort: string): number => {
+    const at = EFFORT_ORDER.indexOf(effort);
+    return at === -1 ? EFFORT_ORDER.length : at;
+  };
+  return [...fixed].sort((a, b) => rank(a) - rank(b))[0];
+}
+
+/** The levels a delegated subagent can be given: every fixed one; a deadline belongs to the turn that set it. */
+export function subagentEfforts(efforts: readonly string[] | undefined): string[] {
+  return (efforts ?? []).filter((effort) => !isPersistentEffort(effort));
 }

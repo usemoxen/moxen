@@ -96,9 +96,12 @@ fixed effort: it sets OpenAI's 24-hour deadline and offers the hosted `clock`
 tool, on every request of the turn, and the model manages its own time across
 attempts. The deadline, time reminders and clock reads OpenAI returns are sent
 back in order with the rest of the conversation. A turn whose deadline passes
-ends as completed, with a line saying so after what the model wrote. Side
-questions and subagents run at `max` instead, so they never start a deadline of
-their own. Moxen sets no timeout on the stream, but a proxy between Moxen and
+ends as completed, with a line saying so after what the model wrote. Neither
+side questions nor subagents ever take the thread's effort: a `/btw` runs at the
+least the model offers (no thinking where it can go without), and a subagent at
+the level the model that starts it picks from the model's fixed ones, or the
+server's default when it picks none, so neither starts a deadline of its own.
+Moxen sets no timeout on the stream, but a proxy between Moxen and
 OpenAI may still close one that goes quiet for long.
 
 Grok (SuperGrok) models run through OpenCode; there is no native Grok driver.

@@ -328,3 +328,33 @@ describe("subagents beside each other and in the background", () => {
     expect(events.filter((event) => event.type === "background.wake-up")).toMatchObject([{ prompt: expect.stringContaining("Found it in a.ts.") }]);
   });
 });
+
+describe("a subagent's effort", () => {
+  it("is the caller's choice among the model's fixed levels, never the parent's deadline, and the server's default when left out", async () => {
+    config.profiles[0]!.models[0] = { id: "m", efforts: ["low", "high", "persistent"] } as never;
+    try {
+      const { driver, requests } = driverWith([
+        call("p1", "subagent", { description: "quick look", prompt: "Look.", effort: "low" }),
+        say("Looked."),
+        call("p2", "subagent", { description: "default", prompt: "Look again." }),
+        say("Looked again."),
+        call("p3", "subagent", { description: "sneaky", prompt: "Take all day.", effort: "persistent" }),
+        say("Done fast."),
+        say("All done."),
+      ]);
+      await run(driver.startSession({ threadId: "t1", workingDirectory: work, modelSelection: { ...selection, options: [{ id: "effort", value: "persistent" }] } }));
+      const { turnId } = await run(driver.sendTurn({ threadId: "t1", prompt: "survey" }));
+      await driver.awaitTurn("t1", turnId);
+      const tool = requests[0]!.tools.find((definition) => definition.name === "subagent")!;
+      expect((tool.parameters.properties as Record<string, { enum?: string[] }>).effort?.enum).toEqual(["low", "high"]);
+      const nested = requests.filter((request) => String(request.messages[0]?.content).includes("# Your role"));
+      const parent = requests.filter((request) => !nested.includes(request));
+      expect(parent.every((request) => request.effort === "persistent")).toBe(true);
+      // A deadline is not a level a subagent can be given: that call is refused before it runs.
+      expect(nested.map((request) => request.effort)).toEqual(["low", undefined]);
+      expect(requests.some((request) => request.messages.some((message) => message.role === "tool" && String(message.content).includes("effort")))).toBe(true);
+    } finally {
+      config.profiles[0]!.models[0] = { id: "m" };
+    }
+  });
+});

@@ -11,9 +11,12 @@ export interface SubagentArgs {
   /** What kind of work it is (explore, review, implement…): shapes its brief, changes none of what it may do. */
   kind?: string;
   run_in_background?: boolean;
+  /** How hard it reasons, chosen by the caller from the model's levels; absent, the server's default. */
+  effort?: string;
 }
 
-export function subagentTool(run: (args: SubagentArgs, context: ToolContext) => Promise<ToolResult>): HarnessTool<SubagentArgs> {
+/** `efforts`: the levels the caller may give a subagent (the model's fixed ones); none, and the tool takes no effort. */
+export function subagentTool(run: (args: SubagentArgs, context: ToolContext) => Promise<ToolResult>, efforts: readonly string[] = []): HarnessTool<SubagentArgs> {
   return {
     readOnly: false,
     // Several in one reply run side by side.
@@ -38,6 +41,15 @@ export function subagentTool(run: (args: SubagentArgs, context: ToolContext) => 
           prompt: { type: "string", description: "The whole task, written for someone who has seen none of this conversation." },
           kind: { type: "string", description: "The kind of work: explore, review, implement, or your own word." },
           run_in_background: { type: "boolean", description: "Start it and carry on instead of waiting for its report." },
+          ...(efforts.length > 0
+            ? {
+                effort: {
+                  type: "string",
+                  enum: [...efforts],
+                  description: "How hard it reasons. Match it to the task: low for a quick search or a simple edit, higher for subtle debugging or design. Leave it out for the server's default.",
+                },
+              }
+            : {}),
         },
         required: ["description", "prompt"],
       },

@@ -142,3 +142,26 @@ describe("cleanTitle", () => {
     expect(cleanTitle("x".repeat(200))!.length).toBe(80);
   });
 });
+
+describe("a side question's effort", () => {
+  it("is the least the model offers: no thinking when it can go without, never the thread's effort", async () => {
+    const { lowestEffort } = await import("../persistent.js");
+    expect(lowestEffort(["high", "low", "max", "persistent"])).toBe("low");
+    expect(lowestEffort(["low", "none", "xhigh"])).toBe("none");
+    expect(lowestEffort(["persistent"])).toBeUndefined();
+    expect(lowestEffort(undefined)).toBeUndefined();
+
+    config.profiles[0]!.models[0] = { id: "qwen3.8-flash-next", efforts: ["minimal", "low", "high"] } as never;
+    try {
+      const { driver, requests } = driverWith([say("Done."), say("Because.")]);
+      await run(driver.startSession({ threadId: "t1", workingDirectory: work, modelSelection: { ...selection, options: [{ id: "effort", value: "high" }] } }));
+      const { turnId } = await run(driver.sendTurn({ threadId: "t1", prompt: "Fix the parser" }));
+      await driver.awaitTurn("t1", turnId);
+      await driver.sideQuestion({ cursor: null, workingDirectory: work, question: "why?", model: selection.model });
+      expect(requests[0]!.effort).toBe("high");
+      expect(requests.at(-1)!.effort).toBe("minimal");
+    } finally {
+      config.profiles[0]!.models[0] = { id: "qwen3.8-flash-next" };
+    }
+  });
+});

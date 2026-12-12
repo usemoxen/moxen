@@ -85,7 +85,7 @@ import { conversationFields, streamModel } from "./transport/model.js";
 import { ResponsesWsSession } from "./transport/responses-ws.js";
 import type { ModelUsage, ToolCall, ToolDefinition, TranscriptMessage } from "./types.js";
 import { ffmpegReader, videosIn, videoTools, videoToolsInstalled, type VideoReader } from "./video.js";
-import { fixedEffort } from "./persistent.js";
+import { lowestEffort, subagentEfforts } from "./persistent.js";
 
 export interface HarnessDriverOptions {
   readonly config?: HarnessProviderConfig | undefined;
@@ -790,7 +790,10 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
     if (session.interactive) extra.push(askTool((questions, signal) => this.askUser(session, turn, questions, signal)));
     if (session.skillTool) extra.push(session.skillTool);
     // Last, and in a fixed order: the part of the list that depends on configuration comes after the part that does not.
-    const subagent = subagentTool((args, context) => (turn ? this.runSubagent(session, turn, args, context) : Promise.resolve({ content: "No turn is running.", isError: true })));
+    const subagent = subagentTool(
+      (args, context) => (turn ? this.runSubagent(session, turn, args, context) : Promise.resolve({ content: "No turn is running.", isError: true })),
+      subagentEfforts(this.tryTarget(session)?.model.efforts),
+    );
     const native = [
       ...builtinTools(),
       subagent as unknown as HarnessTool<never>,
@@ -1101,8 +1104,8 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
       format: target.profile.apiFormat,
       quirks: target.quirks,
       sampling: target.profile.sampling,
-      // A subagent works to its own end, never on the parent's 24-hour deadline.
-      effort: fixedEffort(this.sessionEffort(session)),
+      // The caller chose it from the model's fixed levels; left out, the server decides. Never the parent's own effort, and never a deadline.
+      effort: typeof args.effort === "string" && subagentEfforts(target.model.efforts).includes(args.effort) ? args.effort : undefined,
       serviceTier: effectiveServiceTier(target.profile, target.model),
       maxOutput: target.model.maxOutput,
       promptCacheKey: `${session.sessionId}:sub:${agentId}`,
@@ -1353,7 +1356,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
     const instruction = withContext ? `${SIDE_QUESTION_INSTRUCTION}\n\nQuestion: ${question}` : question;
     let text: string;
     try {
-      text = await this.askAside(target, session, messages, instruction, { effort: fixedEffort(this.sessionEffort(session)), signal: input.signal });
+      text = await this.askAside(target, session, messages, instruction, { effort: lowestEffort(target.model.efforts), signal: input.signal });
     } catch (error) {
       throw toCliError("SIDE_QUESTION_FAILED", "Could not answer the side question", error);
     }
