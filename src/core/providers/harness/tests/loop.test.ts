@@ -58,6 +58,14 @@ const toolCall = (name: string, args: unknown, id = `c_${name}`): ModelEvent[] =
 ];
 
 describe("runTurn", () => {
+  it("ends a persistent turn whose deadline passed as completed, keeping what the model wrote and saying why it stopped", async () => {
+    const { run } = setup([[{ type: "text.delta", text: "Halfway through the schedule." }, { type: "finish", reason: "deadline" }]]);
+    const result = await run();
+    expect(result.status).toBe("completed");
+    expect(result.error).toBeNull();
+    expect(result.text).toBe("Halfway through the schedule.\n\n[Persistent reasoning stopped: its 24-hour deadline passed before the model finished.]");
+  });
+
   it.each([true, false])("preserves mixed MCP text and images through the transport when vision is %s", async (vision) => {
     const pool = await openMcpPool([stdioSpec(dir)], { cwd: dir, artifactDir: dir });
     try {

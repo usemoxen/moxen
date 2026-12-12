@@ -194,7 +194,7 @@ describe("discoverModels", () => {
     expect(res.ok && res.models[0]).toMatchObject({ id: "openai.gpt-6.1-sol", contextWindow: 1_000_000, maxOutput: 131_072, vision: true });
   });
 
-  it("fills GPT-6.3 Astra's model-card limits and max effort on the OpenAI API", async () => {
+  it("fills GPT-6.3 Astra's model-card limits, and its efforts up to persistent, on the OpenAI API", async () => {
     const res = await discoverModels({
       baseUrl: "https://api.openai.com/v1",
       apiFormat: "responses",
@@ -207,7 +207,7 @@ describe("discoverModels", () => {
       contextWindow: 1_050_000,
       maxOutput: 128_000,
       vision: true,
-      efforts: ["low", "medium", "high", "xhigh", "max"],
+      efforts: ["low", "medium", "high", "xhigh", "max", "persistent"],
     });
   });
 });

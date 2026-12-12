@@ -53,7 +53,7 @@ const KNOWN_MODEL_SPECS: Readonly<Record<string, KnownModelSpec>> = {
   "moonshotai.kimi-k3.1": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["none", "low", "medium", "high", "xhigh", "max"] },
   "moonshotai.kimi-k3": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["none", "low", "medium", "high", "xhigh", "max"] },
   // 1.05M context, 922K max input, 128K max output; text, image and audio in.
-  "gpt-6.3-astra": { contextWindow: 1_050_000, maxOutput: 128_000, vision: true, audio: true, video: true, efforts: ["low", "medium", "high", "xhigh", "max"] },
+  "gpt-6.3-astra": { contextWindow: 1_050_000, maxOutput: 128_000, vision: true, audio: true, video: true, efforts: ["low", "medium", "high", "xhigh", "max", "persistent"] },
   "openai.gpt-6.1-sol": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh"] },
   "openai.gpt-6-sol": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh"] },
   "openai.gpt-6-luna": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh"] },

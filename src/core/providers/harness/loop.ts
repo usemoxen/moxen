@@ -25,6 +25,7 @@ import { conversationFields, streamModel } from "./transport/model.js";
 import type { HarnessApiFormat, HarnessServiceTier } from "../../types.js";
 import type { ModelEvent, ModelUsage, ReasoningItem, ToolCall } from "./types.js";
 import type { ProviderImage } from "../spi.js";
+import { DEADLINE_NOTE } from "./persistent.js";
 
 export type LoopEvent =
   | { readonly type: "text"; readonly messageId: string; readonly text: string }
@@ -350,6 +351,11 @@ export async function runTurn(
       continue;
     }
 
+    if (finish === "deadline") {
+      // Its own ending, not a failure: what the model wrote stands, and the note says why it stopped there.
+      finalText = text.trim() === "" ? DEADLINE_NOTE : `${text.trimEnd()}\n\n${DEADLINE_NOTE}`;
+      return done("completed");
+    }
     if (finish === "filter") return done("failed", "The model endpoint refused to answer (content filter).");
     if (finish === "error") return done("failed", "The model endpoint stopped with an error.");
     // Cut off by the output limit with the window nearly full: the reply may have been squeezed, so make room and let it finish.

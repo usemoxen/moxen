@@ -169,6 +169,42 @@ describe("video understanding on the wire", () => {
   });
 });
 
+describe("persistent reasoning on the wire", () => {
+  const tools = [{ name: "read", description: "r", parameters: {} }];
+
+  it("sends a deadline instead of an effort, with the hosted clock, on every request", () => {
+    const body = responsesRequestBody(request(() => sse([]), { model: "gpt-6.3-astra", effort: "persistent", tools, quirks: quirks({ sendReasoning: true }) }));
+    expect(body.reasoning).toEqual({ summary: "auto", experimental: { persistent: { deadline: "24h" } } });
+    expect(body.tools).toEqual([{ type: "function", name: "read", description: "r", parameters: {}, strict: false }, { type: "clock" }]);
+    expect(body.include).toEqual(["reasoning.encrypted_content"]);
+    // With no other tool the clock is still offered.
+    const bare = responsesRequestBody(request(() => sse([]), { model: "gpt-6.3-astra", effort: "persistent", tools: [], quirks: quirks({ sendReasoning: true }) }));
+    expect(bare.tools).toEqual([{ type: "clock" }]);
+    expect(bare.tool_choice).toBe("auto");
+    // Any other effort is sent as before.
+    expect(responsesRequestBody(request(() => sse([]), { effort: "max", tools, quirks: quirks({ sendReasoning: true }) })).reasoning).toEqual({ summary: "auto", effort: "max" });
+  });
+
+  it("replays the timing items whatever the reasoning setting, and reads a passed deadline as its own ending", () => {
+    const reducer = new ResponsesEventReducer();
+    const deadline = { type: "reasoning_deadline", id: "rd_1", deadline: "2026-12-13T14:00:00Z", reason: "activated" };
+    const clock = { type: "clock_call_output", id: "cco_1", call_id: "call_1", output: "2026-12-12T14:20:00Z" };
+    expect(reducer.push({ type: "response.output_item.done", item: deadline })).toEqual([{ type: "reasoning.item", item: { format: "responses", item: deadline, always: true } }]);
+    expect(reducer.push({ type: "response.output_item.done", item: clock })).toEqual([{ type: "reasoning.item", item: { format: "responses", item: clock, always: true } }]);
+    reducer.push({ type: "response.incomplete", response: { id: "r", incomplete_details: { reason: "reasoning_deadline_exceeded" } } });
+    expect(reducer.finish).toBe("deadline");
+    const replayed = buildResponsesInput([{ role: "assistant", content: "Working.", reasoningItems: [{ format: "responses", item: deadline, always: true }] }], quirks({ reasoningReplay: "none" })).input;
+    expect(replayed).toEqual([deadline, { role: "assistant", content: "Working." }]);
+  });
+
+  it("keeps side requests off the deadline: persistent reads as max for them", async () => {
+    const { fixedEffort } = await import("../persistent.js");
+    expect(fixedEffort("persistent")).toBe("max");
+    expect(fixedEffort("high")).toBe("high");
+    expect(fixedEffort(undefined)).toBeUndefined();
+  });
+});
+
 describe("responsesRequestBody", () => {
   it("forwards service_tier for Harness profiles and omits it for ChatGPT OAuth", () => {
     const transcript: TranscriptMessage[] = [{ role: "user", content: "hi" }];

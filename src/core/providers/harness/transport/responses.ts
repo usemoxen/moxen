@@ -11,6 +11,7 @@ import { buildResponsesInput, responsesTools } from "../normalize-responses.js";
 import type { ModelEvent } from "../types.js";
 import { asRecord, ChatHttpError, failureFrom, sseData, type ChatRequest } from "./chat.js";
 import { ResponsesEventReducer, ResponsesWsUpgradeError } from "./responses-ws.js";
+import { CLOCK_TOOL, isPersistentEffort, PERSISTENT_REASONING } from "../persistent.js";
 
 /** GPT-6.2 and later (6.2, 6.3, …, 7+) put top-level `instructions` after `input`, uncached, so static instructions go in a leading `developer` message instead. */
 const DEVELOPER_INSTRUCTIONS_MODEL_RE = /(?:^|\.)gpt-(?:6\.(?:[2-9]|\d{2,})|(?:[7-9]|\d{2,})(?:\.\d+)?)(?:[.\-]|$)/i;
@@ -40,7 +41,14 @@ export function responsesRequestBody(request: ChatRequest, replayReasoning = tru
   }
   if (!quirks.chatgptOAuth && request.maxTokens !== undefined) body.max_output_tokens = request.maxTokens;
   if (!quirks.chatgptOAuth && request.serviceTier !== undefined) body.service_tier = request.serviceTier;
-  if (quirks.sendReasoning) {
+  const persistent = quirks.sendReasoning && isPersistentEffort(request.effort);
+  if (persistent) {
+    // No fixed effort: a deadline, and the hosted clock the model reads it by, on every request of the turn.
+    body.reasoning = { summary: "auto", experimental: PERSISTENT_REASONING };
+    body.tools = [...(Array.isArray(body.tools) ? body.tools : []), { ...CLOCK_TOOL }];
+    if (request.tools.length === 0 && !quirks.omitToolChoice) body.tool_choice = "auto";
+    if (replayReasoning && quirks.reasoningReplay !== "none") body.include = ["reasoning.encrypted_content"];
+  } else if (quirks.sendReasoning) {
     body.reasoning = { summary: "auto", ...(request.effort ? { effort: request.effort } : {}) };
     // Without the server keeping the conversation, the only way to give its reasoning back is the encrypted form.
     if (replayReasoning && quirks.reasoningReplay !== "none") body.include = ["reasoning.encrypted_content"];

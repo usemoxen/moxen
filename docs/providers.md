@@ -89,6 +89,18 @@ says the model takes video, and API-key profiles when the model's `video` is set
 ffmpeg, refuse the send before anything is recorded. Frames and sound stay in
 the conversation and go back with every later request until it is compacted.
 
+GPT-6.3 Astra's persistent reasoning is one more effort level, `persistent`,
+after `max` (known for GPT-6.3 Astra on API-key Responses profiles; Sign in with
+ChatGPT offers it only if ChatGPT's model list does). With it, a request sends no
+fixed effort: it sets OpenAI's 24-hour deadline and offers the hosted `clock`
+tool, on every request of the turn, and the model manages its own time across
+attempts. The deadline, time reminders and clock reads OpenAI returns are sent
+back in order with the rest of the conversation. A turn whose deadline passes
+ends as completed, with a line saying so after what the model wrote. Side
+questions and subagents run at `max` instead, so they never start a deadline of
+their own. Moxen sets no timeout on the stream, but a proxy between Moxen and
+OpenAI may still close one that goes quiet for long.
+
 Grok (SuperGrok) models run through OpenCode; there is no native Grok driver.
 
 Subscription windows are reported per account and shown per instance. A

@@ -25,6 +25,7 @@ import { responsesUrl } from "../profiles.js";
 import { buildResponsesInput, type ResponsesItem } from "../normalize-responses.js";
 import type { FinishReason, ModelEvent, ModelUsage, TranscriptMessage } from "../types.js";
 import { VIDEO_METADATA_TOOL, VIDEO_READ_TOOL } from "../video.js";
+import { TIMING_ITEM_TYPES } from "../persistent.js";
 import {
   asNumber,
   asRecord,
@@ -222,6 +223,9 @@ export class ResponsesEventReducer {
             call: { id: item.call_id, name: item.type === "video_metadata_call" ? VIDEO_METADATA_TOOL : VIDEO_READ_TOOL, arguments: JSON.stringify(item) },
           });
         }
+      } else if (typeof item?.type === "string" && TIMING_ITEM_TYPES.has(item.type)) {
+        // A persistent turn's deadline, time reminders and clock reads: kept in order, replayed verbatim.
+        out.push({ type: "reasoning.item", item: { format: "responses", item: { ...item }, always: true } });
       } else if (
         item?.type === "reasoning" &&
         typeof item.encrypted_content === "string" &&
@@ -249,7 +253,9 @@ export class ResponsesEventReducer {
       this.finish =
         reason === "max_output_tokens"
           ? "length"
-          : reason === "content_filter"
+          : reason === "reasoning_deadline_exceeded"
+            ? "deadline"
+            : reason === "content_filter"
             ? "filter"
             : this.sawCall
               ? "tool-calls"

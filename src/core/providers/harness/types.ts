@@ -85,7 +85,8 @@ export interface CompactSummaryRecord {
   readonly covers: number;
 }
 
-export type FinishReason = "stop" | "tool-calls" | "length" | "filter" | "error";
+/** `deadline`: a persistent-reasoning turn ran out of time before its next step (see `persistent.ts`). */
+export type FinishReason = "stop" | "tool-calls" | "length" | "filter" | "error" | "deadline";
 
 export interface ModelUsage {
   readonly inputTokens: number;

@@ -26,6 +26,7 @@ export const HARNESS_EFFORT_CHOICES: readonly SettingChoice[] = [
   choice("high", "high", "Deeper reasoning for harder tasks."),
   choice("xhigh", "xhigh", "Extended reasoning, slower, more tokens."),
   choice("max", "max", "Deepest reasoning, slowest, most tokens."),
+  choice("persistent", "persistent", "No fixed effort: the model works toward the goal for up to 24 hours (GPT-6.3 Astra on the Responses API)."),
 ];
 
 /** Request-level service tiers accepted by Amazon Bedrock and OpenAI endpoints. */
