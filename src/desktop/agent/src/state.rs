@@ -1003,9 +1003,9 @@ impl State {
                         self.attachments.push(path);
                     }
                 }
-                // Back as a file under its own name, so Send attaches it again.
-                Asset::Audio { name, bytes, .. } => {
-                    if let Ok(path) = save_queued_recording(&name, &bytes) {
+                // A recording stays where it is too: its path goes back on the draft.
+                Asset::Audio { path, .. } => {
+                    if !self.attachments.contains(&path) {
                         self.attachments.push(path);
                     }
                 }
@@ -1330,25 +1330,6 @@ fn save_queued_image(
     };
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let path = dir.join(format!("queued-{stem}-{}-{n}.{ext}", std::process::id()));
-    std::fs::write(&path, bytes)?;
-    Ok(path)
-}
-
-/// A queued recording written back to disk under its own file name, in a
-/// folder of its own, for the composer to attach again.
-fn save_queued_recording(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir()
-        .join("moxen-agent-pastes")
-        .join(format!("recording-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    let file = std::path::Path::new(name)
-        .file_name()
-        .map(|file| file.to_owned())
-        .unwrap_or_else(|| "recording.wav".into());
-    let path = dir.join(file);
     std::fs::write(&path, bytes)?;
     Ok(path)
 }

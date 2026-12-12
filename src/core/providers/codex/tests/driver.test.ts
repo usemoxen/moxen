@@ -778,6 +778,12 @@ describe("codex images", () => {
       input: [{ type: "text", text: "listen" }, { type: "audio", url: "data:audio/wav;base64,UklGRg==" }],
     });
     expect(driver.capabilities.audioInput).toBe(true);
+    // By path it goes as Codex's own local audio input, which Codex reads and prepares.
+    const byPath = new FakeCodexTransport();
+    const other = new CodexDriver({ transport: byPath });
+    await Effect.runPromise(other.startSession(START));
+    await Effect.runPromise(other.sendTurn({ threadId: "thread-1", prompt: "and this", images: [{ name: "b.flac", mimeType: "audio/flac", data: "", path: "/r/b.flac" }] }));
+    expect(byPath.sessions[0]!.server.requestsTo("turn/start")[0]!.params).toMatchObject({ input: [{ type: "text", text: "and this" }, { type: "localAudio", path: "/r/b.flac" }] });
     rememberCodexInputModalities("gpt-test-deaf", ["text", "image"]);
     rememberCodexInputModalities("gpt-test-hears", ["text", "image", "audio"]);
     expect(driver.acceptsAudio({ instanceId: "codex", model: "gpt-test-deaf" })).toBe(false);

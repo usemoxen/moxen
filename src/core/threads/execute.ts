@@ -980,8 +980,8 @@ export function usageNoticeReserved(threadId: string): boolean {
 export async function imagesOf(attachments: readonly StoredAttachment[]): Promise<ProviderImage[]> {
   const images = await Promise.all(
     attachments.map(async (attachment) => {
-      // A video is read in pieces later, from where it is; a gone one is the reader's to report.
-      if (attachment.type === "video") return { name: attachment.name, mimeType: attachment.mimeType, data: "", path: attachment.path };
+      // A video or recording is read in pieces later, from where it is; a gone one is the reader's to report.
+      if (attachment.type === "video" || attachment.type === "audio") return { name: attachment.name, mimeType: attachment.mimeType, data: "", path: attachment.path };
       const bytes = await readFile(attachment.path).catch(() => null);
       return bytes === null ? null : { name: attachment.name, mimeType: attachment.mimeType, data: bytes.toString("base64") };
     }),

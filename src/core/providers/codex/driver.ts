@@ -286,11 +286,19 @@ export function rememberCodexInputModalities(model: string, modalities: readonly
   codexInputModalities.set(model, modalities.map((entry) => entry.toLowerCase()));
 }
 
-/** `UserInput[]`: the text, then each image as an `image` input and each recording as an `audio` input, with data URLs. */
+/**
+ * `UserInput[]`: the text, then each image as an `image` input and each
+ * recording as audio: by path as `localAudio`, which Codex reads and
+ * prepares itself, or inline as an `audio` data URL.
+ */
 function userInputBlocks(prompt: string, images: readonly ProviderImage[] = []): Array<Record<string, unknown>> {
   return [
     { type: "text", text: prompt },
-    ...images.map((image) => ({ type: isAudioMime(image.mimeType) ? "audio" : "image", url: `data:${image.mimeType};base64,${image.data}` })),
+    ...images.map((image) =>
+      isAudioMime(image.mimeType) && image.path !== undefined && image.data === ""
+        ? { type: "localAudio", path: image.path }
+        : { type: isAudioMime(image.mimeType) ? "audio" : "image", url: `data:${image.mimeType};base64,${image.data}` },
+    ),
   ];
 }
 

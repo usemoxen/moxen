@@ -1627,12 +1627,8 @@ impl ThreadSource for MockSource {
                 recordings: prompt
                     .assets
                     .iter()
-                    .enumerate()
-                    .filter_map(|(i, asset)| match asset {
-                        Asset::Audio { name, .. } => Some(crate::attachments::Thumbnail {
-                            name: name.clone(),
-                            source: Picture::Stored(format!("mock-queued-{id}-{at}-{i}")),
-                        }),
+                    .filter_map(|asset| match asset {
+                        Asset::Audio { name, path, .. } => Some((name.clone(), path.clone())),
                         _ => None,
                     })
                     .collect(),

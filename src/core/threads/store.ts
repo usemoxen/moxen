@@ -875,17 +875,19 @@ export class ThreadStore {
    */
   async saveAttachment(upload: AttachmentUpload): Promise<StoredAttachment> {
     await this.assertStoreWriteable();
-    if (upload.type === "video") {
-      const found = await stat(upload.path).catch(() => null);
+    // A video, or a recording sent by path: described, never copied.
+    if (upload.type === "video" || (upload.type === "audio" && upload.path !== undefined)) {
+      const file = upload.path!;
+      const found = await stat(file).catch(() => null);
       if (found === null || !found.isFile()) {
         throw new CliError("ATTACHMENT_NOT_FOUND", `${upload.name} is not a file on the machine the Moxen server runs on.`, {
           exitCode: 2,
           details: { name: upload.name },
         });
       }
-      return { type: "video", id: this.newId(), name: upload.name, mimeType: upload.mimeType, sizeBytes: found.size, path: upload.path };
+      return { type: upload.type, id: this.newId(), name: upload.name, mimeType: upload.mimeType, sizeBytes: found.size, path: file };
     }
-    const decoded = decodeDataUrl(upload.dataUrl);
+    const decoded = decodeDataUrl(upload.dataUrl ?? "");
     if (!decoded) {
       throw new CliError("ATTACHMENT_INVALID", `${upload.name} is not a base64 data URL.`, {
         exitCode: 2,

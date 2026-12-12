@@ -86,6 +86,7 @@ import { ResponsesWsSession } from "./transport/responses-ws.js";
 import type { ModelUsage, ToolCall, ToolDefinition, TranscriptMessage } from "./types.js";
 import { ffmpegReader, videosIn, videoTools, videoToolsInstalled, type VideoReader } from "./video.js";
 import { lowestEffort, subagentEfforts } from "./persistent.js";
+import { ffmpegListener, listenTool, recordingsIn, type Listener } from "./listen.js";
 
 export interface HarnessDriverOptions {
   readonly config?: HarnessProviderConfig | undefined;
@@ -95,7 +96,7 @@ export interface HarnessDriverOptions {
   /** Swapped out in tests. */
   readonly transport?: TurnConfig["transport"];
   /** Reads video for `video_read` and says whether it can; ffmpeg and ffprobe unless swapped out in tests. */
-  readonly video?: { readonly reader?: VideoReader; readonly installed?: () => boolean };
+  readonly video?: { readonly reader?: VideoReader; readonly installed?: () => boolean; readonly listener?: Listener };
   readonly sleep?: TurnConfig["sleep"];
   /** Swapped out in tests. */
   readonly connectMcp?: ConnectMcp;
@@ -295,10 +296,10 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
     }
   };
 
-  /** Audio reaches only an OpenAI Responses server, and only for a model marked as hearing it. */
+  /** Audio reaches only an OpenAI Responses server, for a model marked as hearing it, on a machine with ffmpeg to cut what it listens to. */
   readonly acceptsAudio = (selection: ModelSelection): boolean => {
     try {
-      return hearsAudio(this.resolveTarget(selection.instanceId, selection.model));
+      return hearsAudio(this.resolveTarget(selection.instanceId, selection.model)) && this.videoInstalled();
     } catch {
       return false;
     }
@@ -318,6 +319,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
   private readonly env: NodeJS.ProcessEnv;
   private readonly videoReader: VideoReader;
   private readonly videoInstalled: () => boolean;
+  private readonly listener: Listener;
   private readonly transport: TurnConfig["transport"] | undefined;
   private readonly sleep: TurnConfig["sleep"] | undefined;
   private readonly sessions = new Map<ThreadId, HarnessSession>();
@@ -341,6 +343,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
     this.env = options.env ?? process.env;
     this.videoReader = options.video?.reader ?? ffmpegReader;
     this.videoInstalled = options.video?.installed ?? (() => videoToolsInstalled(this.env));
+    this.listener = options.video?.listener ?? ffmpegListener;
     this.transport = options.transport;
     this.sleep = options.sleep;
     this.connectMcp = options.connectMcp;
@@ -629,6 +632,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
       const target = this.resolveTarget(session.instanceId, session.modelSlug);
       // Before a turn opens, so a refused recording or video leaves the thread free.
       refuseUnheardAudio(target, input.images);
+      this.refuseUnplayableAudio(input.images);
       this.refuseUnreadVideo(target, input.images);
 
       const turn = this.newTurn(session);
@@ -777,6 +781,20 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
     }
   }
 
+  /** Recordings by path are listened to through ffmpeg: refuse them where it is missing. */
+  private refuseUnplayableAudio(media: readonly ProviderImage[] | undefined): void {
+    const recordings = (media ?? []).filter((item) => isAudioMime(item.mimeType) && item.path !== undefined && item.data === "");
+    if (recordings.length === 0 || this.videoInstalled()) return;
+    throw new CliError("ATTACHMENT_UNSUPPORTED", `Listening to recordings (${recordings.map((item) => item.name).join(", ")}) needs ffmpeg and ffprobe on the PATH of the machine Moxen runs on.`);
+  }
+
+  /** The `listen` tool, for a model that hears audio: it plays the recordings this conversation was given. */
+  private listenTools(session: HarnessSession): Array<HarnessTool<never>> {
+    const target = this.tryTarget(session);
+    if (target === null || !hearsAudio(target)) return [];
+    return [listenTool((recordingId) => recordingsIn(session.transcript.messages).get(recordingId) ?? null, this.listener)];
+  }
+
   /** The `video_read` requests, for a model that reads video: they find a video among those this conversation was given. */
   private videoTools(session: HarnessSession): Array<HarnessTool<never>> {
     const target = this.tryTarget(session);
@@ -799,6 +817,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
       subagent as unknown as HarnessTool<never>,
       ...this.webTools(),
       ...this.videoTools(session),
+      ...this.listenTools(session),
       ...(extra as Array<HarnessTool<never>>),
     ].filter((tool) => !session.disabledNativeTools.has(tool.definition.name.toLowerCase()));
     const all = [...native, ...session.mcp.tools];
@@ -1658,6 +1677,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
       if (session.modelSlug !== null) {
         const target = this.resolveTarget(session.instanceId, session.modelSlug);
         refuseUnheardAudio(target, images);
+        this.refuseUnplayableAudio(images);
         this.refuseUnreadVideo(target, images);
       }
       session.steering.push({ text, images });

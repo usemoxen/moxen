@@ -11,6 +11,7 @@ import { wrapSystemReminder } from "./normalize.js";
 import type { ModelQuirks } from "./quirks.js";
 import type { ToolDefinition, TranscriptMessage } from "./types.js";
 import { isVideoCallName, VIDEO_METADATA_TOOL, videoIdFor } from "./video.js";
+import { recordingReference } from "./listen.js";
 
 export type ResponsesItem = Record<string, unknown>;
 
@@ -90,12 +91,15 @@ export function buildResponsesInput(
         break;
       case "user": {
         const attached = message.images ?? [];
-        const recordings = attached.filter((media) => isAudioMime(media.mimeType));
+        // A recording by path is listened to through `listen`: the message names it; one sent inline (older clients) goes as audio.
+        const listened = attached.filter((media) => isAudioMime(media.mimeType) && media.path !== undefined && media.data === "");
+        const recordings = attached.filter((media) => isAudioMime(media.mimeType) && !listened.includes(media));
         // A video is a reference the model reads through `video_read`; only a model offered that tool is handed one.
         const videos = attached.filter((media) => isVideoMime(media.mimeType) && media.path !== undefined);
         const images = attached.filter((media) => !isAudioMime(media.mimeType) && !isVideoMime(media.mimeType));
         const mention = quirks.images === "native" || images.length === 0 ? "" : `\n\n${images.map((image) => `[Attached image: ${image.name}]`).join("\n")}`;
-        const parts: ResponsesItem[] = [{ type: "input_text", text: `${message.content}${mention}` }];
+        const named = listened.map((media) => `\n\n${recordingReference({ name: media.name, path: media.path! })}`).join("");
+        const parts: ResponsesItem[] = [{ type: "input_text", text: `${message.content}${mention}${named}` }];
         if (quirks.images === "native") parts.push(...images.map(inputImage));
         parts.push(...recordings.map(inputImage));
         parts.push(...videos.map((video) => ({ type: "input_video_reference", execution: "client", video_id: videoIdFor({ name: video.name, path: video.path! }) })));
@@ -119,20 +123,23 @@ export function buildResponsesInput(
           input.push(videoCallOutput(message, message.toolCallId));
           break;
         }
-        const pictures = message.images ?? [];
+        // A clip from `listen` rides in the result as audio, whatever the image setting (only a model that hears is offered the tool).
+        const clips = (message.images ?? []).filter((media) => isAudioMime(media.mimeType) && media.data !== "");
+        const pictures = (message.images ?? []).filter((media) => !isAudioMime(media.mimeType));
         const native = quirks.images === "native" && pictures.length > 0;
         const lost = pictures.length > 0 && !native ? `\n${pictures.map((image) => `[Image not sent: ${image.name}]`).join("\n")}` : "";
         const text = `${message.content}${lost}`.trim() === "" ? "(no output)" : `${message.content}${lost}`;
+        const media = [...(native ? pictures.map(inputImage) : []), ...clips.map(inputImage)];
         input.push({
           type: "function_call_output",
           call_id: portableToolId(message.toolCallId, quirks.toolCallId),
-          output: native ? [{ type: "input_text", text }, ...pictures.map(inputImage)] : text,
+          output: media.length > 0 ? [{ type: "input_text", text }, ...media] : text,
         });
         break;
       }
     }
   }
-  return { instructions: inlineLead ? "" : leadText, input };
+  return { instructions: inlineLead ? "" : leadText, input: withinAudioBudget(input) };
 }
 
 export function responsesTools(tools: readonly ToolDefinition[]): ResponsesItem[] {
@@ -149,6 +156,49 @@ export function responsesTools(tools: readonly ToolDefinition[]): ResponsesItem[
     items.push({ type: "function", name: tool.name, description: tool.description, parameters: tool.parameters, strict: false });
   }
   return items;
+}
+
+/** Decoded audio a request may carry (OpenAI allows 64 MiB, earlier clips included); a little is kept back for estimates. */
+export const AUDIO_BUDGET_BYTES = 60 * 1024 * 1024;
+const LEFT_OUT_CLIP = "[An earlier clip was left out to stay within OpenAI's audio limit. Listen to it again if you need it.]";
+
+/** About how much an audio part decodes to: a WAV clip is already decoded; anything compressed, about ten times its size. */
+function decodedAudioBytes(part: ResponsesItem): number {
+  const url = typeof part.audio_url === "string" ? part.audio_url : "";
+  const comma = url.indexOf(",");
+  const bytes = Math.floor(((url.length - comma - 1) * 3) / 4);
+  return /^data:audio\/(?:wav|wave|x-wav)/i.test(url) ? bytes : bytes * 10;
+}
+
+/**
+ * Keep the newest audio, and as much earlier audio as fits the budget; each
+ * clip left out becomes a note, so the model knows to listen again. The
+ * newest clip always stays: a recording too large on its own is OpenAI's to
+ * refuse in words.
+ */
+export function withinAudioBudget(input: ResponsesItem[]): ResponsesItem[] {
+  let remaining = AUDIO_BUDGET_BYTES;
+  let first = true;
+  for (let index = input.length - 1; index >= 0; index -= 1) {
+    const item = input[index]!;
+    const key = Array.isArray(item.content) ? "content" : Array.isArray(item.output) ? "output" : null;
+    if (key === null) continue;
+    const parts = item[key] as ResponsesItem[];
+    let changed = false;
+    const kept = [...parts].reverse().map((part) => {
+      if (part.type !== "input_audio") return part;
+      const cost = decodedAudioBytes(part);
+      if (first || cost <= remaining) {
+        first = false;
+        remaining -= cost;
+        return part;
+      }
+      changed = true;
+      return { type: "input_text", text: LEFT_OUT_CLIP };
+    }).reverse();
+    if (changed) input[index] = { ...item, [key]: kept };
+  }
+  return input;
 }
 
 /** A video request's result as the `video_*_call_output` item it answers: media paired with its timestamps, or a diagnostic. */

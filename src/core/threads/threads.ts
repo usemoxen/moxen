@@ -1386,15 +1386,15 @@ export async function requeueUnownedTurn(store: ThreadStore, rawThreadId: string
 async function uploadsOfAttachments(attachments: readonly StoredAttachment[]): Promise<AttachmentUpload[]> {
   const uploads: AttachmentUpload[] = [];
   for (const attachment of attachments) {
-    // A video goes again by its path; its bytes are never loaded.
-    if (attachment.type === "video") {
-      uploads.push({ type: "video", name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes, path: attachment.path });
+    // A video or recording goes again by its path; its bytes are never loaded.
+    if (attachment.type === "video" || attachment.type === "audio") {
+      uploads.push({ type: attachment.type, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes, path: attachment.path });
       continue;
     }
     const bytes = await readFile(attachment.path).catch(() => null);
     if (bytes === null) continue;
     uploads.push({
-      type: attachment.type === "audio" ? "audio" : "image",
+      type: "image",
       name: attachment.name,
       mimeType: attachment.mimeType,
       sizeBytes: bytes.length,
@@ -1405,7 +1405,7 @@ async function uploadsOfAttachments(attachments: readonly StoredAttachment[]): P
 }
 
 function uploadsOfImages(images: ReadonlyArray<{ readonly name: string; readonly mimeType: string; readonly data: string; readonly path?: string }>): AttachmentUpload[] {
-  return images.map((image): AttachmentUpload => image.path !== undefined && isVideoMime(image.mimeType) ? { type: "video", name: image.name, mimeType: image.mimeType, sizeBytes: 0, path: image.path } : ({
+  return images.map((image): AttachmentUpload => image.path !== undefined && (isVideoMime(image.mimeType) || isAudioMime(image.mimeType)) ? { type: isVideoMime(image.mimeType) ? "video" : "audio", name: image.name, mimeType: image.mimeType, sizeBytes: 0, path: image.path } : ({
     type: isAudioMime(image.mimeType) ? ("audio" as const) : ("image" as const),
     name: image.name,
     mimeType: image.mimeType,

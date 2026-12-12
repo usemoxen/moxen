@@ -5012,7 +5012,9 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
 function providerImages(uploads: readonly AttachmentUpload[]): ProviderImage[] {
   return uploads.flatMap((upload) => {
     if (upload.type === "video") return [{ name: upload.name, mimeType: upload.mimeType, data: "", path: upload.path }];
-    const decoded = decodeDataUrl(upload.dataUrl);
+    // A recording by path is listened to in pieces; its bytes are not loaded.
+    if (upload.type === "audio" && upload.path !== undefined) return [{ name: upload.name, mimeType: upload.mimeType, data: "", path: upload.path }];
+    const decoded = decodeDataUrl(upload.dataUrl ?? "");
     return decoded ? [{ name: upload.name, mimeType: decoded.mimeType, data: decoded.data }] : [];
   });
 }

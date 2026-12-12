@@ -64,15 +64,23 @@ via Moxen Harness. When a ChatGPT attachment or tool image exceeds OpenAI's
 high detail. The original image stays unchanged, and smaller images keep the
 model's default detail.
 
-Audio recordings (wav, mp3, m4a, webm, ogg; 50 MB encoded each) attach like
-images, with + attach or `@path` in the TUI or the file picker on the desktop, for models
-that hear them, such as GPT-6.3 Astra. Moxen Harness sends them as
-`input_audio`: Sign in with ChatGPT when ChatGPT's model list or the model
-card says the model takes audio, and API-key profiles with `apiFormat: "responses"` when the model's
-`audio` is set (known for GPT-6.3 Astra). Codex gets them as `audio` input, and
-its model list decides which of its models hear them. Every other provider and
-model refuses the send before anything is recorded, naming the recordings it
-cannot take. OpenAI's 20-minute and 64 MiB-decoded limits are OpenAI's to check.
+Audio recordings attach with + attach or `@path` in the TUI, or the file picker
+on the desktop, for models that hear them, such as GPT-6.3 Astra. A recording
+is attached by path, never copied or uploaded whole, so any length works and any
+format ffmpeg decodes (wav, mp3, m4a, ogg, webm, flac, aac, opus, aiff and more).
+Through Moxen Harness the model listens to it itself: the message names the
+recording, and a `listen` tool plays the stretch the model asks for, up to 10
+minutes a call, cut with ffmpeg as 16 kHz mono WAV and returned inside the tool's
+result, as Codex does. The model can listen again as often as it needs. Every
+request keeps the newest clips within about 60 MB of decoded audio, under
+OpenAI's 64 MiB; an older clip left out is replaced by a note asking the model to
+listen again. This needs `ffprobe` and `ffmpeg` on the server's PATH, and works
+through Sign in with ChatGPT when ChatGPT's model list or the model card says the
+model takes audio, and through API-key profiles with `apiFormat: "responses"`
+when the model's `audio` is set (known for GPT-6.3 Astra). Codex gets a recording
+as its own `localAudio` input and prepares it itself; its model list decides
+which of its models hear it. Every other provider and model, and a machine
+without ffmpeg, refuse the send before anything is recorded.
 
 Videos (mp4, mov, m4v, mkv, avi) attach the same way for models that read video,
 such as GPT-6.3 Astra, but by path: the file is never copied or uploaded, and it

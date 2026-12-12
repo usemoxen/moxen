@@ -766,8 +766,10 @@ describe("HarnessDriver audio", () => {
   };
 
   it("hears audio only on a Responses server, for a model marked as hearing it", () => {
-    const driver = new HarnessDriver({ config: audioConfig, sessionsDir: path.join(dir, "sessions"), home: dir });
+    const driver = new HarnessDriver({ config: audioConfig, sessionsDir: path.join(dir, "sessions"), home: dir, video: { installed: () => true } });
     expect(driver.capabilities.audioInput).toBe(true);
+    // Listening cuts clips with ffmpeg: without it, no model hears recordings here.
+    expect(new HarnessDriver({ config: audioConfig, sessionsDir: path.join(dir, "sessions"), home: dir, video: { installed: () => false } }).acceptsAudio({ instanceId: "harness/oa", model: "hears" })).toBe(false);
     expect(driver.acceptsAudio({ instanceId: "harness/oa", model: "hears" })).toBe(true);
     expect(driver.acceptsAudio({ instanceId: "harness/oa", model: "deaf" })).toBe(false);
     expect(driver.acceptsAudio({ instanceId: "harness/chatty", model: "marked" })).toBe(false);

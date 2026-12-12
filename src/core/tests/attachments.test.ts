@@ -163,13 +163,16 @@ describe("the API's image limits", () => {
 });
 
 describe("audio attachments", () => {
-  it("attach @recordings by their extension and read them as audio", async () => {
+  it("attach @recordings by their extension and by path, never reading them, in any format ffmpeg decodes", async () => {
     expect(extractMentions("what happens in @calls/standup.MP3?").paths).toEqual(["calls/standup.MP3"]);
+    expect(extractMentions("and @takes/raw.flac").paths).toEqual(["takes/raw.flac"]);
     const dir = tempDir("moxen-audio-");
     writeFileSync(path.join(dir, "clip.m4a"), Buffer.from([1, 2, 3]));
     const built = await buildAttachments(["clip.m4a"], dir);
     expect(built.error).toBeNull();
-    expect(built.attachments).toEqual([{ type: "audio", name: "clip.m4a", mimeType: "audio/mp4", sizeBytes: 3, dataUrl: "data:audio/mp4;base64,AQID" }]);
+    expect(built.attachments).toEqual([{ type: "audio", name: "clip.m4a", mimeType: "audio/mp4", sizeBytes: 3, path: path.join(dir, "clip.m4a") }]);
+    expect(attachmentSetError(built.attachments)).toBeNull();
+    expect(attachmentSetError([{ type: "audio", name: "x.wav", path: "rel/x.wav" }])).toBe("x.wav has no absolute path on this machine");
   });
 
   it("save under their own extension and are typed audio when served back", () => {

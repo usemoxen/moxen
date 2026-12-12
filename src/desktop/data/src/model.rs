@@ -597,8 +597,8 @@ pub struct Queued {
     pub key: String,
     pub text: String,
     pub images: Vec<Thumbnail>,
-    /// Its recordings, fetched back like its images when it is taken to edit.
-    pub recordings: Vec<Thumbnail>,
+    /// Its recordings, by name and path: they go again by path, never fetched.
+    pub recordings: Vec<(String, std::path::PathBuf)>,
     /// Its videos, by name and path: they go again by path, never fetched.
     pub videos: Vec<(String, std::path::PathBuf)>,
     /// Kept back until released.

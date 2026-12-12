@@ -31,13 +31,21 @@ export interface ImageAttachmentUpload {
   dataUrl: string;
 }
 
-/** Inline audio upload, the same shape as an image's. */
+/**
+ * A recording. Clients send it by `path` on the server's machine: the model
+ * listens to the parts it wants, as often as it wants, through a tool that
+ * cuts them with ffmpeg, so any length and any format ffmpeg decodes works.
+ * An older client may still send it inline as `dataUrl`.
+ */
 export interface AudioAttachmentUpload {
   type: "audio";
   name: string;
   mimeType: string;
   sizeBytes: number;
-  dataUrl: string;
+  /** Absolute path of the recording; nothing is copied. */
+  path?: string;
+  /** The recording inline, as older clients sent it. */
+  dataUrl?: string;
 }
 
 /**
@@ -101,6 +109,15 @@ const AUDIO_MIME_BY_EXTENSION: Record<string, string> = {
   ".ogg": "audio/ogg",
   ".wav": "audio/wav",
   ".webm": "audio/webm",
+  // Listened to through ffmpeg, which decodes these as well.
+  ".aac": "audio/aac",
+  ".aif": "audio/aiff",
+  ".aiff": "audio/aiff",
+  ".amr": "audio/amr",
+  ".caf": "audio/x-caf",
+  ".flac": "audio/flac",
+  ".opus": "audio/opus",
+  ".wma": "audio/x-ms-wma",
 };
 
 const SUPPORTED_AUDIO_MIME = new Set(["audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm"]);
@@ -273,6 +290,10 @@ export function attachmentSetError(
       if (dataUrl === "") return `${upload.name} carries no image data`;
       continue;
     }
+    if (upload.path !== undefined) {
+      if (!path.isAbsolute(upload.path)) return `${upload.name} has no absolute path on this machine`;
+      continue;
+    }
     if (!SUPPORTED_AUDIO_MIME.has(decodeDataUrl(dataUrl)?.mimeType.toLowerCase() ?? "")) {
       return `${upload.name} is not a wav/mp3/m4a/webm/ogg recording`;
     }
@@ -364,10 +385,8 @@ export async function buildAttachments(
     }
     const audioMime = audioMimeForPath(resolved);
     if (audioMime !== null) {
-      if (stat.size > MAX_AUDIO_BYTES) return { attachments, error: `${mention} is ${megabytes(stat.size)}; a recording can be ${megabytes(MAX_AUDIO_BYTES)} (50 MB encoded)` };
-      const built = audioAttachmentFromBytes(path.basename(resolved), audioMime, await fs.readFile(resolved));
-      if (built.error !== null) return { attachments, error: built.error };
-      attachments.push(built.attachment);
+      // By path: the model listens to it in pieces, however long it is.
+      attachments.push({ type: "audio", name: path.basename(resolved), mimeType: audioMime, sizeBytes: stat.size, path: resolved });
       continue;
     }
     const mimeType = MIME_BY_EXTENSION[path.extname(resolved).toLowerCase()];
