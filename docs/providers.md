@@ -67,8 +67,8 @@ model's default detail.
 Audio recordings (wav, mp3, m4a, webm, ogg; 50 MB encoded each) attach like
 images, with + attach or `@path` in the TUI or the file picker on the desktop, for models
 that hear them, such as GPT-6.3 Astra. Moxen Harness sends them as
-`input_audio`: Sign in with ChatGPT when ChatGPT's model list says the model
-takes audio, and API-key profiles with `apiFormat: "responses"` when the model's
+`input_audio`: Sign in with ChatGPT when ChatGPT's model list or the model
+card says the model takes audio, and API-key profiles with `apiFormat: "responses"` when the model's
 `audio` is set (known for GPT-6.3 Astra). Codex gets them as `audio` input, and
 its model list decides which of its models hear them. Every other provider and
 model refuses the send before anything is recorded, naming the recordings it
@@ -83,8 +83,8 @@ from the file with `ffprobe` and `ffmpeg`, which must be on the server's PATH.
 Frames go back as JPEG and sound as 24 kHz mono WAV. One read returns at most
 600 frames, 96 MB of frames and 10 minutes of sound; a wider read gets a short
 explanation, so the model asks for a narrower one. This runs through Moxen
-Harness on the Responses API: Sign in with ChatGPT when ChatGPT's model list
-says the model takes video, and API-key profiles when the model's `video` is set
+Harness on the Responses API: Sign in with ChatGPT when the model card says the
+model reads video (ChatGPT's model list has no word for video), and API-key profiles when the model's `video` is set
 (known for GPT-6.3 Astra). Every other provider and model, and a machine without
 ffmpeg, refuse the send before anything is recorded. Frames and sound stay in
 the conversation and go back with every later request until it is compacted.

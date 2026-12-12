@@ -27,7 +27,7 @@ export interface DiscoverOptions {
 
 const ANTHROPIC_VERSION = "2023-06-01";
 
-interface KnownModelSpec {
+export interface KnownModelSpec {
   readonly contextWindow?: number;
   readonly maxOutput?: number;
   readonly vision?: boolean;
@@ -61,6 +61,12 @@ const KNOWN_MODEL_SPECS: Readonly<Record<string, KnownModelSpec>> = {
   "anthropic.claude-sonnet-5-5": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh", "max"] },
   "anthropic.claude-haiku-5-5": { contextWindow: 200_000, maxOutput: 65_536, vision: true, efforts: ["low", "medium", "high"] },
 };
+
+/** What Moxen knows of a model from its model card, by id (a Bedrock scope prefix ignored); undefined when nothing. */
+export function knownModelSpec(id: string): KnownModelSpec | undefined {
+  const lower = id.trim().toLowerCase();
+  return KNOWN_MODEL_SPECS[lower] ?? KNOWN_MODEL_SPECS[stripCrisPrefix(lower)];
+}
 
 /** Non-chat utility models (embeddings, audio transcription/TTS, image-only, moderation, legacy completions). */
 const NON_CHAT_MODEL_ID = /(?:^|\/|\.)(?:text-embedding|embedding-|mistral-embed|mistral-ocr|mistral-moderation|omni-moderation|text-moderation|whisper|tts-|dall-e|gpt-image|sora-|babbage-|davinci-)/i;

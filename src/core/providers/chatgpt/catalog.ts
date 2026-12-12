@@ -19,6 +19,7 @@ import {
 } from "../harness/profiles.js";
 import { DEFAULT_QUIRKS, type ModelQuirks } from "../harness/quirks.js";
 import { ensureFreshChatGptToken, OPENAI_API_RESOURCE, type OAuthDeps } from "./oauth.js";
+import { knownModelSpec } from "../harness/discover.js";
 
 export const CHATGPT_BASE_URL = OPENAI_API_RESOURCE;
 
@@ -41,9 +42,9 @@ export interface ChatGptModelInfo {
   readonly contextWindow: number;
   readonly maxOutput: number;
   readonly vision: boolean;
-  /** Only when the catalog lists `audio` among its input modalities; absent reads as no. */
+  /** When the catalog lists `audio` among its input modalities, or the model card says so; absent reads as no. */
   readonly audio?: boolean;
-  /** Only when the catalog lists `video` among its input modalities; absent reads as no. */
+  /** When the catalog lists `video`, or the model card says the model reads video (ChatGPT's list has no word for it); absent reads as no. */
   readonly video?: boolean;
   readonly efforts: readonly string[];
   readonly defaultEffort?: string | undefined;
@@ -108,10 +109,12 @@ export function inferChatGptModelMetadata(
   const vision = Array.isArray(raw?.input_modalities)
     ? raw.input_modalities.some((m) => typeof m === "string" && m.toLowerCase() === "image")
     : /^(?:gpt-4o|gpt-4\.1|gpt-5|gpt-6|o3|o4|chatgpt-4o)/.test(lower);
-  const audio = Array.isArray(raw?.input_modalities)
-    && raw.input_modalities.some((m) => typeof m === "string" && m.toLowerCase() === "audio");
-  const video = Array.isArray(raw?.input_modalities)
-    && raw.input_modalities.some((m) => typeof m === "string" && m.toLowerCase() === "video");
+  // ChatGPT's list can say audio but has no word for video; the model card fills in what it leaves out.
+  const card = knownModelSpec(id);
+  const audio = (Array.isArray(raw?.input_modalities)
+    && raw.input_modalities.some((m) => typeof m === "string" && m.toLowerCase() === "audio")) || card?.audio === true;
+  const video = (Array.isArray(raw?.input_modalities)
+    && raw.input_modalities.some((m) => typeof m === "string" && m.toLowerCase() === "video")) || card?.video === true;
   return {
     id,
     ...(displayName !== undefined ? { displayName } : {}),

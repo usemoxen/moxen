@@ -163,10 +163,31 @@ describe("ChatGPT OAuth Responses transport & per-app cap errors (MXN-461)", () 
   it("marks a model as hearing audio only when its catalog lists audio input, and carries it to the synthesized target", () => {
     expect(inferChatGptModelMetadata("gpt-6.3-astra", { input_modalities: ["text", "image", "audio"] }).audio).toBe(true);
     expect(inferChatGptModelMetadata("gpt-6.2-astra", { input_modalities: ["text", "image"] }).audio).toBeUndefined();
-    expect(inferChatGptModelMetadata("gpt-6.3-astra").audio).toBeUndefined();
+    // Not in the list's own words, but on the model card: GPT-6.3 Astra hears audio and reads video through ChatGPT too.
+    expect(inferChatGptModelMetadata("gpt-6.3-astra")).toMatchObject({ audio: true, video: true });
+    expect(inferChatGptModelMetadata("gpt-6.2-astra", { input_modalities: ["text", "image"] }).video).toBeUndefined();
     recordDiscoveredChatGptModels("trial", [inferChatGptModelMetadata("gpt-6.3-astra", { input_modalities: ["text", "image", "audio"] }, "trial")]);
     expect(synthesizeChatGptTarget("chatgpt/trial", "gpt-6.3-astra")?.model.audio).toBe(true);
     expect(synthesizeChatGptTarget("chatgpt/trial", "gpt-6.3-astra")?.profile.apiFormat).toBe("responses");
+  });
+
+  it("sends GPT-6.3 Astra audio and video through Sign in with ChatGPT, as on the API", async () => {
+    const driver = createChatGptHarnessDriver({ video: { installed: () => true } });
+    expect(driver.acceptsAudio({ instanceId: "chatgpt/trial", model: "gpt-6.3-astra" })).toBe(true);
+    expect(driver.acceptsVideo({ instanceId: "chatgpt/trial", model: "gpt-6.3-astra" })).toBe(true);
+    expect(driver.acceptsVideo({ instanceId: "chatgpt/trial", model: "gpt-6.2-astra" })).toBe(false);
+    const { VIDEO_READ_NATIVE } = await import("../../harness/video.js");
+    const video = { name: "demo.mov", mimeType: "video/quicktime", data: "", path: "/v/demo.mov" };
+    const body = responsesRequestBody({
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+      model: "gpt-6.3-astra",
+      quirks: chatgptOAuthQuirks(),
+      transcript: [{ role: "user", content: "watch and listen", images: [video, { name: "a.wav", mimeType: "audio/wav", data: "UklG" }] }],
+      tools: [{ name: "video_read", description: "v", parameters: {}, native: VIDEO_READ_NATIVE }],
+    } as unknown as ChatRequest);
+    expect(body.tools).toEqual([{ type: "video_read", execution: "client" }]);
+    const user = (body.input as Array<{ role?: string; content?: Array<{ type: string }> }>).find((item) => item.role === "user")!;
+    expect(user.content!.map((part) => part.type)).toEqual(["input_text", "input_audio", "input_video_reference"]);
   });
 
   it("parses ChatGPT OAuth `{ models: [{ slug, display_name, visibility, ... }] }` payloads", async () => {
