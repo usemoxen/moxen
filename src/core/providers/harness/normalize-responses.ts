@@ -5,7 +5,7 @@
  * server-side id, and messages and calls carry none. A round's tool calls are
  * `function_call` items and their results `function_call_output` items.
  */
-import { imageDimensionsFromBase64 } from "../../attachments.js";
+import { imageDimensionsFromBase64, isAudioMime } from "../../attachments.js";
 import { replaysReasoning, portableToolId } from "./normalize-anthropic.js";
 import { wrapSystemReminder } from "./normalize.js";
 import type { ModelQuirks } from "./quirks.js";
@@ -51,6 +51,8 @@ export function buildResponsesInput(
   options: BuildResponsesInputOptions = {},
 ): { instructions: string; input: ResponsesItem[] } {
   const inputImage = (image: { mimeType: string; data: string }): ResponsesItem => {
+    // A recording rides as audio; only a model that hears it is ever handed one (the driver refuses otherwise).
+    if (isAudioMime(image.mimeType)) return { type: "input_audio", audio_url: `data:${image.mimeType};base64,${image.data}` };
     const item: ResponsesItem = { type: "input_image", image_url: `data:${image.mimeType};base64,${image.data}` };
     if (quirks.chatgptOAuth) {
       const size = imageDimensionsFromBase64(image.data);
@@ -86,10 +88,13 @@ export function buildResponsesInput(
         input.push({ role: "user", content: [{ type: "input_text", text: wrapSystemReminder(message.content) }] });
         break;
       case "user": {
-        const images = message.images ?? [];
+        const attached = message.images ?? [];
+        const recordings = attached.filter((media) => isAudioMime(media.mimeType));
+        const images = attached.filter((media) => !isAudioMime(media.mimeType));
         const mention = quirks.images === "native" || images.length === 0 ? "" : `\n\n${images.map((image) => `[Attached image: ${image.name}]`).join("\n")}`;
         const parts: ResponsesItem[] = [{ type: "input_text", text: `${message.content}${mention}` }];
         if (quirks.images === "native") parts.push(...images.map(inputImage));
+        parts.push(...recordings.map(inputImage));
         input.push({ role: "user", content: parts });
         break;
       }

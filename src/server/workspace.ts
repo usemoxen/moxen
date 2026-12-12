@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
-import { imageMimeForPath, MAX_SHRINKABLE_BYTES } from "../core/attachments.js";
+import { attachmentMimeForPath, imageMimeForPath, MAX_SHRINKABLE_BYTES } from "../core/attachments.js";
 import { expandHome } from "../core/config.js";
 import { CliError } from "../core/errors.js";
 import type { WorkspaceGitCall } from "./protocol.js";
@@ -89,7 +89,7 @@ export async function readAttachment(dirs: readonly string[], attachmentId: stri
   for (const dir of dirs) {
     const name = (await readdir(dir).catch(() => [] as string[])).find((entry) => path.parse(entry).name === attachmentId);
     if (name === undefined) continue;
-    const mimeType = imageMimeForPath(name);
+    const mimeType = attachmentMimeForPath(name);
     return { mimeType, dataUrl: `data:${mimeType};base64,${(await readFile(path.join(dir, name))).toString("base64")}` };
   }
   throw new CliError("ATTACHMENT_NOT_FOUND", `No attachment ${attachmentId}.`, { details: { attachmentId } });

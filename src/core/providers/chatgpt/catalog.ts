@@ -41,6 +41,8 @@ export interface ChatGptModelInfo {
   readonly contextWindow: number;
   readonly maxOutput: number;
   readonly vision: boolean;
+  /** Only when the catalog lists `audio` among its input modalities; absent reads as no. */
+  readonly audio?: boolean;
   readonly efforts: readonly string[];
   readonly defaultEffort?: string | undefined;
 }
@@ -104,12 +106,15 @@ export function inferChatGptModelMetadata(
   const vision = Array.isArray(raw?.input_modalities)
     ? raw.input_modalities.some((m) => typeof m === "string" && m.toLowerCase() === "image")
     : /^(?:gpt-4o|gpt-4\.1|gpt-5|gpt-6|o3|o4|chatgpt-4o)/.test(lower);
+  const audio = Array.isArray(raw?.input_modalities)
+    && raw.input_modalities.some((m) => typeof m === "string" && m.toLowerCase() === "audio");
   return {
     id,
     ...(displayName !== undefined ? { displayName } : {}),
     contextWindow,
     maxOutput,
     vision,
+    ...(audio ? { audio } : {}),
     efforts,
     ...(defaultEffort !== undefined ? { defaultEffort } : {}),
   };
@@ -121,6 +126,7 @@ export function toChatGptHarnessModel(info: ChatGptModelInfo): HarnessModelConfi
     contextWindow: info.contextWindow,
     maxOutput: info.maxOutput,
     vision: info.vision,
+    ...(info.audio ? { audio: true } : {}),
     ...(info.efforts.length > 0 ? { efforts: [...info.efforts] } : {}),
   };
 }
@@ -227,6 +233,7 @@ function parseCachedModelInfo(raw: unknown): ChatGptModelInfo | null {
     contextWindow,
     maxOutput,
     vision: rec?.vision === true,
+    ...(rec?.audio === true ? { audio: true } : {}),
     efforts,
     ...(defaultEffort !== undefined ? { defaultEffort } : {}),
   };

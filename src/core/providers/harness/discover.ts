@@ -31,6 +31,7 @@ interface KnownModelSpec {
   readonly contextWindow?: number;
   readonly maxOutput?: number;
   readonly vision?: boolean;
+  readonly audio?: boolean;
   readonly efforts?: readonly string[];
 }
 
@@ -50,8 +51,8 @@ const KNOWN_MODEL_SPECS: Readonly<Record<string, KnownModelSpec>> = {
   "mistral-large-4-0": { contextWindow: 262_144, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high"] },
   "moonshotai.kimi-k3.1": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["none", "low", "medium", "high", "xhigh", "max"] },
   "moonshotai.kimi-k3": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["none", "low", "medium", "high", "xhigh", "max"] },
-  // 1.05M context, 922K max input, 128K max output; text, image and audio in (audio is not sent by Moxen yet).
-  "gpt-6.3-astra": { contextWindow: 1_050_000, maxOutput: 128_000, vision: true, efforts: ["low", "medium", "high", "xhigh", "max"] },
+  // 1.05M context, 922K max input, 128K max output; text, image and audio in.
+  "gpt-6.3-astra": { contextWindow: 1_050_000, maxOutput: 128_000, vision: true, audio: true, efforts: ["low", "medium", "high", "xhigh", "max"] },
   "openai.gpt-6.1-sol": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh"] },
   "openai.gpt-6-sol": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh"] },
   "openai.gpt-6-luna": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh"] },
@@ -144,6 +145,16 @@ function visionOf(entry: Record<string, unknown>): boolean | undefined {
   return undefined;
 }
 
+/** Audio input reported as an input modality (OpenRouter's `architecture.input_modalities`, models.dev-style `modalities.input`). */
+function audioOf(entry: Record<string, unknown>): boolean | undefined {
+  const arch = asRecord(entry.architecture);
+  if (Array.isArray(arch?.input_modalities)) return arch.input_modalities.includes("audio");
+  const modalities = asRecord(entry.modalities);
+  if (Array.isArray(modalities?.input)) return modalities.input.includes("audio");
+  if (Array.isArray(entry.input_modalities)) return entry.input_modalities.includes("audio");
+  return undefined;
+}
+
 /** Effort levels when a server advertises `reasoning_options`. */
 function effortsOf(entry: Record<string, unknown>): readonly string[] | undefined {
   if (!Array.isArray(entry.reasoning_options)) return undefined;
@@ -221,6 +232,7 @@ export function enrichDiscoveredModel(
   const contextWindow = model.contextWindow ?? known?.contextWindow ?? catalogMatch?.limit?.context ?? undefined;
   const maxOutput = model.maxOutput ?? known?.maxOutput ?? catalogMatch?.limit?.output ?? undefined;
   const vision = model.vision ?? known?.vision ?? catalogMatch?.vision;
+  const audio = model.audio ?? known?.audio;
   const efforts = model.efforts ?? known?.efforts ?? (catalogEfforts.length > 0 ? catalogEfforts : undefined);
 
   return {
@@ -228,6 +240,7 @@ export function enrichDiscoveredModel(
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(maxOutput !== undefined ? { maxOutput } : {}),
     ...(vision !== undefined ? { vision } : {}),
+    ...(audio !== undefined ? { audio } : {}),
     ...(model.family !== undefined ? { family: model.family } : {}),
     ...(efforts !== undefined && efforts.length > 0 ? { efforts } : {}),
   };
@@ -379,12 +392,14 @@ export async function discoverModels(options: DiscoverOptions): Promise<Discover
     const contextWindow = contextOf(entry);
     const maxOutput = maxOutputOf(entry);
     const vision = visionOf(entry);
+    const audio = audioOf(entry);
     const efforts = effortsOf(entry);
     const base: DiscoveredModel = {
       id,
       ...(contextWindow !== undefined ? { contextWindow } : {}),
       ...(maxOutput !== undefined ? { maxOutput } : {}),
       ...(vision !== undefined ? { vision } : {}),
+      ...(audio !== undefined ? { audio } : {}),
       ...(efforts !== undefined ? { efforts } : {}),
     };
     models.push(enrichDiscoveredModel(base, { host, apiFormat: options.apiFormat, catalog }));

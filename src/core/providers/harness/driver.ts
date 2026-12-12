@@ -29,6 +29,7 @@ import type { Done } from "effect/Cause";
 
 import { abortRace, withinMs } from "../timeout.js";
 
+import { isAudioMime } from "../../attachments.js";
 import { CliError } from "../../errors.js";
 import { isolationViolation, rawInputViolation, type WorktreeIsolation } from "../../threads/isolation.js";
 import { mcpSignature, type McpServerSpec } from "../../mcp.js";
@@ -251,11 +252,37 @@ function toCliError(code: string, message: string, cause: unknown): CliError {
   return new CliError(code, `${message}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
 }
 
+/** Whether a target can be sent audio: a Responses server and a model marked as hearing it. */
+function hearsAudio(target: ResolvedHarnessTarget): boolean {
+  return target.profile.apiFormat === "responses" && target.model.audio === true;
+}
+
+/** Refuse recordings a target cannot hear, rather than sending them as images or dropping them. */
+function refuseUnheardAudio(target: ResolvedHarnessTarget, media: readonly ProviderImage[] | undefined): void {
+  const recordings = (media ?? []).filter((item) => isAudioMime(item.mimeType));
+  if (recordings.length === 0 || hearsAudio(target)) return;
+  throw new CliError(
+    "ATTACHMENT_UNSUPPORTED",
+    `${target.model.id} cannot take audio (${recordings.map((item) => item.name).join(", ")}). Choose a model that accepts audio input, such as GPT-6.3 Astra.`,
+    { details: { model: target.model.id } },
+  );
+}
+
 export class HarnessDriver implements ProviderAdapter<CliError> {
   readonly provider = "harness" as const;
   readonly capabilities: ProviderAdapterCapabilities = {
     sessionModelSwitch: "in-session",
     supportsConversationRollback: true,
+    audioInput: true,
+  };
+
+  /** Audio reaches only an OpenAI Responses server, and only for a model marked as hearing it. */
+  readonly acceptsAudio = (selection: ModelSelection): boolean => {
+    try {
+      return hearsAudio(this.resolveTarget(selection.instanceId, selection.model));
+    } catch {
+      return false;
+    }
   };
 
   /** `/compact` as a client sends it; the work is the same as a turn that is only a compaction. */
@@ -577,6 +604,8 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
       session.wakeStreak = 0;
       if (session.modelSlug === null) throw new CliError("HARNESS_NO_MODEL", "No model is selected for this harness thread.");
       const target = this.resolveTarget(session.instanceId, session.modelSlug);
+      // Before a turn opens, so a refused recording leaves the thread free.
+      refuseUnheardAudio(target, input.images);
 
       const turn = this.newTurn(session);
       for (const notice of session.notices.splice(0)) this.publish({ type: "session.notice", provider: "harness", threadId: session.threadId, turnId: turn.id, notice: "mcp", title: notice.title, detail: notice.detail });
@@ -1577,6 +1606,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
     this.attempt("HARNESS_STEER_FAILED", `Could not steer the turn on thread ${threadId}`, () => {
       const session = this.requireSession(threadId);
       if (!this.openTurn(session)) throw new CliError("TURN_NOT_RUNNING", `Thread ${threadId} has no running turn to steer.`, { details: { threadId } });
+      if (session.modelSlug !== null) refuseUnheardAudio(this.resolveTarget(session.instanceId, session.modelSlug), images);
       session.steering.push({ text, images });
     });
 

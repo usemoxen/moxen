@@ -6,7 +6,7 @@ import type { CodexProviderConfig } from "../../types.js";
 import type { ProviderSummary } from "../../catalog/summary.js";
 import { binaryOnPath } from "../../infra/process.js";
 import type { CodexTransport } from "./transport.js";
-import { CodexDriver } from "./driver.js";
+import { CodexDriver, rememberCodexInputModalities } from "./driver.js";
 import { asRecord, asString } from "./protocol.js";
 import { codexAccountTypeOf } from "./config.js";
 
@@ -30,6 +30,7 @@ export async function codexProvider(settings: CodexProviderConfig | undefined, e
           const item = asRecord(raw);
           const id = asString(item?.model) ?? asString(item?.id);
           if (!id || item?.hidden === true) continue;
+          if (Array.isArray(item?.inputModalities)) rememberCodexInputModalities(id, item.inputModalities.filter((entry): entry is string => typeof entry === "string"));
           const efforts = Array.isArray(item?.supportedReasoningEfforts) ? item.supportedReasoningEfforts : [];
           const choices = efforts.flatMap((rawEffort) => {
             const effort = asString(asRecord(rawEffort)?.reasoningEffort);

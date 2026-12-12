@@ -150,7 +150,11 @@ export interface ProviderSession {
   readonly startedAt: string;
 }
 
-/** An image sent with a prompt: raw base64, not a data URL. */
+/**
+ * An image sent with a prompt: raw base64, not a data URL. An `audio/*`
+ * type makes it a recording instead, which only a driver declaring
+ * `capabilities.audioInput` is ever handed (see `isAudioMime`).
+ */
 export interface ProviderImage {
   readonly name: string;
   readonly mimeType: string;
@@ -322,6 +326,12 @@ export interface ProviderAdapterCapabilities {
   readonly developerNotices?: boolean;
   /** `sendTurn` awaits things before the prompt leaves, so it asks for `ProviderSendTurnInput.warningAtSend` itself. */
   readonly warningAtSend?: boolean;
+  /**
+   * `images` may carry `audio/*` recordings, which the driver sends as audio
+   * or refuses for a model that cannot hear. A driver without it is never
+   * handed audio: the send is refused before anything is recorded.
+   */
+  readonly audioInput?: boolean;
 }
 
 export interface ProviderThreadTurnSnapshot {
@@ -740,6 +750,12 @@ export interface ProviderAdapter<TError = unknown> extends ProviderSessionTitles
    * delivery instead of a message from the user sent mid-turn.
    */
   readonly steerTurn?: (threadId: ThreadId, text: string, images?: readonly ProviderImage[], steerId?: string, origin?: SteerOrigin) => Effect.Effect<void, TError>;
+  /**
+   * Whether this model hears audio, for a driver with `capabilities.audioInput`
+   * that knows per model. Asked before a send with audio is recorded; absent,
+   * the driver itself refuses an unheard recording when it is sent.
+   */
+  readonly acceptsAudio?: (selection: ModelSelection) => boolean;
 
   /**
    * Whether this driver can say that a steer reached the conversation for the

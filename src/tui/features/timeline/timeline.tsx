@@ -21,7 +21,7 @@ import { useAnimTick } from "../../hooks/useAnimTick.js";
 import { markModalDismissed } from "../../model/modalDismiss.js";
 import { describeActivity, fileRowCounts, formatMs, memoryLabel, memoryTitle, readRangeLabel, webToolSource } from "../../model/activity.js";
 import { findPatchFile, type PatchFile } from "../../model/patch.js";
-import { renderMessage } from "../../model/message.js";
+import { formatBytes, renderMessage } from "../../model/message.js";
 import { formatInstructionsUpdateDetail, isBackgroundNotification, isCompactPrompt, isUsageContinue, isUsageProtection, taskNotifications, untilLabel, type TaskNotificationView, type TimelineEntry } from "../../model/thread.js";
 import { usagePauseLines, usagePauseTitle } from "../../model/usagepause.js";
 import type { TurnUsagePause } from "../../../core/types.js";
@@ -694,6 +694,18 @@ export function MessageBody({
                   sizeBytes={image.sizeBytes}
                   background={background}
                 />
+              ))}
+            </box>
+          </box>
+        )}
+        {(rendered.recordings ?? []).length === 0 ? null : (
+          <box style={{ flexDirection: "column", flexShrink: 0 }}>
+            <box style={{ height: 1, flexShrink: 0 }} backgroundColor={background} />
+            <box style={{ flexDirection: "row", flexWrap: "wrap", flexShrink: 0, columnGap: 3, rowGap: 0 }}>
+              {(rendered.recordings ?? []).map((recording) => (
+                <text key={recording.key} fg={COLOR.diff} bg={background} selectable={false}>
+                  {`♪ ${recording.label}${recording.sizeBytes === null ? "" : ` (${formatBytes(recording.sizeBytes)})`}`}
+                </text>
               ))}
             </box>
           </box>

@@ -7,7 +7,7 @@
  * The CLI projection to envelope shapes happens at the boundary, not here.
  * See docs/threads.md.
  */
-import type { ImageAttachmentUpload } from "../attachments.js";
+import type { AttachmentUpload } from "../attachments.js";
 import type { ModelRequest } from "../catalog/selection.js";
 import type { ReviewVerdict, TaskNotification } from "./notify.js";
 import type { QueueCondition, QueuePolicy } from "./queue.js";
@@ -602,7 +602,8 @@ export type MessageRole = "user" | "assistant" | "system";
 
 /** An image sent with a user message, saved under the store root. */
 export interface StoredAttachment {
-  readonly type: "image";
+  /** An image, or an audio recording for a model that hears it. */
+  readonly type: "image" | "audio";
   readonly id: string;
   readonly name: string;
   readonly mimeType: string;
@@ -831,7 +832,7 @@ export interface SendTurnInput {
   /** The delegating parent waits on the turn this send opens (see `StoredTurn.parentNotice`). Internal; never from a client. */
   readonly parentNotice?: boolean;
   /** Images sent with the prompt; saved and recorded on the user message. */
-  readonly attachments?: readonly ImageAttachmentUpload[];
+  readonly attachments?: readonly AttachmentUpload[];
   /**
    * Hold the message until this instant: it is queued, and runs once it is
    * due and the thread is free. A time already past means "now".

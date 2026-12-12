@@ -471,6 +471,8 @@ export interface HarnessModelConfig {
   maxOutput?: number;
   /** Whether the model takes images; unset assumes it does not. */
   vision?: boolean;
+  /** Whether the model hears audio attachments (OpenAI Responses `input_audio`); unset assumes it does not. */
+  audio?: boolean;
   /** Picks the quirk preset (`qwen3`, `mistral`, …) when the id does not say. */
   family?: string;
   /** Reasoning-effort levels the model picker offers (`low`, `high`, …); unset offers none. Sent through the family's effort setting (`quirks.effortParam` / `effortKwarg`) on a chat server. */
@@ -1206,6 +1208,7 @@ export interface DiscoveredModel {
   readonly contextWindow?: number;
   readonly maxOutput?: number;
   readonly vision?: boolean;
+  readonly audio?: boolean;
   readonly family?: string;
   readonly efforts?: readonly string[];
 }

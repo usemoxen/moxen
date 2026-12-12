@@ -10,12 +10,12 @@ import {
   readTempDraftFile,
   runEditorAttached,
 } from "../../model/externalEditor.js";
-import type { ImageAttachmentUpload } from "../../../core/attachments.js";
+import type { AttachmentUpload } from "../../../core/attachments.js";
 import { COPY_TOAST_MS } from "../../app/constants.js";
 import { copiedToast, copyPrompt } from "../../model/copystash.js";
 
 /** What identifies an unsent image while it moves back into the draft store. */
-const attachmentKey = (attachment: Pick<ImageAttachmentUpload, "name" | "sizeBytes" | "mimeType">): string =>
+const attachmentKey = (attachment: Pick<AttachmentUpload, "name" | "sizeBytes" | "mimeType">): string =>
   `${attachment.name}\n${attachment.sizeBytes}\n${attachment.mimeType}`;
 
 /**
@@ -24,9 +24,9 @@ const attachmentKey = (attachment: Pick<ImageAttachmentUpload, "name" | "sizeByt
  * is unit-tested; the hook wrapper below applies it to the draft store.
  */
 export function mergeAttachments(
-  current: readonly ImageAttachmentUpload[],
-  snapshot: readonly ImageAttachmentUpload[],
-): ImageAttachmentUpload[] {
+  current: readonly AttachmentUpload[],
+  snapshot: readonly AttachmentUpload[],
+): AttachmentUpload[] {
   if (snapshot.length === 0) return [...current];
   const seen = new Set(current.map(attachmentKey));
   const missing = snapshot.filter((attachment) => !seen.has(attachmentKey(attachment)));
@@ -53,7 +53,7 @@ export function useComposer(
       composer can tell "I cleared you" apart from "you're still typing" —
       see `Composer`'s `resetKey` doc comment. */
   const [composerResetCounter, setComposerResetCounter] = useState(0);
-  const [pendings, setPendings] = useState<Record<string, ImageAttachmentUpload[]>>({});
+  const [pendings, setPendings] = useState<Record<string, AttachmentUpload[]>>({});
   /** While the draft sits in `$EDITOR`, the composer rejects input — keys
       are gated in `useKeyboard` and the textarea unfocuses via this flag. */
   const [editingExternally, setEditingExternally] = useState(false);
@@ -134,7 +134,7 @@ export function useComposer(
   };
 
   /** Puts images that went out with a failed send back (see `mergeAttachments`). */
-  const restoreUnsentAttachments = (id: string, snapshot: readonly ImageAttachmentUpload[]) => {
+  const restoreUnsentAttachments = (id: string, snapshot: readonly AttachmentUpload[]) => {
     if (snapshot.length === 0) return;
     setPendings((current) => {
       const merged = mergeAttachments(current[id] ?? [], snapshot);
@@ -142,7 +142,7 @@ export function useComposer(
     });
   };
 
-  const writePending = (id: string, next: ImageAttachmentUpload[]) => {
+  const writePending = (id: string, next: AttachmentUpload[]) => {
     setPendings((current) => {
       if (next.length === 0) {
         if (current[id] === undefined) return current;
@@ -154,11 +154,11 @@ export function useComposer(
     });
   };
 
-  const setPending = (next: ImageAttachmentUpload[] | ((current: ImageAttachmentUpload[]) => ImageAttachmentUpload[])) => {
+  const setPending = (next: AttachmentUpload[] | ((current: AttachmentUpload[]) => AttachmentUpload[])) => {
     const id = draftKeyRef.current;
     if (typeof next === "function") {
       setPendings((current) => {
-        const resolved = (next as (current: ImageAttachmentUpload[]) => ImageAttachmentUpload[])(current[id] ?? []);
+        const resolved = (next as (current: AttachmentUpload[]) => AttachmentUpload[])(current[id] ?? []);
         if (resolved.length === 0) {
           if (current[id] === undefined) return current;
           const copy = { ...current };

@@ -21,6 +21,7 @@ import * as Stream from "effect/Stream";
 import { rawInputViolation, type WorktreeIsolation } from "../../threads/isolation.js";
 import { codexMethodUnavailable, readCodexHistory, readCodexTurns } from "./history.js";
 import { codexDisabledToolConfig } from "../../nativetools.js";
+import { isAudioMime } from "../../attachments.js";
 import { CliError } from "../../errors.js";
 import { plainSkill, type SkillInventory, type SkillSummary } from "../../catalog/summary.js";
 import { excludedSkills } from "../../skills/discovery.js";
@@ -277,11 +278,19 @@ function agentMessageItem(params: unknown): { id: string; text: string | null; p
   };
 }
 
-/** `UserInput[]`: the text, then each image as an `image` input with a data URL. */
+/** Each listed model's `inputModalities`, as `model/list` last reported them in this process. */
+const codexInputModalities = new Map<string, readonly string[]>();
+
+/** Remember what a Codex model takes as input, so a send with audio can be refused before it is recorded. */
+export function rememberCodexInputModalities(model: string, modalities: readonly string[]): void {
+  codexInputModalities.set(model, modalities.map((entry) => entry.toLowerCase()));
+}
+
+/** `UserInput[]`: the text, then each image as an `image` input and each recording as an `audio` input, with data URLs. */
 function userInputBlocks(prompt: string, images: readonly ProviderImage[] = []): Array<Record<string, unknown>> {
   return [
     { type: "text", text: prompt },
-    ...images.map((image) => ({ type: "image", url: `data:${image.mimeType};base64,${image.data}` })),
+    ...images.map((image) => ({ type: isAudioMime(image.mimeType) ? "audio" : "image", url: `data:${image.mimeType};base64,${image.data}` })),
   ];
 }
 
@@ -315,7 +324,12 @@ export class CodexDriver implements ProviderAdapter<CliError> {
     // it is detected on the first send and read as text from then on.
     developerNotices: true,
     warningAtSend: true,
+    // `audio` user input (codex-cli 0.174+); the model decides by its `inputModalities`.
+    audioInput: true,
   };
+
+  /** A model `model/list` said takes no audio is refused up front; one not listed yet is left to Codex. */
+  readonly acceptsAudio = (selection: ModelSelection): boolean => codexInputModalities.get(selection.model)?.includes("audio") ?? true;
 
   private readonly settings: CodexSettings;
   private readonly providerConfig: CodexProviderConfig;

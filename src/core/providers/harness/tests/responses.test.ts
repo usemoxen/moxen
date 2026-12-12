@@ -79,6 +79,24 @@ describe("buildResponsesInput", () => {
     expect(blind[0]).toEqual({ role: "user", content: [{ type: "input_text", text: "look\n\n[Attached image: a.png]" }] });
     expect(blind[2]).toMatchObject({ output: "img\n[Image not sent: a.png]" });
   });
+
+  it("sends a recording as input_audio after the images, whatever the model's image setting", () => {
+    const picture = { name: "a.png", mimeType: "image/png", data: "AAAA" };
+    const recording = { name: "call.mp3", mimeType: "audio/mpeg", data: "SUQz" };
+    const transcript: TranscriptMessage[] = [{ role: "user", content: "listen", images: [recording, picture] }];
+    expect(buildResponsesInput(transcript, quirks()).input[0]).toEqual({
+      role: "user",
+      content: [
+        { type: "input_text", text: "listen" },
+        { type: "input_image", image_url: "data:image/png;base64,AAAA" },
+        { type: "input_audio", audio_url: "data:audio/mpeg;base64,SUQz" },
+      ],
+    });
+    expect(buildResponsesInput(transcript, quirks({ images: "none" })).input[0]).toEqual({
+      role: "user",
+      content: [{ type: "input_text", text: "listen\n\n[Attached image: a.png]" }, { type: "input_audio", audio_url: "data:audio/mpeg;base64,SUQz" }],
+    });
+  });
 });
 
 describe("responsesRequestBody", () => {

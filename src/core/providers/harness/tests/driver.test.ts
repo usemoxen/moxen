@@ -755,3 +755,46 @@ describe("HarnessDriver stops racing a start", () => {
     await expect(waitingSecond).resolves.toMatchObject({ status: "interrupted" });
   });
 });
+
+describe("HarnessDriver audio", () => {
+  const recording = { name: "call.wav", mimeType: "audio/wav", data: "UklGRg==" };
+  const audioConfig = {
+    profiles: [
+      { id: "oa", apiFormat: "responses" as const, baseUrl: "http://x", models: [{ id: "hears", audio: true }, { id: "deaf" }] },
+      { id: "chatty", apiFormat: "chat" as const, baseUrl: "http://y", models: [{ id: "marked", audio: true }] },
+    ],
+  };
+
+  it("hears audio only on a Responses server, for a model marked as hearing it", () => {
+    const driver = new HarnessDriver({ config: audioConfig, sessionsDir: path.join(dir, "sessions"), home: dir });
+    expect(driver.capabilities.audioInput).toBe(true);
+    expect(driver.acceptsAudio({ instanceId: "harness/oa", model: "hears" })).toBe(true);
+    expect(driver.acceptsAudio({ instanceId: "harness/oa", model: "deaf" })).toBe(false);
+    expect(driver.acceptsAudio({ instanceId: "harness/chatty", model: "marked" })).toBe(false);
+    expect(driver.acceptsAudio({ instanceId: "harness/nowhere", model: "hears" })).toBe(false);
+  });
+
+  it("refuses a recording a model cannot hear instead of sending it as an image", async () => {
+    const requests: ChatRequest[] = [];
+    const driver = new HarnessDriver({
+      config: audioConfig,
+      sessionsDir: path.join(dir, "sessions"),
+      home: dir,
+      sleep: async () => {},
+      transport: (request) => {
+        requests.push(request);
+        return (async function* () {
+          yield* answer("heard");
+        })();
+      },
+    });
+    await run(driver.startSession({ threadId: "t1", workingDirectory: work, modelSelection: { instanceId: "harness/oa", model: "deaf" } }));
+    await expect(run(driver.sendTurn({ threadId: "t1", prompt: "listen", images: [recording] }))).rejects.toMatchObject({
+      message: expect.stringContaining("deaf cannot take audio (call.wav)"),
+    });
+    expect(requests).toHaveLength(0);
+    await run(driver.sendTurn({ threadId: "t1", prompt: "listen", images: [recording], modelSelection: { instanceId: "harness/oa", model: "hears" } }));
+    await vi.waitUntil(() => requests.length > 0);
+    expect(requests[0]!.transcript?.at(-1)).toMatchObject({ role: "user", images: [recording] });
+  });
+});

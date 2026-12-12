@@ -2,7 +2,21 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { buildImageAttachments, attachmentFromBytes, extractMentions, IMAGE_LIMITS, imageDimensions, imageNeedsShrink, imageSetError, MAX_IMAGE_BYTES } from "../attachments.js";
+import {
+  attachmentExtension,
+  attachmentFromBytes,
+  attachmentMimeForPath,
+  attachmentSetError,
+  audioAttachmentFromBytes,
+  AUDIO_LIMITS,
+  buildAttachments,
+  extractMentions,
+  IMAGE_LIMITS,
+  imageDimensions,
+  imageNeedsShrink,
+  imageSetError,
+  MAX_IMAGE_BYTES,
+} from "../attachments.js";
 import { tempDir } from "../testing/tmp.js";
 
 describe("extractMentions", () => {
@@ -37,15 +51,15 @@ describe("extractMentions", () => {
   });
 });
 
-describe("buildImageAttachments", () => {
+describe("buildAttachments", () => {
   it("rejects missing files", async () => {
-    const result = await buildImageAttachments(["does-not-exist.png"], process.cwd());
+    const result = await buildAttachments(["does-not-exist.png"], process.cwd());
     expect(result.attachments).toEqual([]);
     expect(result.error).toMatch(/not found/);
   });
 
   it("rejects non-image extensions", async () => {
-    const result = await buildImageAttachments(["package.json"], process.cwd());
+    const result = await buildAttachments(["package.json"], process.cwd());
     expect(result.error).toMatch(/not a gif\/jpeg\/png\/webp image/);
   });
 
@@ -64,7 +78,7 @@ describe("buildImageAttachments", () => {
     writeFileSync(file, new Uint8Array(MAX_IMAGE_BYTES + 1));
     const small = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
     const seen: number[] = [];
-    const result = await buildImageAttachments([file], dir, (name, mimeType, bytes) => {
+    const result = await buildAttachments([file], dir, (name, mimeType, bytes) => {
       seen.push(bytes.length);
       expect(mimeType).toBe("image/jpeg");
       return { name: name.replace(/\.jpg$/u, ".png"), mimeType: "image/png", bytes: small };
@@ -96,7 +110,7 @@ describe("buildImageAttachments", () => {
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
     ]);
     writeFileSync(file, bytes);
-    const result = await buildImageAttachments([file], dir);
+    const result = await buildAttachments([file], dir);
     expect(result.error).toBeNull();
     expect(result.attachments).toHaveLength(1);
     expect(result.attachments[0]).toMatchObject({
@@ -144,5 +158,35 @@ describe("the API's image limits", () => {
     expect(imageSetError(Array.from({ length: IMAGE_LIMITS.imagesPerMessage + 1 }, (_, index) => image(`n${index}.png`, png(10, 10))))).toMatch(/101 images is more than the 100/);
     const heavy = { name: "heavy.png", dataUrl: "x".repeat(IMAGE_LIMITS.base64BytesPerMessage + 1) };
     expect(imageSetError([heavy])).toMatch(/30 MB encoded; a message can carry 30 MB/);
+  });
+});
+
+describe("audio attachments", () => {
+  it("attach @recordings by their extension and read them as audio", async () => {
+    expect(extractMentions("what happens in @calls/standup.MP3?").paths).toEqual(["calls/standup.MP3"]);
+    const dir = tempDir("moxen-audio-");
+    writeFileSync(path.join(dir, "clip.m4a"), Buffer.from([1, 2, 3]));
+    const built = await buildAttachments(["clip.m4a"], dir);
+    expect(built.error).toBeNull();
+    expect(built.attachments).toEqual([{ type: "audio", name: "clip.m4a", mimeType: "audio/mp4", sizeBytes: 3, dataUrl: "data:audio/mp4;base64,AQID" }]);
+  });
+
+  it("save under their own extension and are typed audio when served back", () => {
+    expect(attachmentExtension("audio/mpeg")).toBe(".mp3");
+    expect(attachmentExtension("audio/mp4")).toBe(".m4a");
+    expect(attachmentExtension("image/jpeg")).toBe(".jpg");
+    expect(attachmentMimeForPath("0193.wav")).toBe("audio/wav");
+    expect(attachmentMimeForPath("0193.png")).toBe("image/png");
+  });
+
+  it("refuse an unsupported or oversized recording in words, and leave images to their own rules", () => {
+    expect(audioAttachmentFromBytes("a.flac", "audio/flac", new Uint8Array([1])).error).toBe("a.flac is not a wav/mp3/m4a/webm/ogg recording");
+    expect(attachmentSetError([{ type: "audio", name: "a.wav", dataUrl: "data:audio/wav;base64,AAAA" }])).toBeNull();
+    expect(attachmentSetError([{ type: "audio", name: "a.aiff", dataUrl: "data:audio/aiff;base64,AAAA" }])).toBe("a.aiff is not a wav/mp3/m4a/webm/ogg recording");
+    const huge = `data:audio/wav;base64,${"A".repeat(AUDIO_LIMITS.dataUrlBytesPerRecording)}`;
+    expect(attachmentSetError([{ type: "audio", name: "long.wav", dataUrl: huge }])).toContain("a recording can be 50 MB");
+    // Recordings do not count toward the image cap.
+    const images = Array.from({ length: IMAGE_LIMITS.imagesPerMessage }, (_, i) => ({ type: "image" as const, name: `${i}.png`, dataUrl: "data:image/png;base64,AAAA" }));
+    expect(attachmentSetError([...images, { type: "audio", name: "a.wav", dataUrl: "data:audio/wav;base64,AAAA" }])).toBeNull();
   });
 });

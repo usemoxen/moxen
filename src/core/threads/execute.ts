@@ -79,6 +79,7 @@ import type {
   SteerOrigin,
   UnconfirmedSteer,
 } from "../providers/spi.js";
+import { isAudioMime } from "../attachments.js";
 import { CliError } from "../errors.js";
 import { driverKindOfInstance, type CliConfig, type ContextNotificationsMode, type InteractionMode, type ModelSelection, type ProvidersConfig, type RuntimeMode } from "../types.js";
 import {
@@ -102,6 +103,8 @@ import type { StoredAttachment, StoredCheckpoint, StoredThread, StoredTurn, Turn
 /** Structural driver surface the runner needs. All four drivers satisfy it. */
 export interface TurnDriver extends ProviderSessionTitles {
   readonly capabilities?: ProviderAdapterCapabilities;
+  /** See `ProviderAdapter.acceptsAudio`. */
+  readonly acceptsAudio?: (selection: ModelSelection) => boolean;
   hasSession(threadId: string): Effect.Effect<boolean, CliError>;
   startSession(input: ProviderSessionStartInput): Effect.Effect<unknown, CliError>;
   sendTurn(input: ProviderSendTurnInput): Effect.Effect<{ threadId: string; turnId: string }, CliError>;
@@ -2162,6 +2165,12 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
     if (!args.driverTurnId && controller.signal.aborted) {
       interrupted = true;
       return;
+    }
+    // Audio queued for a provider that has since changed is refused here in
+    // words, never sent as an image or dropped.
+    const unheard = (args.images ?? []).filter((media) => isAudioMime(media.mimeType));
+    if (!args.driverTurnId && unheard.length > 0 && driver.capabilities?.audioInput !== true) {
+      throw new CliError("ATTACHMENT_UNSUPPORTED", `This provider cannot take audio (${unheard.map((media) => media.name).join(", ")}). Choose a model that accepts audio input, such as GPT-6.3 Astra.`);
     }
     let sent: { turnId: string; warningChannel?: UsageNoticeChannel };
     try {

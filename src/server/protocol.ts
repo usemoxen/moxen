@@ -24,7 +24,7 @@ import type { RollbackResult, UpdateCheck, UpdateProgress, UpdateResult } from "
 import type { SubagentTranscript } from "../core/threads/subagents.js";
 import type { ContextNextAction } from "../core/threads/longthreads.js";
 import type { NativeSubagentRow } from "./subagentrows.js";
-import type { ImageAttachmentUpload } from "../core/attachments.js";
+import type { AttachmentUpload } from "../core/attachments.js";
 import { SKILL_SOURCES, type SkillAddress, type SkillSource, type ManagedSkill, type SkillRoots } from "../core/skills/management.js";
 import { parseSkillProviders } from "../core/skills/routing.js";
 import type { McpProviderKind } from "../core/mcp.js";
@@ -160,7 +160,7 @@ export type {
 
 export interface ThreadMessageInput {
   readonly text: string;
-  readonly attachments?: readonly ImageAttachmentUpload[];
+  readonly attachments?: readonly AttachmentUpload[];
 }
 
 /**
@@ -1344,7 +1344,7 @@ function decodeMessage(value: unknown): ThreadMessageInput {
     throw new CliError("PROMPT_REQUIRED", "A non-empty thread message is required.", { exitCode: 2 });
   }
   const attachments =
-    message && Array.isArray(message.attachments) ? (message.attachments as ImageAttachmentUpload[]) : [];
+    message && Array.isArray(message.attachments) ? (message.attachments as AttachmentUpload[]) : [];
   return { text, ...(attachments.length > 0 ? { attachments } : {}) };
 }
 

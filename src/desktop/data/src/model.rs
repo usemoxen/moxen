@@ -597,6 +597,8 @@ pub struct Queued {
     pub key: String,
     pub text: String,
     pub images: Vec<Thumbnail>,
+    /// Its recordings, fetched back like its images when it is taken to edit.
+    pub recordings: Vec<Thumbnail>,
     /// Kept back until released.
     pub held: bool,
     /// An agent queued it with `message_queue`, not the user (MXN-401).

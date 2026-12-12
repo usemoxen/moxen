@@ -21,7 +21,7 @@ import { CliError } from "../errors.js";
 import type { EventBus } from "../events/bus.js";
 import { createEventBus } from "../events/bus.js";
 import type { BackendEvent } from "../events/bus.js";
-import { decodeDataUrl, imageExtension, type ImageAttachmentUpload } from "../attachments.js";
+import { attachmentExtension, decodeDataUrl, isAudioMime, type AttachmentUpload } from "../attachments.js";
 import { storedInteractionMode } from "../interactionmode.js";
 import type {
   StoredActivity,
@@ -867,12 +867,12 @@ export class ThreadStore {
   }
 
   /**
-   * Save an image sent with a message and describe it. Bytes live under
+   * Save an image or recording sent with a message and describe it. Bytes live under
    * the store root, beside the ledgers that reference them, so a queued
    * turn — possibly run by another process — can still send them, and the
    * transcript can show them.
    */
-  async saveAttachment(upload: ImageAttachmentUpload): Promise<StoredAttachment> {
+  async saveAttachment(upload: AttachmentUpload): Promise<StoredAttachment> {
     await this.assertStoreWriteable();
     const decoded = decodeDataUrl(upload.dataUrl);
     if (!decoded) {
@@ -884,10 +884,11 @@ export class ThreadStore {
     const id = this.newId();
     const dir = path.join(this.root, "attachments");
     await mkdir(dir, { recursive: true });
-    const file = path.join(dir, `${id}${imageExtension(decoded.mimeType)}`);
+    const file = path.join(dir, `${id}${attachmentExtension(decoded.mimeType)}`);
     const bytes = Buffer.from(decoded.data, "base64");
     await writeFile(file, bytes);
-    return { type: "image", id, name: upload.name, mimeType: decoded.mimeType, sizeBytes: bytes.length, path: file };
+    const type = upload.type === "audio" || isAudioMime(decoded.mimeType) ? "audio" : "image";
+    return { type, id, name: upload.name, mimeType: decoded.mimeType, sizeBytes: bytes.length, path: file };
   }
 
   /** Raw lines of a ledger file, exactly as stored; null when it does not exist. */

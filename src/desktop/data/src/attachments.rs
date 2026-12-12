@@ -100,10 +100,45 @@ pub const MANY_IMAGES: usize = 20;
 const SINGLE_EDGE: u32 = 8000;
 const MANY_EDGE: u32 = 2000;
 
+// OpenAI's inline audio cap: 50 MiB for the data URL, prefix and base64 included.
+const AUDIO_BYTES: usize = (50 * 1024 * 1024 - 64) / 4 * 3;
+
+/// The audio type a file's extension names, for the recordings a model can
+/// hear (wav, mp3, m4a, webm, ogg). The server decides whether the thread's
+/// model hears them, and refuses the send in words when it does not.
+pub fn audio_mime(path: &Path) -> Option<&'static str> {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "wav" => Some("audio/wav"),
+        "mp3" => Some("audio/mpeg"),
+        "m4a" => Some("audio/mp4"),
+        "webm" => Some("audio/webm"),
+        "ogg" => Some("audio/ogg"),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asset {
-    Path { path: PathBuf, directory: bool },
-    Image { name: String, image: Arc<Image> },
+    Path {
+        path: PathBuf,
+        directory: bool,
+    },
+    Image {
+        name: String,
+        image: Arc<Image>,
+    },
+    /// A recording, sent inline like an image for a model that hears audio.
+    Audio {
+        name: String,
+        mime: String,
+        bytes: Arc<Vec<u8>>,
+    },
 }
 
 impl Asset {
@@ -114,7 +149,7 @@ impl Asset {
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
                 .into(),
-            Self::Image { name, .. } => name.clone(),
+            Self::Image { name, .. } | Self::Audio { name, .. } => name.clone(),
         }
     }
 
@@ -122,6 +157,27 @@ impl Asset {
         let meta = path
             .metadata()
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(mime) = audio_mime(&path).filter(|_| meta.is_file()) {
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            let mut bytes = Vec::new();
+            std::fs::File::open(&path)
+                .and_then(|file| file.take((AUDIO_BYTES + 1) as u64).read_to_end(&mut bytes))
+                .map_err(|e| format!("{name}: {e}"))?;
+            if bytes.is_empty() || bytes.len() > AUDIO_BYTES {
+                return Err(format!(
+                    "{name} is empty or exceeds the 50 MB encoded limit for a recording."
+                ));
+            }
+            return Ok(Self::Audio {
+                name,
+                mime: mime.to_owned(),
+                bytes: Arc::new(bytes),
+            });
+        }
         let format = Self::image_format(&path).filter(|_| meta.is_file());
         let Some(format) = format else {
             return Ok(Self::Path {
@@ -230,6 +286,7 @@ impl Prompt {
     pub fn wire(&self) -> Value {
         let mut text = self.text.trim().to_owned();
         let mut images = vec![];
+        let mut recordings = vec![];
         for asset in &self.assets {
             match asset {
                 Asset::Path { path, directory } => {
@@ -254,16 +311,29 @@ impl Prompt {
                         "dataUrl": format!("data:{mime};base64,{}", STANDARD.encode(&image.bytes)),
                     }));
                 }
+                Asset::Audio { name, mime, bytes } => {
+                    recordings.push(json!({
+                        "type": "audio", "name": name, "mimeType": mime,
+                        "sizeBytes": bytes.len(),
+                        "dataUrl": format!("data:{mime};base64,{}", STANDARD.encode(bytes.as_slice())),
+                    }));
+                }
             }
         }
-        // The turn command requires text, even for an image-only draft.
-        if text.is_empty() && !images.is_empty() {
+        // The turn command requires text, even for an image- or recording-only draft.
+        if text.is_empty() && !(images.is_empty() && recordings.is_empty()) {
             text = (1..=images.len())
                 .map(|i| format!("[Image #{i}]"))
+                .chain(
+                    recordings
+                        .iter()
+                        .filter_map(|r| r["name"].as_str().map(str::to_owned)),
+                )
                 .collect::<Vec<_>>()
                 .join(" ");
         }
         let mut message = json!({"text": text});
+        images.extend(recordings);
         if !images.is_empty() {
             message["attachments"] = images.into();
         }
@@ -339,6 +409,61 @@ pub fn decode(value: &Value) -> Result<Arc<Image>, String> {
         return Err(bad());
     }
     Ok(Arc::new(Image::from_bytes(format, bytes)))
+}
+
+/// A recording's audio type and bytes.
+pub type Recording = (String, Arc<Vec<u8>>);
+
+/// A stored recording as `attachment.read` returns it: its audio type and bytes.
+pub fn decode_audio(value: &Value) -> Result<Recording, String> {
+    let bad = || "The server did not return a supported recording.".to_owned();
+    let mime = value["mimeType"].as_str().ok_or_else(bad)?;
+    if !matches!(
+        mime,
+        "audio/wav" | "audio/mpeg" | "audio/mp4" | "audio/webm" | "audio/ogg"
+    ) {
+        return Err(bad());
+    }
+    let data = value["dataUrl"].as_str().ok_or_else(bad)?;
+    let (header, encoded) = data.split_once(',').ok_or_else(bad)?;
+    if header != format!("data:{mime};base64") || encoded.len() > AUDIO_BYTES.div_ceil(3) * 4 {
+        return Err(bad());
+    }
+    let bytes = STANDARD.decode(encoded).map_err(|_| bad())?;
+    Ok((mime.to_owned(), Arc::new(bytes)))
+}
+
+/// The recordings a message carries, by attachment id and name.
+pub fn user_recordings(message: &Value) -> Vec<Thumbnail> {
+    message["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["type"] == "audio")
+        .filter_map(|item| {
+            Some(Thumbnail {
+                source: Picture::Stored(item["id"].as_str()?.to_owned()),
+                name: item["name"].as_str().unwrap_or("Recording").to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// A sent message's text with a `♪ name` line per recording, so the
+/// transcript says what the model heard (recordings are named, never drawn).
+pub fn with_recordings(message: &Value, text: String) -> String {
+    let names: Vec<String> = user_recordings(message)
+        .into_iter()
+        .map(|recording| format!("♪ {}", recording.name))
+        .collect();
+    if names.is_empty() {
+        return text;
+    }
+    if text.is_empty() {
+        names.join("\n")
+    } else {
+        format!("{text}\n\n{}", names.join("\n"))
+    }
 }
 
 pub fn user_images(message: &Value, text: &str) -> (String, Vec<Thumbnail>) {
@@ -453,8 +578,8 @@ pub fn encode_png_for_tests(
 #[cfg(test)]
 mod tests {
     use super::{
-        Asset, Image, ImageFormat, Picture, Prompt, ReplyBlock, SAMPLE, decode, limit,
-        reply_blocks, user_images,
+        Asset, Image, ImageFormat, Picture, Prompt, ReplyBlock, SAMPLE, decode, decode_audio,
+        limit, reply_blocks, user_images, user_recordings, with_recordings,
     };
     use serde_json::json;
     use std::{io::Cursor, path::PathBuf, sync::Arc};
@@ -625,5 +750,64 @@ mod tests {
             matches!(&blocks[..], [ReplyBlock::Text(before), ReplyBlock::Image { label: "Crop", path: "with spaces.png" }, ReplyBlock::Text(after)]
             if before.contains("fake.png") && before.contains("https://") && after == "After")
         );
+    }
+
+    #[test]
+    fn a_recording_attaches_inline_as_audio_and_counts_against_no_image_limit() {
+        let dir = std::env::temp_dir().join(format!("moxen-audio-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("standup.MP3");
+        std::fs::write(&path, [1u8, 2, 3]).unwrap();
+        let asset = Asset::local(path, false).unwrap();
+        assert!(
+            matches!(&asset, Asset::Audio { name, mime, bytes } if name == "standup.MP3" && mime == "audio/mpeg" && bytes.as_slice() == [1, 2, 3])
+        );
+        assert!(limit(std::slice::from_ref(&asset)).is_ok());
+        let wire = Prompt {
+            assets: vec![asset],
+            ..Prompt::default()
+        }
+        .wire();
+        // A recording-only draft still has text: the recording's name.
+        assert_eq!(wire["text"], "standup.MP3");
+        assert_eq!(
+            wire["attachments"][0],
+            json!({"type": "audio", "name": "standup.MP3", "mimeType": "audio/mpeg", "sizeBytes": 3, "dataUrl": "data:audio/mpeg;base64,AQID"})
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_stored_recording_is_read_back_named_and_never_drawn() {
+        let (mime, bytes) = decode_audio(
+            &json!({"mimeType": "audio/wav", "dataUrl": "data:audio/wav;base64,AQID"}),
+        )
+        .unwrap();
+        assert_eq!(
+            (mime.as_str(), bytes.as_slice()),
+            ("audio/wav", &[1u8, 2, 3][..])
+        );
+        assert!(
+            decode_audio(
+                &json!({"mimeType": "audio/flac", "dataUrl": "data:audio/flac;base64,AQID"})
+            )
+            .is_err()
+        );
+        assert!(
+            decode_audio(
+                &json!({"mimeType": "audio/wav", "dataUrl": "data:audio/mpeg;base64,AQID"})
+            )
+            .is_err()
+        );
+        let message = json!({"attachments": [{"type": "image", "id": "i1", "name": "a.png"}, {"type": "audio", "id": "r1", "name": "call.mp3"}]});
+        assert_eq!(user_images(&message, "listen").1.len(), 1);
+        let recordings = user_recordings(&message);
+        assert_eq!(recordings.len(), 1);
+        assert_eq!(recordings[0].source, Picture::Stored("r1".into()));
+        assert_eq!(
+            with_recordings(&message, "listen".into()),
+            "listen\n\n♪ call.mp3"
+        );
+        assert_eq!(with_recordings(&json!({}), "listen".into()), "listen");
     }
 }

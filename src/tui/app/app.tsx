@@ -70,13 +70,14 @@ import { compatibleRuntimeMode } from "../../core/catalog/permissions.js";
 import { offerableModels, offerableProviders } from "../../core/catalog/summary.js";
 import {
   attachmentFromBytes,
-  buildImageAttachments,
+  buildAttachments,
   extractMentions,
   IMAGE_LIMITS,
+  attachmentSetError,
   imageSetError,
   MAX_PENDING_ATTACHMENTS,
 } from "../../core/attachments.js";
-import type { ImageAttachmentUpload } from "../../core/attachments.js";
+import type { AttachmentUpload } from "../../core/attachments.js";
 import { clipboardFileName } from "../model/hostClipboard.js";
 import { defaultEffortId, describeEffort, findProviderForInstance, isEffortDescriptor, modelRowDetail, turnModelSelection } from "../model/display.js";
 import { configuredDefaultModel } from "../model/settings.js";
@@ -857,7 +858,7 @@ export function App({
    * caller reports what really happened: toasts on acceptance, the unsent
    * prompt and its images back on rejection.
    */
-  const dispatchTurn = (prompt: string, attachments: ImageAttachmentUpload[], busyDelivery: "steer" | "queue", scheduledFor?: Date, queue?: QueuePolicy) => {
+  const dispatchTurn = (prompt: string, attachments: AttachmentUpload[], busyDelivery: "steer" | "queue", scheduledFor?: Date, queue?: QueuePolicy) => {
     if (selected === null) return Promise.reject(new Error("no thread"));
     // A message sent while a turn runs is a steer or a queued send: it carries no mode, and an armed one waits for the next prompt.
     const oneOff = sessionRunningRef.current ? undefined : interaction.takeOneOff();
@@ -973,7 +974,7 @@ export function App({
         delivered(dispatchTurn(promptWithPaths(trimmed, attachedPaths), [], busyDelivery, scheduledFor, queue), restoreUnsent, busyDelivery, scheduledFor);
         return;
       }
-      void buildImageAttachments(parsed.paths, cwd ?? process.cwd(), (name, mimeType, bytes) =>
+      void buildAttachments(parsed.paths, cwd ?? process.cwd(), (name, mimeType, bytes) =>
         shrinkForAttach(name, mimeType, bytes, pendingAttachments.length + parsed.paths.length > IMAGE_LIMITS.manyImages),
       ).then((built) => {
         if (built.error !== null) {
@@ -983,7 +984,7 @@ export function App({
         }
         // Pasted and @-mentioned together: the server refuses the same, but
         // here the text is restored and nothing is sent.
-        const imageError = imageSetError([...pendingAttachments, ...built.attachments]);
+        const imageError = attachmentSetError([...pendingAttachments, ...built.attachments]);
         if (imageError !== null) {
           setError(t("send.cannot", { why: tx(imageError) }).slice(0, 160));
           restoreUnsent();

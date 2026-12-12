@@ -96,4 +96,19 @@ describe("renderMessage", () => {
     expect(rendered.images[0]).toMatchObject({ label: "shot.png", attachmentId: "a1" });
     expect(rendered.images[0]).not.toHaveProperty("filePath");
   });
+
+  it("names a carried recording on its own row and never tries to draw it", () => {
+    const rendered = renderMessage({
+      id: "m",
+      role: "user",
+      text: "listen",
+      turnId: null,
+      streaming: false,
+      createdAt: "c",
+      updatedAt: "c",
+      attachments: [{ type: "audio", id: "r1", name: "call.mp3", mimeType: "audio/mpeg", sizeBytes: 2048, path: "/store/attachments/r1.mp3" }],
+    });
+    expect(rendered.images).toEqual([]);
+    expect(rendered.recordings).toEqual([{ key: "r1", label: "call.mp3", sizeBytes: 2048 }]);
+  });
 });

@@ -15,6 +15,7 @@ export function modelRecord(model: DiscoveredModel, includeId = true): Record<st
     ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
     ...(model.maxOutput !== undefined ? { maxOutput: model.maxOutput } : {}),
     ...(model.vision !== undefined ? { vision: model.vision } : {}),
+    ...(model.audio !== undefined ? { audio: model.audio } : {}),
     ...(model.family !== undefined ? { family: model.family } : {}),
     ...(model.efforts !== undefined && model.efforts.length > 0 ? { efforts: [...model.efforts] } : {}),
   };

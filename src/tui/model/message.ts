@@ -7,9 +7,17 @@ export interface ImageReference {
   sizeBytes: number | null;
 }
 
+/** A recording sent with the message: named, never drawn. */
+export interface RecordingReference {
+  key: string;
+  label: string;
+  sizeBytes: number | null;
+}
+
 export interface RenderedMessage {
   text: string;
   images: ImageReference[];
+  recordings?: RecordingReference[];
 }
 
 const IMAGE_REFERENCE = /!?\[([^\]]*)\]\(moxen-context:\/\/v1\/image\/([^)]+)\)/g;
@@ -66,10 +74,16 @@ export function renderMessage(message: MessageEnvelope): RenderedMessage {
     return "";
   });
 
+  const recordings: RecordingReference[] = [];
   const carried = (message as { attachments?: unknown }).attachments;
   if (Array.isArray(carried)) {
     for (const entry of carried) {
       const attachment = asRecord(entry);
+      if (attachment?.type === "audio") {
+        const name = asString(attachment.name) ?? "recording";
+        recordings.push({ key: asString(attachment.id) ?? name, label: name, sizeBytes: asBytes(attachment.sizeBytes) });
+        continue;
+      }
       if (attachment === null || attachment.type !== "image") continue;
       const attachmentId = asString(attachment.id);
       if (attachmentId !== null && covered.has(attachmentId)) continue;
@@ -83,7 +97,7 @@ export function renderMessage(message: MessageEnvelope): RenderedMessage {
     }
   }
 
-  return { text: text.replace(/[ \t]+\n/g, "\n").trim(), images };
+  return { text: text.replace(/[ \t]+\n/g, "\n").trim(), images, ...(recordings.length > 0 ? { recordings } : {}) };
 }
 
 export function formatBytes(value: number | null): string {

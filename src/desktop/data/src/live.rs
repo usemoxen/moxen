@@ -576,6 +576,8 @@ struct State {
     project_git_reading: HashSet<String>,
     skills: HashMap<(String, String), SkillRead>,
     images: HashMap<Picture, Option<Result<Arc<Image>, String>>>,
+    /// Stored recordings fetched back for a queued message taken to edit.
+    recordings: HashMap<Picture, Option<Result<attachments::Recording, String>>>,
     improvements: VecDeque<(Improvement, Option<String>)>,
     /// Messages waiting for their turn, by thread, in the order they run.
     queues: HashMap<ThreadId, Vec<Queued>>,
@@ -1019,6 +1021,7 @@ pub fn queue_of(thread: &Value, read: Option<&Value>) -> Vec<Queued> {
             raw
         };
         let (body, images) = attachments::user_images(message, body_text);
+        let recordings = attachments::user_recordings(message);
         let wait = listed.and_then(|at| entries.get(at));
         let condition_count = wait
             .and_then(|e| e["policy"]["conditions"].as_array())
@@ -1035,6 +1038,7 @@ pub fn queue_of(thread: &Value, read: Option<&Value>) -> Vec<Queued> {
                 key: turn_id.to_string(),
                 text: body,
                 images,
+                recordings,
                 held: listed.is_some_and(|at| entries[at]["policy"]["held"] == true)
                     || turn["held"] == true,
                 agent,
@@ -2294,9 +2298,34 @@ impl ThreadSource for ServerSource {
                 Some(Err(_)) => {}
             }
         }
-        if !missing.is_empty() {
+        // Recordings come back the same way: a message is never taken to
+        // edit without them, or sending it again would drop them unsaid.
+        let mut unread = vec![];
+        for item in &queued.recordings {
+            let cached = self
+                .shared
+                .state
+                .lock()
+                .expect("live state")
+                .recordings
+                .get(&item.source)
+                .cloned();
+            match cached {
+                Some(Some(Ok((mime, bytes)))) => assets.push(Asset::Audio {
+                    name: item.name.clone(),
+                    mime,
+                    bytes,
+                }),
+                Some(Some(Err(_))) => {}
+                Some(None) | None => unread.push(item.source.clone()),
+            }
+        }
+        if !missing.is_empty() || !unread.is_empty() {
             for source in missing {
                 self.read_image(&source);
+            }
+            for source in unread {
+                self.read_recording(&source);
             }
             return None;
         }
@@ -4373,6 +4402,37 @@ fn project_selection(state: &State, project: &str) -> Option<Value> {
 }
 
 impl ServerSource {
+    /// Fetch a stored recording (`attachment.read`) into the cache `take_queued` reads.
+    fn read_recording(&mut self, source: &Picture) {
+        let Picture::Stored(id) = source else {
+            return;
+        };
+        {
+            let mut state = self.shared.state.lock().expect("live state");
+            if state.wire.is_none() || state.recordings.contains_key(source) {
+                return;
+            }
+            state.recordings.insert(source.clone(), None);
+        }
+        let requested = source.clone();
+        let id = id.clone();
+        let shared = self.shared.clone();
+        if !with_wire(&self.shared, move |wire| {
+            let result = wire
+                .query("attachment.read", json!({ "attachmentId": id }))
+                .map_err(|e| e.message)
+                .and_then(|value| attachments::decode_audio(&value));
+            shared.update(|state| {
+                state.recordings.insert(requested, Some(result));
+            });
+        }) {
+            // A lost race with a reconnect must not leave it loading forever.
+            self.shared.update(|state| {
+                state.recordings.remove(source);
+            });
+        }
+    }
+
     /// Answers a request the thread waits on. It disappears at once; if the
     /// server refuses and the request is still open a moment later it comes
     /// back with the reason. A refusal after another client answered first
@@ -6529,6 +6589,7 @@ mod tests {
             key: "t1".into(),
             text: "waiting".into(),
             images: vec![],
+            recordings: vec![],
             held: true,
             agent: false,
             scheduled: scheduled.map(str::to_string),

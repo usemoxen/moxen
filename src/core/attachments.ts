@@ -1,5 +1,5 @@
 /**
- * Inline image attachments: the contract, not the capture.
+ * Inline image and audio attachments: the contract, not the capture.
  *
  * This validation is the *server's* rule about what a turn may carry, so
  * `server/connection.ts` needs the type — and reached up into the TUI to
@@ -11,6 +11,10 @@
  * Limits are the Claude API's own (the Agent SDK passes images straight
  * through; see `IMAGE_LIMITS`), enforced where a turn is sent so every
  * client gets the same answer before the provider does.
+ *
+ * Audio rides the same way, for models that hear it (GPT-6.3 Astra); its
+ * limits are OpenAI's (`AUDIO_LIMITS`). Whether the thread's provider can
+ * carry audio at all is the send path's question, not this file's.
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -27,6 +31,18 @@ export interface ImageAttachmentUpload {
   dataUrl: string;
 }
 
+/** Inline audio upload, the same shape as an image's. */
+export interface AudioAttachmentUpload {
+  type: "audio";
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataUrl: string;
+}
+
+/** Anything a message can carry. */
+export type AttachmentUpload = ImageAttachmentUpload | AudioAttachmentUpload;
+
 const MIME_BY_EXTENSION: Record<string, string> = {
   ".gif": "image/gif",
   ".jpeg": "image/jpeg",
@@ -36,6 +52,46 @@ const MIME_BY_EXTENSION: Record<string, string> = {
 };
 
 const SUPPORTED_MIME = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
+
+/**
+ * The audio formats OpenAI's Responses API takes inline
+ * (developers.openai.com, "Audio understanding" → "Formats and limits").
+ * Raw PCM is left out: it needs a sample rate a file does not carry.
+ */
+const AUDIO_MIME_BY_EXTENSION: Record<string, string> = {
+  ".m4a": "audio/mp4",
+  ".mp3": "audio/mpeg",
+  ".ogg": "audio/ogg",
+  ".wav": "audio/wav",
+  ".webm": "audio/webm",
+};
+
+const SUPPORTED_AUDIO_MIME = new Set(["audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm"]);
+
+/**
+ * OpenAI's audio input limits: 50 MiB for one inline recording, counting
+ * its `data:` prefix and base64; 20 minutes a recording and 64 MiB of
+ * decoded audio a request, which only the API can measure.
+ */
+export const AUDIO_LIMITS = {
+  dataUrlBytesPerRecording: 50 * 1024 * 1024,
+} as const;
+
+/** Whether a MIME type is audio, for code that sorts attachments by kind. */
+export function isAudioMime(mimeType: string): boolean {
+  return mimeType.toLowerCase().startsWith("audio/");
+}
+
+/** The audio type for a file name's extension, or null when it is not a supported recording. */
+export function audioMimeForPath(file: string): string | null {
+  return AUDIO_MIME_BY_EXTENSION[path.extname(file).toLowerCase()] ?? null;
+}
+
+/** Whether a file name reads like an attachable image or recording. */
+export function isAttachablePath(file: string): boolean {
+  const ext = path.extname(file).toLowerCase();
+  return MIME_BY_EXTENSION[ext] !== undefined || AUDIO_MIME_BY_EXTENSION[ext] !== undefined;
+}
 
 /**
  * The Claude API's image limits (platform.claude.com, "Vision" → "Request
@@ -160,11 +216,49 @@ export function imageSetError(images: readonly Pick<ImageAttachmentUpload, "name
   return null;
 }
 
+/**
+ * What the API would refuse in one message's attachments, images and
+ * audio together, said in words; null when every limit holds.
+ */
+export function attachmentSetError(uploads: readonly Pick<AttachmentUpload, "type" | "name" | "dataUrl">[]): string | null {
+  const images = uploads.filter((upload) => upload.type !== "audio");
+  const imageError = images.length > 0 ? imageSetError(images) : null;
+  if (imageError !== null) return imageError;
+  for (const upload of uploads) {
+    if (upload.type !== "audio") continue;
+    if (!SUPPORTED_AUDIO_MIME.has(decodeDataUrl(upload.dataUrl)?.mimeType.toLowerCase() ?? "")) {
+      return `${upload.name} is not a wav/mp3/m4a/webm/ogg recording`;
+    }
+    if (upload.dataUrl.length > AUDIO_LIMITS.dataUrlBytesPerRecording) {
+      return `${upload.name} comes to ${megabytes(upload.dataUrl.length)} encoded; a recording can be ${megabytes(AUDIO_LIMITS.dataUrlBytesPerRecording)}`;
+    }
+  }
+  return null;
+}
+
+/** The largest recording that stays under the inline cap once base64-encoded (its prefix aside). */
+export const MAX_AUDIO_BYTES = Math.floor(((AUDIO_LIMITS.dataUrlBytesPerRecording - 64) * 3) / 4);
+
+export function audioAttachmentFromBytes(
+  name: string,
+  mimeType: string,
+  bytes: Uint8Array,
+): { attachment: AudioAttachmentUpload; error: null } | { attachment: null; error: string } {
+  if (!SUPPORTED_AUDIO_MIME.has(mimeType.toLowerCase())) return { attachment: null, error: `${name} is not a wav/mp3/m4a/webm/ogg recording` };
+  if (bytes.length === 0) return { attachment: null, error: `attachment is empty: ${name}` };
+  if (bytes.length > MAX_AUDIO_BYTES) {
+    return { attachment: null, error: `${name} is ${megabytes(bytes.length)}; a recording can be ${megabytes(MAX_AUDIO_BYTES)} (50 MB encoded)` };
+  }
+  if (name.length > 255) return { attachment: null, error: `file name too long: ${name}` };
+  const dataUrl = `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}`;
+  return { attachment: { type: "audio", name, mimeType, sizeBytes: bytes.length, dataUrl }, error: null };
+}
+
 /** `@path` preceded by start-of-line or whitespace, so emails don't match. */
 const MENTION = /(^|\s)@([^\s@][^\s]*)/g;
 
 /**
- * `@path` names an image to attach — and only when it reads like one. Prompts
+ * `@path` names an image or recording to attach — and only when it reads like one. Prompts
  * are full of other `@` words (`@property(nonatomic)`, `@Override`, `@param`,
  * a handle), and treating each as a file to attach failed the whole message
  * with "attachment not found" and rewrote the code in it. Those stay text.
@@ -175,7 +269,7 @@ export function extractMentions(draft: string): { text: string; paths: string[] 
     const suffix = raw.match(/[.,;:!?)]+$/)?.[0] ?? "";
     const cleaned = suffix.length > 0 ? raw.slice(0, -suffix.length) : raw;
     if (cleaned.length === 0) return _match;
-    if (MIME_BY_EXTENSION[path.extname(cleaned).toLowerCase()] === undefined) return _match;
+    if (!isAttachablePath(cleaned)) return _match;
     paths.push(cleaned);
     return `${prefix}${path.basename(cleaned)}${suffix}`;
   });
@@ -204,20 +298,28 @@ export function attachmentFromBytes(
 /** An image brought under the limits by a client, standing in for the file it read. */
 export type ImagePreparer = (name: string, mimeType: string, bytes: Uint8Array) => { name: string; mimeType: string; bytes: Uint8Array } | null;
 
-export async function buildImageAttachments(
+export async function buildAttachments(
   paths: readonly string[],
   cwd: string,
   /** Offered every file first; a client that can shrink an image over a limit returns the smaller copy. */
   prepare?: ImagePreparer,
-): Promise<{ attachments: ImageAttachmentUpload[]; error: string | null }> {
-  const attachments: ImageAttachmentUpload[] = [];
+): Promise<{ attachments: AttachmentUpload[]; error: string | null }> {
+  const attachments: AttachmentUpload[] = [];
   for (const mention of paths) {
     const resolved = path.resolve(cwd, mention);
     const stat = await fs.stat(resolved).catch(() => null);
     if (stat === null) return { attachments, error: `attachment not found: ${mention}` };
     if (!stat.isFile()) return { attachments, error: `not a file: ${mention}` };
+    const audioMime = audioMimeForPath(resolved);
+    if (audioMime !== null) {
+      if (stat.size > MAX_AUDIO_BYTES) return { attachments, error: `${mention} is ${megabytes(stat.size)}; a recording can be ${megabytes(MAX_AUDIO_BYTES)} (50 MB encoded)` };
+      const built = audioAttachmentFromBytes(path.basename(resolved), audioMime, await fs.readFile(resolved));
+      if (built.error !== null) return { attachments, error: built.error };
+      attachments.push(built.attachment);
+      continue;
+    }
     const mimeType = MIME_BY_EXTENSION[path.extname(resolved).toLowerCase()];
-    if (mimeType === undefined) return { attachments, error: `${mention} is not a gif/jpeg/png/webp image` };
+    if (mimeType === undefined) return { attachments, error: `${mention} is not a gif/jpeg/png/webp image or a wav/mp3/m4a/webm/ogg recording` };
     if (stat.size > MAX_SHRINKABLE_BYTES) return { attachments, error: `${mention} is ${megabytes(stat.size)}; an image can be ${megabytes(MAX_SHRINKABLE_BYTES)}` };
     const read = await fs.readFile(resolved);
     const prepared = prepare?.(path.basename(resolved), mimeType, read) ?? { name: path.basename(resolved), mimeType, bytes: read };
@@ -235,8 +337,8 @@ export function decodeDataUrl(dataUrl: string): { mimeType: string; data: string
 }
 
 /**
- * The fallback for a provider that cannot take images: the prompt names
- * them, so the model at least knows they were sent.
+ * The fallback for a provider that cannot take images mid-turn: the prompt
+ * names them, so the model at least knows they were sent.
  */
 export function imageMention(prompt: string, names: readonly string[]): string {
   return names.length === 0 ? prompt : `${prompt}\n\n[attached images: ${names.join(", ")}]`;
@@ -247,8 +349,20 @@ export function imageMimeForPath(file: string): string {
   return MIME_BY_EXTENSION[path.extname(file).toLowerCase()] ?? "image/png";
 }
 
+/** An attachment file's type by its extension: a recording's audio type, else an image's. */
+export function attachmentMimeForPath(file: string): string {
+  return audioMimeForPath(file) ?? imageMimeForPath(file);
+}
+
 /** File extension for an image type. */
 export function imageExtension(mimeType: string): string {
   const subtype = mimeType.split("/")[1] ?? "png";
   return `.${subtype === "jpeg" ? "jpg" : subtype}`;
+}
+
+/** File extension for an attachment's type, image or audio. */
+export function attachmentExtension(mimeType: string): string {
+  const lower = mimeType.toLowerCase();
+  const audio = Object.entries(AUDIO_MIME_BY_EXTENSION).find(([, mime]) => mime === lower);
+  return audio ? audio[0] : imageExtension(mimeType);
 }

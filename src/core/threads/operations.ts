@@ -24,7 +24,7 @@ import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
-import { decodeDataUrl, imageMention, type ImageAttachmentUpload } from "../attachments.js";
+import { decodeDataUrl, imageMention, type AttachmentUpload } from "../attachments.js";
 import {
   defaultModelSelection,
   followUpSelection,
@@ -4760,6 +4760,16 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
   // Resolved before the ledger is touched: an unknown provider fails
   // without recording a turn.
   const driver = ctx.driverFor(sendSelection.instanceId);
+  // Audio goes only to a driver that can carry it; anywhere else it would be
+  // dropped or mistaken for an image, so the send is refused in words.
+  const recordings = (input.attachments ?? []).filter((upload) => upload.type === "audio");
+  if (recordings.length > 0 && (driver.capabilities?.audioInput !== true || driver.acceptsAudio?.(sendSelection) === false)) {
+    throw new CliError(
+      "ATTACHMENT_UNSUPPORTED",
+      `Cannot send: ${sendSelection.model} on ${sendSelection.instanceId} cannot take audio (${recordings.map((upload) => upload.name).join(", ")}). Choose a model that accepts audio input, such as GPT-6.3 Astra.`,
+      { exitCode: 2, details: { provider: sendSelection.instanceId, model: sendSelection.model } },
+    );
+  }
   // Only a user's own message ends a usage wait: an internal origin, a
   // usage-control turn, a reset continuation, a provider control or an
   // explicitly marked dispatch is automatic.
@@ -4991,7 +5001,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
   return { ...sent, run };
 }
 
-function providerImages(uploads: readonly ImageAttachmentUpload[]): ProviderImage[] {
+function providerImages(uploads: readonly AttachmentUpload[]): ProviderImage[] {
   return uploads.flatMap((upload) => {
     const decoded = decodeDataUrl(upload.dataUrl);
     return decoded ? [{ name: upload.name, mimeType: decoded.mimeType, data: decoded.data }] : [];

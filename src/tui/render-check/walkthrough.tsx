@@ -6,6 +6,7 @@ import { runToolOutput } from "./scenarios/toolOutput.js";
 import { runKnowledge } from "./scenarios/knowledge.js";
 import { runTaskSummary } from "./scenarios/taskSummary.js";
 import { runAsyncQuestions } from "./scenarios/asyncQuestions.js";
+import { runAudioAttachments } from "./scenarios/audioAttachments.js";
 import { runOverflowText } from "./scenarios/overflowText.js";
 import { testRender } from "./testrender.js";
 
@@ -180,6 +181,7 @@ export async function runWalkthrough(): Promise<void> {
   await runKnowledge();
   await runTaskSummary();
   await runAsyncQuestions();
+  await runAudioAttachments();
   await runExperience();
   await runUpdateScreen();
   await runSettingsMoxenUpdate();

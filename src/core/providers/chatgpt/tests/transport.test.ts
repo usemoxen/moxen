@@ -21,6 +21,7 @@ import {
   createChatGptHarnessDriver,
   discoverChatGptModels,
   hydrateChatGptModelsCache,
+  inferChatGptModelMetadata,
   recordDiscoveredChatGptModels,
   resetChatGptModelCacheForTests,
   synthesizeChatGptTarget,
@@ -157,6 +158,15 @@ describe("ChatGPT OAuth Responses transport & per-app cap errors (MXN-461)", () 
     expect(models.map((m) => m.id)).toEqual(["gpt-6.1-sol", "gpt-5.4-mini", "o4-mini"]);
     expect(models[0]?.efforts).toEqual(["low", "medium", "high", "xhigh"]);
     expect(models[0]?.vision).toBe(true);
+  });
+
+  it("marks a model as hearing audio only when its catalog lists audio input, and carries it to the synthesized target", () => {
+    expect(inferChatGptModelMetadata("gpt-6.3-astra", { input_modalities: ["text", "image", "audio"] }).audio).toBe(true);
+    expect(inferChatGptModelMetadata("gpt-6.2-astra", { input_modalities: ["text", "image"] }).audio).toBeUndefined();
+    expect(inferChatGptModelMetadata("gpt-6.3-astra").audio).toBeUndefined();
+    recordDiscoveredChatGptModels("trial", [inferChatGptModelMetadata("gpt-6.3-astra", { input_modalities: ["text", "image", "audio"] }, "trial")]);
+    expect(synthesizeChatGptTarget("chatgpt/trial", "gpt-6.3-astra")?.model.audio).toBe(true);
+    expect(synthesizeChatGptTarget("chatgpt/trial", "gpt-6.3-astra")?.profile.apiFormat).toBe("responses");
   });
 
   it("parses ChatGPT OAuth `{ models: [{ slug, display_name, visibility, ... }] }` payloads", async () => {

@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { CliError } from "../../../errors.js";
 import type { ProviderRuntimeEvent } from "../../spi.js";
-import { CodexDriver, codexContextUsageOf } from "../driver.js";
+import { CodexDriver, codexContextUsageOf, rememberCodexInputModalities } from "../driver.js";
 import { codexDisabledToolConfig } from "../../../nativetools.js";
 import { FakeCodexTransport, type FakeCodexServer } from "./fakes.js";
 import { McpClient } from "../../harness/mcpclient.js";
@@ -765,6 +765,25 @@ describe("codex images", () => {
     expect(transport.sessions[0]!.server.requestsTo("turn/start")[0]!.params).toMatchObject({
       input: [{ type: "text", text: "look" }, { type: "image", url: "data:image/png;base64,iVBORw0KGgo=" }],
     });
+  });
+
+  it("sends a recording as an audio input, and says up front which listed models cannot hear", async () => {
+    const transport = new FakeCodexTransport();
+    const driver = new CodexDriver({ transport });
+    await Effect.runPromise(driver.startSession(START));
+    await Effect.runPromise(
+      driver.sendTurn({ threadId: "thread-1", prompt: "listen", images: [{ name: "a.wav", mimeType: "audio/wav", data: "UklGRg==" }] }),
+    );
+    expect(transport.sessions[0]!.server.requestsTo("turn/start")[0]!.params).toMatchObject({
+      input: [{ type: "text", text: "listen" }, { type: "audio", url: "data:audio/wav;base64,UklGRg==" }],
+    });
+    expect(driver.capabilities.audioInput).toBe(true);
+    rememberCodexInputModalities("gpt-test-deaf", ["text", "image"]);
+    rememberCodexInputModalities("gpt-test-hears", ["text", "image", "audio"]);
+    expect(driver.acceptsAudio({ instanceId: "codex", model: "gpt-test-deaf" })).toBe(false);
+    expect(driver.acceptsAudio({ instanceId: "codex", model: "gpt-test-hears" })).toBe(true);
+    // Not listed yet: Codex decides.
+    expect(driver.acceptsAudio({ instanceId: "codex", model: "gpt-test-unlisted" })).toBe(true);
   });
 });
 const MCP = [

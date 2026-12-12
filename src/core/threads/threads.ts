@@ -10,7 +10,7 @@
 import os from "node:os";
 import { readFile } from "node:fs/promises";
 
-import { imageSetError, type ImageAttachmentUpload } from "../attachments.js";
+import { attachmentSetError, isAudioMime, type AttachmentUpload } from "../attachments.js";
 import { CliError } from "../errors.js";
 import { isCompactCommand, isControlCommand } from "../providers/spi.js";
 import { captureUsageProtectionOverride, usageKeyForInstance, usageProtectionOverrideActive } from "../usage/limits.js";
@@ -456,10 +456,10 @@ export async function sendTurn(
   if (scheduledFor !== null && (input.delivery === "steer" || input.delivery === "restart")) {
     throw new CliError("INVALID_THREAD_OPTION", "A scheduled message cannot steer or restart a turn.", { exitCode: 2 });
   }
-  // The API's image limits, refused here in words rather than by the
-  // provider mid-turn — whichever client sent them.
-  const imageError = input.attachments?.length ? imageSetError(input.attachments) : null;
-  if (imageError !== null) throw new CliError("INVALID_ATTACHMENT", `Cannot send: ${imageError}.`, { exitCode: 2 });
+  // The API's image and audio limits, refused here in words rather than by
+  // the provider mid-turn — whichever client sent them.
+  const attachmentError = input.attachments?.length ? attachmentSetError(input.attachments) : null;
+  if (attachmentError !== null) throw new CliError("INVALID_ATTACHMENT", `Cannot send: ${attachmentError}.`, { exitCode: 2 });
   // Saved before the lock: bytes on disk are harmless if the send is then
   // refused, and the lock is held only for ledger writes.
   const attachments = input.attachments?.length
@@ -1383,13 +1383,13 @@ export async function requeueUnownedTurn(store: ThreadStore, rawThreadId: string
   }).catch(() => false);
 }
 
-async function uploadsOfAttachments(attachments: readonly StoredAttachment[]): Promise<ImageAttachmentUpload[]> {
-  const uploads: ImageAttachmentUpload[] = [];
+async function uploadsOfAttachments(attachments: readonly StoredAttachment[]): Promise<AttachmentUpload[]> {
+  const uploads: AttachmentUpload[] = [];
   for (const attachment of attachments) {
     const bytes = await readFile(attachment.path).catch(() => null);
     if (bytes === null) continue;
     uploads.push({
-      type: "image",
+      type: attachment.type === "audio" ? "audio" : "image",
       name: attachment.name,
       mimeType: attachment.mimeType,
       sizeBytes: bytes.length,
@@ -1399,9 +1399,9 @@ async function uploadsOfAttachments(attachments: readonly StoredAttachment[]): P
   return uploads;
 }
 
-function uploadsOfImages(images: ReadonlyArray<{ readonly name: string; readonly mimeType: string; readonly data: string }>): ImageAttachmentUpload[] {
+function uploadsOfImages(images: ReadonlyArray<{ readonly name: string; readonly mimeType: string; readonly data: string }>): AttachmentUpload[] {
   return images.map((image) => ({
-    type: "image" as const,
+    type: isAudioMime(image.mimeType) ? ("audio" as const) : ("image" as const),
     name: image.name,
     mimeType: image.mimeType,
     sizeBytes: Buffer.byteLength(image.data, "base64"),

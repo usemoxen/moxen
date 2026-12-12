@@ -93,6 +93,14 @@ const MODEL_FIELDS: readonly ListField[] = [
     group: "Model",
     kind: { type: "enum", choices: HARNESS_SERVICE_TIER_CHOICES },
   },
+  {
+    path: "audio",
+    label: "Takes audio",
+    description: "Whether this model can be sent audio recordings. Only OpenAI Responses servers carry them; a send with audio to any other model is refused.",
+    unset: { text: "what the server or Moxen knows of the model, else not" },
+    group: "Model",
+    kind: { type: "boolean" },
+  },
 ];
 
 /** The API formats a quirk is read for (unset `apiFormat` is Chat Completions); a quirk no format in force reads is not offered. */

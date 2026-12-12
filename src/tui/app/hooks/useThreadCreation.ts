@@ -1,10 +1,10 @@
 import { t } from "../../i18n/index.js";
 import { basename, resolve } from "node:path";
 
-import { buildImageAttachments, extractMentions, type ImagePreparer } from "../../../core/attachments.js";
+import { buildAttachments, extractMentions, type ImagePreparer } from "../../../core/attachments.js";
 import { dispatchErrorMessage } from "../../../core/errors.js";
 import type { InteractionMode, ModelSelection, RuntimeMode, ProjectEnvelope, ThreadEnvelope } from "../../../core/types.js";
-import type { ImageAttachmentUpload } from "../../../core/attachments.js";
+import type { AttachmentUpload } from "../../../core/attachments.js";
 import type { ClientApi } from "../../../server/api.js";
 import type { CommandOf } from "../../../server/protocol.js";
 import type { PickerName } from "../../features/pickers/pickerTypes.js";
@@ -68,7 +68,7 @@ export function useThreadCreation(params: {
   /** The server is on another machine: a typed folder is its path, sent as typed. */
   remote?: boolean;
   selected: ThreadEnvelope | null;
-  pending: ImageAttachmentUpload[];
+  pending: AttachmentUpload[];
   attachedPaths?: readonly PathAttachment[];
   clearPaths?: (id: string) => void;
   restorePaths?: (id: string, snapshot: readonly PathAttachment[]) => void;
@@ -85,11 +85,11 @@ export function useThreadCreation(params: {
   /** Puts an unsent prompt back after Enter consumed the draft (see `useComposer`). */
   restoreUnsentDraft: (id: string, snapshot: string) => void;
   /** Puts images that went out with a failed send back (see `useComposer`). */
-  restoreUnsentAttachments: (id: string, snapshot: readonly ImageAttachmentUpload[]) => void;
+  restoreUnsentAttachments: (id: string, snapshot: readonly AttachmentUpload[]) => void;
   /** The server parked the run-size question (`researchSizePending`): say the next send asks for it. */
   notifyResearchSizePending: () => void;
   resetDraft: (id: string) => void;
-  writePending: (id: string, next: ImageAttachmentUpload[]) => void;
+  writePending: (id: string, next: AttachmentUpload[]) => void;
   setCreating: (creating: boolean) => void;
   setCreatingModelSelection: (selection: ModelSelection | null) => void;
   setCreatingRuntimeMode: (mode: RuntimeMode | null) => void;
@@ -166,7 +166,7 @@ export function useThreadCreation(params: {
     writePending(draftKey, []);
     clearPaths?.(draftKey);
     const parsed = extractMentions(trimmed);
-    void buildImageAttachments(parsed.paths, cwd ?? process.cwd(), prepareImage).then((built) => {
+    void buildAttachments(parsed.paths, cwd ?? process.cwd(), prepareImage).then((built) => {
       if (built.error !== null) {
         setError(built.error.slice(0, 120));
         restoreUnsentDraft(draftKey, trimmed);
