@@ -870,10 +870,21 @@ export class ThreadStore {
    * Save an image or recording sent with a message and describe it. Bytes live under
    * the store root, beside the ledgers that reference them, so a queued
    * turn — possibly run by another process — can still send them, and the
-   * transcript can show them.
+   * transcript can show them. A video is only described: it stays where it
+   * is, read in pieces when the model asks, so it must exist here and now.
    */
   async saveAttachment(upload: AttachmentUpload): Promise<StoredAttachment> {
     await this.assertStoreWriteable();
+    if (upload.type === "video") {
+      const found = await stat(upload.path).catch(() => null);
+      if (found === null || !found.isFile()) {
+        throw new CliError("ATTACHMENT_NOT_FOUND", `${upload.name} is not a file on the machine the Moxen server runs on.`, {
+          exitCode: 2,
+          details: { name: upload.name },
+        });
+      }
+      return { type: "video", id: this.newId(), name: upload.name, mimeType: upload.mimeType, sizeBytes: found.size, path: upload.path };
+    }
     const decoded = decodeDataUrl(upload.dataUrl);
     if (!decoded) {
       throw new CliError("ATTACHMENT_INVALID", `${upload.name} is not a base64 data URL.`, {

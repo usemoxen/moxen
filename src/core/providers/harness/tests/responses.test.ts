@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { buildResponsesInput } from "../normalize-responses.js";
+import { buildResponsesInput, responsesTools } from "../normalize-responses.js";
 import { DEFAULT_QUIRKS, type ModelQuirks } from "../quirks.js";
 import type { ChatRequest } from "../transport/chat.js";
 import { responsesRequestBody, streamResponses } from "../transport/responses.js";
-import { ResponsesWsSession, responsesWsUrl, type ResponsesSocket } from "../transport/responses-ws.js";
+import { ResponsesEventReducer, ResponsesWsSession, responsesWsUrl, type ResponsesSocket } from "../transport/responses-ws.js";
+import { VIDEO_READ_NATIVE, videoIdFor } from "../video.js";
 import type { ModelEvent, ReasoningItem, TranscriptMessage } from "../types.js";
 
 const quirks = (overrides: Partial<ModelQuirks> = {}): ModelQuirks => ({ ...DEFAULT_QUIRKS, images: "native", ...overrides });
@@ -95,6 +96,75 @@ describe("buildResponsesInput", () => {
     expect(buildResponsesInput(transcript, quirks({ images: "none" })).input[0]).toEqual({
       role: "user",
       content: [{ type: "input_text", text: "listen\n\n[Attached image: a.png]" }, { type: "input_audio", audio_url: "data:audio/mpeg;base64,SUQz" }],
+    });
+  });
+});
+
+describe("video understanding on the wire", () => {
+  const video = { name: "demo.mov", mimeType: "video/quicktime", data: "", path: "/v/demo.mov" };
+  const readCall = { type: "video_read_call", id: "vrc_1", call_id: "call_1", execution: "client", status: "completed", video_id: videoIdFor(video), start_seconds: 1, end_seconds: 2, modalities: ["frames", "audio"], frames: { fps: 1, size: { width: 768, height: 432 } }, compression: 0.05 };
+
+  it("offers video_read once, as the built-in, for its two requests", () => {
+    const tools = responsesTools([
+      { name: "read", description: "r", parameters: {} },
+      { name: "video_metadata", description: "m", parameters: {}, native: VIDEO_READ_NATIVE },
+      { name: "video_read", description: "v", parameters: {}, native: VIDEO_READ_NATIVE },
+    ]);
+    expect(tools).toEqual([{ type: "function", name: "read", description: "r", parameters: {}, strict: false }, { type: "video_read", execution: "client" }]);
+  });
+
+  it("turns a client read into a call item replayed whatever the reasoning setting, and a tool call carrying it", () => {
+    const reducer = new ResponsesEventReducer();
+    const events = reducer.push({ type: "response.output_item.done", item: readCall });
+    expect(events).toEqual([
+      { type: "reasoning.item", item: { format: "responses", item: readCall, always: true } },
+      { type: "tool.call", call: { id: "call_1", name: "video_read", arguments: JSON.stringify(readCall) } },
+    ]);
+    // A server-executed read is the server's to answer.
+    expect(new ResponsesEventReducer().push({ type: "response.output_item.done", item: { ...readCall, execution: "server" } })).toEqual([]);
+  });
+
+  it("sends the video as a reference, replays the read, and answers it with timestamped frames and sound", () => {
+    const transcript: TranscriptMessage[] = [
+      { role: "user", content: "Where does it break?", images: [video] },
+      { role: "assistant", content: "", reasoningItems: [{ format: "responses", item: readCall, always: true }], toolCalls: [{ id: "call_1", name: "video_read", arguments: JSON.stringify(readCall) }] },
+      {
+        role: "tool",
+        toolCallId: "call_1",
+        name: "video_read",
+        content: JSON.stringify({ frames: [{ timestamp_seconds: 1 }], audio: { start_seconds: 1 } }),
+        images: [{ name: "f.jpg", mimeType: "image/jpeg", data: "/9j/" }, { name: "a.wav", mimeType: "audio/wav", data: "UklG" }],
+      },
+      { role: "assistant", content: "", reasoningItems: [{ format: "responses", item: { ...readCall, call_id: "call_2" }, always: true }], toolCalls: [{ id: "call_2", name: "video_read", arguments: "{}" }] },
+      { role: "tool", toolCallId: "call_2", name: "video_read", content: "That read asks for too many frames.", isError: true },
+    ];
+    const input = buildResponsesInput(transcript, quirks({ reasoningReplay: "none" })).input;
+    expect(input).toEqual([
+      { role: "user", content: [{ type: "input_text", text: "Where does it break?" }, { type: "input_video_reference", execution: "client", video_id: videoIdFor(video) }] },
+      readCall,
+      {
+        type: "video_read_call_output",
+        execution: "client",
+        call_id: "call_1",
+        status: "completed",
+        output: { frames: [{ timestamp_seconds: 1, image_url: "data:image/jpeg;base64,/9j/" }], audio: { start_seconds: 1, audio_url: "data:audio/wav;base64,UklG" } },
+      },
+      { ...readCall, call_id: "call_2" },
+      { type: "video_read_call_output", execution: "client", call_id: "call_2", status: "completed", output: "That read asks for too many frames." },
+    ]);
+  });
+
+  it("answers a metadata request with the properties, or a diagnostic", () => {
+    const call = { type: "video_metadata_call", id: "vmc", call_id: "m1", execution: "client", video_id: "x" };
+    const transcript: TranscriptMessage[] = [
+      { role: "assistant", content: "", reasoningItems: [{ format: "responses", item: call, always: true }], toolCalls: [{ id: "m1", name: "video_metadata", arguments: "{}" }] },
+      { role: "tool", toolCallId: "m1", name: "video_metadata", content: JSON.stringify({ duration_seconds: 12, width: 1920, height: 1080, source_fps: 30, has_audio: true }) },
+    ];
+    expect(buildResponsesInput(transcript, quirks()).input.at(-1)).toEqual({
+      type: "video_metadata_call_output",
+      execution: "client",
+      call_id: "m1",
+      output: { duration_seconds: 12, width: 1920, height: 1080, source_fps: 30, has_audio: true },
     });
   });
 });

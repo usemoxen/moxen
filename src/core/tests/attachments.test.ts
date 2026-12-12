@@ -119,7 +119,8 @@ describe("buildAttachments", () => {
       mimeType: "image/png",
       sizeBytes: bytes.length,
     });
-    expect(result.attachments[0]?.dataUrl.startsWith("data:image/png;base64,")).toBe(true);
+    const first = result.attachments[0];
+    expect(first?.type === "image" && first.dataUrl.startsWith("data:image/png;base64,")).toBe(true);
   });
 });
 
@@ -188,5 +189,18 @@ describe("audio attachments", () => {
     // Recordings do not count toward the image cap.
     const images = Array.from({ length: IMAGE_LIMITS.imagesPerMessage }, (_, i) => ({ type: "image" as const, name: `${i}.png`, dataUrl: "data:image/png;base64,AAAA" }));
     expect(attachmentSetError([...images, { type: "audio", name: "a.wav", dataUrl: "data:audio/wav;base64,AAAA" }])).toBeNull();
+  });
+});
+
+describe("video attachments", () => {
+  it("attach an @video by its absolute path, without reading it", async () => {
+    expect(extractMentions("what breaks in @rec/demo.MOV").paths).toEqual(["rec/demo.MOV"]);
+    const dir = tempDir("moxen-video-");
+    writeFileSync(path.join(dir, "demo.mp4"), Buffer.alloc(1024));
+    const built = await buildAttachments(["demo.mp4"], dir);
+    expect(built.error).toBeNull();
+    expect(built.attachments).toEqual([{ type: "video", name: "demo.mp4", mimeType: "video/mp4", sizeBytes: 1024, path: path.join(dir, "demo.mp4") }]);
+    expect(attachmentSetError(built.attachments)).toBeNull();
+    expect(attachmentSetError([{ type: "video", name: "x.mp4", path: "relative/x.mp4" }])).toBe("x.mp4 has no absolute path on this machine");
   });
 });

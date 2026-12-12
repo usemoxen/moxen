@@ -14,6 +14,11 @@ import type { ProviderImage } from "../spi.js";
 export interface ReasoningItem {
   readonly format: "anthropic" | "responses";
   readonly item: Readonly<Record<string, unknown>>;
+  /**
+   * A call item the server must see again for its result to be accepted (a
+   * client `video_read_call`): replayed whatever the reasoning setting says.
+   */
+  readonly always?: true;
 }
 
 /** A tool call as the model made it. `arguments` is the raw JSON text it streamed. */
@@ -108,4 +113,10 @@ export interface ToolDefinition {
   readonly description: string;
   /** JSON Schema for the arguments object. */
   readonly parameters: Record<string, unknown>;
+  /**
+   * The Responses built-in this tool answers for (`video_read`), sent in its
+   * place, once however many tools share it. Such a tool is offered only
+   * on a Responses server.
+   */
+  readonly native?: Readonly<Record<string, unknown>>;
 }

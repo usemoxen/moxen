@@ -1022,6 +1022,7 @@ pub fn queue_of(thread: &Value, read: Option<&Value>) -> Vec<Queued> {
         };
         let (body, images) = attachments::user_images(message, body_text);
         let recordings = attachments::user_recordings(message);
+        let videos = attachments::user_videos(message);
         let wait = listed.and_then(|at| entries.get(at));
         let condition_count = wait
             .and_then(|e| e["policy"]["conditions"].as_array())
@@ -1039,6 +1040,7 @@ pub fn queue_of(thread: &Value, read: Option<&Value>) -> Vec<Queued> {
                 text: body,
                 images,
                 recordings,
+                videos,
                 held: listed.is_some_and(|at| entries[at]["policy"]["held"] == true)
                     || turn["held"] == true,
                 agent,
@@ -2319,6 +2321,17 @@ impl ThreadSource for ServerSource {
                 Some(Some(Err(_))) => {}
                 Some(None) | None => unread.push(item.source.clone()),
             }
+        }
+        for (name, path) in &queued.videos {
+            let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            assets.push(Asset::Video {
+                name: name.clone(),
+                mime: attachments::video_mime(path)
+                    .unwrap_or("video/mp4")
+                    .to_owned(),
+                path: path.clone(),
+                size,
+            });
         }
         if !missing.is_empty() || !unread.is_empty() {
             for source in missing {
@@ -6590,6 +6603,7 @@ mod tests {
             text: "waiting".into(),
             images: vec![],
             recordings: vec![],
+            videos: vec![],
             held: true,
             agent: false,
             scheduled: scheduled.map(str::to_string),

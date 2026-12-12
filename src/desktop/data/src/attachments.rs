@@ -123,6 +123,26 @@ pub fn audio_mime(path: &Path) -> Option<&'static str> {
     }
 }
 
+/// The video type a file's extension names, for videos a model reads in
+/// pieces (mp4, mov, m4v, mkv, avi). Never read here: the server reads the
+/// frames and sound the model asks for, from this path, with ffmpeg.
+pub fn video_mime(path: &Path) -> Option<&'static str> {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "mp4" => Some("video/mp4"),
+        "mov" => Some("video/quicktime"),
+        "m4v" => Some("video/x-m4v"),
+        "mkv" => Some("video/x-matroska"),
+        "avi" => Some("video/x-msvideo"),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asset {
     Path {
@@ -132,6 +152,13 @@ pub enum Asset {
     Image {
         name: String,
         image: Arc<Image>,
+    },
+    /// A video, sent by its path for a model that reads video.
+    Video {
+        name: String,
+        mime: String,
+        path: PathBuf,
+        size: u64,
     },
     /// A recording, sent inline like an image for a model that hears audio.
     Audio {
@@ -149,7 +176,9 @@ impl Asset {
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
                 .into(),
-            Self::Image { name, .. } | Self::Audio { name, .. } => name.clone(),
+            Self::Image { name, .. } | Self::Audio { name, .. } | Self::Video { name, .. } => {
+                name.clone()
+            }
         }
     }
 
@@ -157,6 +186,20 @@ impl Asset {
         let meta = path
             .metadata()
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(mime) = video_mime(&path).filter(|_| meta.is_file()) {
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            let path = std::path::absolute(&path).unwrap_or(path);
+            return Ok(Self::Video {
+                name,
+                mime: mime.to_owned(),
+                path,
+                size: meta.len(),
+            });
+        }
         if let Some(mime) = audio_mime(&path).filter(|_| meta.is_file()) {
             let name = path
                 .file_name()
@@ -311,6 +354,17 @@ impl Prompt {
                         "dataUrl": format!("data:{mime};base64,{}", STANDARD.encode(&image.bytes)),
                     }));
                 }
+                Asset::Video {
+                    name,
+                    mime,
+                    path,
+                    size,
+                } => {
+                    recordings.push(json!({
+                        "type": "video", "name": name, "mimeType": mime,
+                        "sizeBytes": size, "path": path.to_string_lossy(),
+                    }));
+                }
                 Asset::Audio { name, mime, bytes } => {
                     recordings.push(json!({
                         "type": "audio", "name": name, "mimeType": mime,
@@ -433,6 +487,23 @@ pub fn decode_audio(value: &Value) -> Result<Recording, String> {
     Ok((mime.to_owned(), Arc::new(bytes)))
 }
 
+/// The videos a message carries, by name and path, to attach again when a
+/// queued message is taken to edit.
+pub fn user_videos(message: &Value) -> Vec<(String, PathBuf)> {
+    message["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["type"] == "video")
+        .filter_map(|item| {
+            Some((
+                item["name"].as_str().unwrap_or("Video").to_owned(),
+                PathBuf::from(item["path"].as_str()?),
+            ))
+        })
+        .collect()
+}
+
 /// The recordings a message carries, by attachment id and name.
 pub fn user_recordings(message: &Value) -> Vec<Thumbnail> {
     message["attachments"]
@@ -455,6 +526,11 @@ pub fn with_recordings(message: &Value, text: String) -> String {
     let names: Vec<String> = user_recordings(message)
         .into_iter()
         .map(|recording| format!("♪ {}", recording.name))
+        .chain(
+            user_videos(message)
+                .into_iter()
+                .map(|(name, _)| format!("▶ {name}")),
+        )
         .collect();
     if names.is_empty() {
         return text;
@@ -579,7 +655,7 @@ pub fn encode_png_for_tests(
 mod tests {
     use super::{
         Asset, Image, ImageFormat, Picture, Prompt, ReplyBlock, SAMPLE, decode, decode_audio,
-        limit, reply_blocks, user_images, user_recordings, with_recordings,
+        limit, reply_blocks, user_images, user_recordings, user_videos, with_recordings,
     };
     use serde_json::json;
     use std::{io::Cursor, path::PathBuf, sync::Arc};
@@ -809,5 +885,40 @@ mod tests {
             "listen\n\n♪ call.mp3"
         );
         assert_eq!(with_recordings(&json!({}), "listen".into()), "listen");
+    }
+
+    #[test]
+    fn a_video_goes_by_its_path_and_is_named_never_read() {
+        let dir = std::env::temp_dir().join(format!("moxen-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("checkout.MOV");
+        std::fs::write(&path, [0u8; 32]).unwrap();
+        let asset = Asset::local(path.clone(), false).unwrap();
+        assert!(
+            matches!(&asset, Asset::Video { name, mime, size, .. } if name == "checkout.MOV" && mime == "video/quicktime" && *size == 32)
+        );
+        let wire = Prompt {
+            assets: vec![asset],
+            ..Prompt::default()
+        }
+        .wire();
+        assert_eq!(wire["text"], "checkout.MOV");
+        assert_eq!(wire["attachments"][0]["type"], "video");
+        assert_eq!(
+            wire["attachments"][0]["path"],
+            path.to_string_lossy().as_ref()
+        );
+        assert!(wire["attachments"][0].get("dataUrl").is_none());
+        let message = json!({"attachments": [{"type": "video", "id": "v1", "name": "checkout.MOV", "path": "/v/checkout.MOV"}]});
+        assert_eq!(
+            user_videos(&message),
+            vec![("checkout.MOV".to_owned(), PathBuf::from("/v/checkout.MOV"))]
+        );
+        assert_eq!(
+            with_recordings(&message, "watch".into()),
+            "watch\n\n▶ checkout.MOV"
+        );
+        assert!(user_recordings(&message).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

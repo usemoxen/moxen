@@ -454,6 +454,8 @@ export const settingsEs: Readonly<Record<string, string>> = {
   "Takes images": "Admite imágenes",
   "Whether to send this model images, or a short note in their place. Set, this alone decides it.": "Si se mandan imágenes a este modelo, o una nota breve en su lugar. Si lo pones, esto decide por sí solo.",
   "Takes audio": "Admite audio",
+  "Reads video": "Lee vídeo",
+  "Whether this model can be given videos, which it reads in pieces through OpenAI's video_read tool and Moxen answers from the file with ffmpeg. Only OpenAI Responses servers carry them; a send with video to any other model is refused.": "Si se le pueden dar vídeos a este modelo, que lee por partes con la herramienta video_read de OpenAI y Moxen responde desde el archivo con ffmpeg. Solo los servidores OpenAI Responses los llevan; un envío con vídeo a cualquier otro modelo se rechaza.",
   "Whether this model can be sent audio recordings. Only OpenAI Responses servers carry them; a send with audio to any other model is refused.": "Si se pueden mandar grabaciones de audio a este modelo. Solo los servidores OpenAI Responses las llevan; un envío con audio a cualquier otro modelo se rechaza.",
   "Model family": "Familia del modelo",
   "Which model line this is, so Moxen starts from what is known about how it wants its prompts shaped (the 'Template quirks' further down). Set it when the model's name does not say, such as a fine-tune called `my-coder`. Generic is safe for anything.": "A qué línea de modelos pertenece, para que Moxen parta de lo que se sabe sobre cómo hay que escribirle los prompts (las «Particularidades de la plantilla» de más abajo). Ponla cuando el nombre del modelo no lo diga, como un fine-tune llamado `my-coder`. Genérico vale para cualquiera.",

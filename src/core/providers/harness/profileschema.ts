@@ -101,6 +101,14 @@ const MODEL_FIELDS: readonly ListField[] = [
     group: "Model",
     kind: { type: "boolean" },
   },
+  {
+    path: "video",
+    label: "Reads video",
+    description: "Whether this model can be given videos, which it reads in pieces through OpenAI's video_read tool and Moxen answers from the file with ffmpeg. Only OpenAI Responses servers carry them; a send with video to any other model is refused.",
+    unset: { text: "what the server or Moxen knows of the model, else not" },
+    group: "Model",
+    kind: { type: "boolean" },
+  },
 ];
 
 /** The API formats a quirk is read for (unset `apiFormat` is Chat Completions); a quirk no format in force reads is not offered. */

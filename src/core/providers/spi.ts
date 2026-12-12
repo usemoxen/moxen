@@ -159,6 +159,11 @@ export interface ProviderImage {
   readonly name: string;
   readonly mimeType: string;
   readonly data: string;
+  /**
+   * A `video/*` attachment has no `data`: it is read from this path in the
+   * pieces the model asks for, by a driver declaring `capabilities.videoInput`.
+   */
+  readonly path?: string;
 }
 
 /**
@@ -332,6 +337,8 @@ export interface ProviderAdapterCapabilities {
    * handed audio: the send is refused before anything is recorded.
    */
   readonly audioInput?: boolean;
+  /** Like `audioInput`, for `video/*` attachments, which carry a `path` and no data. */
+  readonly videoInput?: boolean;
 }
 
 export interface ProviderThreadTurnSnapshot {
@@ -756,6 +763,8 @@ export interface ProviderAdapter<TError = unknown> extends ProviderSessionTitles
    * the driver itself refuses an unheard recording when it is sent.
    */
   readonly acceptsAudio?: (selection: ModelSelection) => boolean;
+  /** Like `acceptsAudio`, for video; may also say no when a tool reading video (ffmpeg) is missing. */
+  readonly acceptsVideo?: (selection: ModelSelection) => boolean;
 
   /**
    * Whether this driver can say that a steer reached the conversation for the

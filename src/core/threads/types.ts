@@ -602,13 +602,13 @@ export type MessageRole = "user" | "assistant" | "system";
 
 /** An image sent with a user message, saved under the store root. */
 export interface StoredAttachment {
-  /** An image, or an audio recording for a model that hears it. */
-  readonly type: "image" | "audio";
+  /** An image, an audio recording for a model that hears it, or a video a model reads in pieces. */
+  readonly type: "image" | "audio" | "video";
   readonly id: string;
   readonly name: string;
   readonly mimeType: string;
   readonly sizeBytes: number;
-  /** Absolute path of the saved bytes. */
+  /** Absolute path of the saved bytes; for a video, of the video itself, which is never copied. */
   readonly path: string;
 }
 

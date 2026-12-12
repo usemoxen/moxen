@@ -997,6 +997,12 @@ impl State {
                         self.attachments.push(path);
                     }
                 }
+                // A video stays where it is: its path goes back on the draft.
+                Asset::Video { path, .. } => {
+                    if !self.attachments.contains(&path) {
+                        self.attachments.push(path);
+                    }
+                }
                 // Back as a file under its own name, so Send attaches it again.
                 Asset::Audio { name, bytes, .. } => {
                     if let Ok(path) = save_queued_recording(&name, &bytes) {

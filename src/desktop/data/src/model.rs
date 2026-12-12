@@ -599,6 +599,8 @@ pub struct Queued {
     pub images: Vec<Thumbnail>,
     /// Its recordings, fetched back like its images when it is taken to edit.
     pub recordings: Vec<Thumbnail>,
+    /// Its videos, by name and path: they go again by path, never fetched.
+    pub videos: Vec<(String, std::path::PathBuf)>,
     /// Kept back until released.
     pub held: bool,
     /// An agent queued it with `message_queue`, not the user (MXN-401).

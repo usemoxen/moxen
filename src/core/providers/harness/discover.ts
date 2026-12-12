@@ -32,6 +32,7 @@ interface KnownModelSpec {
   readonly maxOutput?: number;
   readonly vision?: boolean;
   readonly audio?: boolean;
+  readonly video?: boolean;
   readonly efforts?: readonly string[];
 }
 
@@ -52,7 +53,7 @@ const KNOWN_MODEL_SPECS: Readonly<Record<string, KnownModelSpec>> = {
   "moonshotai.kimi-k3.1": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["none", "low", "medium", "high", "xhigh", "max"] },
   "moonshotai.kimi-k3": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["none", "low", "medium", "high", "xhigh", "max"] },
   // 1.05M context, 922K max input, 128K max output; text, image and audio in.
-  "gpt-6.3-astra": { contextWindow: 1_050_000, maxOutput: 128_000, vision: true, audio: true, efforts: ["low", "medium", "high", "xhigh", "max"] },
+  "gpt-6.3-astra": { contextWindow: 1_050_000, maxOutput: 128_000, vision: true, audio: true, video: true, efforts: ["low", "medium", "high", "xhigh", "max"] },
   "openai.gpt-6.1-sol": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh"] },
   "openai.gpt-6-sol": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh"] },
   "openai.gpt-6-luna": { contextWindow: 1_000_000, maxOutput: 131_072, vision: true, efforts: ["low", "medium", "high", "xhigh"] },
@@ -233,6 +234,7 @@ export function enrichDiscoveredModel(
   const maxOutput = model.maxOutput ?? known?.maxOutput ?? catalogMatch?.limit?.output ?? undefined;
   const vision = model.vision ?? known?.vision ?? catalogMatch?.vision;
   const audio = model.audio ?? known?.audio;
+  const video = model.video ?? known?.video;
   const efforts = model.efforts ?? known?.efforts ?? (catalogEfforts.length > 0 ? catalogEfforts : undefined);
 
   return {
@@ -241,6 +243,7 @@ export function enrichDiscoveredModel(
     ...(maxOutput !== undefined ? { maxOutput } : {}),
     ...(vision !== undefined ? { vision } : {}),
     ...(audio !== undefined ? { audio } : {}),
+    ...(video !== undefined ? { video } : {}),
     ...(model.family !== undefined ? { family: model.family } : {}),
     ...(efforts !== undefined && efforts.length > 0 ? { efforts } : {}),
   };

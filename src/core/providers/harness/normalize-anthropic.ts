@@ -45,7 +45,7 @@ const imageBlock = (image: { mimeType: string; data: string }): AnthropicBlock =
 
 /** Whether this reasoning goes back: the setting allows it and it came from this format. */
 export function replaysReasoning(item: ReasoningItem, format: ReasoningItem["format"], quirks: ModelQuirks): boolean {
-  return item.format === format && quirks.reasoningReplay !== "none";
+  return item.format === format && (item.always === true || quirks.reasoningReplay !== "none");
 }
 
 export function buildAnthropicInput(transcript: readonly TranscriptMessage[], quirks: ModelQuirks, options: { readonly replayReasoning?: boolean } = {}): { system: string; messages: AnthropicMessage[] } {
@@ -113,5 +113,6 @@ export function buildAnthropicInput(transcript: readonly TranscriptMessage[], qu
 }
 
 export function anthropicTools(tools: readonly ToolDefinition[]): Array<Record<string, unknown>> {
-  return tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.parameters }));
+  // A Responses built-in (`native`) has no Anthropic form; it is never offered here.
+  return tools.filter((tool) => !tool.native).map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.parameters }));
 }

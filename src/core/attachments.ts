@@ -40,8 +40,45 @@ export interface AudioAttachmentUpload {
   dataUrl: string;
 }
 
+/**
+ * A video named by its path on the server's machine. Its bytes never ride
+ * along: the model asks for frames and sound from time ranges it chooses
+ * (OpenAI's `video_read`, client execution), and Moxen reads them from the
+ * file with ffmpeg only then. Nothing is copied or uploaded.
+ */
+export interface VideoAttachmentUpload {
+  type: "video";
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  /** Absolute path of the video file. */
+  path: string;
+}
+
+/** Anything a message can carry inline. */
+export type InlineAttachmentUpload = ImageAttachmentUpload | AudioAttachmentUpload;
+
 /** Anything a message can carry. */
-export type AttachmentUpload = ImageAttachmentUpload | AudioAttachmentUpload;
+export type AttachmentUpload = InlineAttachmentUpload | VideoAttachmentUpload;
+
+/** Video files by extension; anything ffmpeg decodes would do, these are the ones a `@path` attaches. (`.webm` stays a recording.) */
+const VIDEO_MIME_BY_EXTENSION: Record<string, string> = {
+  ".avi": "video/x-msvideo",
+  ".m4v": "video/x-m4v",
+  ".mkv": "video/x-matroska",
+  ".mov": "video/quicktime",
+  ".mp4": "video/mp4",
+};
+
+/** Whether a MIME type is video. */
+export function isVideoMime(mimeType: string): boolean {
+  return mimeType.toLowerCase().startsWith("video/");
+}
+
+/** The video type for a file name's extension, or null. */
+export function videoMimeForPath(file: string): string | null {
+  return VIDEO_MIME_BY_EXTENSION[path.extname(file).toLowerCase()] ?? null;
+}
 
 const MIME_BY_EXTENSION: Record<string, string> = {
   ".gif": "image/gif",
@@ -90,7 +127,7 @@ export function audioMimeForPath(file: string): string | null {
 /** Whether a file name reads like an attachable image or recording. */
 export function isAttachablePath(file: string): boolean {
   const ext = path.extname(file).toLowerCase();
-  return MIME_BY_EXTENSION[ext] !== undefined || AUDIO_MIME_BY_EXTENSION[ext] !== undefined;
+  return MIME_BY_EXTENSION[ext] !== undefined || AUDIO_MIME_BY_EXTENSION[ext] !== undefined || VIDEO_MIME_BY_EXTENSION[ext] !== undefined;
 }
 
 /**
@@ -220,17 +257,27 @@ export function imageSetError(images: readonly Pick<ImageAttachmentUpload, "name
  * What the API would refuse in one message's attachments, images and
  * audio together, said in words; null when every limit holds.
  */
-export function attachmentSetError(uploads: readonly Pick<AttachmentUpload, "type" | "name" | "dataUrl">[]): string | null {
-  const images = uploads.filter((upload) => upload.type !== "audio");
+export function attachmentSetError(
+  uploads: readonly { readonly type: AttachmentUpload["type"]; readonly name: string; readonly dataUrl?: string; readonly path?: string }[],
+): string | null {
+  const images = uploads.flatMap((upload) => (upload.type === "image" && upload.dataUrl !== undefined ? [{ name: upload.name, dataUrl: upload.dataUrl }] : []));
   const imageError = images.length > 0 ? imageSetError(images) : null;
   if (imageError !== null) return imageError;
   for (const upload of uploads) {
-    if (upload.type !== "audio") continue;
-    if (!SUPPORTED_AUDIO_MIME.has(decodeDataUrl(upload.dataUrl)?.mimeType.toLowerCase() ?? "")) {
+    if (upload.type === "video") {
+      if (typeof upload.path !== "string" || !path.isAbsolute(upload.path)) return `${upload.name} has no absolute path on this machine`;
+      continue;
+    }
+    const dataUrl = upload.dataUrl ?? "";
+    if (upload.type === "image") {
+      if (dataUrl === "") return `${upload.name} carries no image data`;
+      continue;
+    }
+    if (!SUPPORTED_AUDIO_MIME.has(decodeDataUrl(dataUrl)?.mimeType.toLowerCase() ?? "")) {
       return `${upload.name} is not a wav/mp3/m4a/webm/ogg recording`;
     }
-    if (upload.dataUrl.length > AUDIO_LIMITS.dataUrlBytesPerRecording) {
-      return `${upload.name} comes to ${megabytes(upload.dataUrl.length)} encoded; a recording can be ${megabytes(AUDIO_LIMITS.dataUrlBytesPerRecording)}`;
+    if (dataUrl.length > AUDIO_LIMITS.dataUrlBytesPerRecording) {
+      return `${upload.name} comes to ${megabytes(dataUrl.length)} encoded; a recording can be ${megabytes(AUDIO_LIMITS.dataUrlBytesPerRecording)}`;
     }
   }
   return null;
@@ -310,6 +357,11 @@ export async function buildAttachments(
     const stat = await fs.stat(resolved).catch(() => null);
     if (stat === null) return { attachments, error: `attachment not found: ${mention}` };
     if (!stat.isFile()) return { attachments, error: `not a file: ${mention}` };
+    const videoMime = videoMimeForPath(resolved);
+    if (videoMime !== null) {
+      attachments.push({ type: "video", name: path.basename(resolved), mimeType: videoMime, sizeBytes: stat.size, path: resolved });
+      continue;
+    }
     const audioMime = audioMimeForPath(resolved);
     if (audioMime !== null) {
       if (stat.size > MAX_AUDIO_BYTES) return { attachments, error: `${mention} is ${megabytes(stat.size)}; a recording can be ${megabytes(MAX_AUDIO_BYTES)} (50 MB encoded)` };
@@ -319,7 +371,7 @@ export async function buildAttachments(
       continue;
     }
     const mimeType = MIME_BY_EXTENSION[path.extname(resolved).toLowerCase()];
-    if (mimeType === undefined) return { attachments, error: `${mention} is not a gif/jpeg/png/webp image or a wav/mp3/m4a/webm/ogg recording` };
+    if (mimeType === undefined) return { attachments, error: `${mention} is not a gif/jpeg/png/webp image, a wav/mp3/m4a/webm/ogg recording or an mp4/mov/m4v/mkv/avi video` };
     if (stat.size > MAX_SHRINKABLE_BYTES) return { attachments, error: `${mention} is ${megabytes(stat.size)}; an image can be ${megabytes(MAX_SHRINKABLE_BYTES)}` };
     const read = await fs.readFile(resolved);
     const prepared = prepare?.(path.basename(resolved), mimeType, read) ?? { name: path.basename(resolved), mimeType, bytes: read };

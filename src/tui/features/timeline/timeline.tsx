@@ -704,7 +704,7 @@ export function MessageBody({
             <box style={{ flexDirection: "row", flexWrap: "wrap", flexShrink: 0, columnGap: 3, rowGap: 0 }}>
               {(rendered.recordings ?? []).map((recording) => (
                 <text key={recording.key} fg={COLOR.diff} bg={background} selectable={false}>
-                  {`♪ ${recording.label}${recording.sizeBytes === null ? "" : ` (${formatBytes(recording.sizeBytes)})`}`}
+                  {`${recording.video ? "▶" : "♪"} ${recording.label}${recording.sizeBytes === null ? "" : ` (${formatBytes(recording.sizeBytes)})`}`}
                 </text>
               ))}
             </box>

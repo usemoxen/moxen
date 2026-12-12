@@ -24,6 +24,7 @@
 import { responsesUrl } from "../profiles.js";
 import { buildResponsesInput, type ResponsesItem } from "../normalize-responses.js";
 import type { FinishReason, ModelEvent, ModelUsage, TranscriptMessage } from "../types.js";
+import { VIDEO_METADATA_TOOL, VIDEO_READ_TOOL } from "../video.js";
 import {
   asNumber,
   asRecord,
@@ -203,6 +204,23 @@ export class ResponsesEventReducer {
               ? item.arguments
               : (this.streamedArguments.get(typeof item.id === "string" ? item.id : "") ?? "");
           out.push({ type: "tool.call", call: { id, name: item.name, arguments: args.trim() === "" ? "{}" : args } });
+        }
+      } else if (
+        (item?.type === "video_metadata_call" || item?.type === "video_read_call") &&
+        item.execution === "client" &&
+        typeof item.call_id === "string" &&
+        item.call_id !== ""
+      ) {
+        // A video request Moxen answers: the item goes back verbatim before its
+        // result, and the loop runs it like a tool call carrying the item.
+        if (!this.yieldedCalls.has(item.call_id)) {
+          this.yieldedCalls.add(item.call_id);
+          this.sawCall = true;
+          out.push({ type: "reasoning.item", item: { format: "responses", item: { ...item }, always: true } });
+          out.push({
+            type: "tool.call",
+            call: { id: item.call_id, name: item.type === "video_metadata_call" ? VIDEO_METADATA_TOOL : VIDEO_READ_TOOL, arguments: JSON.stringify(item) },
+          });
         }
       } else if (
         item?.type === "reasoning" &&

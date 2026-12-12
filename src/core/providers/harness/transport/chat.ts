@@ -134,7 +134,8 @@ export function chatRequestBody(request: ChatRequest): Record<string, unknown> {
     body.prompt_cache_key = request.promptCacheKey.trim();
   }
   if (request.tools.length > 0) {
-    body.tools = request.tools.map((tool) => ({
+    // A Responses built-in (`native`) has no Chat Completions form; it is never offered here.
+    body.tools = request.tools.filter((tool) => !tool.native).map((tool) => ({
       type: "function",
       function: { name: tool.name, description: tool.description, parameters: tool.parameters },
     }));

@@ -3,7 +3,8 @@
  * Anywhere else the send is refused in words before anything is recorded,
  * never sent as an image or dropped.
  */
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -18,13 +19,14 @@ import { createThread } from "../threads.js";
 
 const RECORDING: AudioAttachmentUpload = { type: "audio", name: "call.wav", mimeType: "audio/wav", sizeBytes: 4, dataUrl: "data:audio/wav;base64,UklGRg==" };
 
-async function world(hears: { audioInput?: boolean; acceptsAudio?: (selection: ModelSelection) => boolean }) {
+async function world(hears: { audioInput?: boolean; acceptsAudio?: (selection: ModelSelection) => boolean; videoInput?: boolean; acceptsVideo?: (selection: ModelSelection) => boolean }) {
   const sent: { prompt: string; images?: readonly ProviderImage[] }[] = [];
   const harness = await testHarness({ onSendTurn: (turn) => void sent.push(turn) });
   const claude = harness.drivers.claude!();
   const driver: TurnDriver = Object.assign(Object.create(claude) as TurnDriver, {
-    capabilities: { ...claude.capabilities, sessionModelSwitch: "in-session", ...(hears.audioInput ? { audioInput: true } : {}) },
+    capabilities: { ...claude.capabilities, sessionModelSwitch: "in-session", ...(hears.audioInput ? { audioInput: true } : {}), ...(hears.videoInput ? { videoInput: true } : {}) },
     ...(hears.acceptsAudio ? { acceptsAudio: hears.acceptsAudio } : {}),
+    ...(hears.acceptsVideo ? { acceptsVideo: hears.acceptsVideo } : {}),
   });
   const ctx: OperationContext = {
     store: harness.store,
@@ -77,5 +79,24 @@ describe("audio attachments on send", () => {
       code: "INVALID_ATTACHMENT",
       message: expect.stringContaining("a recording can be 50 MB"),
     });
+  });
+
+  it("keep a video where it is: refused where it cannot be read, else named by its path and never copied", async () => {
+    const blind = await world({});
+    const file = path.join(blind.work, "demo.mov");
+    await writeFile(file, "not really a video");
+    const upload = { type: "video" as const, name: "demo.mov", mimeType: "video/quicktime", sizeBytes: 18, path: file };
+    await expect(startTurn(blind.ctx, { threadId: blind.thread.id, prompt: "watch", attachments: [upload] })).rejects.toMatchObject({ code: "ATTACHMENT_UNSUPPORTED", message: expect.stringContaining("cannot read video (demo.mov)") });
+
+    const w = await world({ videoInput: true, acceptsVideo: () => true });
+    const own = path.join(w.work, "demo.mov");
+    await writeFile(own, "not really a video");
+    await startTurn(w.ctx, { threadId: w.thread.id, prompt: "watch", attachments: [{ ...upload, path: own }] });
+    await settleRuns();
+    expect(w.sent[0]?.images).toEqual([{ name: "demo.mov", mimeType: "video/quicktime", data: "", path: own }]);
+    const [message] = (await w.store.readMessages(w.thread.id)).filter((entry) => entry.role === "user");
+    expect(message!.attachments![0]).toMatchObject({ type: "video", path: own, sizeBytes: 18 });
+
+    await expect(startTurn(w.ctx, { threadId: w.thread.id, prompt: "again", attachments: [{ ...upload, path: path.join(w.work, "gone.mov") }] })).rejects.toMatchObject({ code: "ATTACHMENT_NOT_FOUND" });
   });
 });

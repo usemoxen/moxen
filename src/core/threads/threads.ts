@@ -10,7 +10,7 @@
 import os from "node:os";
 import { readFile } from "node:fs/promises";
 
-import { attachmentSetError, isAudioMime, type AttachmentUpload } from "../attachments.js";
+import { attachmentSetError, isAudioMime, isVideoMime, type AttachmentUpload } from "../attachments.js";
 import { CliError } from "../errors.js";
 import { isCompactCommand, isControlCommand } from "../providers/spi.js";
 import { captureUsageProtectionOverride, usageKeyForInstance, usageProtectionOverrideActive } from "../usage/limits.js";
@@ -1386,6 +1386,11 @@ export async function requeueUnownedTurn(store: ThreadStore, rawThreadId: string
 async function uploadsOfAttachments(attachments: readonly StoredAttachment[]): Promise<AttachmentUpload[]> {
   const uploads: AttachmentUpload[] = [];
   for (const attachment of attachments) {
+    // A video goes again by its path; its bytes are never loaded.
+    if (attachment.type === "video") {
+      uploads.push({ type: "video", name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes, path: attachment.path });
+      continue;
+    }
     const bytes = await readFile(attachment.path).catch(() => null);
     if (bytes === null) continue;
     uploads.push({
@@ -1399,8 +1404,8 @@ async function uploadsOfAttachments(attachments: readonly StoredAttachment[]): P
   return uploads;
 }
 
-function uploadsOfImages(images: ReadonlyArray<{ readonly name: string; readonly mimeType: string; readonly data: string }>): AttachmentUpload[] {
-  return images.map((image) => ({
+function uploadsOfImages(images: ReadonlyArray<{ readonly name: string; readonly mimeType: string; readonly data: string; readonly path?: string }>): AttachmentUpload[] {
+  return images.map((image): AttachmentUpload => image.path !== undefined && isVideoMime(image.mimeType) ? { type: "video", name: image.name, mimeType: image.mimeType, sizeBytes: 0, path: image.path } : ({
     type: isAudioMime(image.mimeType) ? ("audio" as const) : ("image" as const),
     name: image.name,
     mimeType: image.mimeType,

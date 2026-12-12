@@ -4770,6 +4770,14 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
       { exitCode: 2, details: { provider: sendSelection.instanceId, model: sendSelection.model } },
     );
   }
+  const videos = (input.attachments ?? []).filter((upload) => upload.type === "video");
+  if (videos.length > 0 && (driver.capabilities?.videoInput !== true || driver.acceptsVideo?.(sendSelection) === false)) {
+    throw new CliError(
+      "ATTACHMENT_UNSUPPORTED",
+      `Cannot send: ${sendSelection.model} on ${sendSelection.instanceId} cannot read video (${videos.map((upload) => upload.name).join(", ")}). Choose a model that reads video, such as GPT-6.3 Astra; reading it also needs ffmpeg and ffprobe installed.`,
+      { exitCode: 2, details: { provider: sendSelection.instanceId, model: sendSelection.model } },
+    );
+  }
   // Only a user's own message ends a usage wait: an internal origin, a
   // usage-control turn, a reset continuation, a provider control or an
   // explicitly marked dispatch is automatic.
@@ -5003,6 +5011,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
 
 function providerImages(uploads: readonly AttachmentUpload[]): ProviderImage[] {
   return uploads.flatMap((upload) => {
+    if (upload.type === "video") return [{ name: upload.name, mimeType: upload.mimeType, data: "", path: upload.path }];
     const decoded = decodeDataUrl(upload.dataUrl);
     return decoded ? [{ name: upload.name, mimeType: decoded.mimeType, data: decoded.data }] : [];
   });

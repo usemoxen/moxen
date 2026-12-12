@@ -23,6 +23,7 @@ export async function runAudioAttachments(): Promise<void> {
       attachments: [
         { type: "image", id: "shot", name: "slide.png", mimeType: "image/png", sizeBytes: 51240, path: "/store/attachments/shot.png" },
         { type: "audio", id: "call", name: "standup.mp3", mimeType: "audio/mpeg", sizeBytes: 1_258_291, path: "/store/attachments/call.mp3" },
+        { type: "video", id: "rec", name: "checkout.mov", mimeType: "video/quicktime", sizeBytes: 48_234_496, path: "/Users/someone/Desktop/checkout.mov" },
       ],
     },
     { id: "heard", role: "assistant", text: "A doorbell rings at 0:04 and the speaker pauses.", turnId: "turn-1", streaming: false, createdAt: at, updatedAt: at },
@@ -40,6 +41,8 @@ export async function runAudioAttachments(): Promise<void> {
     console.log(frame);
     if (!frame.includes("▣ slide.png (50 KB)")) fail("the image row went missing next to a recording");
     if (!frame.includes("♪ standup.mp3 (1.2 MB)")) fail("a sent recording is not named in the transcript");
+    if (!frame.includes("▶ checkout.mov (46.0 MB)")) fail("a sent video is not named in the transcript");
+    if (frame.includes("/Users/someone")) fail("a video's path on the server's disk leaked into the transcript");
   } finally {
     setup.renderer.destroy();
   }

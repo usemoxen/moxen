@@ -79,7 +79,7 @@ import type {
   SteerOrigin,
   UnconfirmedSteer,
 } from "../providers/spi.js";
-import { isAudioMime } from "../attachments.js";
+import { isAudioMime, isVideoMime } from "../attachments.js";
 import { CliError } from "../errors.js";
 import { driverKindOfInstance, type CliConfig, type ContextNotificationsMode, type InteractionMode, type ModelSelection, type ProvidersConfig, type RuntimeMode } from "../types.js";
 import {
@@ -105,6 +105,8 @@ export interface TurnDriver extends ProviderSessionTitles {
   readonly capabilities?: ProviderAdapterCapabilities;
   /** See `ProviderAdapter.acceptsAudio`. */
   readonly acceptsAudio?: (selection: ModelSelection) => boolean;
+  /** See `ProviderAdapter.acceptsVideo`. */
+  readonly acceptsVideo?: (selection: ModelSelection) => boolean;
   hasSession(threadId: string): Effect.Effect<boolean, CliError>;
   startSession(input: ProviderSessionStartInput): Effect.Effect<unknown, CliError>;
   sendTurn(input: ProviderSendTurnInput): Effect.Effect<{ threadId: string; turnId: string }, CliError>;
@@ -978,6 +980,8 @@ export function usageNoticeReserved(threadId: string): boolean {
 export async function imagesOf(attachments: readonly StoredAttachment[]): Promise<ProviderImage[]> {
   const images = await Promise.all(
     attachments.map(async (attachment) => {
+      // A video is read in pieces later, from where it is; a gone one is the reader's to report.
+      if (attachment.type === "video") return { name: attachment.name, mimeType: attachment.mimeType, data: "", path: attachment.path };
       const bytes = await readFile(attachment.path).catch(() => null);
       return bytes === null ? null : { name: attachment.name, mimeType: attachment.mimeType, data: bytes.toString("base64") };
     }),
@@ -2171,6 +2175,10 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
     const unheard = (args.images ?? []).filter((media) => isAudioMime(media.mimeType));
     if (!args.driverTurnId && unheard.length > 0 && driver.capabilities?.audioInput !== true) {
       throw new CliError("ATTACHMENT_UNSUPPORTED", `This provider cannot take audio (${unheard.map((media) => media.name).join(", ")}). Choose a model that accepts audio input, such as GPT-6.3 Astra.`);
+    }
+    const unseen = (args.images ?? []).filter((media) => isVideoMime(media.mimeType));
+    if (!args.driverTurnId && unseen.length > 0 && driver.capabilities?.videoInput !== true) {
+      throw new CliError("ATTACHMENT_UNSUPPORTED", `This provider cannot take video (${unseen.map((media) => media.name).join(", ")}). Choose a model that reads video, such as GPT-6.3 Astra.`);
     }
     let sent: { turnId: string; warningChannel?: UsageNoticeChannel };
     try {

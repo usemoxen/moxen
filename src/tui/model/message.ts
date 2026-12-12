@@ -7,11 +7,13 @@ export interface ImageReference {
   sizeBytes: number | null;
 }
 
-/** A recording sent with the message: named, never drawn. */
+/** A recording or video sent with the message: named, never drawn. */
 export interface RecordingReference {
   key: string;
   label: string;
   sizeBytes: number | null;
+  /** A video the model reads in pieces, rather than a recording it hears whole. */
+  video?: true;
 }
 
 export interface RenderedMessage {
@@ -79,9 +81,9 @@ export function renderMessage(message: MessageEnvelope): RenderedMessage {
   if (Array.isArray(carried)) {
     for (const entry of carried) {
       const attachment = asRecord(entry);
-      if (attachment?.type === "audio") {
-        const name = asString(attachment.name) ?? "recording";
-        recordings.push({ key: asString(attachment.id) ?? name, label: name, sizeBytes: asBytes(attachment.sizeBytes) });
+      if (attachment?.type === "audio" || attachment?.type === "video") {
+        const name = asString(attachment.name) ?? attachment.type;
+        recordings.push({ key: asString(attachment.id) ?? name, label: name, sizeBytes: asBytes(attachment.sizeBytes), ...(attachment.type === "video" ? { video: true as const } : {}) });
         continue;
       }
       if (attachment === null || attachment.type !== "image") continue;

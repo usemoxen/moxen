@@ -1621,7 +1621,7 @@ impl ThreadSource for MockSource {
                             name: name.clone(),
                             source: Picture::Stored(format!("mock-queued-{id}-{at}-{i}")),
                         }),
-                        Asset::Path { .. } | Asset::Audio { .. } => None,
+                        Asset::Path { .. } | Asset::Audio { .. } | Asset::Video { .. } => None,
                     })
                     .collect(),
                 recordings: prompt
@@ -1633,6 +1633,14 @@ impl ThreadSource for MockSource {
                             name: name.clone(),
                             source: Picture::Stored(format!("mock-queued-{id}-{at}-{i}")),
                         }),
+                        _ => None,
+                    })
+                    .collect(),
+                videos: prompt
+                    .assets
+                    .iter()
+                    .filter_map(|asset| match asset {
+                        Asset::Video { name, path, .. } => Some((name.clone(), path.clone())),
                         _ => None,
                     })
                     .collect(),

@@ -798,3 +798,82 @@ describe("HarnessDriver audio", () => {
     expect(requests[0]!.transcript?.at(-1)).toMatchObject({ role: "user", images: [recording] });
   });
 });
+
+describe("HarnessDriver video", () => {
+  const video = { name: "demo.mov", mimeType: "video/quicktime", data: "", path: "/v/demo.mov" };
+  const videoConfig = {
+    profiles: [
+      { id: "oa", apiFormat: "responses" as const, baseUrl: "http://x", models: [{ id: "sees", video: true }, { id: "blind" }] },
+      { id: "chatty", apiFormat: "chat" as const, baseUrl: "http://y", models: [{ id: "marked", video: true }] },
+    ],
+  };
+  const reader = {
+    probe: async () => ({ duration_seconds: 12, width: 1920, height: 1080, source_fps: 30, has_audio: false }),
+    frames: async (_file: string, _request: unknown, count: number) => Array.from({ length: count }, () => Buffer.from([0xff, 0xd8])),
+    audio: async () => Buffer.from("RIFF"),
+  };
+
+  it("reads video only on a Responses server, for a model marked as reading it, where ffmpeg is installed", () => {
+    const installed = new HarnessDriver({ config: videoConfig, sessionsDir: path.join(dir, "sessions"), home: dir, video: { installed: () => true } });
+    expect(installed.capabilities.videoInput).toBe(true);
+    expect(installed.acceptsVideo({ instanceId: "harness/oa", model: "sees" })).toBe(true);
+    expect(installed.acceptsVideo({ instanceId: "harness/oa", model: "blind" })).toBe(false);
+    expect(installed.acceptsVideo({ instanceId: "harness/chatty", model: "marked" })).toBe(false);
+    const missing = new HarnessDriver({ config: videoConfig, sessionsDir: path.join(dir, "sessions"), home: dir, video: { installed: () => false } });
+    expect(missing.acceptsVideo({ instanceId: "harness/oa", model: "sees" })).toBe(false);
+  });
+
+  it("answers the model's reads from the file and sends the frames back in its next request", async () => {
+    const requests: ChatRequest[] = [];
+    const readCall = { type: "video_read_call", id: "vrc", call_id: "call_v", execution: "client", status: "completed", video_id: "", start_seconds: 0, end_seconds: 2, modalities: ["frames"], frames: { fps: 1 } };
+    const script: ModelEvent[][] = [];
+    const driver = new HarnessDriver({
+      config: videoConfig,
+      sessionsDir: path.join(dir, "sessions"),
+      home: dir,
+      sleep: async () => {},
+      video: { installed: () => true, reader },
+      transport: (request) => {
+        requests.push(request);
+        const step = script.shift();
+        return (async function* () {
+          if (!step) throw new Error("script exhausted");
+          yield* step;
+        })();
+      },
+    });
+    const { videoIdFor } = await import("../video.js");
+    const item = { ...readCall, video_id: videoIdFor(video) };
+    script.push(
+      [{ type: "reasoning.item", item: { format: "responses", item, always: true } }, { type: "tool.call", call: { id: "call_v", name: "video_read", arguments: JSON.stringify(item) } }, { type: "finish", reason: "tool-calls" }],
+      answer("It breaks at 0:01."),
+    );
+    const events: ProviderRuntimeEvent[] = [];
+    void Effect.runPromise(Stream.runForEach(driver.streamEvents, (event) => Effect.sync(() => void events.push(event))));
+    await run(driver.startSession({ threadId: "t1", workingDirectory: work, modelSelection: { instanceId: "harness/oa", model: "sees" } }));
+    await run(driver.sendTurn({ threadId: "t1", prompt: "Where does it break?", images: [video] }));
+    await until(events, (event) => event.type === "turn.completed");
+    expect(requests[0]!.tools.filter((tool) => tool.native)).toHaveLength(2);
+    const { responsesRequestBody } = await import("../transport/responses.js");
+    const body = responsesRequestBody(requests[1]!);
+    expect((body.tools as unknown[]).filter((tool) => (tool as { type: string }).type === "video_read")).toEqual([{ type: "video_read", execution: "client" }]);
+    const output = (body.input as Array<Record<string, unknown>>).find((entry) => entry.type === "video_read_call_output");
+    expect(output).toEqual({
+      type: "video_read_call_output",
+      execution: "client",
+      call_id: "call_v",
+      status: "completed",
+      output: { frames: [0, 1].map((timestamp_seconds) => ({ timestamp_seconds, image_url: "data:image/jpeg;base64,/9g=" })) },
+    });
+  });
+
+  it("refuses a video a model cannot read, or this machine cannot decode, before a turn opens", async () => {
+    const make = (installed: boolean) => new HarnessDriver({ config: videoConfig, sessionsDir: path.join(dir, "sessions"), home: dir, video: { installed: () => installed, reader }, transport: () => (async function* () {})() });
+    const blind = make(true);
+    await run(blind.startSession({ threadId: "t1", workingDirectory: work, modelSelection: { instanceId: "harness/oa", model: "blind" } }));
+    await expect(run(blind.sendTurn({ threadId: "t1", prompt: "watch", images: [video] }))).rejects.toMatchObject({ message: expect.stringContaining("blind cannot read video (demo.mov)") });
+    const noFfmpeg = make(false);
+    await run(noFfmpeg.startSession({ threadId: "t2", workingDirectory: work, modelSelection: { instanceId: "harness/oa", model: "sees" } }));
+    await expect(run(noFfmpeg.sendTurn({ threadId: "t2", prompt: "watch", images: [video] }))).rejects.toMatchObject({ message: expect.stringContaining("needs ffmpeg and ffprobe") });
+  });
+});
