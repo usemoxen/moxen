@@ -277,6 +277,10 @@ describe("modelRowDetail", () => {
 });
 
 describe("describeEffort", () => {
+  it("says what persistent reasoning does, like every other named level", () => {
+    expect(describeEffort("persistent", false)).toBe("No fixed effort: works toward the goal for up to 24 hours, checking and improving as it goes");
+  });
+
   it("says what a level means, and that it is the default when it is", () => {
     expect(describeEffort("medium", false)).toBe("Balanced speed and depth");
     expect(describeEffort("medium", true)).toBe("Balanced speed and depth · default for this model");

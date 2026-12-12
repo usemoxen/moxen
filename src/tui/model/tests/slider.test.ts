@@ -4,6 +4,22 @@ import { effortTones, nearestStop, sliderLayout, stopTones } from "../slider.js"
 import { sliderChoices } from "../listeditor.js";
 
 describe("sliderLayout", () => {
+  it("leaves the same gap between every two labels, so long ones at one end are not crowded together", () => {
+    const labels = ["Low", "Medium", "High", "Extra High", "Max", "Ultra", "Persistent"];
+    const layout = sliderLayout(labels, 75);
+    const gaps = labels.slice(1).map((_, at) => layout.starts[at + 1]! - (layout.starts[at]! + labels[at]!.length));
+    expect(Math.max(...gaps) - Math.min(...gaps)).toBeLessThanOrEqual(1);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(5);
+    expect(layout.starts[0]).toBe(0);
+    expect(layout.starts[6]! + "Persistent".length).toBe(75);
+  });
+
+  it("gives Persistent its own colour past Ultra's", () => {
+    const tones = effortTones(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
+    expect(tones[6]).not.toBe(tones[5]);
+    expect(new Set(tones).size).toBe(7);
+  });
+
   it("puts the first label flush left, the last flush right and the rest by position", () => {
     const layout = sliderLayout(["low", "medium", "high", "xhigh", "max"], 60);
     expect(layout.starts[0]).toBe(0);

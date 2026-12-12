@@ -1,3 +1,5 @@
+import { effortTones } from "../../model/slider.js";
+import { describeEffort } from "../../model/display.js";
 import { OverflowText } from "../../ui/overflowtext.js";
 import { MarkdownView } from "../../ui/markdown.js";
 import { act } from "react";
@@ -150,14 +152,16 @@ export const UI_GALLERY: GalleryEntry[] = [
     id: "ui-slider",
     group: "ui",
     title: "Slider",
-    width: 70,
-    height: 28,
+    width: 74,
+    height: 40,
     element: () => (
-      <Stage width={70} height={28}>
+      <Stage width={74} height={40}>
         <Caption text="chosen, with ends and a caption" />
         <Slider idPrefix="g1" stops={["Low", "Medium", "High", "Max"]} active={2} chosen={1} width={60} ends={{ low: "Faster", high: "Smarter" }} caption="High: thinks longer before answering." onMove={noop} onPick={noop} />
         <Caption text="nothing chosen (the default applies)" />
         <Slider idPrefix="g2" stops={["Off", "Ask", "Automatic"]} active={0} chosen={-1} width={60} onMove={noop} onPick={noop} />
+        <Caption text="seven effort levels, long names at the hot end" />
+        <Slider idPrefix="g3" stops={["Low", "Medium", "High", "Extra High", "Max", "Ultra", "Persistent"]} tones={effortTones(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"])} active={6} chosen={1} width={66} ends={{ low: "Faster", high: "Smarter" }} caption={describeEffort("persistent", false)} onMove={noop} onPick={noop} />
       </Stage>
     ),
   },

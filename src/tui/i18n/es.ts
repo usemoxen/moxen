@@ -1548,6 +1548,7 @@ export const es: Catalog = {
   "effort.xhigh": "Razonamiento largo: más lento y con más tokens",
   "effort.max": "Lo que más razona: lo más lento y lo que más tokens gasta",
   "effort.ultra": "Máximo razonamiento con delegación automática de tareas",
+  "effort.persistent": "Sin un esfuerzo fijo: trabaja hacia el objetivo hasta 24 horas, comprobando y mejorando por el camino",
   "effort.defaultOnly": "El esfuerzo por defecto de este modelo",
   "effort.defaultHint": "{hint} · por defecto en este modelo",
   "picker.defaultBadge": "por defecto",

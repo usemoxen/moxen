@@ -1554,6 +1554,7 @@ export const en = {
   "effort.xhigh": "Extended reasoning, slower, more tokens",
   "effort.max": "Deepest reasoning, slowest, most tokens",
   "effort.ultra": "Maximum reasoning with automatic task delegation",
+  "effort.persistent": "No fixed effort: works toward the goal for up to 24 hours, checking and improving as it goes",
   "effort.defaultOnly": "The default effort for this model",
   "effort.defaultHint": "{hint} · default for this model",
   "picker.defaultBadge": "default",
