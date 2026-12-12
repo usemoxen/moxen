@@ -193,6 +193,23 @@ describe("discoverModels", () => {
     expect(seenUrl).toBe("https://bedrock-mantle.us-east-1.api.aws/v1/models");
     expect(res.ok && res.models[0]).toMatchObject({ id: "openai.gpt-6.1-sol", contextWindow: 1_000_000, maxOutput: 131_072, vision: true });
   });
+
+  it("fills GPT-6.3 Astra's model-card limits and max effort on the OpenAI API", async () => {
+    const res = await discoverModels({
+      baseUrl: "https://api.openai.com/v1",
+      apiFormat: "responses",
+      apiKey: "k",
+      catalog: [],
+      fetch: async () => json({ data: [{ id: "gpt-6.3-astra" }] }),
+    });
+    expect(res.ok && res.models[0]).toMatchObject({
+      id: "gpt-6.3-astra",
+      contextWindow: 1_050_000,
+      maxOutput: 128_000,
+      vision: true,
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+    });
+  });
 });
 
 describe("presets", () => {

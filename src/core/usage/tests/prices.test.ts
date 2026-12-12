@@ -75,6 +75,14 @@ describe("model prices", () => {
     expect(modelPriceFor({ providers: {} }, "chatgpt", "gpt-6.2-astra")).toEqual({ input: 8, cacheRead: 0.4, cacheWrite: 10, output: 40 });
   });
 
+  it("prices GPT-6.3 Astra at the long-context rate for the whole request above 272K input tokens", () => {
+    const astra = modelPriceFor({ providers: {} }, "chatgpt", "gpt-6.3-astra")!;
+    const shortTurn = { input: 200_000, cacheRead: 72_000, cacheCreate: 0, output: 10_000, thinking: 0 };
+    expect(priceUsage(astra, shortTurn)).toBeCloseTo((200_000 * 8 + 72_000 * 0.4 + 10_000 * 40) / 1e6, 9);
+    const longTurn = { input: 200_000, cacheRead: 72_001, cacheCreate: 0, output: 10_000, thinking: 0 };
+    expect(priceUsage(astra, longTurn)).toBeCloseTo((200_000 * 16 + 72_001 * 0.8 + 10_000 * 60) / 1e6, 9);
+  });
+
   it("ships API-equivalent prices for Claude Fable 5.2, Opus 4.5, and tiered Haiku 5.5", () => {
     expect(modelPriceFor({ providers: {} }, "claude", "claude-fable-5-2")).toEqual({ input: 8, cacheRead: 0.2, cacheWrite: 10, output: 40 });
     expect(modelPriceFor({ providers: {} }, "claude", "claude-opus-4-5")).toEqual({ input: 5, cacheRead: 0.5, cacheWrite: 6.25, output: 25 });

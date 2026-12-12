@@ -162,6 +162,15 @@ describe("responsesRequestBody", () => {
     expect(oauth.instructions).toBeUndefined();
     expect(oauth.prompt_cache_key).toBe("sess-456");
     expect((oauth.input as Array<{ role?: string }>)[0]?.role).toBe("developer");
+
+    const firstRole = (model: string) =>
+      (responsesRequestBody(request(() => sse([]), { model })).input as Array<{ role?: string }>)[0]?.role;
+    for (const model of ["gpt-6.3-astra", "openai.gpt-6.3-astra", "gpt-6.10-sol", "gpt-7-luna"]) {
+      expect(firstRole(model), model).toBe("developer");
+    }
+    for (const model of ["gpt-6.1-sol", "gpt-6-astra", "gpt-5.6-sol", "gpt-6.1"]) {
+      expect(firstRole(model), model).toBe("user");
+    }
   });
 
   it("pins the static system prompt with Bedrock explicit prompt_cache_breakpoint on supported Bedrock models while keeping implicit rolling cache", () => {

@@ -12,9 +12,11 @@ import type { ModelEvent } from "../types.js";
 import { asRecord, ChatHttpError, failureFrom, sseData, type ChatRequest } from "./chat.js";
 import { ResponsesEventReducer, ResponsesWsUpgradeError } from "./responses-ws.js";
 
-/** GPT-6.2+ appends top-level `instructions` after `input` uncached; put static instructions in a leading `developer` message instead. */
+/** GPT-6.2 and later (6.2, 6.3, …, 7+) put top-level `instructions` after `input`, uncached, so static instructions go in a leading `developer` message instead. */
+const DEVELOPER_INSTRUCTIONS_MODEL_RE = /(?:^|\.)gpt-(?:6\.(?:[2-9]|\d{2,})|(?:[7-9]|\d{2,})(?:\.\d+)?)(?:[.\-]|$)/i;
+
 function usesDeveloperInstructions(request: ChatRequest): boolean {
-  return request.quirks.chatgptOAuth || /(?:^|\.)gpt-6\.2(?:[.\-]|$)/i.test(request.model.trim());
+  return request.quirks.chatgptOAuth || DEVELOPER_INSTRUCTIONS_MODEL_RE.test(request.model.trim());
 }
 
 export function responsesRequestBody(request: ChatRequest, replayReasoning = true): Record<string, unknown> {

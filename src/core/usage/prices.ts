@@ -68,6 +68,14 @@ export const HAND_EDITED_MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   "gemini-4-hydrogen": { input: 1.5, cacheRead: 0.075, output: 7.5 },
   // Introductory pricing through 2026-12-31 (standard $1.50/$7.50 from 2027-01-01).
   "gemini-3.8-flash": { input: 0.75, cacheRead: 0.075, output: 3.75 },
+  // Above 272K input tokens the long-context rate applies to the whole request.
+  "gpt-6.3-astra": {
+    input: 8,
+    cacheRead: 0.4,
+    cacheWrite: 10,
+    output: 40,
+    tiers: [{ afterTokens: 272_000, input: 16, cacheRead: 0.8, cacheWrite: 20, output: 60 }],
+  },
   "gpt-6.2-sol": { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 },
   "gpt-6.2-astra": { input: 8, cacheRead: 0.4, cacheWrite: 10, output: 40 },
   "gpt-6-astra": { input: 10, cacheRead: 1, cacheWrite: 12.5, output: 50 },
