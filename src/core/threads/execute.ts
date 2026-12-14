@@ -1277,10 +1277,11 @@ export async function ensureDriverSession(
   // saved cursor until the turn that carries the handoff settles, so the
   // runner still sees the loss (`withResumeHandoff`) even once the new
   // session's id has arrived.
+  const key = driverKey(selection.instanceId);
   const resumeLost =
-    cursor !== undefined &&
     driverKindOfInstance(selection.instanceId) === "claude" &&
-    (driver.resumeCursor?.(thread.id) ?? null) !== cursor;
+    ((cursor !== undefined && (driver.resumeCursor?.(thread.id) ?? null) !== cursor) ||
+      (cursor === undefined && options.store !== undefined && (await hasOrphanedClaudeHistory(options.store, thread, null, key))));
   if (options.store && !resumeLost) await persistResumeCursor(options.store, driver, thread.id);
   // What a provider loaded when it started (or resumed) is what its rules were then: a later edit is news to it.
   await captureRuleBaseline(driver, thread.id, driverKindOfInstance(selection.instanceId) ?? driverKey(selection.instanceId), cwd);
@@ -1672,20 +1673,21 @@ async function claimBackgroundTurn(
  * so a thread that moves between providers resumes each one. Best effort:
  * losing the write costs the next process its history, never this turn.
  */
-async function persistResumeCursor(store: ThreadStore, driver: TurnDriver, threadId: string): Promise<void> {
+async function persistResumeCursor(store: ThreadStore, driver: TurnDriver, threadId: string): Promise<boolean> {
   const cursor = driver.resumeCursor?.(threadId) ?? null;
-  if (cursor === null) return;
-  await store
+  if (cursor === null) return false;
+  return await store
     .withThreadLock(threadId, async () => {
       const thread = await store.readThreadRecord(threadId);
-      if (thread === null) return;
+      if (thread === null) return false;
       const turns = await store.readTurns(threadId);
       const selection = [...turns].reverse().find((turn) => turn.modelSelection)?.modelSelection ?? thread.modelSelection;
       const key = driverKey(selection.instanceId);
-      if (thread.providerSessions?.[key] === cursor) return;
+      if (thread.providerSessions?.[key] === cursor) return true;
       await store.writeThreadRecord({ ...thread, providerSessions: { ...thread.providerSessions, [key]: cursor } });
+      return true;
     })
-    .catch(() => undefined);
+    .catch(() => false);
 }
 
 /**
@@ -2036,15 +2038,62 @@ function recordTurnActivity(
  * again, and later turns carry no handoff. A bare `/compact` still gets
  * the notice but no handoff: it must reach the driver as the command.
  */
+/**
+ * Fallback for a Claude thread whose process died mid-turn before its session
+ * handle ever reached `providerSessions` (for instance, a pre-fix crash or a
+ * crash before `system/init` persisted). Only matches an earlier turn on the
+ * same Claude driver that was orphaned and had already produced output, so
+ * fresh turns, unanswered limit stops, and provider switches stay untouched.
+ */
+async function hasOrphanedClaudeHistory(
+  store: ThreadStore,
+  thread: StoredThread,
+  currentTurnId: string | null,
+  key: string,
+): Promise<boolean> {
+  const turns = await store.readTurns(thread.id).catch(() => [] as StoredTurn[]);
+  const priorIds = new Set(
+    turns
+      .filter((turn) => {
+        if ((currentTurnId !== null && turn.id === currentTurnId) || turn.unanswered === true) return false;
+        const instanceId = turn.modelSelection?.instanceId ?? thread.modelSelection.instanceId;
+        return driverKey(instanceId) === key;
+      })
+      .map((turn) => turn.id),
+  );
+  if (priorIds.size === 0) return false;
+  const activities = await store.readActivities(thread.id).catch(() => []);
+  const orphanedIds = new Set(
+    activities
+      .filter((row) => row.kind === "turn.orphaned" && row.turnId !== null && priorIds.has(row.turnId))
+      .map((row) => row.turnId!),
+  );
+  if (orphanedIds.size === 0) return false;
+  const messages = await store.readMessages(thread.id).catch(() => []);
+  if (messages.some((message) => message.role === "assistant" && message.turnId !== null && orphanedIds.has(message.turnId))) {
+    return true;
+  }
+  return activities.some(
+    (row) =>
+      row.turnId !== null &&
+      orphanedIds.has(row.turnId) &&
+      row.kind !== "turn.started" &&
+      row.kind !== "turn.orphaned" &&
+      row.kind !== "turn.interrupted",
+  );
+}
+
 async function withResumeHandoff(args: ExecuteTurnArgs, prompt: string): Promise<string> {
   const { store, driver, threadId } = args;
   const thread = await store.readThreadRecord(threadId).catch(() => null);
   if (thread === null) return prompt;
   const selection = args.modelSelection ?? thread.modelSelection;
   if (driverKindOfInstance(selection.instanceId) !== "claude") return prompt;
-  const saved = thread.providerSessions?.[driverKey(selection.instanceId)];
-  if (saved === undefined) return prompt;
-  if ((driver.resumeCursor?.(threadId) ?? null) === saved) return prompt;
+  const key = driverKey(selection.instanceId);
+  const saved = thread.providerSessions?.[key];
+  const lostSaved = saved !== undefined && (driver.resumeCursor?.(threadId) ?? null) !== saved;
+  const lostOrphaned = saved === undefined && (await hasOrphanedClaudeHistory(store, thread, args.storeTurnId, key));
+  if (!lostSaved && !lostOrphaned) return prompt;
   const handoff = isCompactCommand(prompt) ? null : await buildHandoff(store, threadId).catch(() => null);
   await store
     .appendLedger(threadId, "activity", {
@@ -2123,11 +2172,30 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
   if (args.driverTurnId) {
     rememberDriverTurn(driver, threadId, args.driverTurnId, storeTurnId);
   }
+  // Persist a driver's resume handle as soon as it arrives mid-turn (Claude
+  // only learns its session id asynchronously on `system/init`, after
+  // `sendTurn` has already returned). Gated until `withResumeHandoff` has
+  // checked the stored cursor, and serialized so `finally`'s
+  // `forgetUnansweredSession` can never race an in-flight write.
+  let cursorPersist: Promise<void> = Promise.resolve();
+  let lastPersistedCursor: string | null = null;
+  let canPersistCursor = false;
+  const syncResumeCursor = (): void => {
+    if (!canPersistCursor) return;
+    const cursor = driver.resumeCursor?.(threadId) ?? null;
+    if (cursor === null || cursor === lastPersistedCursor) return;
+    lastPersistedCursor = cursor;
+    cursorPersist = cursorPersist.then(async () => {
+      const ok = await persistResumeCursor(store, driver, threadId);
+      if (!ok && lastPersistedCursor === cursor) lastPersistedCursor = null;
+    });
+  };
   const unsubscribe = subscribeDriverThread(driver, threadId, (event) => {
     const eventTurnId = "turnId" in event ? event.turnId : null;
     if (recorder.driverTurnId !== null && eventTurnId !== null && eventTurnId !== recorder.driverTurnId) {
       return;
     }
+    syncResumeCursor();
     recordTools.onEvent(event);
     onEvent?.(event);
     if (event.type === "token-usage.updated" && args.onContextReading !== undefined && Date.now() - lastLiveAt >= EVENT_CONTEXT_MS) readLive();
@@ -2220,6 +2288,7 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
       : args.driverTurnId
         ? developerText
         : fallbackVideosForPrompt(developerText, args.images, driver, args.modelSelection).prompt;
+    canPersistCursor = true;
     let sent: { turnId: string; warningChannel?: UsageNoticeChannel };
     try {
       sent = args.driverTurnId
@@ -2265,7 +2334,8 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
     }
     // Persisted as soon as the turn is under way, not only at settle: a
     // process that dies mid-turn is exactly the one whose successor needs it.
-    await persistResumeCursor(store, driver, threadId);
+    syncResumeCursor();
+    await cursorPersist;
     const outcome = await driver.awaitTurn(threadId, sent.turnId, controller.signal);
     answered = turnAnswered(outcome, recordTools.outputSeen());
     interrupted = outcome.status === "interrupted";
@@ -2328,8 +2398,10 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
       active.delete(recorder);
       if (active.size === 0) recordingTurns.delete(threadId);
     }
-    // Drain queued tool rows before the run is considered over.
+    // Drain queued tool rows and any mid-turn cursor write before settling
+    // the session handle, so `forgetUnansweredSession` cannot race it.
     await recordTools.flush();
+    await cursorPersist;
     // Again at the end: some providers only report the handle once the
     // first reply lands (Claude's `init` arrives with it).
     if (args.freshConversation && !answered && !interrupted) await forgetUnansweredSession(store, args, threadId, storeTurnId);

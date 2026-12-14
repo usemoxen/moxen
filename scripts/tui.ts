@@ -38,11 +38,27 @@ function socketHolder(): number | null {
   return Number.isInteger(pid) && pid > 0 && pid !== process.pid ? pid : null;
 }
 
-async function askToStop(): Promise<number | null> {
-  const connection = await RemoteConnection.connect(endpoint, { reconnect: false });
+async function askToStop(timeoutMs: number): Promise<number | null> {
+  // Stopping is how a fresh build replaces an older server, so allow a build
+  // mismatch here (just as `moxen server stop` does). Force the drain so a
+  // running turn is interrupted and cleaned up rather than waiting out the
+  // two-minute grace window and getting SIGKILLed with orphaned child CLIs.
+  const connection = await RemoteConnection.connect(endpoint, { reconnect: false, allowBuildMismatch: true });
   const pid = connection.helloResult?.pid ?? null;
-  await connection.shutdownServer().catch(() => undefined);
-  await connection.close().catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      connection.shutdownServer({ force: true }),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } catch {
+    // Not answering properly: killed below.
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    await connection.close().catch(() => undefined);
+  }
   return pid;
 }
 
@@ -50,8 +66,9 @@ async function stopServer(): Promise<void> {
   if (!(await probe(endpoint))) return;
   let pid: number | null = null;
   try {
-    // A hung server can accept the connection and never answer the handshake.
-    pid = await Promise.race([askToStop(), Bun.sleep(3_000).then(() => null)]);
+    // Bounded in case a hung server accepts the connection and never answers
+    // the handshake, yet long enough for a forced drain to stop drivers cleanly.
+    pid = await Promise.race([askToStop(15_000), Bun.sleep(15_000).then(() => null)]);
   } catch {
     // Not answering properly: killed below.
   }

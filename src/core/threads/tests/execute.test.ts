@@ -464,6 +464,130 @@ describe("provider session resume", () => {
     expect((await store.readActivities(thread.id)).filter((row) => row.kind === "notice")).toHaveLength(1);
     await Effect.runPromise(driver.stopAll());
   });
+
+  it("persists a Claude session cursor as soon as init arrives mid-turn, before the turn settles", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "moxen-claude-midturn-cursor-"));
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const store = await openThreadStore(root);
+    const thread = await createThread(store, {
+      projectId: "project-1",
+      title: "Long first turn",
+      modelSelection: { instanceId: "claude/default", model: "claude-opus-5-5" },
+      env: { mode: "local", path: root, branch: null },
+    });
+    const first = await sendTurn(store, thread.id, { prompt: "build the feature" });
+    const sessionId = "0ee691de-b48f-44d7-966e-af5188073cc4";
+    // Empty initial backlog: `init` arrives only after `sendTurn` has returned,
+    // matching the live Claude CLI's async startup.
+    const transport = new FakeTransport([[]]);
+    const driver = new ClaudeDriver({ transport, sessionApi: new FakeSessionApi(), env: {} });
+    await ensureDriverSession(driver, (await store.readThreadRecord(thread.id))!, { store });
+    expect((await store.readThreadRecord(thread.id))?.providerSessions).toBeUndefined();
+
+    const running = executeTurn({
+      store,
+      driver,
+      threadId: thread.id,
+      storeTurnId: first.turn.id,
+      prompt: "build the feature",
+      workingDirectory: root,
+    });
+    const promptDeadline = Date.now() + 5_000;
+    while (transport.created[0]!.prompts.length < 1) {
+      if (Date.now() > promptDeadline) throw new Error("first prompt never reached the Claude query");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    // Deliver `system/init` while Turn 1 is still running (no `result` yet).
+    transport.created[0]!.push(initMessage({ session_id: sessionId }));
+    const persistDeadline = Date.now() + 5_000;
+    while ((await store.readThreadRecord(thread.id))?.providerSessions?.["claude/default"] !== sessionId) {
+      if (Date.now() > persistDeadline) throw new Error("resume cursor was not persisted before Turn 1 settled");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    // Simulate a server restart mid-Turn 1: a fresh driver with no in-memory
+    // state resumes the persisted session instead of starting blank.
+    const restartedTransport = new FakeTransport([[]]);
+    const restartedApi = new FakeSessionApi();
+    restartedApi.existing.add(sessionId);
+    const restarted = new ClaudeDriver({ transport: restartedTransport, sessionApi: restartedApi, env: {} });
+    await ensureDriverSession(restarted, (await store.readThreadRecord(thread.id))!, { store });
+    expect(restartedTransport.created[0]!.options.resume).toBe(sessionId);
+
+    // Cleanly settle Turn 1 and stop both drivers.
+    transport.created[0]!.push(assistantText("Done.", { input_tokens: 10, output_tokens: 5 }, { uuid: "a-mid-1", session_id: sessionId }));
+    transport.created[0]!.push(successResult("Done.", 0.01, { uuid: "r-mid-1", session_id: sessionId }));
+    await running;
+    await settleRuns();
+    await Effect.runPromise(driver.stopAll());
+    await Effect.runPromise(restarted.stopAll());
+  });
+
+  it("hands history to a fresh Claude session when an earlier turn was orphaned before its cursor was saved", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "moxen-claude-orphaned-no-cursor-"));
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const store = await openThreadStore(root);
+    const thread = await createThread(store, {
+      projectId: "project-1",
+      title: "Board work",
+      modelSelection: { instanceId: "claude/default", model: "claude-opus-5-5" },
+      env: { mode: "local", path: root, branch: null },
+    });
+    // Simulate a Turn 1 that streamed work and was orphaned by a server crash
+    // before `providerSessions["claude/default"]` was ever written.
+    const first = await sendTurn(store, thread.id, { prompt: "implement the board" });
+    await store.appendLedger(thread.id, "messages", {
+      id: `${first.turn.id}:msg-1`,
+      threadId: thread.id,
+      turnId: first.turn.id,
+      role: "assistant",
+      text: "Built the store and TUI screens.",
+      createdAt: store.nowIso(),
+    });
+    await store.appendLedger(thread.id, "activity", {
+      id: store.newId(),
+      threadId: thread.id,
+      turnId: first.turn.id,
+      kind: "turn.orphaned",
+      summary: "Turn was interrupted: its process exited mid-turn.",
+      payload: { reason: "process-exited" },
+      createdAt: store.nowIso(),
+    });
+    await store.updateTurn(thread.id, first.turn.id, {
+      status: "interrupted",
+      completedAt: store.nowIso(),
+      error: "The process running this turn exited before it finished.",
+    });
+    expect((await store.readThreadRecord(thread.id))?.providerSessions).toBeUndefined();
+
+    const next = await sendTurn(store, thread.id, { prompt: "continue from there" });
+    const newSessionId = "570fe474-cc92-455e-bda8-d39a8c4ec227";
+    const transport = new FakeTransport([
+      [
+        initMessage({ session_id: newSessionId }),
+        assistantText("Continuing.", { input_tokens: 10, output_tokens: 5 }, { uuid: "a-orph-1", session_id: newSessionId }),
+        successResult("Continuing.", 0.01, { uuid: "r-orph-1", session_id: newSessionId }),
+      ],
+    ]);
+    const driver = new ClaudeDriver({ transport, sessionApi: new FakeSessionApi(), env: {} });
+    await ensureDriverSession(driver, (await store.readThreadRecord(thread.id))!, { store });
+    await executeTurn({
+      store,
+      driver,
+      threadId: thread.id,
+      storeTurnId: next.turn.id,
+      prompt: "continue from there",
+      workingDirectory: root,
+    });
+    await settleRuns();
+    const prompt = transport.created[0]!.prompts[0]!;
+    expect(prompt).toContain("# Continuing: Board work");
+    expect(prompt).toContain("Built the store and TUI screens.");
+    expect(prompt.endsWith("continue from there")).toBe(true);
+    const notices = (await store.readActivities(thread.id)).filter((row) => row.kind === "notice");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.payload).toMatchObject({ notice: "session-lost", provider: "claude" });
+    await Effect.runPromise(driver.stopAll());
+  });
 });
 
 describe("context usage", () => {
