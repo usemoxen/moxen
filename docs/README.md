@@ -7,6 +7,7 @@
 - [Providers](providers.md) — the seven providers (Claude Code, OpenCode, Codex, Moxen Harness, Antigravity, Mistral Vibe, and ACP agents), how they authenticate, defaults, and per-provider gaps.
 - [Managing skills](skills.md) — import, inspect, edit, disable and recover user skill packages, globally or per project.
 - [CLI reference](cli.md) — every command, flag, setting, and output shape.
+- [Moxen Board](board.md) — issues, stages and runs: the `board.db` store, the `board.*` server surface, `moxen board` and the agents' board tools.
 - [The SQLite thread store](sqlite-store.md) — the SQLite thread store (`store.db`): runtime, schema, migrations, CLI commands, and cut-over.
 - [Knowledge base](knowledge.md) — the shipped reference models consult through search and read tools.
 - [Contributing](contributing.md) — working on Moxen: layout, workflow, conventions, boundaries, tests.

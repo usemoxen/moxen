@@ -2,9 +2,9 @@
 
 Moxen Board tracks work as issues on the Moxen server and links each issue
 to the Moxen threads doing it. It is built in slices (LOCAL-097); this page
-describes what exists now: the store (LOCAL-098). The server, CLI and agent
-tools, the TUI and desktop screens, and assigning an issue to a run that
-starts a thread, come next.
+describes what exists now: the store (LOCAL-098) and the server, CLI and
+agent tools over it (LOCAL-099). The TUI and desktop screens, and assigning
+an issue to a run that starts a thread, come next.
 
 ## Model
 
@@ -59,6 +59,41 @@ transaction as the row it changes, with the actor (`user`, or
 carry a `version`; a write that names an older one is refused with
 `BOARD_CONFLICT` instead of overwriting.
 
+A read never creates `board.db`: until the first write, reads answer from
+an empty board.
+
 The store runs on `bun:sqlite` in the server and on `node:sqlite` when the
 test suite runs under Node (`core/board/sql.ts`); `bun run test:sqlite`
 runs the store tests on Bun too.
+
+## Server, CLI and agent tools
+
+The server speaks `board.*` commands and queries (`server/board.ts`, folded
+into `Command` and `Query`), and after every Board write sends shell
+subscribers a `board.changed` event with the log's newest sequence number,
+so an open board refetches instead of polling.
+
+`moxen board` covers the same surface:
+
+```text
+moxen board projects
+moxen board project create MXN Moxen Agent --first-number 350
+moxen board list --stage in-review --area TUI
+moxen board show MXN-354
+moxen board create --project MXN --title "tui: field view" --priority high --size M --type feature --area TUI
+moxen board edit MXN-354 --priority urgent --expected-version 3
+moxen board move MXN-354 in-review
+moxen board comment MXN-354 --body "Done; checked with bun run check."
+moxen board run add MXN-354 --kind build --provider claudeAgent --model claude-opus-5-5
+moxen board turn
+moxen board events --issue MXN-354
+moxen board export --out board.json
+```
+
+Agent sessions get `board_issues`, `board_issue`, `board_create`,
+`board_update` and `board_comment` once the board has a project, so a
+machine that never used Board carries no extra tools. What they return is
+wrapped as untrusted data, since people and other agents wrote it. They
+refuse Done and Canceled, which are the user's decisions, and a comment
+from a thread that is a run on the issue records the run's model and
+effort.

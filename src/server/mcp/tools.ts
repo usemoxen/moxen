@@ -28,6 +28,7 @@ import { parseQueuePolicy, type QueueCondition } from "../../core/threads/queue.
 import { usageKeyForInstance } from "../../core/usage/limits.js";
 import { AGENT_SETTINGS_MAX_LIMIT, SETTINGS_READ_TOOL } from "../settingsagent.js";
 import type { ClientApi } from "../api.js";
+import { BOARD_TOOL_NAMES, BOARD_TOOLS, boardInUse, callBoardTool } from "./boardtools.js";
 import { decodeResearchPlan, type CommandResult } from "../protocol.js";
 
 export const MAX_WAIT_MS = 45_000;
@@ -809,6 +810,8 @@ export interface MoxenToolOptions {
   readonly agentQueue?: AgentQueueAccess;
   /** The thread-bound registration capability the server hands its authenticated sessions. */
   readonly projectRegistration?: ProjectRegistrationAccess;
+  /** The board has a project: offer the board tools. Absent: not offered. */
+  readonly board?: boolean;
 }
 
 /** The server-bound agent queue operations; never part of the public command protocol. */
@@ -855,6 +858,7 @@ function offered(name: string, options: MoxenToolOptions): boolean {
   // server authorizes the call against the calling thread's live state.
   if (name === "project_register" && (options.delegated === true || options.researchMember === true)) return false;
   if (options.webFetch === false && name === "web_fetch") return false;
+  if (BOARD_TOOL_NAMES.has(name) && options.board !== true) return false;
   const memory = options.memory ?? "write";
   if (name.startsWith("memory_") && (memory === "off" || (memory === "read" && MEMORY_WRITE_TOOLS.has(name)))) return false;
   return true;
@@ -862,7 +866,7 @@ function offered(name: string, options: MoxenToolOptions): boolean {
 
 /** The tools one session is offered: all of them, less the delegation ones for a delegated task, plus the checklist where the provider keeps none. */
 export function moxenToolsFor(options: MoxenToolOptions): readonly McpTool[] {
-  const tools = [...MOXEN_TOOLS, ...PROJECT_TOOLS, ...THREAD_TOOLS, ...MEMORY_TOOLS].filter((tool) => offered(tool.name, options));
+  const tools = [...MOXEN_TOOLS, ...PROJECT_TOOLS, ...THREAD_TOOLS, ...MEMORY_TOOLS, ...BOARD_TOOLS].filter((tool) => offered(tool.name, options));
   if (options.researchLead === true) tools.push(...RESEARCH_ROLE_TOOLS);
   if (options.researchMember === true) tools.push(...RESEARCH_MESSAGE_TOOLS);
   if (options.imageGeneration === true && options.delegated !== true) tools.push(IMAGE_GENERATION_TOOL);
@@ -876,7 +880,8 @@ export async function moxenOptionsFor(api: ClientApi, threadId: string, options:
   const researchLead = active && run?.leadThreadId === threadId;
   const imageGeneration = options.delegated !== true && await api.query({ type: "image-generation.availability", threadId }).then((result) => result.available === true, () => false);
   const handoff = await api.query({ type: "handoff.pending", threadId }).then((result) => result?.requestId != null, () => false);
-  return { ...options, ...forceDelegated(run, threadId, active), imageGeneration, handoff, researchLead, researchMember: active };
+  const board = await boardInUse(api);
+  return { ...options, ...forceDelegated(run, threadId, active), imageGeneration, handoff, researchLead, researchMember: active, board };
 }
 
 /** A research run in progress takes the delegation tools away, like the list does. */
@@ -1091,6 +1096,7 @@ export async function callMoxenTool(
     return { text: options.memory === "read" ? `${name} is not available in a delegated task: put what is worth remembering in your report.` : "Moxen memory is switched off here.", isError: true };
   }
   try {
+    if (BOARD_TOOL_NAMES.has(name)) return await callBoardTool(api, parentThreadId, name, args);
     switch (name) {
       case "research_messages":
         return ok(await api.query({ type: "research.messages", threadId: parentThreadId }));

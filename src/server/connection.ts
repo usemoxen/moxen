@@ -18,6 +18,7 @@
  *   effort picker) works unmodified.
  */
 import path from "node:path";
+import { existsSync } from "node:fs";
 import { appendFile, mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { importManagedSkill, listManagedSkills, readManagedSkill, removeManagedSkill, saveManagedSkill, setManagedSkillEnabled, setManagedSkillProviders, type SkillRoots } from "../core/skills/management.js";
@@ -201,6 +202,9 @@ import { backfillNativeSubagents, subagentTranscript } from "../core/threads/sub
 import { readStoreVersion, resolveStoreRoot, SQLITE_STORE_FORMAT_VERSION, writeStoreFormatVersion, type ThreadReads, type ThreadStore } from "../core/threads/store.js";
 import { SqliteThreadReader, READ_QUERIES } from "../core/threads/sqlite/read.js";
 import { SqliteThreadStore } from "../core/threads/sqlite/store.js";
+import { BoardStore } from "../core/board/store.js";
+import { boardDatabasePath } from "../core/board/connection.js";
+import { isBoardCommand, isBoardQuery, runBoardCommand, runBoardQuery, type BoardCommand, type BoardQuery } from "./board.js";
 import { openStoreDatabaseReadOnly, storeDatabasePath } from "../core/threads/sqlite/connection.js";
 import type { StoreImportReport } from "../core/threads/sqlite/import.js";
 import { startImportJob, type ImportJob } from "../core/threads/sqlite/import-job.js";
@@ -541,6 +545,10 @@ export class DirectConnection implements ClientApi {
   private storeImport: ImportJob | null = null;
   private readonly storeImportWorker: string | undefined;
   private sqliteStore: SqliteThreadStore | null = null;
+  /** Moxen Board's database (`board.db`), opened on the first Board request. */
+  private boardStore: BoardStore | null = null;
+  /** What a read sees before the first Board write: nothing. */
+  private emptyBoard: BoardStore | null = null;
   private migrationPromise: Promise<void> | null = null;
   /** Set once an update or rollback has landed: the running code is stale. */
   private restartPending = false;
@@ -797,7 +805,7 @@ export class DirectConnection implements ClientApi {
       name: MOXEN_MCP_SERVER_NAME,
       type: "in-process",
       instructions: moxenInstructions({ delegated, webFetch, memory }),
-      tools: moxenToolsFor({ delegated, webFetch, memory, imageGeneration, handoff: handoff !== null, researchLead, researchMember: isResearchRunActive(researchRun) }),
+      tools: moxenToolsFor({ delegated, webFetch, memory, imageGeneration, handoff: handoff !== null, researchLead, researchMember: isResearchRunActive(researchRun), board: this.boardInUse() }),
       call: (tool, args) => callMoxenTool(this, threadId, tool, args, { delegated, webFetch, memory, agentQueue: this.agentQueue, projectRegistration: this.projectRegistration }),
       fallback,
       ...(fallback.type === "http" ? { stdioFallback } : {}),
@@ -2504,6 +2512,13 @@ export class DirectConnection implements ClientApi {
   async dispatch<T extends CommandType>(command: CommandOf<T>, options?: { signal?: AbortSignal }): Promise<CommandResult<T>> {
     if (this.closed) throw new CliError("CONNECTION_CLOSED", "The direct connection is closed.");
     const decoded = decodeCommand(command);
+    if (isBoardCommand(decoded)) {
+      const board = this.board();
+      const result = runBoardCommand(board, decoded, os.hostname());
+      const frame: ShellFrame = { kind: "event", event: { type: "board.changed", payload: { head: board.head() } } };
+      for (const listener of this.updateListeners) listener(frame);
+      return result as CommandResult<T>;
+    }
     const result = await this.run(decoded, options?.signal);
     if (decoded.type === "memory.save" || decoded.type === "memory.edit" || decoded.type === "memory.append" || decoded.type === "memory.delete" || decoded.type === "memory.import-claude") {
       // Writes remain available even when native setup or inference failed.
@@ -2516,7 +2531,7 @@ export class DirectConnection implements ClientApi {
     return result as CommandResult<T>;
   }
 
-  private async run(command: Command, signal?: AbortSignal): Promise<CommandResult> {
+  private async run(command: Exclude<Command, BoardCommand>, signal?: AbortSignal): Promise<CommandResult> {
     const accepted = { accepted: true } as const;
     switch (command.type) {
       case "skills.import":
@@ -3852,10 +3867,38 @@ export class DirectConnection implements ClientApi {
   /** Reads; decoded like commands, for the same reason. */
   async query<T extends QueryType>(query: QueryOf<T>, options?: { signal?: AbortSignal }): Promise<QueryResult<T>> {
     if (this.closed) throw new CliError("CONNECTION_CLOSED", "The direct connection is closed.");
-    return (await this.answer(decodeQuery(query), options?.signal)) as QueryResult<T>;
+    const decoded = decodeQuery(query);
+    if (isBoardQuery(decoded)) return runBoardQuery(this.boardForRead(), decoded) as QueryResult<T>;
+    return (await this.answer(decoded, options?.signal)) as QueryResult<T>;
   }
 
-  private async answer(query: Query, signal?: AbortSignal): Promise<QueryResult> {
+  /** Whether this machine's board has a project: the agents' board tools are offered only then. */
+  private boardInUse(): boolean {
+    try {
+      return this.boardForRead().listProjects().length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Board lives beside the thread store, in its own database, opened once; the first write creates it. */
+  private board(): BoardStore {
+    if (this.boardStore === null) this.boardStore = BoardStore.open(this.storeRoot);
+    return this.boardStore;
+  }
+
+  /**
+   * The board for a read. Before anything was ever written there is no
+   * `board.db`, and a read must not create one (every session start asks
+   * whether the board is in use): it answers from an empty board in memory.
+   */
+  private boardForRead(): BoardStore {
+    if (this.boardStore !== null || existsSync(boardDatabasePath(this.storeRoot))) return this.board();
+    this.emptyBoard ??= BoardStore.memory();
+    return this.emptyBoard;
+  }
+
+  private async answer(query: Exclude<Query, BoardQuery>, signal?: AbortSignal): Promise<QueryResult> {
     // The shipped manual must still work when configuration cannot be loaded.
     if (query.type === "knowledge.search") return searchKnowledge(query.query);
     if (query.type === "knowledge.read") return readKnowledge(query.id, query.section);
@@ -4284,6 +4327,10 @@ export class DirectConnection implements ClientApi {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.boardStore?.close();
+    this.boardStore = null;
+    this.emptyBoard?.close();
+    this.emptyBoard = null;
     // Told first: an import must not go on, or be marked complete, while the
     // rest of this teardown waits. Its worker's exit is awaited further down.
     const importing = this.storeImport;

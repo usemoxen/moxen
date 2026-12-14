@@ -32,6 +32,7 @@ import type { SideQuestionContextSource } from "../core/providers/spi.js";
 import { CliError } from "../core/errors.js";
 import type { KnowledgeReading, KnowledgeSearch } from "../core/knowledge/types.js";
 import { knowledgeInput } from "../core/knowledge/input.js";
+import { BOARD_COMMAND_TYPES, BOARD_QUERY_TYPES, decodeBoardCommand, decodeBoardQuery, type BoardCommand, type BoardCommandResults, type BoardQuery, type BoardQueryResults } from "./board.js";
 import { MEMORY_SCOPES, MEMORY_TYPES, type ImportResult, type Memory, type MemoryBefore, type MemoryScope, type MemorySearch, type MemoryType } from "../core/memory/memory.js";
 import { INTERACTION_MODES, requestedInteractionMode } from "../core/interactionmode.js";
 import type { RemoteAccessStatus, RemoteDevice, RemotePairing } from "./transport/remoteaccess.js";
@@ -185,6 +186,8 @@ export interface ResearchProposal {
 }
 
 export type CommandBody =
+  /** Moxen Board writes (`./board.ts`). */
+  | BoardCommand
   | { readonly type: "prompt.improve"; readonly directory: string; readonly prompt: string; readonly modelSelection?: ModelSelection; readonly protectedText?: readonly string[] }
   | { readonly type: "project.create"; readonly workspaceRoot: string; readonly projectId?: string; readonly title?: string }
   | { readonly type: "project.rename"; readonly projectId: string; readonly title: string }
@@ -557,7 +560,7 @@ interface Accepted {
 /** The git reads the live diff overlay makes: changed names, status, and the diff of some paths. */
 export type WorkspaceGitCall = "changed" | "status" | "diff";
 
-export interface CommandResults {
+export interface CommandResults extends BoardCommandResults {
   "prompt.improve": { readonly text: string; readonly provider: string; readonly model: string };
   "project.create": { readonly projectId: string; readonly created: boolean };
   "project.rename": { readonly projectId: string; readonly title: string };
@@ -703,6 +706,8 @@ export interface StartedTurnSummary {
  * transport retry one after a dropped connection.
  */
 export type Query =
+  /** Moxen Board reads (`./board.ts`). */
+  | BoardQuery
   | { readonly type: "knowledge.search"; readonly query: string }
   | { readonly type: "knowledge.read"; readonly id: string; readonly section?: string }
   | { readonly type: "projects.list" }
@@ -976,7 +981,7 @@ export type QueryType = Query["type"];
 
 export type QueryOf<T extends QueryType> = Extract<Query, { readonly type: T }>;
 
-export interface QueryResults {
+export interface QueryResults extends BoardQueryResults {
   "knowledge.search": KnowledgeSearch;
   "knowledge.read": KnowledgeReading;
   "projects.list": { readonly projects: readonly StoredProject[] };
@@ -1139,6 +1144,15 @@ export type ShellFrame =
   | {
       readonly kind: "event";
       readonly event: { readonly type: "app.server-draining"; readonly payload: { readonly running: number; readonly deadline: string | null } };
+    }
+  /**
+   * Moxen Board changed: `head` is the newest event's sequence number. Sent
+   * to every shell subscriber after each Board write, so an open board
+   * refetches what it shows instead of polling.
+   */
+  | {
+      readonly kind: "event";
+      readonly event: { readonly type: "board.changed"; readonly payload: { readonly head: number } };
     };
 
 export type ThreadDetail = ThreadEnvelope & {
@@ -1365,6 +1379,7 @@ export function decodeCommand(value: unknown): Command {
   const meta = commandId === null ? {} : { commandId };
   const threadId = (): string => requireThreadId(record.threadId);
 
+  if (BOARD_COMMAND_TYPES.has(type)) return { ...meta, ...decodeBoardCommand(record, type) };
   switch (type) {
     case "prompt.improve": {
       const selection = asModelSelection(record.modelSelection);
@@ -2155,6 +2170,7 @@ export function decodeQuery(value: unknown): Query {
   if (record === null || type === null) {
     throw new CliError("UNKNOWN_QUERY", `Unsupported query type: ${String(asRecord(value)?.type ?? "missing")}.`);
   }
+  if (BOARD_QUERY_TYPES.has(type)) return decodeBoardQuery(record, type);
   switch (type) {
     case "projects.list":
       return { type };

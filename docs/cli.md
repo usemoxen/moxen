@@ -387,6 +387,10 @@ moxen memory edit <name> --old-text <text> --new-text <text> --cwd .
 moxen memory delete <name> --yes --cwd .
 moxen memory search <query> --cwd .
 moxen memory import-claude --cwd .
+moxen board list|show|create|edit|move|comment|turn|events|export
+moxen board projects
+moxen board project create|update
+moxen board run add|update
 moxen threads create --stdin
 moxen threads list --status active --cwd .
 moxen threads inspect --thread <thread-id>
