@@ -13,8 +13,9 @@
 import os from "node:os";
 import path from "node:path";
 
-import { afterAll } from "vitest";
+import { afterAll, afterEach } from "vitest";
 
+import type { ClientConnection } from "../../server/client.js";
 import { setTestClientDefault } from "../infra/client.js";
 import { stopTestServer } from "./testserver.js";
 
@@ -23,21 +24,37 @@ const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path.jo
 process.env.MOXEN_SERVER_ENDPOINT = endpoint;
 delete process.env.MOXEN_SERVER;
 
-afterAll(() => stopTestServer(endpoint));
+const openedClients: ClientConnection[] = [];
+
+async function closeOpenedClients(): Promise<void> {
+  await Promise.all(openedClients.splice(0).map((client) => client.close().catch(() => undefined)));
+}
+
+afterEach(closeOpenedClients);
+afterAll(async () => {
+  await closeOpenedClients();
+  await stopTestServer(endpoint);
+});
 
 // Loaded on first use: most test files never run a CLI command, and the
 // server side is too heavy to load into each of them for nothing.
 setTestClientDefault(async (config, configPath, drivers) => {
   const { openClient } = await import("../../server/client.js");
-  const { liveTestStore } = await import("../../core/testing/harness.js");
+  const { liveTestDrivers, liveTestStore, onBeforeHarnessCleanup } = await import("../../core/testing/harness.js");
   // A harness store is injected when one owns the root: the client serves
   // the world the test builds. Without it the daemon would cut the root over
   // (import into store.db, MXN-399), which the Node run has no SQLite for.
   const store = liveTestStore();
-  return await openClient({
+  const effectiveDrivers = drivers ?? liveTestDrivers();
+  const connection = await openClient({
     mode: "direct",
-    ...(drivers ? { drivers } : {}),
+    ...(effectiveDrivers ? { drivers: effectiveDrivers } : {}),
     ...(configPath ? { configPath } : { config }),
     ...(store ? { store } : {}),
   });
+  openedClients.push(connection);
+  // Close before `testHarness` deletes its temp directory: on Windows an open
+  // `board.db` SQLite handle blocks `rm` with EBUSY until the hook times out.
+  onBeforeHarnessCleanup(() => closeOpenedClients());
+  return connection;
 });

@@ -30,12 +30,23 @@ import { flushTurnRunners } from "../threads/execute.js";
 import type { TurnDriver, TurnDriverFactories, TurnOutcome } from "../threads/execute.js";
 import type { CliConfig } from "../types.js";
 
+const beforeCleanup: Array<() => Promise<void>> = [];
 const cleanup: Array<() => Promise<void>> = [];
 
+/**
+ * Run before `testHarness` tears down its temp directory (for example, closing
+ * in-process clients that hold SQLite handles open on Windows).
+ */
+export function onBeforeHarnessCleanup(run: () => Promise<void>): void {
+  beforeCleanup.push(run);
+}
+
 afterEach(async () => {
-  // Settle background turn runs before tearing down stores; pending runs
-  // (leaveTurnsRunning) are abandoned by the flush timeout.
+  // Settle background turn runs and close any open in-process clients before
+  // tearing down stores; pending runs (leaveTurnsRunning) are abandoned by the
+  // flush timeout.
   await flushTurnRunners(2000).catch(() => undefined);
+  await Promise.all(beforeCleanup.splice(0).map((run) => run().catch(() => undefined)));
   await Promise.all(cleanup.splice(0).map((run) => run()));
 });
 
@@ -354,17 +365,23 @@ export async function testHarness(options: TestHarnessOptions = {}) {
   // CLI's default test client) can serve this harness's own store instead of
   // opening the root's engine — which since the cut-over (MXN-399) would
   // import the world into `store.db` and freeze the ledgers the test builds.
+  const drivers = harnessDrivers(options);
   liveHarnessStores.set(root, store);
-  cleanup.push(async () => void liveHarnessStores.delete(root));
+  liveHarnessDrivers.set(root, drivers);
+  cleanup.push(async () => {
+    liveHarnessStores.delete(root);
+    liveHarnessDrivers.delete(root);
+  });
   const config: CliConfig = {
     ...DEFAULT_CONFIG,
     openMode: "none",
     threadEnvMode: "local",
   };
-  return { root, work, config, store, drivers: harnessDrivers(options) };
+  return { root, work, config, store, drivers };
 }
 
 const liveHarnessStores = new Map<string, ThreadStore>();
+const liveHarnessDrivers = new Map<string, TurnDriverFactories>();
 
 /**
  * The harness store living at `MOXEN_STORE_ROOT` (or the given root), if a
@@ -373,6 +390,15 @@ const liveHarnessStores = new Map<string, ThreadStore>();
  */
 export function liveTestStore(root: string | undefined = process.env.MOXEN_STORE_ROOT): ThreadStore | undefined {
   return root === undefined ? undefined : liveHarnessStores.get(root);
+}
+
+/**
+ * The harness fake drivers living at `MOXEN_STORE_ROOT` (or the given root),
+ * if a test harness owns it: in-process CLI tests inherit these instead of
+ * spawning real provider CLIs.
+ */
+export function liveTestDrivers(root: string | undefined = process.env.MOXEN_STORE_ROOT): TurnDriverFactories | undefined {
+  return root === undefined ? undefined : liveHarnessDrivers.get(root);
 }
 
 export type TestHarness = Awaited<ReturnType<typeof testHarness>>;
