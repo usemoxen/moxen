@@ -74,6 +74,7 @@ impl Editor {
 pub struct Ui {
     pub open: bool,
     pub page: String,
+    pub scrolled_page: String,
     pub search: TextEdit,
     pub hit: Option<String>,
     flash_until: Option<std::time::Instant>,
@@ -114,6 +115,7 @@ impl Default for Ui {
         Self {
             open: false,
             page: "general".into(),
+            scrolled_page: "general".into(),
             search: TextEdit::default(),
             hit: None,
             flash_until: None,
@@ -140,6 +142,10 @@ impl Default for Ui {
 }
 
 impl Ui {
+    pub fn view_id(&self) -> String {
+        self.page.clone()
+    }
+
     /// The snapshot the page renders from, once the first read has answered.
     pub fn snapshot(
         &self,

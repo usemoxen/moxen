@@ -15,13 +15,15 @@ use crate::{
     experience::{self, Fix, Memory, Record, Update},
     git::{self, CommitDetail, Forge, Git, OpenCommit, Overview, Patch, RequestStatus, TurnDiff},
     model::{
-        Answer, Ask, CardState, CatalogState, Connection, ContextData, Decision, Delivery,
-        Embeddings, HarnessRun, Hold, LimitsData, ManagedSkill, MemoryDraft, MemoryEntry,
-        MemoryList, MemorySearch, MergeStrategy, Message, NewRequest, NewThread, Permission,
-        Problem, Project, ProjectGit, ProtectionData, QueueEdit, QueueMove, Queued, RemoteState,
-        Reply, ResearchProposal, ResearchSize, RunSummary, SearchResults, SearchState, Selection,
-        SettingsNotice, SideAnswer, Snapshot, SnapshotUsage, StatsRange, StatsState, Status,
-        Thread, ThreadAction, ThreadId, ThreadSource, UpdateState, UsageLimitNotice,
+        Answer, Ask, AssignBoardRun, BoardIssueDetail, BoardIssueSummary, BoardProject,
+        BoardSnapshot, BoardStage, BoardTurnItem, CardState, CatalogState, Connection, ContextData,
+        CreateBoardIssue, Decision, Delivery, Embeddings, HarnessRun, Hold, LimitsData,
+        ManagedSkill, MemoryDraft, MemoryEntry, MemoryList, MemorySearch, MergeStrategy, Message,
+        NewRequest, NewThread, Permission, Problem, Project, ProjectGit, ProtectionData, QueueEdit,
+        QueueMove, Queued, RemoteState, Reply, ResearchProposal, ResearchSize, RunSummary,
+        SearchResults, SearchState, Selection, SettingsNotice, SideAnswer, Snapshot, SnapshotUsage,
+        StatsRange, StatsState, Status, Thread, ThreadAction, ThreadId, ThreadSource,
+        UpdateBoardIssue, UpdateState, UsageLimitNotice,
     },
     pending,
     research::{self, RoleRow},
@@ -722,6 +724,12 @@ struct State {
     /// them, deltas extend them until the watcher ends.
     role_rows: HashMap<String, Vec<crate::transcript::Row>>,
     role_live: HashMap<String, transcript::LiveStreams>,
+    /// Moxen Board snapshot (projects, issues, Your turn) and loaded issue details.
+    board: Arc<BoardSnapshot>,
+    board_details: HashMap<String, Arc<BoardIssueDetail>>,
+    board_requested: bool,
+    board_reading: bool,
+    board_active_issue: Option<String>,
 }
 impl State {
     fn composer_directory(&self, target: &Destination) -> Option<&str> {
@@ -1423,6 +1431,9 @@ fn session(target: ClientTarget, shared: &Arc<Shared>) -> Result<(), WireError> 
     read_settings_snapshot(shared);
     read_experience(shared);
     read_records(shared);
+    if shared.state.lock().expect("live state").board_requested {
+        read_board(shared);
+    }
     // A thread opened before the connection existed starts being followed now.
     follow(shared);
     research_follow(shared);
@@ -1437,7 +1448,20 @@ fn session(target: ClientTarget, shared: &Arc<Shared>) -> Result<(), WireError> 
                 follow(shared);
                 research_follow(shared);
             } else if frame["kind"] == "event" {
+                let board_changed = frame["event"]["type"].as_str() == Some("board.changed");
                 shared.update(|state| apply_app_event(state, &frame["event"]));
+                if board_changed {
+                    let (requested, active) = {
+                        let st = shared.state.lock().expect("live state");
+                        (st.board_requested, st.board_active_issue.clone())
+                    };
+                    if requested {
+                        read_board(shared);
+                        if let Some(issue) = active {
+                            read_board_issue(shared, issue);
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -3054,6 +3078,139 @@ impl ThreadSource for ServerSource {
     }
     fn wire_epoch(&self) -> u64 {
         self.shared.state.lock().expect("live state").wire_epoch
+    }
+    fn board_snapshot(&self) -> Arc<BoardSnapshot> {
+        self.shared.state.lock().expect("live state").board.clone()
+    }
+    fn board_detail(&self, issue: &str) -> Option<Arc<BoardIssueDetail>> {
+        self.shared
+            .state
+            .lock()
+            .expect("live state")
+            .board_details
+            .get(issue)
+            .cloned()
+    }
+    fn refresh_board(&mut self) {
+        self.shared
+            .state
+            .lock()
+            .expect("live state")
+            .board_requested = true;
+        read_board(&self.shared);
+    }
+    fn load_board_issue(&mut self, issue: &str) {
+        {
+            let mut state = self.shared.state.lock().expect("live state");
+            state.board_active_issue = Some(issue.to_string());
+        }
+        read_board_issue(&self.shared, issue.to_string());
+    }
+    fn board_create_issue(&mut self, req: CreateBoardIssue) {
+        let mut payload = json!({
+            "type": "board.issue.create",
+            "title": req.title,
+            "priority": req.priority.wire(),
+            "estimate": req.estimate.value(),
+            "issueType": req.issue_type.wire(),
+            "areas": req.areas,
+            "stage": req.stage.wire(),
+        });
+        let map = payload.as_object_mut().expect("json object");
+        if let Some(project) = req.project {
+            map.insert("project".into(), json!(project));
+        }
+        if let Some(parent) = req.parent {
+            map.insert("parent".into(), json!(parent));
+        }
+        if let Some(desc) = req.description
+            && !desc.trim().is_empty()
+        {
+            map.insert("description".into(), json!(desc));
+        }
+        dispatch_board(&self.shared, payload, None);
+    }
+    fn board_update_issue(&mut self, req: UpdateBoardIssue) {
+        let issue = req.issue.clone();
+        let mut payload = json!({
+            "type": "board.issue.update",
+            "issue": req.issue,
+        });
+        let map = payload.as_object_mut().expect("json object");
+        if let Some(title) = req.title {
+            map.insert("title".into(), json!(title));
+        }
+        if let Some(desc) = req.description {
+            map.insert("description".into(), json!(desc));
+        }
+        if let Some(priority) = req.priority {
+            map.insert("priority".into(), json!(priority.wire()));
+        }
+        if let Some(estimate) = req.estimate {
+            map.insert("estimate".into(), json!(estimate.value()));
+        }
+        if let Some(issue_type) = req.issue_type {
+            map.insert("issueType".into(), json!(issue_type.wire()));
+        }
+        if let Some(areas) = req.areas {
+            map.insert("areas".into(), json!(areas));
+        }
+        if let Some(owner) = req.owner {
+            map.insert("owner".into(), json!(owner));
+        }
+        if let Some(ver) = req.expected_version {
+            map.insert("expectedVersion".into(), json!(ver));
+        }
+        dispatch_board(&self.shared, payload, Some(issue));
+    }
+    fn board_move_issue(
+        &mut self,
+        issue: &str,
+        stage: BoardStage,
+        expected_version: Option<u64>,
+        duplicate_of: Option<String>,
+    ) {
+        let mut payload = json!({
+            "type": "board.issue.move",
+            "issue": issue,
+            "stage": stage.wire(),
+        });
+        let map = payload.as_object_mut().expect("json object");
+        if let Some(ver) = expected_version {
+            map.insert("expectedVersion".into(), json!(ver));
+        }
+        if let Some(dup) = duplicate_of {
+            map.insert("duplicateOf".into(), json!(dup));
+        }
+        dispatch_board(&self.shared, payload, Some(issue.to_string()));
+    }
+    fn board_add_comment(&mut self, issue: &str, body: String) {
+        let payload = json!({
+            "type": "board.comment.add",
+            "issue": issue,
+            "body": body,
+        });
+        dispatch_board(&self.shared, payload, Some(issue.to_string()));
+    }
+    fn board_assign_run(&mut self, req: AssignBoardRun) {
+        let issue = req.issue.clone();
+        dispatch_board(&self.shared, req.to_wire(), Some(issue));
+    }
+    fn board_clear_error(&mut self) {
+        self.shared.update(|state| {
+            let mut next = (*state.board).clone();
+            next.error = None;
+            state.board = Arc::new(next);
+        });
+    }
+    fn thread_id_for_uuid(&self, uuid: &str) -> Option<ThreadId> {
+        self.shared
+            .state
+            .lock()
+            .expect("live state")
+            .ids
+            .get(uuid)
+            .copied()
     }
     fn project_id(&self, id: ThreadId) -> Option<String> {
         self.shared
@@ -5481,6 +5638,119 @@ fn apply_app_event(state: &mut State, event: &Value) {
         }
         _ => {}
     }
+}
+
+fn read_board(shared: &Arc<Shared>) {
+    let should_read = {
+        let mut state = shared.state.lock().expect("live state");
+        if state.wire.is_none() || state.board_reading {
+            false
+        } else {
+            state.board_reading = true;
+            true
+        }
+    };
+    if !should_read {
+        return;
+    }
+    let worker = shared.clone();
+    if !with_wire(shared, move |wire| {
+        let projects = wire.query("board.projects", json!({}));
+        let issues = wire.query("board.issues", json!({ "includeClosed": true }));
+        let turn = wire.query("board.turn", json!({}));
+        let head = wire.query("board.head", json!({}));
+        worker.update(|state| {
+            state.board_reading = false;
+            match (projects, issues, turn) {
+                (Ok(p), Ok(i), Ok(t)) => {
+                    let projects = p
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(BoardProject::decode)
+                        .collect();
+                    let issues = i
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(BoardIssueSummary::decode)
+                        .collect();
+                    let turn = t
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(BoardTurnItem::decode)
+                        .collect();
+                    let head = head
+                        .ok()
+                        .and_then(|v| v.get("head").and_then(Value::as_u64))
+                        .unwrap_or(state.board.head);
+                    state.board = Arc::new(BoardSnapshot {
+                        projects,
+                        issues,
+                        turn,
+                        head,
+                        loaded: true,
+                        error: state.board.error.clone(),
+                    });
+                }
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                    let mut next = (*state.board).clone();
+                    next.loaded = true;
+                    next.error = Some(e.message);
+                    state.board = Arc::new(next);
+                }
+            }
+        });
+    }) {
+        let mut state = shared.state.lock().expect("live state");
+        state.board_reading = false;
+    }
+}
+
+fn read_board_issue(shared: &Arc<Shared>, issue: String) {
+    let worker = shared.clone();
+    let _ = with_wire(shared, move |wire| {
+        if let Ok(value) = wire.query("board.issue", json!({ "issue": issue }))
+            && let Some(detail) = BoardIssueDetail::decode(&value)
+        {
+            let detail = Arc::new(detail);
+            let key = detail.issue.key.clone();
+            worker.update(|state| {
+                state.board_details.insert(issue, detail.clone());
+                state.board_details.insert(key, detail);
+            });
+        }
+    });
+}
+
+fn dispatch_board(shared: &Arc<Shared>, command: Value, refresh_issue: Option<String>) {
+    let kind = command
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let worker = shared.clone();
+    let _ = with_wire(shared, move |wire| match wire.dispatch(&kind, command) {
+        Ok(_) => {
+            worker.update(|state| {
+                let mut next = (*state.board).clone();
+                next.error = None;
+                state.board = Arc::new(next);
+            });
+            read_board(&worker);
+            if let Some(issue) = refresh_issue {
+                read_board_issue(&worker, issue);
+            }
+        }
+        Err(cause) => {
+            worker.update(|state| {
+                let mut next = (*state.board).clone();
+                next.error = Some(cause.message);
+                state.board = Arc::new(next);
+            });
+        }
+    });
 }
 
 /// A settings write replaces the snapshot with what the server accepted.

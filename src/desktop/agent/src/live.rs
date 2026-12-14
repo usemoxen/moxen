@@ -120,9 +120,21 @@ impl Live {
         let listed_ids: std::collections::HashSet<ThreadId> = order.iter().copied().collect();
         let projects: Vec<Project> = source_projects
             .iter()
-            .map(|project| Project {
-                name: project.title.clone(),
-                branch: String::new(),
+            .map(|project| {
+                let git = self.server.project_git(&project.id);
+                Project {
+                    id: project.id.clone(),
+                    name: project.title.clone(),
+                    branch: git
+                        .as_ref()
+                        .and_then(|g| {
+                            g.current_branch
+                                .clone()
+                                .or_else(|| g.default_branch.clone())
+                        })
+                        .unwrap_or_default(),
+                    is_git_repo: git.map(|g| g.is_repository),
+                }
             })
             .collect();
         let mut threads = Vec::with_capacity(order.len());
@@ -191,6 +203,12 @@ fn new_thread(draft: Draft, project: Option<String>) -> Result<NewThread, String
         model: draft
             .selection
             .filter(|selection| !selection.instance.is_empty() && !selection.model.is_empty()),
+        env_mode: if draft.worktree {
+            Some("worktree".into())
+        } else {
+            None
+        },
+        branch: draft.branch,
     })
 }
 
@@ -222,7 +240,7 @@ impl ThreadSource for Live {
     }
 
     fn submit(&mut self, draft: Draft) -> Result<(), String> {
-        let project = self.project_id(draft.project);
+        let project = draft.project.and_then(|at| self.project_id(at));
         self.server.create_thread(new_thread(draft, project)?);
         Ok(())
     }
@@ -275,9 +293,11 @@ mod tests {
 
     fn draft(selection: Option<Selection>) -> Draft {
         Draft {
-            project: 0,
+            project: Some(0),
             machine: "this machine".into(),
             environment: "a new worktree".into(),
+            worktree: true,
+            branch: None,
             mode: "Build".into(),
             model: "test-model".into(),
             effort: String::new(),

@@ -220,6 +220,39 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A project's repository state and branches (`project.git`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectGit {
+    pub is_repository: bool,
+    pub current_branch: Option<String>,
+    pub default_branch: Option<String>,
+    pub branches: Vec<Branch>,
+}
+
+impl ProjectGit {
+    pub fn from_json(value: &Value) -> Self {
+        Self {
+            is_repository: value["isRepository"].as_bool().unwrap_or(false),
+            current_branch: owned(value, "currentBranch").or_else(|| owned(value, "branch")),
+            default_branch: owned(value, "defaultBranch"),
+            branches: value["branches"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|b| {
+                    Some(Branch {
+                        name: owned(b, "name")?,
+                        current: b["current"].as_bool().unwrap_or(false),
+                        remote: b["remote"].as_bool().unwrap_or(false),
+                        ahead: count(b, "ahead"),
+                        behind: count(b, "behind"),
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
 /// The thread's checkout: status, branches and one branch's commits.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overview {

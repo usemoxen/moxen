@@ -4,8 +4,10 @@ use moxen_agent_data::model::ThreadId;
 use moxen_ui::controls::Status;
 
 pub struct Project {
+    pub id: String,
     pub name: String,
     pub branch: String,
+    pub is_git_repo: Option<bool>,
 }
 
 pub struct Thread {
@@ -25,9 +27,11 @@ pub struct Thread {
 }
 
 pub struct Draft {
-    pub project: usize,
+    pub project: Option<usize>,
     pub machine: String,
     pub environment: String,
+    pub worktree: bool,
+    pub branch: Option<String>,
     pub mode: String,
     pub model: String,
     pub effort: String,
@@ -105,8 +109,10 @@ impl Default for Fixtures {
         ]
         .into_iter()
         .map(|(name, branch)| Project {
+            id: name.into(),
             name: name.into(),
             branch: branch.into(),
+            is_git_repo: Some(true),
         })
         .collect();
         let mut threads: Vec<_> = [
@@ -346,6 +352,15 @@ impl Default for Fixtures {
 }
 
 impl Fixtures {
+    #[cfg(test)]
+    pub fn add_non_git_project(&mut self, name: &str) {
+        self.snapshot.projects.push(Project {
+            id: name.into(),
+            name: name.into(),
+            branch: String::new(),
+            is_git_repo: Some(false),
+        });
+    }
     /// The live-shaped fixture (`--fixture live`), for the stills and the
     /// The default fixtures, with the server holding `image` as the picture
     /// the open thread read at `path`.
@@ -459,8 +474,10 @@ fn live_snapshot() -> Snapshot {
     .collect();
     Snapshot {
         projects: vec![Project {
+            id: "harbor-api".into(),
             name: "harbor-api".into(),
             branch: "main".into(),
+            is_git_repo: Some(true),
         }],
         threads: std::iter::once(parent)
             .chain(children)
@@ -593,8 +610,10 @@ fn settled_snapshot() -> Snapshot {
         projects: PROJECTS
             .iter()
             .map(|name| Project {
+                id: (*name).into(),
                 name: (*name).into(),
                 branch: "main".into(),
+                is_git_repo: Some(true),
             })
             .collect(),
         threads: active

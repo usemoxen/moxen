@@ -84,12 +84,22 @@ impl Kind {
     }
 }
 
+/// Settings keys written when the model picker is opened for a settings row.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct ModelTarget {
+    pub provider_key: Option<String>,
+    pub model_key: String,
+    pub effort_key: Option<String>,
+}
+
 /// The composer's choices and which picker is open.
 pub struct Pickers {
     catalog: Arc<Catalog>,
     limits: Option<Arc<LimitsData>>,
     catalog_error: Option<String>,
     pub selection: Selection,
+    pub target: Option<ModelTarget>,
     pub mode: usize,
     /// Research is the one mode with a size: a single researcher, or the
     /// orchestrated run. Only the run changes the view.
@@ -135,6 +145,7 @@ impl Pickers {
             limits: source.limits(),
             catalog_error,
             selection,
+            target: None,
             mode: 0,
             research_scope: Scope::Multiple,
             permission: 1,

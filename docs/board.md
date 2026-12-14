@@ -142,3 +142,46 @@ Not in the TUI yet: creating or editing an issue's fields (use
 TUI (use `moxen board assign`), moving a run to another machine, and
 answering an approval inline (`o` opens the thread instead). The mockup's
 `^B` became Ctrl+G, since Ctrl+B already toggles the sidebar.
+
+## In the Rune desktop app
+
+The Rune desktop app (`src/desktop`) shares one window between Moxen Agent
+and Moxen Board through the top-left app switcher (`moxen Agent ▾` /
+`moxen Board ▾`). Board reads `board.projects`, `board.issues`,
+`board.turn`, `board.head` and `board.issue` lazily when opened, refreshes
+live on `board.changed` server events, and dispatches every mutation through
+the server (`board.issue.*`, `board.comment.add`, `board.run.assign`).
+
+- **Sidebar**: compact search, new issue and priority/type filter bar;
+  `Your turn`, `Reviews`, `Issues`; collapsible `Views` (`Running`,
+  `Unassigned`, `Open bugs`) and `Projects` (FNV-1a 3×3 Truchet weave tile
+  by default, optional icon/colour override, and `Local`/`Remote` tag);
+  `Closed`, `Settings`, theme toggle and `Stats` in the footer.
+- **Your turn**: split queue (`All | Approvals | Reviews | Ready` plus
+  `Working quietly`) beside an embedded live Agent thread view with a slim
+  issue context strip, run switcher, live transcript or approval/review card,
+  and bottom steering composer.
+- **Issues**: switch between **List** (stage-grouped rows), **Board**
+  (Kanban stage columns with inline transitions and a Done confirmation
+  guard) and **Field** (five vertical stage lanes with live agent capsules
+  positioned on each issue's stage and canceled/duplicate issues listed
+  outside the line).
+- **Issue page & borderless right inspector rail**: full description,
+  sub-issues with progress bar, model+effort attributed comments with live
+  reply box, beside `Details | Git | Runs` tabs (hover-editable properties,
+  PR summary, interactive run rows and `+ New run`).
+- **New run sheet**: compact composer with `Build | Review | Fix`, a unified
+  `Model Effort ▾` chip opening the two-pane Model + Effort picker, checkout
+  choice (`local` / `worktree`), steering note and 1-click presets wired to
+  `board.run.assign`.
+
+Headless snapshots render against the fixture dataset without a live server:
+
+```sh
+cargo run --manifest-path src/desktop/Cargo.toml --locked -p moxen-agent -- \
+  --snap .private/board-field.png --theme dark --screen board --view field --issue MXN-354
+```
+
+`--screen board` accepts `--view turn|list|kanban|field`, `--issue <key>`,
+`--page <key>`, `--open assign|create|switcher`, `--picker 1` and
+`--tab details|git|runs`.

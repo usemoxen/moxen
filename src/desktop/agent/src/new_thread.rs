@@ -72,9 +72,25 @@ fn sentence_chip(
 fn headline(s: &State, theme: Theme, width: f32) -> El {
     let t = theme.palette();
     let snap = s.source.snapshot();
-    let project = &snap.projects[s.project].name;
-    let machine = &snap.machines[s.machine];
-    let clauses = [
+    let project_idx = s.project.filter(|&i| i < snap.projects.len());
+    let project = project_idx
+        .and_then(|i| snap.projects.get(i))
+        .map(|p| p.name.as_str())
+        .unwrap_or("no project");
+    let is_git_repo = project_idx
+        .and_then(|i| snap.projects.get(i))
+        .is_some_and(|p| p.is_git_repo == Some(true));
+    let machine = snap
+        .machines
+        .get(s.machine)
+        .map(String::as_str)
+        .unwrap_or("");
+    let project_badge_el = if let Some(idx) = project_idx {
+        controls::project_badge(project, 28., project_color(idx, t))
+    } else {
+        icon(&icons::FOLDER, 22.).color(t.ink_3)
+    };
+    let mut clauses = vec![
         sentence_chip(
             s,
             theme,
@@ -82,7 +98,7 @@ fn headline(s: &State, theme: Theme, width: f32) -> El {
             project,
             "in",
             "",
-            controls::project_badge(project, 28., project_color(s.project, t)),
+            project_badge_el,
         ),
         sentence_chip(
             s,
@@ -90,7 +106,7 @@ fn headline(s: &State, theme: Theme, width: f32) -> El {
             Picker::Machine,
             machine,
             "on",
-            ",",
+            if is_git_repo { "," } else { "." },
             icon(
                 if s.machine == 0 {
                     &icons::LAPTOP
@@ -101,7 +117,9 @@ fn headline(s: &State, theme: Theme, width: f32) -> El {
             )
             .color(t.ink_2),
         ),
-        sentence_chip(
+    ];
+    if is_git_repo {
+        clauses.push(sentence_chip(
             s,
             theme,
             Picker::Environment,
@@ -109,18 +127,18 @@ fn headline(s: &State, theme: Theme, width: f32) -> El {
             "in",
             ".",
             icon(&icons::WORKTREE, 22.).color(t.ink_2),
-        ),
-    ];
+        ));
+    }
     let mut wording = format!("{}{}\n", s.greeting, words::lets_start_a_thread());
     let mut used = 0.;
-    let mut offsets = [0; 3];
+    let mut offsets = Vec::with_capacity(clauses.len());
     // Rune's inline boxes do not form break opportunities on a whitespace-only line.
-    for (i, (slot, _)) in clauses.iter().enumerate() {
+    for (slot, _) in &clauses {
         if used > 0. && used + slot.width() > width {
             wording.push('\n');
             used = 0.;
         }
-        offsets[i] = wording.len();
+        offsets.push(wording.len());
         wording.push('\u{200b}');
         used += slot.width();
     }
@@ -355,7 +373,10 @@ fn editor(s: &State, theme: Theme) -> El {
 
 fn recent(s: &State, t: Palette, narrow: bool) -> El {
     let snap = s.source.snapshot();
-    let head = words::recent_in(&snap.projects[s.project].name);
+    let Some(project_idx) = s.project.filter(|&i| i < snap.projects.len()) else {
+        return col().key("recent").w_full();
+    };
+    let head = words::recent_in(&snap.projects[project_idx].name);
     let mut list = col().key("recent").w_full().child(
         row()
             .h(32.)
@@ -366,7 +387,7 @@ fn recent(s: &State, t: Palette, narrow: bool) -> El {
     for thread in snap
         .threads
         .iter()
-        .filter(|th| th.project == s.project && th.parent.is_none() && !th.settled)
+        .filter(|th| th.project == project_idx && th.parent.is_none() && !th.settled)
         .take(3)
     {
         let id = thread.id.clone();
@@ -456,7 +477,17 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32, reduced_motion: bo
 pub fn popup(s: &State, theme: Theme, picker: Picker) -> El {
     let t = theme.palette();
     let snap = s.source.snapshot();
-    let checkout = format!("the checkout on {}", snap.projects[s.project].branch);
+    let branch = s
+        .branch
+        .as_deref()
+        .or_else(|| {
+            s.project
+                .and_then(|i| snap.projects.get(i))
+                .map(|p| p.branch.as_str())
+                .filter(|b| !b.is_empty())
+        })
+        .unwrap_or("main");
+    let checkout = format!("the checkout on {branch}");
     // The sentence chips' own choices: the projects and machines the server
     // lists, and where the thread starts. Everything else on the composer
     // opens one of the pickers' menus.
@@ -467,7 +498,7 @@ pub fn popup(s: &State, theme: Theme, picker: Picker) -> El {
                 .iter()
                 .map(|project| project.name.clone())
                 .collect(),
-            s.project,
+            s.project.unwrap_or(0),
             232.,
         ),
         Picker::Machine => (
@@ -509,13 +540,108 @@ pub fn popup(s: &State, theme: Theme, picker: Picker) -> El {
             Nav::new(State::menu_cursor_of, State::set_menu_cursor),
         )
         .dismiss(|s: &mut State, _| s.picker = None);
-    for (i, label) in items.into_iter().enumerate() {
-        menu = menu.item(
-            Item::new(format!("choice-{i}"), label.clone())
-                .lead(lead(i))
-                .checked(i == selected)
-                .on_pick(move |s: &mut State, tx| s.pick(picker, i, tx)),
-        );
+    let q = s.picker_query.text.trim().to_ascii_lowercase();
+    match picker {
+        Picker::Project => {
+            menu = menu.search(
+                &s.picker_query,
+                |s: &mut State| &mut s.picker_query,
+                words::own("Search projects", "Buscar proyectos"),
+                |s: &mut State, _| s.menu_cursor = 0,
+            );
+            for (i, label) in items.into_iter().enumerate() {
+                if !q.is_empty() && !label.to_ascii_lowercase().contains(&q) {
+                    continue;
+                }
+                menu = menu.item(
+                    Item::new(format!("choice-{i}"), label.clone())
+                        .lead(lead(i))
+                        .checked(i == selected)
+                        .on_pick(move |s: &mut State, tx| s.pick(picker, i, tx)),
+                );
+            }
+        }
+        Picker::Environment => {
+            let project_id = s
+                .project
+                .and_then(|i| snap.projects.get(i))
+                .map(|p| p.id.clone())
+                .unwrap_or_default();
+            let git = (!project_id.is_empty())
+                .then(|| s.source.server().project_git(&project_id))
+                .flatten();
+            let branches = git.map(|g| g.branches).unwrap_or_default();
+            if !branches.is_empty() {
+                menu = menu.search(
+                    &s.picker_query,
+                    |s: &mut State| &mut s.picker_query,
+                    words::own("Search branches", "Buscar ramas"),
+                    |s: &mut State, _| s.menu_cursor = 0,
+                );
+            }
+            for (i, label) in items.into_iter().enumerate() {
+                if !q.is_empty() && !label.to_ascii_lowercase().contains(&q) {
+                    continue;
+                }
+                menu = menu.item(
+                    Item::new(format!("choice-{i}"), label.clone())
+                        .lead(lead(i))
+                        .checked(i == selected)
+                        .on_pick(move |s: &mut State, tx| s.pick(picker, i, tx)),
+                );
+            }
+            let local_names: std::collections::HashSet<&str> = branches
+                .iter()
+                .filter(|b| !b.remote)
+                .map(|b| b.name.as_str())
+                .collect();
+            let mut local_idx = 0usize;
+            let mut remote_idx = 0usize;
+            for b in &branches {
+                if !q.is_empty() && !b.name.to_ascii_lowercase().contains(&q) {
+                    continue;
+                }
+                if b.remote {
+                    let short = b
+                        .name
+                        .split_once('/')
+                        .map(|(_, rest)| rest)
+                        .unwrap_or(&b.name);
+                    if local_names.contains(short) {
+                        continue;
+                    }
+                    let key = format!("branch-remote-{remote_idx}");
+                    remote_idx += 1;
+                    let name = b.name.clone();
+                    menu = menu.item(
+                        Item::new(key, name.clone())
+                            .lead(icon(&crate::glyphs::BRANCH, 14.).color(t.ink_3))
+                            .checked(branch == name)
+                            .on_pick(move |s: &mut State, tx| s.pick_branch(name.clone(), tx)),
+                    );
+                } else {
+                    let key = format!("branch-local-{local_idx}");
+                    local_idx += 1;
+                    let name = b.name.clone();
+                    menu = menu.item(
+                        Item::new(key, name.clone())
+                            .lead(icon(&crate::glyphs::BRANCH, 14.).color(t.ink_2))
+                            .checked(branch == name)
+                            .on_pick(move |s: &mut State, tx| s.pick_branch(name.clone(), tx)),
+                    );
+                }
+            }
+        }
+        Picker::Machine => {
+            for (i, label) in items.into_iter().enumerate() {
+                menu = menu.item(
+                    Item::new(format!("choice-{i}"), label.clone())
+                        .lead(lead(i))
+                        .checked(i == selected)
+                        .on_pick(move |s: &mut State, tx| s.pick(picker, i, tx)),
+                );
+            }
+        }
     }
     menu.build(theme)
 }

@@ -74,6 +74,20 @@ cargo run --locked -p moxen-agent -- --snap .private/slash.png --theme dark --sc
 `--screen palette` takes `--query`, `--screen picker` takes
 `--kind model|effort|mode|permission`, and `--screen slash` takes `--draft`.
 
+Moxen Board lives in the same window behind the top-left app switcher and
+snapshots against its fixture store (`moxen_agent_data::board::MockBoard`):
+
+```sh
+cargo run --locked -p moxen-agent -- --snap .private/board-turn.png --theme dark --screen board --view turn --issue MXN-377
+cargo run --locked -p moxen-agent -- --snap .private/board-field.png --theme light --screen board --view field --issue MXN-354
+cargo run --locked -p moxen-agent -- --snap .private/board-issue.png --theme dark --screen board --page MXN-354
+cargo run --locked -p moxen-agent -- --snap .private/board-run.png --theme dark --screen board --view list --issue MXN-389 --open assign --picker 1
+```
+
+`--screen board` takes `--view turn|list|kanban|field`, `--issue <key>`,
+`--page <key>`, `--open assign|create|switcher`, `--picker 1`, and
+`--tab details|git|runs`.
+
 An orchestrated research run is a mode of a parent thread rather than a screen
 of its own, and its stills read mock data (`moxen_agent_data::research_mock`):
 the plan card in the parent's transcript, then the run's tiled panes with the

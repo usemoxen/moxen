@@ -127,6 +127,8 @@ pub struct MockSource {
     diagnosis: Option<Value>,
     records: Vec<crate::experience::Record>,
     app_update: Option<crate::experience::Update>,
+    board: crate::board::MockBoard,
+    board_snap: Arc<BoardSnapshot>,
 }
 
 /// The `getConfig` answer the fixtures stand in for: the providers the
@@ -1200,6 +1202,8 @@ impl MockSource {
             diagnosis: None,
             records: Vec::new(),
             app_update: None,
+            board_snap: Arc::new(crate::board::MockBoard::fixture().snapshot()),
+            board: crate::board::MockBoard::fixture(),
         }
     }
     pub fn preview() -> Self {
@@ -1719,6 +1723,20 @@ impl ThreadSource for MockSource {
                     ahead: None,
                     behind: None,
                 },
+                Branch {
+                    name: "origin/main".into(),
+                    current: false,
+                    remote: true,
+                    ahead: None,
+                    behind: None,
+                },
+                Branch {
+                    name: "origin/staging".into(),
+                    current: false,
+                    remote: true,
+                    ahead: None,
+                    behind: None,
+                },
             ],
         })
     }
@@ -1799,6 +1817,55 @@ impl ThreadSource for MockSource {
     fn remove_project(&mut self, id: &str) {
         if ["moxen-agent", "moxen-chat"].contains(&id) {
             self.removed_projects.insert(id.into());
+        }
+    }
+    fn board_snapshot(&self) -> Arc<BoardSnapshot> {
+        self.board_snap.clone()
+    }
+    fn board_detail(&self, issue: &str) -> Option<Arc<BoardIssueDetail>> {
+        self.board.detail(issue).map(Arc::new)
+    }
+    fn refresh_board(&mut self) {
+        self.board_snap = Arc::new(self.board.snapshot());
+    }
+    fn load_board_issue(&mut self, _issue: &str) {}
+    fn board_create_issue(&mut self, req: CreateBoardIssue) {
+        let _ = self.board.create_issue(req);
+        self.board_snap = Arc::new(self.board.snapshot());
+    }
+    fn board_update_issue(&mut self, req: UpdateBoardIssue) {
+        self.board.update_issue(req);
+        self.board_snap = Arc::new(self.board.snapshot());
+    }
+    fn board_move_issue(
+        &mut self,
+        issue: &str,
+        stage: BoardStage,
+        _expected_version: Option<u64>,
+        duplicate_of: Option<String>,
+    ) {
+        self.board.move_issue(issue, stage, duplicate_of);
+        self.board_snap = Arc::new(self.board.snapshot());
+    }
+    fn board_add_comment(&mut self, issue: &str, body: String) {
+        self.board.add_comment(issue, body);
+        self.board_snap = Arc::new(self.board.snapshot());
+    }
+    fn board_assign_run(&mut self, req: AssignBoardRun) {
+        let _ = self.board.assign_run(req);
+        self.board_snap = Arc::new(self.board.snapshot());
+    }
+    fn board_clear_error(&mut self) {
+        self.board.last_error = None;
+        self.board_snap = Arc::new(self.board.snapshot());
+    }
+    fn thread_id_for_uuid(&self, uuid: &str) -> Option<ThreadId> {
+        if uuid.contains("377") {
+            Some(0)
+        } else if uuid.contains("389") {
+            Some(1)
+        } else {
+            self.threads.first().map(|t| t.id)
         }
     }
     fn take_added(&mut self) -> Option<String> {

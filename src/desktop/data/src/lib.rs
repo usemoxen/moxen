@@ -9,6 +9,7 @@
 #![recursion_limit = "512"]
 
 pub mod attachments;
+pub mod board;
 pub mod catalog;
 pub mod client;
 pub mod composer_menu;

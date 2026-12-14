@@ -25,6 +25,17 @@ struct Hit {
     value: Option<String>,
 }
 
+/// Focus the settings search field on Cmd/Ctrl+F while Settings is open.
+pub fn focus_shortcut(_s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let is_f = matches!(ev.key, Key::Command('f' | 'F'))
+        || matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("f"));
+    if is_f && ev.mods.primary() && !ev.mods.alt && !ev.mods.shift {
+        tx.focus_when_shown("settings-search", true);
+        return true;
+    }
+    false
+}
+
 /// A setting's current value as a result line reads it, or None for the
 /// kinds whose value is a list or an editor of its own.
 fn value_words(view: &SettingView, page: &str) -> Option<String> {

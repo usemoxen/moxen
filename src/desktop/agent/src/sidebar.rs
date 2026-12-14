@@ -1302,14 +1302,31 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                 .items_center()
                 .motion(Spring::NONE)
                 .window_drag()
-                .child(icon(&icons::MARK, 16.).color(t.ink_1))
                 .child(
-                    row()
-                        .key("sidebar-brand")
-                        .gap(4.)
-                        .motion(Spring::NONE)
-                        .child(text("Moxen").font(type_::UI_MEDIUM).color(t.ink_1))
-                        .child(text("Agent").font(type_::UI_MEDIUM).color(t.ink_3)),
+                    controls::button(
+                        row().h(28.).px(6.).gap(6.).items_center(),
+                        "app-switcher",
+                        "Switch app",
+                        t,
+                    )
+                    .radius(radius::SM)
+                    .fill(if s.app_switcher_open {
+                        t.overlay_hover
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .expanded(s.app_switcher_open)
+                    .child(icon(&icons::MARK, 16.).color(t.ink_1))
+                    .child(
+                        row()
+                            .key("sidebar-brand")
+                            .gap(4.)
+                            .motion(Spring::NONE)
+                            .child(text("Moxen").font(type_::UI_MEDIUM).color(t.ink_1))
+                            .child(text("Agent").font(type_::UI_MEDIUM).color(t.ink_3)),
+                    )
+                    .child(icon(&icons::DOWN, 11.).color(t.ink_3))
+                    .on_press(|s: &mut State| s.app_switcher_open = !s.app_switcher_open),
                 ),
         )
         .child(
