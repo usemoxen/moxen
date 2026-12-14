@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod attachments_ui;
+mod board;
 #[cfg(test)]
 mod cross_cutting_tests;
 mod experience_view;
@@ -170,6 +171,18 @@ fn global_shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             mac,
         )
     };
+    // Ctrl+G switches between Moxen Agent and Moxen Board (matching the TUI).
+    if ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift && name == "g" {
+        s.app_mode = match s.app_mode {
+            board::AppMode::Agent => {
+                s.source.server_mut().refresh_board();
+                board::AppMode::Board
+            }
+            board::AppMode::Board => board::AppMode::Agent,
+        };
+        s.app_switcher_open = false;
+        return true;
+    }
     let cmd_k = ev.mods.primary() && !ev.mods.shift && !ev.mods.alt && name == "k";
     if cmd_k {
         if s.palette.open {
@@ -252,6 +265,9 @@ fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// answer. A question prompt is the one thing on the thread itself Escape
 /// dismisses, without answering it.
 fn escape(s: &mut State) -> bool {
+    if board::escape(s) {
+        return true;
+    }
     // Popovers.
     if s.viewer.is_some() {
         s.viewer = None;
@@ -1226,6 +1242,9 @@ fn initial() -> State {
             _ => {}
         }
     }
+    if screen.as_deref() == Some("board") {
+        board::apply_snapshot_args(&mut s, &args);
+    }
     s
 }
 
@@ -1254,6 +1273,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         s.sidebar_open.unwrap_or(w >= SIDEBAR_MIN)
     };
+    if s.app_mode == board::AppMode::Board {
+        let mut root = board::view(s, theme, open, chrome.leading);
+        if s.stats.open {
+            root = root.child(stats_view::popover(s, theme, w, h));
+        }
+        if s.settings.open {
+            root = root.child(settings::view(s, theme, w, h));
+        }
+        if s.palette.open {
+            root = root.child(s.palette.view(s, theme, w, h));
+        }
+        if let Some(toast) = notice_toast(s, theme, w) {
+            root = root.child(toast);
+        }
+        return root;
+    }
     let title = s
         .source
         .snapshot()
@@ -1635,6 +1670,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(viewer) = image_viewer::view(s, theme, w, h) {
         root = root.child(viewer);
+    }
+    if let Some(switcher) = board::modals::app_switcher_overlay(s, theme, chrome.leading) {
+        root = root.child(switcher);
     }
     if let Some(toast) = notice_toast(s, theme, w) {
         root = root.child(toast);

@@ -37,6 +37,7 @@ import { APP_VERSION } from "../server/api.js";
 import { requestedInteractionMode } from "../core/interactionmode.js";
 import { deleteMemory, editMemory, importClaudeMemory, listMemory, memoryEmbeddings, readMemory, saveMemory, searchMemory } from "./memory/memory.js";
 import { writeError, writeSuccess } from "./output.js";
+import { registerBoardCommands } from "./board/board.js";
 import {
   confirmPruneLegacy,
   describeStoreCheck,
@@ -2321,6 +2322,8 @@ memory
       writeSuccess(result, context, `Imported ${result.imported.length} memor${result.imported.length === 1 ? "y" : "ies"} from ${result.from}.${skipped}`);
     }),
   );
+
+registerBoardCommands(program, { action, commandContext, writeSuccess, readStdin });
 
 const efforts = program.command("efforts").description("List effort options for a provider model.");
 efforts

@@ -197,6 +197,12 @@ export interface OperationContext {
    * threads get none: a subagent does not spawn subagents.
    */
   readonly builtinMcpServers?: (threadId: string, options?: BuiltinMcpOptions) => readonly McpServerSpec[] | Promise<readonly McpServerSpec[]>;
+  /** Called once a turn claims execution on this process. */
+  readonly onThreadTurnStarted?: (threadId: string, turnId: string) => void;
+  /** Called for live provider events emitted while any turn runs. */
+  readonly onThreadTurnEvent?: (threadId: string, event: ProviderRuntimeEvent) => void;
+  /** Called once a turn reaches a terminal state (completed, failed or interrupted). */
+  readonly onThreadTurnSettled?: (threadId: string, turnId: string) => Promise<void> | void;
 }
 
 
@@ -815,6 +821,7 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
       await requeueHeldDispatch(store, threadId, turn.id, RESTART_HELD_SUMMARY).catch(() => undefined);
       return;
     }
+    ctx.onThreadTurnStarted?.(threadId, turn.id);
     void executeTurn({
       store,
       driver,
@@ -833,6 +840,7 @@ async function runRecoveredTurn(ctx: OperationContext, threadId: string, turn: S
       modelSelection: selection,
       config: ctx.config,
       workingDirectory: thread.env.path,
+      ...(ctx.onThreadTurnEvent ? { onEvent: (event) => ctx.onThreadTurnEvent?.(threadId, event) } : {}),
       ...(turn.queue?.summaryFor ? {} : usageLimitHook(ctx, threadId, selection.instanceId)),
       // The hook is per turn, with that turn's id, so a promoted turn's
       // settle counts for the promoted turn.
@@ -2195,7 +2203,10 @@ function longThreadHook(
   onTurnSettled: (storeTurnId: string, executionSeq?: number) => Promise<void>;
 } {
   return {
-    onTurnSettled: (storeTurnId, executionSeq) => onTaskTurnSettled(ctx, threadId, storeTurnId, executionSeq),
+    onTurnSettled: async (storeTurnId, executionSeq) => {
+      await onTaskTurnSettled(ctx, threadId, storeTurnId, executionSeq);
+      await ctx.onThreadTurnSettled?.(threadId, storeTurnId);
+    },
     afterSettle: async () => {
       const resume = compactingMidTurn.delete(threadId);
       if ((await ctx.store.readThreadRecord(threadId))?.usagePause) return;
@@ -4871,6 +4882,14 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
   // Every exit below either hands the turn to `executeTurn` (which replaces
   // the claim with its abort) or releases it.
   const claimed = store.claimRun(sent.turn.id);
+  const threadOnEvent: ((event: ProviderRuntimeEvent) => void) | undefined =
+    onEvent || ctx.onThreadTurnEvent
+      ? (event) => {
+          onEvent?.(event);
+          ctx.onThreadTurnEvent?.(thread.id, event);
+        }
+      : undefined;
+  ctx.onThreadTurnStarted?.(thread.id, sent.turn.id);
 
   const turnModel = sent.turn.modelSelection ?? sent.thread.modelSelection;
   // The turn's own mode: a one-off (`/research`) differs from the thread's, which stays as it was.
@@ -4894,6 +4913,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
     // The failed start settled nothing that runs: a promotion it made has no
     // runner to take it, so it goes back to the admission path.
     await failUnstartedTurn(store, thread.id, sent.turn.id, { error: message.slice(0, 500) }).catch(() => undefined);
+    await ctx.onThreadTurnSettled?.(thread.id, sent.turn.id);
     return { ...sent, run: Promise.resolve() };
   }
   // A stop that landed while the session was starting already settled the
@@ -4928,7 +4948,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
       workingDirectory: sent.thread.env.path,
       usageNoticeMode: mode,
       contextNoticeMode: contextMode,
-      ...(onEvent ? { onEvent } : {}),
+      ...(threadOnEvent ? { onEvent: threadOnEvent } : {}),
       ...usageLimitHook(ctx, thread.id, turnModel.instanceId),
       ...longThreadHook(ctx, thread.id),
     });
@@ -4978,7 +4998,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
       workingDirectory: sent.thread.env.path,
       usageNoticeMode: mode,
       contextNoticeMode: contextMode,
-      ...(onEvent ? { onEvent } : {}),
+      ...(threadOnEvent ? { onEvent: threadOnEvent } : {}),
       ...usageLimitHook(ctx, thread.id, turnModel.instanceId),
       // Per turn, with its own id: a queued turn this one promotes settles
       // under the promotion's own hook, not this turn's.
@@ -4993,6 +5013,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
     await notice?.finish(false).catch(() => undefined);
     const error = cause instanceof Error ? cause.message : String(cause);
     await failUnstartedTurn(store, thread.id, sent.turn.id, { error: error.slice(0, 500) }).catch(() => undefined);
+    await ctx.onThreadTurnSettled?.(thread.id, sent.turn.id);
     throw cause;
   }
   // The user's own message spends fresh allowance and ends a usage hold, so

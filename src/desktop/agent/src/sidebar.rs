@@ -1519,15 +1519,32 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                 .items_center()
                 .motion(Spring::NONE)
                 .window_drag()
-                .child(moxen_ui::brand::agent_mark(12., t.ink_1, t.accent))
                 .child(
-                    row()
-                        .key("sidebar-brand")
-                        .gap(4.)
-                        .items_center()
-                        .motion(Spring::NONE)
-                        .child(moxen_ui::brand::wordmark(brand_style, t.ink_1))
-                        .child(text("Agent").font(brand_style).color(t.ink_3)),
+                    controls::button(
+                        row().h(28.).px(6.).gap(6.).items_center(),
+                        "app-switcher",
+                        "Switch app",
+                        t,
+                    )
+                    .radius(radius::SM)
+                    .fill(if s.app_switcher_open {
+                        t.overlay_hover
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .expanded(s.app_switcher_open)
+                    .child(moxen_ui::brand::agent_mark(12., t.ink_1, t.accent))
+                    .child(
+                        row()
+                            .key("sidebar-brand")
+                            .gap(4.)
+                            .items_center()
+                            .motion(Spring::NONE)
+                            .child(moxen_ui::brand::wordmark(brand_style, t.ink_1))
+                            .child(text("Agent").font(brand_style).color(t.ink_3)),
+                    )
+                    .child(icon(&icons::DOWN, 11.).color(t.ink_3))
+                    .on_press(|s: &mut State| s.app_switcher_open = !s.app_switcher_open),
                 ),
         )
         .child(

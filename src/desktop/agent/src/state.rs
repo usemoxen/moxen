@@ -129,6 +129,12 @@ pub struct State {
     pub research_run: crate::research_run::Ui,
     /// The experience screens' own state and mock data sources.
     pub experience: crate::experience_view::Ui,
+    /// Active desktop app module: Moxen Agent or Moxen Board (`LOCAL-101`).
+    pub app_mode: crate::board::AppMode,
+    /// Top-left app switcher popover open state.
+    pub app_switcher_open: bool,
+    /// Moxen Board's own UI state.
+    pub board: crate::board::Ui,
     pub screen: Screen,
     /// The thread whose transcript is open, in the source's own numbering.
     /// `None` until a sidebar row, a search result or the palette opens
@@ -333,6 +339,9 @@ impl State {
             queue: crate::queue::Ui::default(),
             research_run: crate::research_run::Ui::default(),
             experience: crate::experience_view::Ui::default(),
+            app_mode: crate::board::AppMode::Agent,
+            app_switcher_open: false,
+            board: crate::board::Ui::default(),
             screen,
             open: None,
             awaiting_thread: false,
@@ -487,6 +496,7 @@ impl State {
         tx.focus(picker.key(), true);
     }
 
+    #[allow(dead_code)]
     pub fn pick_branch(&mut self, branch: String, tx: &mut Tx) {
         self.branch = Some(branch);
         self.picker = None;
@@ -1307,6 +1317,7 @@ impl State {
 
     /// An effort picked in the model picker's footer: the composer keeps it
     /// on its choice; a settings row writes it to its effort setting.
+    #[allow(dead_code)]
     pub fn pick_effort(&mut self, knob: &str, value: &str) {
         self.pickers.set_effort(knob, value);
         if let Some(key) = self

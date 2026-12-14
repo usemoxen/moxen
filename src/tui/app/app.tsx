@@ -23,6 +23,7 @@ import { ChangelogModal } from "../features/experience/experiencemodal.js";
 import { OnboardingPage } from "../features/experience/onboardingpage.js";
 import { useExperience } from "../features/experience/useExperience.js";
 import { StatsModal } from "../features/stats/statsmodal.js";
+import { BoardView, isBoardKey } from "../features/board/boardview.js";
 import { UpdateModal } from "../features/update/updatemodal.js";
 import { useAppUpdate } from "../features/update/useAppUpdate.js";
 import { restartRequiredFromFrame } from "../model/update.js";
@@ -299,6 +300,8 @@ export function App({
     registerCtrlCPress,
   } = useQuitConfirm(setFocus);
   const [picker, setPicker] = useState<PickerName>(null);
+  // Moxen Board, full screen over the app (LOCAL-100); its own keys while open.
+  const [boardOpen, setBoardOpen] = useState(false);
   /** The task the background browser opens on, when a side-panel row was clicked; the list otherwise. */
   const [backgroundTaskId, setBackgroundTaskId] = useState<string | undefined>(undefined);
   const experience = useExperience(client);
@@ -1193,6 +1196,11 @@ export function App({
     // plain `p` (no modifier) must never trigger it.
     if (matchesTerminal(chords.palette, key)) {
       openCommandPalette();
+      return;
+    }
+    // Ctrl+G opens Moxen Board; the board's own key layer closes it again.
+    if (isBoardKey(key)) {
+      setBoardOpen(true);
       return;
     }
     if (key.name === "c" && key.ctrl) {
@@ -2141,6 +2149,11 @@ export function App({
         { key: "moxen:update", label: t("palette.update"), onPick: () => { appUpdate.open(); setPicker("update"); } },
       ],
     });
+    // Moxen Board on its own, after Remote, so opening it is one row away from anywhere.
+    const boardSection = () => ({
+      header: t("board.title"),
+      rows: [{ key: "board:open", label: t("board.open"), meta: "ctrl+g", onPick: () => { closePicker("chat"); setBoardOpen(true); } }],
+    });
     const queueRows = [
       { key: "queue:open", label: t("queue.title"), onPick: () => setPicker("work-queue") },
       { key: "queue:schedule", label: t("queue.schedule"), disabled: !draft.trim(), onPick: () => { if (draft.trim()) setPicker("queue-schedule"); } },
@@ -2175,6 +2188,7 @@ export function App({
           },
           helpSection(),
           remoteSection(),
+          boardSection(),
           {
             header: t("palette.memory"),
             rows: [
@@ -2517,6 +2531,7 @@ export function App({
           },
           helpSection(),
           remoteSection(),
+          boardSection(),
           ...(jumpRows.length === 0 ? [] : [{ header: t("app.jump_to_message_b628"), rows: jumpRows }]),
         ],
       };
@@ -2907,7 +2922,7 @@ export function App({
    * would swallow them into the draft and keep blinking. Closing restores
    * focus via closePicker's explicit target.
    */
-  const modalOwnsInput = picker !== null || quitConfirmOpen || sideQuestion.open || forgePrompt !== null || researchProposal.proposal !== null;
+  const modalOwnsInput = picker !== null || boardOpen || quitConfirmOpen || sideQuestion.open || forgePrompt !== null || researchProposal.proposal !== null;
   const composerFocused = focus === "composer" && !modalOwnsInput;
   /**
    * Inline answer panel for the pending agent question, rendered in place
@@ -3648,6 +3663,19 @@ export function App({
           onBack={autoCancel.close}
         />
       )}
+      {boardOpen ? (
+        <BoardView
+          client={client}
+          screenWidth={width}
+          screenHeight={height}
+          isToggleKey={isBoardKey}
+          onClose={() => setBoardOpen(false)}
+          onOpenThread={(threadId) => {
+            setBoardOpen(false);
+            openThreadFromSidebar(threadId);
+          }}
+        />
+      ) : null}
       {picker === null || picker === "onboarding" ? null : picker === "rename" ? (
         <RenameModal
           initialTitle={selected === null ? "" : String(selected.title ?? "")}

@@ -32,7 +32,9 @@ exceptions.
   the per-project and global stores behind the `memory_*` tools), `git/` (read-only local
   history, branches and status — separate from `checkpoints/git.ts`, which
   writes), `forge/` (pull and merge requests through `gh` / `glab`; we drive
-  their CLIs so we never hold a token), plus the shared kernel
+  their CLIs so we never hold a token), `board/` (Moxen Board: its own
+  `board.db`, the store, and the vocabulary and wording clients share in
+  `types.ts` and `present.ts`; see `board.md`), plus the shared kernel
   `types.ts` / `errors.ts` / `config.ts` / `configschema.ts` (the settings
   table both clients render from). Each area keeps its own `tests/`.
 - `src/core/syntax/` — the vendored tree-sitter grammars plus their
@@ -62,7 +64,9 @@ exceptions.
   `task_ask`, `message_queue`, `message_queue_list`, `message_queue_edit`,
   `message_queue_remove`, `thread_search`, `thread_read`, `image_gen`,
   `thread_continue`, `settings_read`, `context_usage`, `usage_status`,
-  `knowledge_search`, `knowledge_read`, `web_fetch`) plus the
+  `knowledge_search`, `knowledge_read`, `web_fetch`), the board tools
+  (`board_issues`, `board_issue`, `board_create`, `board_update`,
+  `board_comment`, offered once the board has a project), plus the
   project tools (`project_list`, `project_resolve`, for every session, and
   `project_register` — the one registry write an agent has, authorized
   inside the server against the calling thread's live state: never a

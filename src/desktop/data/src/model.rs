@@ -1,3 +1,9 @@
+pub use crate::board::{
+    AssignBoardRun, BoardComment, BoardEstimate, BoardIssueDetail, BoardIssueSummary,
+    BoardIssueType, BoardPriority, BoardProject, BoardReviewVerdict, BoardRun, BoardRunKind,
+    BoardRunStatus, BoardSnapshot, BoardStage, BoardTurnItem, BoardTurnReason, CreateBoardIssue,
+    UpdateBoardIssue,
+};
 pub use crate::catalog::{CatalogState, Selection};
 pub use crate::git::{Git, Patch, ProjectGit, TurnDiff};
 pub use crate::research::{
@@ -1098,6 +1104,41 @@ pub trait ThreadSource {
     fn rename_project(&mut self, _id: &str, _title: String) {}
     /// Removes a project through the server (`project.remove`).
     fn remove_project(&mut self, _id: &str) {}
+    /// Current Moxen Board snapshot (projects, issues, Your turn, head).
+    fn board_snapshot(&self) -> Arc<BoardSnapshot> {
+        Arc::new(BoardSnapshot::default())
+    }
+    /// Full issue detail (children, comments, runs) once loaded.
+    fn board_detail(&self, _issue: &str) -> Option<Arc<BoardIssueDetail>> {
+        None
+    }
+    /// Ask the server to refresh Board projects, issues and Your turn.
+    fn refresh_board(&mut self) {}
+    /// Ask the server for one Board issue's full detail.
+    fn load_board_issue(&mut self, _issue: &str) {}
+    /// Create a Board issue (`board.issue.create`).
+    fn board_create_issue(&mut self, _req: CreateBoardIssue) {}
+    /// Update a Board issue (`board.issue.update`).
+    fn board_update_issue(&mut self, _req: UpdateBoardIssue) {}
+    /// Move a Board issue to another stage (`board.issue.move`).
+    fn board_move_issue(
+        &mut self,
+        _issue: &str,
+        _stage: BoardStage,
+        _expected_version: Option<u64>,
+        _duplicate_of: Option<String>,
+    ) {
+    }
+    /// Add a comment to a Board issue (`board.comment.add`).
+    fn board_add_comment(&mut self, _issue: &str, _body: String) {}
+    /// Assign a Board issue to a live run on this machine (`board.run.assign`).
+    fn board_assign_run(&mut self, _req: AssignBoardRun) {}
+    /// Clear the last Board command error banner.
+    fn board_clear_error(&mut self) {}
+    /// Resolve a server thread UUID to the source's local `ThreadId`, if listed.
+    fn thread_id_for_uuid(&self, _uuid: &str) -> Option<ThreadId> {
+        None
+    }
     /// Which thread the server may ask this window for a run size
     /// (`subscribeShell`'s `researchProposals`): the focused thread while it
     /// can start one, none otherwise. Replaces the previous opt-in.
