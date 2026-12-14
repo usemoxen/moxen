@@ -5,7 +5,6 @@
 use moxen_agent_data::{
     experience::{self, Update},
     language::{self, message},
-    model::ThreadSource,
 };
 use moxen_ui::{Theme, controls::button, field, tokens::type_};
 use rune::{Color, El, col, el, row, text};
@@ -20,8 +19,8 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     let modal_x = ((width - modal_w) / 2.).max(0.);
     let modal_y = ((height - modal_h) / 2.).max(0.);
     let updates = s
-        .experience
-        .update
+        .source
+        .server()
         .updates()
         .and_then(|answer| match &*answer {
             Ok(value) => Some(value.clone()),
@@ -40,7 +39,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         .as_ref()
         .and_then(|state| state.install_kind.clone());
     // The state the stills ask for; the mock's own answer otherwise.
-    let running = s.experience.update.app_update();
+    let running = s.source.server().app_update();
     let asked = match s.experience.update_state.as_deref() {
         Some("available") => None,
         Some("failed") => Some(Update::Failed {

@@ -1,12 +1,8 @@
-//! The Git tab: active branch and PR status, open pull/merge requests,
-//! working-tree changed files, searchable/expandable local branches (clicking
-//! a branch inspects its commit history), and clickable recent commits with an
-//! inline Commit Detail drill-down view (full message, parents, refs, trailers,
-//! CI runs, and expandable per-file unified diffs).
+//! Git overview with searchable local branches and expandable commit history.
 
 use moxen_agent_data::{
     git::{
-        self, Checks, CommitDetail, ForgeKind, OpenCommit, Patch, PatchFile, Request, RequestState,
+        self, Checks, CommitDetail, ForgeKind, OpenCommit, PatchFile, Request, RequestState,
         RequestStatus, Run, RunState, Tone, Worktree,
     },
     language::{self, message},
@@ -21,11 +17,9 @@ use rune::{Color, El, col, el, icon, row, text, text_input};
 
 use crate::State;
 
-use super::{Tab, heading};
+use super::heading;
 
-const INITIAL_BRANCHES: usize = 8;
 const INITIAL_COMMITS: usize = 15;
-const INITIAL_PRS: usize = 5;
 const MAX_INLINE_DIFF_LINES: usize = 120;
 
 fn now_ms() -> i64 {
@@ -102,19 +96,6 @@ fn request_state_pill(state: RequestState, t: Palette) -> El {
     pill(state.label(), ink, tint)
 }
 
-/// The file's status as one letter on a tinted square: added, deleted or
-/// modified.
-fn status_badge(letter: &str, ink: Color, tint: Color) -> El {
-    row()
-        .size(18., 18.)
-        .center()
-        .radius(4.)
-        .fill(tint)
-        .child(text(letter).font(type_::MICRO).color(ink))
-}
-
-/// The branch card: checked-out branch, ahead/behind pills, refresh button,
-/// and working-tree status with quick jump to Diff when dirty.
 fn branch_card(
     id: ThreadId,
     branch: Option<&str>,
@@ -152,31 +133,6 @@ fn branch_card(
             t.state_wait_soft,
         ));
     }
-    let refresh_branch = viewed_branch;
-    top = top.child(
-        controls::button(
-            row().size(24., 24.).center().radius(radius::SM),
-            "git-refresh",
-            language::desktop("Refresh Git", "Actualizar Git"),
-            t,
-        )
-        .fill(Color::TRANSPARENT)
-        .hover_fill(t.overlay_pressed)
-        .child(icon(&icons::REFRESH, 13.).color(if loading { t.accent_ink } else { t.ink_3 }))
-        .on_press(move |s: &mut State| {
-            s.source.server_mut().read_git(id, refresh_branch.clone());
-        }),
-    );
-
-    let mut card = col()
-        .key("git-branch")
-        .w_full()
-        .gap(6.)
-        .padding(12.)
-        .radius(radius::MD)
-        .fill(t.overlay_hover)
-        .border(1., t.line_1)
-        .child(top);
     if let Some(status) = status {
         let parts: Vec<String> = [
             (status.staged, "git.staged"),
@@ -194,37 +150,31 @@ fn branch_card(
         } else {
             parts.join(" · ")
         };
-        let mut status_row = row().w_full().pl(22.).items_center().gap(8.).child(
+        top = top.child(
             text(line)
                 .font(type_::SMALL)
                 .color(if clean { t.ink_3 } else { t.state_wait_ink })
-                .grow(1.)
+                .shrink()
                 .min_w(0.)
                 .truncate(),
         );
-        if !clean {
-            status_row = status_row.child(
-                controls::button(
-                    row().h(22.).px(8.).center().radius(radius::FULL),
-                    "git-open-diff",
-                    language::desktop("View diff", "Ver diff"),
-                    t,
-                )
-                .fill(t.accent_soft)
-                .hover_fill(t.overlay_pressed)
-                .child(
-                    text(language::desktop("Diff →", "Diff →"))
-                        .font(type_::MICRO)
-                        .color(t.accent_ink),
-                )
-                .on_press(|s: &mut State| {
-                    s.inspector.tab = Tab::Diff;
-                }),
-            );
-        }
-        card = card.child(status_row);
     }
-    card
+    let refresh_branch = viewed_branch;
+    top = top.child(
+        controls::button(
+            row().size(24., 24.).center().radius(radius::SM),
+            "git-refresh",
+            language::desktop("Refresh Git", "Actualizar Git"),
+            t,
+        )
+        .fill(Color::TRANSPARENT)
+        .hover_fill(t.overlay_pressed)
+        .child(icon(&icons::REFRESH, 13.).color(if loading { t.accent_ink } else { t.ink_3 }))
+        .on_press(move |s: &mut State| {
+            s.source.server_mut().read_git(id, refresh_branch.clone());
+        }),
+    );
+    top.key("git-branch").h(32.)
 }
 
 /// Active pull/merge request card for the checked-out branch.
@@ -382,7 +332,7 @@ fn pr_row(req: &Request, t: Palette) -> El {
 }
 
 /// Splits trailer lines (like `Co-authored-by: ...`, `Changelog: ...`) out of
-/// the commit body so they can be shown as compact pills like the design mockup.
+/// the commit body so they can be folded independently.
 fn split_body_and_trailers(body: &str) -> (Vec<&str>, Vec<String>) {
     let mut prose: Vec<&str> = Vec::new();
     let mut trailers: Vec<String> = Vec::new();
@@ -406,16 +356,6 @@ fn split_body_and_trailers(body: &str) -> (Vec<&str>, Vec<String>) {
         prose.remove(0);
     }
     (prose, trailers)
-}
-
-fn author_initials(name: &str) -> String {
-    let mut out = String::new();
-    for part in name.split_whitespace().take(2) {
-        if let Some(ch) = part.chars().next() {
-            out.extend(ch.to_uppercase());
-        }
-    }
-    if out.is_empty() { "?".into() } else { out }
 }
 
 fn render_run_row(run: &Run, idx: usize, t: Palette) -> El {
@@ -547,14 +487,10 @@ fn render_inline_patch(file: &PatchFile, t: Palette) -> El {
     box_el
 }
 
-/// Full Commit Detail view (matching the Desktop design mockup: back link,
-/// short sha + copy, subject, author, refs/parents/trailers, body, CI runs,
-/// and expandable per-file diffs).
 fn commit_detail_view(s: &State, id: ThreadId, open: &OpenCommit, t: Palette) -> El {
-    let short_sha: String = open.sha.chars().take(7).collect();
     let full_sha = open.sha.clone();
-    let top_bar = row()
-        .key("git-commit-detail-bar")
+    let label = language::desktop("Commits", "Commits");
+    let bar = row()
         .w_full()
         .items_center()
         .gap(6.)
@@ -563,35 +499,26 @@ fn commit_detail_view(s: &State, id: ThreadId, open: &OpenCommit, t: Palette) ->
         .child(
             controls::button(
                 row()
-                    .h(26.)
-                    .px(6.)
-                    .gap(4.)
+                    .h(28.)
+                    .px(5.)
                     .items_center()
+                    .gap(4.)
                     .radius(radius::SM),
                 "git-commit-back",
-                language::desktop("Back to commits", "Volver a commits"),
+                label,
                 t,
             )
             .fill(Color::TRANSPARENT)
             .hover_fill(t.overlay_hover)
-            .child(icon(&icons::LEFT, 13.).color(t.ink_2))
-            .child(
-                text(language::desktop("Commits", "Commits"))
-                    .font(type_::SMALL)
-                    .color(t.ink_2),
-            )
-            .on_press(move |s: &mut State| {
-                s.source.server_mut().close_commit(id);
-                s.inspector.git_commit_files_open.clear();
-                s.inspector.git_commit_body_expanded = false;
-            }),
+            .child(icon(&icons::LEFT, 13.).color(t.accent_ink))
+            .child(text(label).font(type_::UI).color(t.accent_ink))
+            .on_press(move |s: &mut State| s.source.server_mut().close_commit(id)),
         )
         .child(el().grow(1.))
         .child(
-            text(&short_sha)
+            text(full_sha.chars().take(8).collect::<String>())
                 .font(type_::CODE_UI)
-                .color(t.ink_2)
-                .nowrap(),
+                .color(t.ink_2),
         )
         .child(
             controls::button(
@@ -605,13 +532,11 @@ fn commit_detail_view(s: &State, id: ThreadId, open: &OpenCommit, t: Palette) ->
             .child(icon(&icons::COPY, 12.).color(t.ink_3))
             .on_press_tx(move |_: &mut State, tx| tx.copy(full_sha.clone())),
         );
-
     let mut out = col()
         .key("inspector-git-commit")
         .w_full()
-        .gap(12.)
-        .child(top_bar);
-
+        .gap(14.)
+        .child(bar);
     if open.loading && open.detail.is_none() {
         return out.child(
             text(language::desktop("Loading commit…", "Cargando commit…"))
@@ -633,7 +558,7 @@ fn commit_detail_view(s: &State, id: ThreadId, open: &OpenCommit, t: Palette) ->
         );
     };
 
-    out = out.child(commit_header_block(s, id, detail, t));
+    out = out.child(commit_header_block(s, detail, t));
 
     // Optional CI check runs for this commit.
     if let Some(runs) = open.runs.as_ref()
@@ -769,25 +694,13 @@ fn commit_detail_view(s: &State, id: ThreadId, open: &OpenCommit, t: Palette) ->
     out.child(files_col)
 }
 
-fn commit_header_block(s: &State, id: ThreadId, detail: &CommitDetail, t: Palette) -> El {
+fn commit_header_block(s: &State, detail: &CommitDetail, t: Palette) -> El {
     let now = now_ms();
     let age = git::ago(detail.date.trim(), now);
     let author_line = row()
         .w_full()
         .items_center()
         .gap(8.)
-        .child(
-            row()
-                .size(20., 20.)
-                .center()
-                .radius(radius::FULL)
-                .fill(t.overlay_pressed)
-                .child(
-                    text(author_initials(detail.author.trim()))
-                        .font(type_::MICRO)
-                        .color(t.ink_2),
-                ),
-        )
         .child(
             text(detail.author.trim())
                 .font(type_::SMALL)
@@ -802,46 +715,15 @@ fn commit_header_block(s: &State, id: ThreadId, detail: &CommitDetail, t: Palett
                 .color(t.ink_3)
                 .nowrap()
         }));
-
+    let author_line = author_line.child(
+        text(detail.refs.join(" · "))
+            .font(type_::MICRO)
+            .color(t.accent_ink)
+            .grow(1.)
+            .min_w(0.)
+            .truncate(),
+    );
     let (prose, trailers) = split_body_and_trailers(&detail.body);
-
-    let mut chips = row().w_full().flex_wrap().gap(5.);
-    let mut has_chips = false;
-    for r in &detail.refs {
-        has_chips = true;
-        chips = chips.child(pill(r.trim(), t.accent_ink, t.accent_soft));
-    }
-    for (p_idx, parent) in detail.parents.iter().enumerate() {
-        has_chips = true;
-        let short_p: String = parent.chars().take(7).collect();
-        let target_sha = parent.clone();
-        chips = chips.child(
-            controls::button(
-                row().h(20.).px(7.).items_center().radius(radius::FULL),
-                &format!("git-commit-parent-{p_idx}"),
-                &format!("parent {short_p}"),
-                t,
-            )
-            .fill(t.overlay_hover)
-            .hover_fill(t.overlay_pressed)
-            .child(
-                text(format!("parent {short_p}"))
-                    .font(type_::MICRO.features("'tnum' 1"))
-                    .color(t.ink_2)
-                    .nowrap(),
-            )
-            .on_press(move |s: &mut State| {
-                s.inspector.git_commit_files_open.clear();
-                s.inspector.git_commit_body_expanded = false;
-                s.source.server_mut().open_commit(id, &target_sha);
-            }),
-        );
-    }
-    for trailer in trailers {
-        has_chips = true;
-        chips = chips.child(pill(trailer, t.ink_3, t.overlay_hover));
-    }
-
     let mut block = col()
         .w_full()
         .gap(8.)
@@ -854,56 +736,66 @@ fn commit_header_block(s: &State, id: ThreadId, detail: &CommitDetail, t: Palett
                 .selectable(true),
         )
         .child(author_line);
-
-    if has_chips {
-        block = block.child(chips);
-    }
-
     if !prose.is_empty() {
-        let collapsed = !s.inspector.git_commit_body_expanded && prose.len() > 5;
-        let shown_body = if collapsed {
-            prose[..5].join("\n")
-        } else {
-            prose.join("\n")
-        };
         block = block.child(
-            text(shown_body)
+            text(prose.join("\n"))
                 .font(type_::SMALL)
                 .color(t.ink_2)
                 .w_full()
                 .wrap()
                 .selectable(true),
         );
-        if prose.len() > 5 {
-            let label = if collapsed {
-                language::desktop("Show full message", "Ver mensaje completo")
-            } else {
-                language::desktop("Show less", "Ver menos")
-            };
-            block = block.child(
-                controls::button(
-                    row().h(22.).px(4.).items_center().radius(radius::XS),
-                    "git-commit-toggle-body",
-                    label,
-                    t,
+    }
+    if !trailers.is_empty() || !detail.parents.is_empty() {
+        let expanded = s.inspector.git_trailers_expanded;
+        let label = language::desktop("Commit metadata", "Metadatos del commit");
+        block = block.child(
+            controls::button(
+                row().h(22.).gap(5.).items_center(),
+                "git-metadata",
+                label,
+                t,
+            )
+            .fill(Color::TRANSPARENT)
+            .hover_fill(t.overlay_hover)
+            .child(
+                icon(
+                    if expanded {
+                        &icons::DOWN
+                    } else {
+                        &icons::RIGHT
+                    },
+                    10.,
                 )
-                .fill(Color::TRANSPARENT)
-                .hover_fill(t.overlay_hover)
-                .child(text(label).font(type_::MICRO).color(t.accent_ink))
-                .on_press(|s: &mut State| {
-                    s.inspector.git_commit_body_expanded = !s.inspector.git_commit_body_expanded;
-                }),
-            );
+                .color(t.ink_3),
+            )
+            .child(text(label).font(type_::MICRO).color(t.ink_2))
+            .on_press(move |s: &mut State| s.inspector.git_trailers_expanded = !expanded),
+        );
+        if expanded {
+            for line in detail
+                .parents
+                .iter()
+                .map(|p| format!("{}: {p}", language::desktop("Parent", "Padre")))
+                .chain(trailers)
+            {
+                block = block.child(
+                    text(line)
+                        .font(type_::MICRO)
+                        .color(t.ink_2)
+                        .w_full()
+                        .wrap()
+                        .selectable(true),
+                );
+            }
         }
     }
-
     block
 }
-
 pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
     let t = theme.palette();
     let git = s.source.server().git(id);
-    if let Some(open) = git.commit.as_ref() {
+    if let Some(open) = &git.commit {
         return commit_detail_view(s, id, open, t);
     }
     let Some(overview) = git.overview.as_ref() else {
@@ -940,147 +832,59 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
         out = out.child(branch_pr_card(pr_status, forge_kind, t));
     }
 
-    // Open Pull Requests / Merge Requests section.
-    if !git.requests.is_empty() {
-        let shown_prs = if s.inspector.git_prs_expanded {
-            git.requests.len()
-        } else {
-            INITIAL_PRS.min(git.requests.len())
-        };
-        let mut pr_list = col().w_full().gap(2.);
-        for req in git.requests.iter().take(shown_prs) {
-            pr_list = pr_list.child(pr_row(req, t));
-        }
-        if git.requests.len() > INITIAL_PRS {
-            let expanded = s.inspector.git_prs_expanded;
-            let remaining = git.requests.len() - INITIAL_PRS;
-            let label = if expanded {
-                language::desktop("Show fewer", "Ver menos").to_string()
-            } else {
-                format!("Show {remaining} more")
-            };
-            pr_list = pr_list.child(
-                controls::button(
-                    row().h(26.).px(8.).items_center().radius(radius::SM),
-                    "git-prs-expand",
-                    &label,
-                    t,
-                )
-                .fill(Color::TRANSPARENT)
-                .hover_fill(t.overlay_hover)
-                .child(text(label).font(type_::SMALL).color(t.accent_ink))
-                .on_press(|s: &mut State| {
-                    s.inspector.git_prs_expanded = !s.inspector.git_prs_expanded;
-                }),
-            );
-        }
+    let others: Vec<_> = git
+        .requests
+        .iter()
+        .filter(|r| {
+            git.status
+                .as_ref()
+                .is_none_or(|st| st.request.number != r.number)
+        })
+        .collect();
+    if !others.is_empty() {
+        let expanded = s.inspector.git_prs_expanded;
         let section_title = if forge_kind == Some(ForgeKind::GitLab) {
             language::desktop("Merge Requests", "Merge Requests")
         } else {
             language::desktop("Pull Requests", "Pull Requests")
         };
-        out = out.child(
-            col()
-                .w_full()
-                .gap(6.)
-                .child(heading(
-                    "git-prs",
-                    section_title,
-                    Some(&git.requests.len().to_string()),
-                    t,
-                ))
-                .child(pr_list),
+        let mut section = col().w_full().gap(4.).child(
+            controls::button(
+                row().w_full().items_center().gap(6.).h(26.),
+                "git-prs-expand",
+                section_title,
+                t,
+            )
+            .fill(Color::TRANSPARENT)
+            .hover_fill(t.overlay_hover)
+            .child(
+                icon(
+                    if expanded {
+                        &icons::DOWN
+                    } else {
+                        &icons::RIGHT
+                    },
+                    11.,
+                )
+                .color(t.ink_3),
+            )
+            .child(
+                heading("git-prs", section_title, Some(&others.len().to_string()), t)
+                    .grow(1.)
+                    .min_w(0.),
+            )
+            .on_press(move |s: &mut State| s.inspector.git_prs_expanded = !expanded),
         );
+        if expanded {
+            for req in others {
+                section = section.child(pr_row(req, t));
+            }
+        }
+        out = out.child(section);
     } else if let Some(reason) = git.forge.as_ref().and_then(|f| f.reason.as_deref()) {
         out = out.child(text(reason).font(type_::MICRO).color(t.ink_3).px(2.).wrap());
     }
 
-    // Changed files in the working tree: clickable to jump straight to Diff.
-    if let Some(Patch::Ready(files)) = s.source.server().tree_patch(id)
-        && !files.is_empty()
-    {
-        let mut list = col().w_full().gap(1.);
-        for file in &files {
-            let trimmed = file.path.trim();
-            let name = trimmed.rsplit('/').next().unwrap_or(trimmed);
-            let folder = trimmed.rsplit_once('/').map(|(parent, _)| parent);
-            let added = file.additions > 0 && file.lines.iter().all(|l| l.sign != '-');
-            let deleted = file.deletions > 0 && file.lines.iter().all(|l| l.sign != '+');
-            let badge = if added {
-                status_badge("A", t.diff_add, t.overlay_hover)
-            } else if deleted {
-                status_badge("D", t.diff_del, t.overlay_hover)
-            } else {
-                status_badge("M", t.accent_ink, t.accent_soft)
-            };
-            let mut line = row()
-                .w_full()
-                .h(28.)
-                .px(6.)
-                .gap(8.)
-                .items_center()
-                .child(badge)
-                .child(
-                    text(name)
-                        .font(type_::CODE_UI)
-                        .color(t.ink_1)
-                        .shrink()
-                        .min_w(0.)
-                        .truncate(),
-                );
-            line = match folder {
-                Some(folder) => line.child(
-                    text(folder)
-                        .font(type_::SMALL)
-                        .color(t.ink_3)
-                        .grow(1.)
-                        .min_w(0.)
-                        .truncate(),
-                ),
-                None => line.child(el().grow(1.)),
-            };
-            let line = line
-                .child(
-                    text(format!("+{}", file.additions))
-                        .font(type_::SMALL.features("'tnum' 1"))
-                        .color(t.diff_add),
-                )
-                .child(
-                    text(format!("\u{2212}{}", file.deletions))
-                        .font(type_::SMALL.features("'tnum' 1"))
-                        .color(t.diff_del),
-                );
-            list = list.child(
-                controls::button(
-                    line,
-                    &format!("git-file-{}", file.path.replace('/', "-")),
-                    trimmed,
-                    t,
-                )
-                .radius(radius::SM)
-                .fill(Color::TRANSPARENT)
-                .hover_fill(t.overlay_hover)
-                .on_press(|s: &mut State| {
-                    s.inspector.tab = Tab::Diff;
-                }),
-            );
-        }
-        out = out.child(
-            col()
-                .w_full()
-                .gap(6.)
-                .child(heading(
-                    "git-files",
-                    message("git.files_91f3"),
-                    Some(&files.len().to_string()),
-                    t,
-                ))
-                .child(list),
-        );
-    }
-
-    // Local branches: searchable, expandable past 5, and clickable to view
-    // that branch's commit history.
     let local: Vec<_> = overview.branches.iter().filter(|b| !b.remote).collect();
     if local.len() > 1 {
         let query = s.inspector.git_branch_query.text.trim().to_lowercase();
@@ -1089,17 +893,14 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
             .copied()
             .filter(|b| query.is_empty() || b.name.to_lowercase().contains(&query))
             .collect();
-        ordered.sort_by_key(|branch| {
-            let viewing = viewed_branch.as_deref() == Some(branch.name.as_str());
-            (!branch.current, !viewing)
-        });
-        let total_matching = ordered.len();
-        let cap = if s.inspector.git_branches_expanded || !query.is_empty() {
-            total_matching.min(60)
+        // The server returns branches newest first. Pin HEAD without disturbing that order.
+        ordered.sort_by_key(|b| !b.current);
+        let cap = if query.is_empty() {
+            5 + usize::from(ordered.iter().any(|b| b.current))
         } else {
-            INITIAL_BRANCHES.min(total_matching)
+            ordered.len()
         };
-
+        let empty = ordered.is_empty();
         let mut section = col().w_full().gap(6.).child(heading(
             "git-branches",
             message("git.branches_dfc7"),
@@ -1109,36 +910,34 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
             )),
             t,
         ));
-        if local.len() > INITIAL_BRANCHES {
-            section = section.child(
-                row()
-                    .w_full()
-                    .h(28.)
-                    .px(8.)
-                    .gap(6.)
-                    .items_center()
-                    .radius(radius::SM)
-                    .fill(t.overlay_hover)
-                    .border(1., t.line_1)
-                    .child(icon(&icons::SEARCH, 12.).color(t.ink_3))
-                    .child(
-                        text_input(&s.inspector.git_branch_query, type_::SMALL)
-                            .key("git-branch-search")
-                            .single_line()
-                            .label(language::desktop("Filter branches", "Filtrar ramas"))
-                            .placeholder(
-                                language::desktop("Filter branches…", "Filtrar ramas…"),
-                                t.ink_3,
-                            )
-                            .color(t.ink_1)
-                            .caret(t.ink_1, t.accent_soft)
-                            .grow(1.)
-                            .min_w(0.)
-                            .no_focus_ring()
-                            .on_edit(|s: &mut State| &mut s.inspector.git_branch_query),
-                    ),
-            );
-        }
+        section = section.child(
+            row()
+                .w_full()
+                .h(28.)
+                .px(8.)
+                .gap(6.)
+                .items_center()
+                .radius(radius::SM)
+                .fill(t.overlay_hover)
+                .border(1., t.line_1)
+                .child(icon(&icons::SEARCH, 12.).color(t.ink_3))
+                .child(
+                    text_input(&s.inspector.git_branch_query, type_::SMALL)
+                        .key("git-branch-search")
+                        .single_line()
+                        .label(language::desktop("Filter branches", "Filtrar ramas"))
+                        .placeholder(
+                            language::desktop("Filter branches…", "Filtrar ramas…"),
+                            t.ink_3,
+                        )
+                        .color(t.ink_1)
+                        .caret(t.ink_1, t.accent_soft)
+                        .grow(1.)
+                        .min_w(0.)
+                        .no_focus_ring()
+                        .on_edit(|s: &mut State| &mut s.inspector.git_branch_query),
+                ),
+        );
 
         let mut list = col().w_full().gap(1.);
         for branch in ordered.into_iter().take(cap) {
@@ -1183,7 +982,7 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
             list = list.child(
                 controls::button(
                     line,
-                    &format!("git-branch-{}", branch.name.replace('/', "-")),
+                    &format!("git-branch-{}", branch.name),
                     &branch.name,
                     t,
                 )
@@ -1196,35 +995,15 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
                 .hover_fill(t.overlay_hover)
                 .on_press(move |s: &mut State| {
                     s.inspector.git_commits_expanded = false;
+                    s.inspector.git_branch_query = Default::default();
+                    s.source.server_mut().close_commit(id);
                     s.source
                         .server_mut()
                         .read_git(id, Some(branch_name.clone()));
                 }),
             );
         }
-        if query.is_empty() && total_matching > INITIAL_BRANCHES {
-            let expanded = s.inspector.git_branches_expanded;
-            let remaining = total_matching.saturating_sub(INITIAL_BRANCHES);
-            let label = if expanded {
-                language::desktop("Show fewer branches", "Ver menos ramas").to_string()
-            } else {
-                format!("Show more ({remaining} more)")
-            };
-            list = list.child(
-                controls::button(
-                    row().h(26.).px(8.).items_center().radius(radius::SM),
-                    "git-branches-expand",
-                    &label,
-                    t,
-                )
-                .fill(Color::TRANSPARENT)
-                .hover_fill(t.overlay_hover)
-                .child(text(label).font(type_::SMALL).color(t.accent_ink))
-                .on_press(|s: &mut State| {
-                    s.inspector.git_branches_expanded = !s.inspector.git_branches_expanded;
-                }),
-            );
-        } else if !query.is_empty() && total_matching == 0 {
+        if empty {
             list = list.child(
                 text(language::desktop(
                     "No matching branches",
@@ -1239,8 +1018,6 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
         out = out.child(section.child(list));
     }
 
-    // Recent commits: clickable to open full Commit Detail view, with CI status
-    // dots/badges and expansion beyond 15.
     let now = now_ms();
     let mut commits = col().w_full().gap(2.);
     if overview.commits.is_empty() {
@@ -1266,66 +1043,60 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
             Some((Tone::Pending, _)) => t.state_wait,
             None => t.ink_3,
         };
-        let mut meta_row = row()
-            .w_full()
-            .gap(6.)
-            .items_center()
-            .child(
-                text(commit.short.trim())
-                    .font(type_::CODE_UI)
-                    .color(t.accent_ink)
-                    .nowrap(),
-            )
-            .child(
-                text(format!("{} · {when}", commit.author.trim()))
-                    .font(type_::SMALL)
-                    .color(t.ink_3)
-                    .grow(1.)
-                    .min_w(0.)
-                    .truncate(),
-            );
-        if let Some(badge) = checks.and_then(|c| checks_badge(c, t)) {
-            meta_row = meta_row.child(badge);
-        }
-
-        let mut content = col()
-            .grow(1.)
-            .min_w(0.)
-            .gap(3.)
-            .child(
-                text(commit.subject.trim())
-                    .font(type_::UI)
-                    .color(t.ink_1)
-                    .w_full()
-                    .wrap(),
-            )
-            .child(meta_row);
-
-        if !commit.refs.is_empty() {
-            let mut ref_row = row().w_full().flex_wrap().gap(4.);
-            for r in commit.refs.iter().take(3) {
-                ref_row = ref_row.child(pill(r.trim(), t.accent_ink, t.accent_soft));
-            }
-            content = content.child(ref_row);
-        }
-
         let sha = commit.sha.clone();
-        commits = commits.child(
-            controls::button(
+        let line = col()
+            .w_full()
+            .px(6.)
+            .py(7.)
+            .gap(4.)
+            .child(
                 row()
                     .w_full()
-                    .px(6.)
-                    .py(6.)
-                    .gap(10.)
-                    .items_start()
+                    .items_center()
+                    .gap(8.)
                     .child(
-                        el().mt(6.)
-                            .size(6., 6.)
-                            .radius(radius::FULL)
-                            .fill(dot_color),
+                        text(commit.subject.trim())
+                            .font(type_::UI)
+                            .color(t.ink_1)
+                            .grow(1.)
+                            .min_w(0.)
+                            .truncate(),
                     )
-                    .child(content)
-                    .child(icon(&icons::RIGHT, 12.).color(t.ink_3).mt(3.)),
+                    .child(
+                        text(commit.short.trim())
+                            .font(type_::CODE_UI)
+                            .color(t.ink_3)
+                            .nowrap(),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(6.)
+                    .children(
+                        checks
+                            .and_then(Checks::glance)
+                            .map(|_| el().size(6., 6.).radius(radius::FULL).fill(dot_color)),
+                    )
+                    .child(
+                        text(commit.author.trim())
+                            .font(type_::SMALL)
+                            .color(t.ink_2)
+                            .shrink()
+                            .min_w(0.)
+                            .truncate(),
+                    )
+                    .child(
+                        text(format!("· {when}"))
+                            .font(type_::SMALL)
+                            .color(t.ink_3)
+                            .nowrap(),
+                    ),
+            );
+        commits = commits.child(
+            controls::button(
+                line,
                 &format!("git-commit-{}", commit.short.trim()),
                 commit.subject.trim(),
                 t,
@@ -1335,7 +1106,7 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
             .hover_fill(t.overlay_hover)
             .on_press(move |s: &mut State| {
                 s.inspector.git_commit_files_open.clear();
-                s.inspector.git_commit_body_expanded = false;
+                s.inspector.git_trailers_expanded = false;
                 s.source.server_mut().open_commit(id, &sha);
             }),
         );
@@ -1358,8 +1129,8 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
             .fill(Color::TRANSPARENT)
             .hover_fill(t.overlay_hover)
             .child(text(label).font(type_::SMALL).color(t.accent_ink))
-            .on_press(|s: &mut State| {
-                s.inspector.git_commits_expanded = !s.inspector.git_commits_expanded;
+            .on_press(move |s: &mut State| {
+                s.inspector.git_commits_expanded = !expanded;
             }),
         );
     }
@@ -1389,6 +1160,7 @@ pub fn view(s: &State, theme: Theme, id: ThreadId) -> El {
                     .color(t.accent_ink),
             )
             .on_press(move |s: &mut State| {
+                s.source.server_mut().close_commit(id);
                 s.source.server_mut().read_git(id, None);
             }),
         );

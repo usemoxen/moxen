@@ -26,6 +26,13 @@ pub mod usage_limit;
 pub mod words;
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_VIEW_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_view_id() -> u64 {
+    NEXT_VIEW_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 use moxen_agent_data::{
     model::{Answer, Ask, Status, ThreadId, ThreadSource},
@@ -68,6 +75,11 @@ pub struct Thread {
     pub origin: Origin,
     /// The thread's place in its source, when the rows came from one.
     pub source_id: ThreadId,
+    /// Stable identity for this opened thread's transcript subtree. Incremented
+    /// only when switching to a newly constructed `Thread` (never by `sync`),
+    /// so each opened thread gets a fresh scroll viewport, growth stack, and
+    /// virtual-row height table instead of inheriting the previous thread's.
+    view_id: u64,
     /// The rows grouped into what a reader scans.
     pub blocks: Vec<Block>,
     /// Groups and steps the reader unrolled, by key.
@@ -77,6 +89,10 @@ pub struct Thread {
     /// The approval answered on this screen, if any. The dock keeps its
     /// answer visible; the fixture's server never settles the request.
     pub decision: Option<Decision>,
+    /// The request `decision` answered. Agents ask in bursts (three reads
+    /// at once): once another request is first in line, the dock asks it
+    /// rather than showing the earlier answer over it.
+    decided: Option<String>,
     /// The question answered or dismissed here, by request id, until its
     /// source stops asking it.
     pub settled: Option<String>,
@@ -136,10 +152,12 @@ impl Thread {
             rows,
             origin: Origin::Fixture,
             source_id: 0,
+            view_id: next_view_id(),
             blocks,
             open,
             full,
             decision: None,
+            decided: None,
             settled: None,
             answers: vec![],
             picking: 0,
@@ -172,10 +190,12 @@ impl Thread {
             rows,
             origin: Origin::Fixture,
             source_id: 0,
+            view_id: next_view_id(),
             blocks,
             open,
             full,
             decision: None,
+            decided: None,
             settled: None,
             answers: vec![],
             picking: 0,
@@ -283,10 +303,12 @@ impl Thread {
             rows,
             origin: Origin::Source,
             source_id: id,
+            view_id: next_view_id(),
             blocks,
             open,
             full,
             decision: None,
+            decided: None,
             settled: None,
             answers: vec![],
             picking: 0,
@@ -326,15 +348,48 @@ impl Thread {
             )
         };
         if same_rows && asked(&facts) == asked(&self.fixture) {
+            // The status line under the composer moves on its own: plan
+            // usage read on its timer, the context, the branch and what is
+            // uncommitted. It updates without the rows being laid out again.
+            let line = |f: &Fixture| {
+                (
+                    f.meters.clone(),
+                    f.context_percent,
+                    f.context_used,
+                    f.context_size,
+                    f.uncommitted,
+                    f.branch.clone(),
+                    f.model.clone(),
+                )
+            };
+            let line_moved = line(&facts) != line(&self.fixture);
+            if line_moved {
+                self.fixture.meters = facts.meters.clone();
+                self.fixture.context_percent = facts.context_percent;
+                self.fixture.context_used = facts.context_used;
+                self.fixture.context_size = facts.context_size;
+                self.fixture.uncommitted = facts.uncommitted;
+                self.fixture.branch = facts.branch.clone();
+                self.fixture.model = facts.model.clone();
+            }
             // A turn that ends without a new row still clears its streaming
             // caret and folds its work.
             if facts.status != self.fixture.status {
                 self.fixture.status = facts.status;
+                self.fixture.elapsed = facts.elapsed;
                 self.blocks = blocks::project(&self.rows, &self.fixture);
                 self.relayout();
                 return true;
             }
-            return false;
+            // While a turn is running, keep the titlebar's Working clock ticking
+            // in real time without re-laying out the transcript rows; only mark
+            // dirty when the displayed second changes.
+            let elapsed_moved = facts.elapsed.map(format_live_elapsed)
+                != self.fixture.elapsed.map(format_live_elapsed);
+            if facts.elapsed != self.fixture.elapsed {
+                self.fixture.elapsed = facts.elapsed;
+            }
+            return line_moved || elapsed_moved;
         }
         self.rows = arrived;
         // A thread the source opened before it had read the conversation
@@ -372,8 +427,14 @@ impl Thread {
             self.picking = 0;
             self.custom = TextEdit::default();
         }
-        if self.decision.is_some() && self.fixture.permissions.is_empty() {
+        let first = self
+            .fixture
+            .permissions
+            .first()
+            .map(|permission| permission.request.as_str());
+        if self.decision.is_some() && (first.is_none() || first != self.decided.as_deref()) {
             self.decision = None;
+            self.decided = None;
         }
         true
     }
@@ -410,6 +471,11 @@ impl Thread {
     /// overlays and never a permission, so a request needs a decision.
     pub fn answer(&mut self, decision: Decision) {
         self.decision = Some(decision);
+        self.decided = self
+            .fixture
+            .permissions
+            .first()
+            .map(|permission| permission.request.clone());
     }
 
     /// The agent's question waiting, if the dock shows one. A question is
@@ -561,23 +627,52 @@ impl Thread {
         self.custom = TextEdit::default();
     }
 
+    /// Key for this thread's transcript subtree.
+    fn body_key(&self) -> String {
+        format!("thread-body-{}", self.view_id)
+    }
+
     /// Rows the list holds: the conversation, plus the inline marker under it
     /// while an approval waits.
     fn count(&self) -> usize {
         self.shown.len() + usize::from(self.waiting() || self.asking())
     }
 
-    /// The elapsed time of the running turn, as the status line reads it.
+    /// The elapsed time of the running turn, as the titlebar Working pill
+    /// reads it (`0s`, `1s`, …, `4m 12s`).
     pub fn elapsed(&self) -> Option<String> {
-        self.fixture
-            .elapsed
-            .map(moxen_agent_data::transcript::duration)
+        self.fixture.elapsed.map(format_live_elapsed)
+    }
+
+    /// How long until the running turn's displayed elapsed clock next changes,
+    /// so `poll` wakes right on the second boundary.
+    pub fn next_elapsed_tick(&self) -> Option<std::time::Duration> {
+        if !self.running() || self.origin != Origin::Source {
+            return None;
+        }
+        let ms = self.fixture.elapsed.unwrap_or(0).max(0) as u64;
+        let rem = 1000 - (ms % 1000);
+        Some(std::time::Duration::from_millis(rem.max(20)))
     }
 
     /// Whether a turn is running, which the composer's Stop and the
     /// "working" line read.
     pub fn running(&self) -> bool {
         self.fixture.status == moxen_agent_data::model::Status::Running
+    }
+}
+
+/// Formats a live running turn's elapsed time at 1-second resolution
+/// (`0s`, `12s`, `4m 12s`, `1h 05m`), avoiding stale sub-second millisecond
+/// readouts while matching the TUI's live clock.
+fn format_live_elapsed(ms: i64) -> String {
+    let secs = (ms.max(0) / 1000) as u64;
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
     }
 }
 
@@ -709,7 +804,8 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     } else {
         pane = pane.child(
             col()
-                .key("thread-body")
+                .key(s.thread.body_key())
+                .transition(rune::Transition::none())
                 .grow(1.)
                 .min_h(0.)
                 .w_full()
@@ -783,8 +879,13 @@ fn transcript(s: &State, theme: Theme, column: f32) -> El {
     let _ = theme;
     // The pill sits over the viewport's foot rather than inside its scrolled
     // content, so it stays where the eye expects it at any scroll offset.
+    // Keyed per opened thread with `Transition::none()` so switching threads
+    // swaps the viewport at once with fresh scroll, growth-stack, and
+    // virtual-row state instead of fading old rows or gliding from a previous
+    // thread's scroll offset.
     let mut pane = col()
-        .key("thread-body")
+        .key(s.thread.body_key())
+        .transition(rune::Transition::none())
         .grow(1.)
         .min_h(0.)
         .w_full()

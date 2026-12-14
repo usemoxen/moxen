@@ -185,6 +185,7 @@ pub fn reveal(s: &mut State, page: &str, key: Option<&str>, tx: &mut Tx) {
 
 fn open(s: &mut State, hit: &Hit, tx: &mut Tx) {
     s.settings.open_page(s.source.server_mut(), &hit.page);
+    s.settings.scrolled_page = s.settings.view_id();
     s.settings.search = TextEdit::default();
     s.settings.selected_result = 0;
     s.settings.hit = hit.key.clone();
@@ -204,9 +205,23 @@ fn open(s: &mut State, hit: &Hit, tx: &mut Tx) {
     tx.focus_when_shown("settings-search", false);
 }
 
-pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods.primary() && matches!(&ev.key,Key::Text(c) if c.eq_ignore_ascii_case("f")) {
+pub(crate) fn focus_shortcut(_s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let is_f = matches!(
+        &ev.key,
+        Key::Command(c) if c.eq_ignore_ascii_case(&'f')
+    ) || matches!(
+        &ev.key,
+        Key::Text(c) if c.eq_ignore_ascii_case("f")
+    );
+    if ev.mods.primary() && !ev.mods.shift && !ev.mods.alt && is_f {
         tx.focus_when_shown("settings-search", false);
+        return true;
+    }
+    false
+}
+
+pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if focus_shortcut(s, ev, tx) {
         return true;
     }
     if s.settings.search.text.trim().is_empty() {

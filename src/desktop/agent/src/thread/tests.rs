@@ -252,6 +252,7 @@ struct Stream {
     rows: std::sync::Arc<Vec<Message>>,
     queued: Vec<moxen_agent_data::model::Queued>,
     running: bool,
+    started_at: Option<std::time::Instant>,
     /// What the thread waits on the person for, and what was answered on it.
     permission: Option<Permission>,
     ask: Option<Ask>,
@@ -266,10 +267,12 @@ impl Stream {
             rows: std::sync::Arc::new(vec![Message::User {
                 text: "retry the failing upload".into(),
                 images: vec![],
+                media: vec![],
                 ms: 0,
             }]),
             queued: vec![],
             running: false,
+            started_at: None,
             permission: None,
             ask: None,
             decisions: vec![],
@@ -315,7 +318,7 @@ impl ThreadSource for Stream {
             project: "harbor-api".into(),
             depth: 0,
             settled: false,
-            started_at: None,
+            started_at: self.started_at,
             runtime_mode: "approval-required".into(),
             interaction_mode: "default".into(),
         }]
@@ -1015,4 +1018,76 @@ fn inline_diffs_preserve_indentation_and_real_hunk_line_numbers() {
         "failed edit must not parse error output as diff lines"
     );
     assert_eq!(failed.verb_and_target().0, "Edit failed");
+}
+
+/// Agents ask in bursts (three reads at once). Answering the first request
+/// must bring up the next one, not keep showing the first answer over it:
+/// the rest used to wait unseen until they were answered in the TUI.
+#[test]
+fn answering_one_of_a_burst_of_requests_asks_the_next() {
+    let request = |id: &str| Permission {
+        request: id.into(),
+        tool: "Read".into(),
+        classification: None,
+        detail: None,
+        description: None,
+        asked_at: None,
+    };
+    let mut source = Stream::new();
+    source.permission = Some(request("perm-1"));
+    let mut thread = Thread::from_source(&source, 0);
+    thread.answer_permission(&mut source, Decision::Once);
+    assert!(!thread.waiting(), "the first answer shows");
+    // The source settles the first and puts the second in line.
+    source.permission = Some(request("perm-2"));
+    thread.sync(&source);
+    assert!(thread.waiting(), "the second request is asked");
+    assert_eq!(thread.decision, None);
+    thread.answer_permission(&mut source, Decision::Once);
+    assert_eq!(source.decisions.len(), 2, "both reach the source");
+}
+
+/// The titlebar's Working elapsed clock ticks in whole seconds even while no
+/// new transcript rows arrive, and stops requesting wakes once the turn ends.
+#[test]
+fn working_elapsed_ticks_in_realtime_even_without_new_rows() {
+    let mut source = Stream::new();
+    source.running = true;
+    source.started_at = Some(
+        std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_millis(400))
+            .unwrap(),
+    );
+    let mut thread = Thread::from_source(&source, 0);
+    assert_eq!(thread.elapsed().as_deref(), Some("0s"));
+    assert!(thread.next_elapsed_tick().is_some());
+    // Still inside the same second: no redraw needed.
+    assert!(!thread.sync(&source));
+
+    // Advance started_at by 1s without adding any rows: sync updates elapsed
+    // and requests a redraw.
+    source.started_at = Some(
+        std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_millis(1400))
+            .unwrap(),
+    );
+    assert!(
+        thread.sync(&source),
+        "crossing a second boundary must redraw even with identical rows"
+    );
+    assert_eq!(thread.elapsed().as_deref(), Some("1s"));
+
+    source.started_at = Some(
+        std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(252))
+            .unwrap(),
+    );
+    assert!(thread.sync(&source));
+    assert_eq!(thread.elapsed().as_deref(), Some("4m 12s"));
+
+    // When the turn settles, no more timer wakes are requested.
+    source.running = false;
+    source.started_at = None;
+    assert!(thread.sync(&source));
+    assert!(thread.next_elapsed_tick().is_none());
 }

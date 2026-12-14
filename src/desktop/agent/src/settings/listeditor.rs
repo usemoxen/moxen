@@ -70,15 +70,43 @@ pub fn mcp_page(
     for item in &view.items {
         rows.push(server_row(s, theme, snapshot, &view, item, width, popups));
     }
-    rows.push(add_row(&view, theme, true));
     rows.extend(add_body(s, theme, snapshot, &view));
-    vec![field::group(
-        "mcp-servers",
-        Some(&view.label),
-        Some(&view.description),
-        rows,
-        theme,
-    )]
+    let t = theme.palette();
+    if view.items.is_empty() {
+        rows.push(
+            text(language::desktop(
+                "No MCP servers yet. Add one by its address or the command that starts it.",
+                "Aún no hay servidores MCP. Añade uno por su dirección o la orden que lo arranca.",
+            ))
+            .font(type_::UI)
+            .color(t.ink_3)
+            .px(16.)
+            .py(14.),
+        );
+    }
+    let head = row()
+        .w_full()
+        .h(28.)
+        .items_center()
+        .px(2.)
+        .child(text(view.label.clone()).font(type_::SECTION).color(t.ink_1))
+        .child(el().grow(1.))
+        .child(add_row(&view, theme, true));
+    vec![
+        col()
+            .w_full()
+            .gap(8.)
+            .child(head)
+            .child(field::group("mcp-servers", None, None, rows, theme))
+            .child(
+                text(view.description.clone())
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+                    .px(4.)
+                    .w_full()
+                    .wrap(),
+            ),
+    ]
 }
 
 /// What a server's row says about it.
@@ -704,18 +732,19 @@ fn add_row(view: &SettingView, theme: Theme, on_page: bool) -> El {
     let mut add_button = if on_page {
         button(
             row()
-                .w_full()
-                .h(36.)
-                .center()
+                .h(28.)
+                .px(12.)
+                .items_center()
                 .gap(6.)
-                .radius(radius::MD)
+                .radius(radius::SM)
+                .fill(t.surface_raised_2)
                 .border_sides([1., 1., 1., 1.], t.line_2),
             &key,
             &label,
             t,
         )
-        .child(icon(&icons::PLUS, 12.).color(t.ink_3))
-        .child(text(label.clone()).font(type_::UI).color(t.ink_2))
+        .child(icon(&icons::PLUS, 11.).color(t.ink_2))
+        .child(text(label.clone()).font(type_::UI_MEDIUM).color(t.ink_1))
     } else {
         field::link_button(&key, &label, t)
     };
@@ -732,10 +761,11 @@ fn add_row(view: &SettingView, theme: Theme, on_page: bool) -> El {
             s.settings.manager.mcp_open = None;
         }
     });
-    row()
-        .px(14.)
-        .py(if on_page { 12. } else { 10. })
-        .child(add_button)
+    if on_page {
+        // On its page the list's one action sits in the section header.
+        return add_button;
+    }
+    row().px(14.).py(10.).child(add_button)
 }
 
 fn noun_of(view: &SettingView) -> String {

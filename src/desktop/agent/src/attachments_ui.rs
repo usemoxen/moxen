@@ -3,10 +3,13 @@
 //!   previews above the prompt (stamped with `#1`, `#2`, … badges) AND as
 //!   native atomic `Mark::Pill` chips inside the prompt text carrying a live
 //!   mini-thumbnail, matching the TUI's `[Image #N]` workflow.
-//! - Deleting a pill via Backspace detaches its image; clicking `×` on a
-//!   thumbnail removes its pill; clicking either opens the full-screen viewer.
-//! - Serializing the draft expands each pill to `[Image #N]` on the wire so
-//!   both the model and the TUI read identical tokens.
+//! - Every other file or folder is an inline pill only, named by its file
+//!   name, where the person put it in the prompt; nothing rides above it.
+//! - Deleting a pill via Backspace detaches its file; clicking `×` on a
+//!   thumbnail removes its pill; clicking an image opens the full-screen viewer.
+//! - Serializing the draft expands each image pill to `[Image #N]` and each
+//!   file pill to the TUI's `[📄 name](<path>)` chip, so both the model and
+//!   the TUI read identical tokens.
 //! - In transcript user bubbles, `[Image #N]` and file/folder markdown chips
 //!   render as interactive inline Rune pills with live mini-thumbnails.
 
@@ -76,8 +79,27 @@ pub fn parse_pill_id(id: &str) -> Option<(usize, &str)> {
     Some((num, path))
 }
 
-/// Highest `[Image #N]` number already present in `edit` (either as a pill or
-/// plain text), plus one, matching `src/tui/model/imagetokens.ts`.
+/// Builds the pill id stored in `TextEdit` for an attached file or folder.
+pub fn file_pill_id(path: &Path) -> String {
+    format!("file:{}", path.to_string_lossy())
+}
+
+/// The path a file pill id (`"file:<path>"`) names.
+pub fn parse_file_pill_id(id: &str) -> Option<&str> {
+    id.strip_prefix("file:")
+}
+
+/// The path any pill id names, image or file.
+fn pill_path(id: &str) -> Option<&str> {
+    parse_pill_id(id)
+        .map(|(_, path)| path)
+        .or_else(|| parse_file_pill_id(id))
+}
+
+/// Highest `#N` number currently assigned to an attached image pill in `edit`
+/// or `existing`, plus one. Plain-text `[Image #N]` strings in the prompt are
+/// ignored so pasting or editing text that mentions `[Image #1..3]` never
+/// shifts real attachments to `#4`, `#5`, `#6`.
 pub fn next_image_number(edit: &TextEdit, existing: &HashMap<PathBuf, usize>) -> usize {
     let mut highest = existing.values().copied().max().unwrap_or(0);
     for (_, id) in edit.pills() {
@@ -85,14 +107,128 @@ pub fn next_image_number(edit: &TextEdit, existing: &HashMap<PathBuf, usize>) ->
             highest = highest.max(n);
         }
     }
-    for num in find_image_token_numbers(&edit.text) {
-        highest = highest.max(num);
-    }
     highest + 1
+}
+
+/// Exact composer selection captured on Cmd+C / Cmd+X when it contains at
+/// least one image or file pill, so pasting into another composer preserves
+/// exact whitespace/newlines and re-attaches every pill with clean numbering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopiedDraft {
+    pub plain: String,
+    pub html: String,
+    pub text: String,
+    pub pills: Vec<(Range<usize>, String)>,
+}
+
+/// Builds a rich clipboard payload plus lossless [`CopiedDraft`] for `edit`'s
+/// current selection whenever it wholly contains at least one pill. Returns
+/// `None` for plain selections so Rune's default copy runs unchanged.
+pub fn copy_selection_with_pills(edit: &TextEdit) -> Option<(rune::ClipboardContent, CopiedDraft)> {
+    let (a, b) = (edit.anchor.min(edit.focus), edit.anchor.max(edit.focus));
+    if a == b || b > edit.text.len() {
+        return None;
+    }
+    let pills: Vec<(Range<usize>, String)> = edit
+        .pills()
+        .filter(|(r, _)| r.start >= a && r.end <= b)
+        .map(|(r, id)| ((r.start - a)..(r.end - a), id.to_string()))
+        .collect();
+    if pills.is_empty() {
+        return None;
+    }
+    let plain = edit.selected_with_pills(|id| {
+        parse_pill_id(id)
+            .map(|(n, _)| format!("[Image #{n}]"))
+            .or_else(|| parse_file_pill_id(id).map(str::to_string))
+    });
+    let html = edit.selected_html();
+    let content = rune::ClipboardContent::new(plain.clone()).with_html(html.clone());
+    let copied = CopiedDraft {
+        plain,
+        html,
+        text: edit.text[a..b].to_string(),
+        pills,
+    };
+    Some((content, copied))
+}
+
+/// Pastes a composer fragment carrying pills into `edit`, re-attaching every
+/// surviving image or file and renumbering pasted image pills cleanly for the
+/// destination composer.
+pub fn paste_with_pills(
+    edit: &mut TextEdit,
+    attachments: &mut Vec<PathBuf>,
+    image_pills: &mut HashMap<PathBuf, usize>,
+    text: &str,
+    pills: &[(Range<usize>, String)],
+) {
+    // Clear any active selection first so replaced pills release their numbers.
+    if edit.anchor != edit.focus {
+        edit.insert("");
+    }
+    sync_attachments_with_pills(&[edit], attachments, image_pills);
+
+    let mut ordered: Vec<(Range<usize>, &str)> = pills
+        .iter()
+        .map(|(r, id)| (r.clone(), id.as_str()))
+        .collect();
+    ordered.sort_by_key(|(r, _)| r.start);
+
+    let mut cursor = 0usize;
+    for (range, id) in ordered {
+        if range.start < cursor || range.end > text.len() {
+            continue;
+        }
+        if range.start > cursor {
+            edit.insert(&text[cursor..range.start]);
+        }
+        if let Some((_, path_str)) = parse_pill_id(id) {
+            let path = PathBuf::from(path_str);
+            if path.exists() {
+                let num = if let Some(&existing) = image_pills.get(&path) {
+                    existing
+                } else {
+                    let n = next_image_number(edit, image_pills);
+                    image_pills.insert(path.clone(), n);
+                    n
+                };
+                if !attachments.contains(&path) {
+                    attachments.push(path.clone());
+                }
+                edit.insert_pill(pill_id(num, &path), &format!("Image #{num}"));
+            }
+        } else if let Some(path_str) = parse_file_pill_id(id) {
+            let path = PathBuf::from(path_str);
+            if path.exists() {
+                if !attachments.contains(&path) {
+                    attachments.push(path.clone());
+                }
+                edit.insert_pill(file_pill_id(&path), &image_viewer::display_name(&path));
+            } else {
+                edit.insert(path_str);
+            }
+        } else {
+            edit.insert(&text[range.clone()]);
+        }
+        cursor = range.end;
+    }
+    if cursor < text.len() {
+        edit.insert(&text[cursor..]);
+    }
 }
 
 /// Inserts an atomic `Image #N` pill into `edit` at the caret with clean spacing.
 pub fn insert_image_pill(edit: &mut TextEdit, num: usize, path: &Path) {
+    insert_pill(edit, pill_id(num, path), &format!("Image #{num}"));
+}
+
+/// Inserts an atomic file pill, named by the file's name, at the caret.
+pub fn insert_file_pill(edit: &mut TextEdit, path: &Path) {
+    insert_pill(edit, file_pill_id(path), &image_viewer::display_name(path));
+}
+
+fn insert_pill(edit: &mut TextEdit, id: String, label: &str) {
     let (start, _) = (edit.anchor.min(edit.focus), edit.anchor.max(edit.focus));
     let needs_leading = start > 0
         && edit.text[..start]
@@ -102,9 +238,7 @@ pub fn insert_image_pill(edit: &mut TextEdit, num: usize, path: &Path) {
     if needs_leading {
         edit.insert(" ");
     }
-    let id = pill_id(num, path);
-    let label = format!("Image #{num}");
-    edit.insert_pill(id, &label);
+    edit.insert_pill(id, label);
     let after = edit.focus.min(edit.text.len());
     let needs_trailing = edit.text[after..]
         .chars()
@@ -115,12 +249,12 @@ pub fn insert_image_pill(edit: &mut TextEdit, num: usize, path: &Path) {
     }
 }
 
-/// Removes the `Image #N` pill associated with `path` from `edit`, closing any
-/// adjacent duplicate space it leaves behind.
-pub fn remove_image_pill(edit: &mut TextEdit, path: &Path) {
+/// Removes the pill (image or file) associated with `path` from `edit`,
+/// closing any adjacent duplicate space it leaves behind.
+pub fn remove_pill(edit: &mut TextEdit, path: &Path) {
     let target = path.to_string_lossy();
     let range = edit.pills().find_map(|(range, id)| {
-        let (_, p) = parse_pill_id(id)?;
+        let p = pill_path(id)?;
         (p == target.as_ref()).then_some(range)
     });
     let Some(range) = range else {
@@ -148,11 +282,14 @@ pub fn remove_image_pill(edit: &mut TextEdit, path: &Path) {
     edit.set_selection(next_caret, next_caret);
 }
 
-/// Keeps `attachments` and `image_pills` synchronized with the live `Image #N`
-/// pills in `edits` in both directions:
-/// - Deleting a pill (Backspace, Cut, Clear) detaches its paired image file.
-/// - Restoring a pill (Cmd+Z / Undo) re-attaches its paired image file when it
+/// Keeps `attachments` and `image_pills` synchronized with the live pills in
+/// `edits` in both directions:
+/// - Deleting a pill (Backspace, Cut, Clear) detaches its paired file.
+/// - Restoring a pill (Cmd+Z / Undo) re-attaches its paired file when it
 ///   still exists on disk so the files are never lost behind restored pills.
+///
+/// Every attachment that is not an image is carried by a file pill, so one
+/// whose pill is gone has been deleted from the prompt.
 pub fn sync_attachments_with_pills(
     edits: &[&TextEdit],
     attachments: &mut Vec<PathBuf>,
@@ -160,19 +297,35 @@ pub fn sync_attachments_with_pills(
 ) -> bool {
     let mut live_ordered: Vec<(usize, PathBuf)> = Vec::new();
     let mut live: HashSet<String> = HashSet::new();
+    let mut live_files: Vec<PathBuf> = Vec::new();
     for edit in edits {
         for (_, id) in edit.pills() {
             if let Some((num, p)) = parse_pill_id(id)
                 && live.insert(p.to_string())
             {
                 live_ordered.push((num, PathBuf::from(p)));
+            } else if let Some(p) = parse_file_pill_id(id)
+                && live.insert(p.to_string())
+            {
+                live_files.push(PathBuf::from(p));
             }
         }
     }
-    if image_pills.is_empty() && live.is_empty() {
-        return false;
-    }
     let mut changed = false;
+    for path in live_files {
+        if !attachments.contains(&path) && path.exists() {
+            attachments.push(path);
+            changed = true;
+        }
+    }
+    let before = attachments.len();
+    attachments.retain(|path| {
+        Asset::image_format(path).is_some() || live.contains(path.to_string_lossy().as_ref())
+    });
+    changed |= attachments.len() != before;
+    if image_pills.is_empty() && live_ordered.is_empty() {
+        return changed;
+    }
     // Restore any image whose pill returned (e.g. via Undo) while its file is
     // still present on disk.
     for (num, path) in live_ordered {
@@ -197,11 +350,30 @@ pub fn sync_attachments_with_pills(
 }
 
 /// Serializes `edit`'s text for the server wire, expanding each inline image
-/// pill (`Image #1`) into the canonical TUI token (`[Image #1]`).
+/// pill (`Image #1`) into the canonical TUI token (`[Image #1]`) and each file,
+/// video, or recording pill into its `[📄 name](<path>)` chip (matching the
+/// TUI's `pathattachments.ts` so inline placement stays intact in both clients).
 pub fn serialize_prompt_text(edit: &TextEdit) -> String {
-    let mut pills: Vec<(Range<usize>, usize)> = edit
+    let mut pills: Vec<(Range<usize>, String)> = edit
         .pills()
-        .filter_map(|(r, id)| parse_pill_id(id).map(|(n, _)| (r, n)))
+        .filter_map(|(r, id)| {
+            if let Some((n, _)) = parse_pill_id(id) {
+                return Some((r, format!("[Image #{n}]")));
+            }
+            let path = Path::new(parse_file_pill_id(id)?);
+            let token = match Asset::local(path.to_path_buf(), false) {
+                Ok(Asset::Path { directory, .. }) => {
+                    moxen_agent_data::attachments::path_chip(path, directory)
+                }
+                Ok(Asset::Video { .. } | Asset::Audio { .. }) => {
+                    moxen_agent_data::attachments::path_chip(path, false)
+                }
+                Ok(Asset::Image { .. }) => String::new(),
+                // Unreadable now: the send reports it from the attachment.
+                Err(_) => moxen_agent_data::attachments::path_chip(path, path.is_dir()),
+            };
+            Some((r, token))
+        })
         .collect();
     if pills.is_empty() {
         return edit.text.clone();
@@ -209,12 +381,12 @@ pub fn serialize_prompt_text(edit: &TextEdit) -> String {
     pills.sort_by_key(|(r, _)| r.start);
     let mut out = String::with_capacity(edit.text.len() + pills.len() * 2);
     let mut cursor = 0usize;
-    for (range, num) in pills {
+    for (range, token) in pills {
         if range.start < cursor || range.end > edit.text.len() {
             continue;
         }
         out.push_str(&edit.text[cursor..range.start]);
-        out.push_str(&format!("[Image #{num}]"));
+        out.push_str(&token);
         cursor = range.end;
     }
     out.push_str(&edit.text[cursor..]);
@@ -244,20 +416,71 @@ pub fn file_pill_style(t: Palette) -> PillStyle {
         .margin_x(2.0)
 }
 
+/// Opens an attached local file (e.g. a video or recording) in the OS default
+/// viewer without blocking the UI thread.
+pub fn open_local_file(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", ""])
+        .arg(path)
+        .spawn();
+}
+
 /// Decorates a composer `text_input` with styled `Image #N` pill chips,
 /// leading live mini-thumbnails, `[Image #N]` clipboard copy text, and
 /// click-to-open-fullscreen preview.
 pub fn decorate_input(field: El, theme: Theme) -> El {
     let t = theme.palette();
-    let style = image_pill_style(t);
+    let image = image_pill_style(t);
+    let file = file_pill_style(t);
     field
-        .pill_style(move |_| style)
+        .pill_style(move |id| {
+            if parse_file_pill_id(id).is_some() {
+                file
+            } else {
+                image
+            }
+        })
         .pill_image(|id| {
             let (_, path) = parse_pill_id(id)?;
             decode_pill_thumb(Path::new(path))
         })
-        .pill_copy_text(|id| parse_pill_id(id).map(|(n, _)| format!("[Image #{n}]")))
+        // A file pill leads with what it is, as an image pill leads with
+        // its thumbnail.
+        .pill_icon(|id| {
+            let path = Path::new(parse_file_pill_id(id)?);
+            Some(if path.is_dir() {
+                &icons::FOLDER
+            } else if Asset::is_video_path(path) {
+                &crate::glyphs::VIDEO
+            } else if Asset::is_audio_path(path) {
+                &crate::glyphs::AUDIO
+            } else {
+                &crate::glyphs::FILE
+            })
+        })
+        .pill_copy_text(|id| {
+            parse_pill_id(id)
+                .map(|(n, _)| format!("[Image #{n}]"))
+                .or_else(|| parse_file_pill_id(id).map(str::to_string))
+        })
+        .on_input_copy(|s: &mut State, _, _| s.copy_from_draft())
         .on_pill_press(|s: &mut State, id: &str, _, _| {
+            if let Some(target) = parse_file_pill_id(id) {
+                let path = Path::new(target);
+                if Asset::is_video_path(path) || Asset::is_audio_path(path) {
+                    open_local_file(path);
+                    return true;
+                }
+                return false;
+            }
             let Some((_, target)) = parse_pill_id(id) else {
                 return false;
             };
@@ -291,10 +514,20 @@ pub fn decorate_input(field: El, theme: Theme) -> El {
         })
 }
 
-/// Wrapping strip of attachments shown above the composer prompt: image files
-/// render as thumbnail tiles stamped with their `#N` tag badge that open the
-/// full-screen viewer on click; other files render as compact chips.
-pub fn strip(attachments: &[PathBuf], numbers: &HashMap<PathBuf, usize>, theme: Theme) -> El {
+/// Wrapping strip of image thumbnails shown above the composer prompt, each
+/// stamped with its `#N` tag badge and opening the full-screen viewer on
+/// click; `None` when no attached image can be shown. Other files live only as pills
+/// in the prompt.
+pub fn strip(
+    attachments: &[PathBuf],
+    numbers: &HashMap<PathBuf, usize>,
+    theme: Theme,
+) -> Option<El> {
+    if !attachments.iter().any(|path| {
+        Asset::image_format(path).is_some_and(|_| decode_cached(path, THUMB_EDGE).is_some())
+    }) {
+        return None;
+    }
     let t = theme.palette();
     let image_set: Vec<ViewedImage> = attachments
         .iter()
@@ -386,25 +619,12 @@ pub fn strip(attachments: &[PathBuf], numbers: &HashMap<PathBuf, usize>, theme: 
                     .child(icon(&icons::CLOSE, 10.).color(Color::WHITE)),
                 );
             items = items.child(tile);
-        } else {
-            if is_image {
-                image_index += 1;
-            }
-            let name = path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned();
-            items = items.child(controls::attachment_chip(
-                &format!("attachment-{at}"),
-                &name,
-                &crate::words::remove_file(&name),
-                t,
-                move |s: &mut State| s.detach(at),
-            ));
+        } else if is_image {
+            // An image that will not decode keeps its inline pill only.
+            image_index += 1;
         }
     }
-    items
+    Some(items)
 }
 
 /// One parsed inline chip inside a user message bubble.
@@ -454,8 +674,12 @@ pub fn parse_user_chips(body: &str) -> ParsedUserText {
         }
         if let Some((consumed, label)) = match_file_chip(rest) {
             has_prose = true;
+            let clean = label
+                .strip_prefix("📄 ")
+                .or_else(|| label.strip_prefix("📁 "))
+                .unwrap_or(label);
             let start = display.len();
-            display.push_str(label);
+            display.push_str(clean);
             let end = display.len();
             chips.push(UserChip {
                 range: start..end,
@@ -494,21 +718,6 @@ pub fn parse_user_chips(body: &str) -> ParsedUserText {
     }
 }
 
-fn find_image_token_numbers(text: &str) -> Vec<usize> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < text.len() {
-        if let Some((consumed, num)) = match_image_token(&text[i..]) {
-            out.push(num);
-            i += consumed;
-        } else {
-            let ch = text[i..].chars().next().unwrap();
-            i += ch.len_utf8();
-        }
-    }
-    out
-}
-
 /// Matches `[Image #1]`, `[Image 1]`, or `⟦Image#1⟧` at the start of `s`.
 fn match_image_token(s: &str) -> Option<(usize, usize)> {
     if let Some(after) = s.strip_prefix("[Image ") {
@@ -537,6 +746,12 @@ fn match_image_token(s: &str) -> Option<(usize, usize)> {
 
 /// Matches `[📄 name](<path>)`, `[📄 name](path)`, `[📁 name](<path>)`, `[📁 name](path)`.
 fn match_file_chip(s: &str) -> Option<(usize, &str)> {
+    match_file_chip_path(s).map(|(consumed, label, _)| (consumed, label))
+}
+
+/// [`match_file_chip`], with the path the chip names, as written (still
+/// percent-encoded where the wire encoded it).
+fn match_file_chip_path(s: &str) -> Option<(usize, &str, &str)> {
     let inner = s.strip_prefix('[')?;
     if !(inner.starts_with("📄 ") || inner.starts_with("📁 ")) {
         return None;
@@ -548,19 +763,65 @@ fn match_file_chip(s: &str) -> Option<(usize, &str)> {
     }
     let after_bracket = &inner[close_bracket + 1..];
     let in_paren = after_bracket.strip_prefix('(')?;
-    let close_paren = if let Some(angled) = in_paren.strip_prefix('<') {
+    let (close_paren, path) = if let Some(angled) = in_paren.strip_prefix('<') {
         let end_angle = angled.find('>')?;
         if !angled[end_angle + 1..].starts_with(')') {
             return None;
         }
-        1 + end_angle + 1
+        (1 + end_angle + 1, &angled[..end_angle])
     } else {
         let end = in_paren.find([')', '\n'])?;
         if !in_paren[end..].starts_with(')') {
             return None;
         }
-        end
+        (end, &in_paren[..end])
     };
     let consumed = 1 + close_bracket + 1 + 1 + close_paren + 1;
-    Some((consumed, label))
+    Some((consumed, label, path))
+}
+
+/// Inserts `text` into `edit` at the caret, turning each `[📄 name](<path>)`
+/// chip whose file still exists back into a file pill and attaching it, so a
+/// queued message taken back for editing reads as it was written.
+pub fn insert_text_with_file_chips(
+    edit: &mut TextEdit,
+    text: &str,
+    attachments: &mut Vec<PathBuf>,
+) {
+    let mut cursor = 0usize;
+    let mut at = 0usize;
+    while at < text.len() {
+        let rest = &text[at..];
+        if rest.starts_with('[')
+            && let Some((consumed, _, written)) = match_file_chip_path(rest)
+        {
+            let path = PathBuf::from(
+                written
+                    .replace("%3E", ">")
+                    .replace("%3C", "<")
+                    .replace("%0D", "\r")
+                    .replace("%0A", "\n"),
+            );
+            if path.exists() {
+                if cursor < at {
+                    edit.insert(&text[cursor..at]);
+                }
+                insert_file_pill(edit, &path);
+                if !attachments.contains(&path) {
+                    attachments.push(path);
+                }
+                at += consumed;
+                // `insert_file_pill` already put a space after the pill.
+                if text[at..].starts_with(' ') {
+                    at += 1;
+                }
+                cursor = at;
+                continue;
+            }
+        }
+        at += rest.chars().next().map_or(1, char::len_utf8);
+    }
+    if cursor < text.len() {
+        edit.insert(&text[cursor..]);
+    }
 }

@@ -63,6 +63,11 @@ cargo shot .private/light.png --theme light --scene evening --at 1.2
 cargo run --locked -p moxen-agent -- --snap .private/small.png --theme dark --scene evening --size 1280x800 --scale 2
 ```
 
+Use `--screen inspector --tab git` for the Git overview or `--tab git-commit`
+for the first commit in its own detail view. Select **Commits** to return to history. The branch filter searches all local
+branches; with no filter it shows the current branch and up to five others
+by latest commit date. Working-tree files are in Diff.
+
 The screens this slice adds snapshot the same way, reading the fixture source:
 
 ```sh
@@ -73,6 +78,9 @@ cargo run --locked -p moxen-agent -- --snap .private/slash.png --theme dark --sc
 
 `--screen palette` takes `--query`, `--screen picker` takes
 `--kind model|effort|mode|permission`, and `--screen slash` takes `--draft`.
+`--screen filter` opens the Threads funnel's menu (`--tab running` picks a
+state in it), and `--attach a.png,notes.txt` puts files on the draft, for
+stills of the composer's thumbnails and pills.
 
 An orchestrated research run is a mode of a parent thread rather than a screen
 of its own, and its stills read mock data (`moxen_agent_data::research_mock`):

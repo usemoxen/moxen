@@ -16,7 +16,7 @@ use moxen_ui::{
     Theme, field, icons,
     tokens::{radius, type_},
 };
-use rune::{El, TextEdit, col, icon, row, text, text_input};
+use rune::{El, TextEdit, col, el, icon, row, text, text_input};
 
 use crate::State;
 
@@ -231,34 +231,48 @@ pub fn setting_row_custom(
 ) -> Vec<El> {
     let t = theme.palette();
     let owned_desc = match short {
-        None => Some(labels::description(view)),
+        None => Some(labels::desktop_description(view)),
         Some(Some(s)) => Some(s.to_string()),
         Some(None) => None,
     };
-    let (control, stack) = if let Some(reason) = &view.unavailable {
-        // The server says this setting can do nothing right now: the row
-        // says why instead of showing a control, as the TUI's card does.
+    // The server says this setting can do nothing right now: its reason
+    // replaces the description, and the control's place says so quietly.
+    let owned_desc = view.unavailable.clone().or(owned_desc);
+    let (control, stack) = if view.unavailable.is_some() {
         (
-            text(reason)
-                .font(type_::SMALL)
-                .color(t.ink_disabled)
-                .w_full()
-                .wrap(),
+            field::locked_label(
+                &format!("{}-unavailable", row_key(&view.key)),
+                language::desktop("Unavailable", "No disponible"),
+                t,
+            ),
             false,
         )
     } else {
         control(data, ui, snapshot, view, theme, width, popups)
     };
+    // A setting that only matters while another allows it is left out until
+    // then, rather than drawn greyed under a connector.
+    if !view.visible(snapshot) {
+        return vec![];
+    }
+    // A provider or effort that a model row picks with its model is drawn
+    // by that row's one pill, not a row of its own.
+    if folded_into_model_row(view, snapshot) {
+        return vec![];
+    }
     let applies = view.applies_at.map(labels::applies);
     let id = row_key(&view.key);
     let mut rows = vec![
         field::SettingRow {
             key: &id,
-            label: label.unwrap_or(&view.label),
+            label: label.unwrap_or(labels::desktop_label(view)),
             description: owned_desc.as_deref(),
-            modified: view.modified(),
+            reset: if view.unavailable.is_some() {
+                None
+            } else {
+                reset_for(&id, &model_family(view, snapshot), t)
+            },
             applies: applies.as_deref(),
-            dependent: view.visible_when.as_ref().map(|_| view.visible(snapshot)),
             highlight: ui.hit.as_deref() == Some(view.key.as_str()),
         }
         .build(control, stack, t),
@@ -272,6 +286,266 @@ pub fn setting_row_custom(
         ));
     }
     rows
+}
+
+/// The provider and effort settings a model setting picks with it: the
+/// provider its `providerKey` names, and the effort on the same page scoped
+/// the same way.
+fn model_siblings<'a>(
+    model: &SettingView,
+    snapshot: &'a Snapshot,
+) -> (Option<&'a SettingView>, Option<&'a SettingView>) {
+    let SettingKind::Catalog {
+        source: CatalogSource::Model,
+        provider_kind,
+        provider_key,
+        ..
+    } = &model.kind
+    else {
+        return (None, None);
+    };
+    let provider = provider_key
+        .as_ref()
+        .and_then(|key| snapshot.find(key))
+        .filter(|view| !view.hidden);
+    let effort = snapshot.settings.iter().find(|view| {
+        !view.hidden
+            && view.section == model.section
+            && matches!(&view.kind, SettingKind::Catalog {
+                source: CatalogSource::Effort,
+                provider_kind: kind,
+                provider_key: key,
+                ..
+            } if kind == provider_kind && key == provider_key)
+    });
+    (provider, effort)
+}
+
+/// A model setting with the provider and effort its pill also picks, for
+/// the row's reset; any other setting alone.
+fn model_family<'a>(view: &'a SettingView, snapshot: &'a Snapshot) -> Vec<&'a SettingView> {
+    let (provider, effort) = model_siblings(view, snapshot);
+    let mut out = vec![view];
+    out.extend(provider);
+    out.extend(effort);
+    out
+}
+
+/// Whether a provider or effort setting is picked by a model row's pill on
+/// the same page.
+fn folded_into_model_row(view: &SettingView, snapshot: &Snapshot) -> bool {
+    if !matches!(
+        &view.kind,
+        SettingKind::Catalog {
+            source: CatalogSource::Provider | CatalogSource::Effort,
+            ..
+        }
+    ) {
+        return false;
+    }
+    snapshot.settings.iter().any(|model| {
+        !model.hidden
+            && model.section == view.section
+            && matches!(
+                &model.kind,
+                SettingKind::Catalog {
+                    source: CatalogSource::Model,
+                    ..
+                }
+            )
+            && {
+                let (provider, effort) = model_siblings(model, snapshot);
+                provider.is_some_and(|p| p.key == view.key)
+                    || effort.is_some_and(|e| e.key == view.key)
+            }
+    })
+}
+
+/// A setting's text in force: its own value, else what applies for it.
+fn value_in_force(view: &SettingView) -> Option<String> {
+    let own = view.value.wire();
+    if !own.is_empty() {
+        return Some(own);
+    }
+    view.effective
+        .as_ref()
+        .map(|effective| effective.value.wire())
+        .filter(|value| !value.is_empty())
+}
+
+/// The model row's control: one pill naming the model and its effort, as
+/// the composer's chip does, opening the same picker to change provider,
+/// model and effort together.
+fn model_pill(
+    data: &dyn ThreadSource,
+    snapshot: &Snapshot,
+    view: &SettingView,
+    theme: Theme,
+) -> El {
+    let t = theme.palette();
+    let row_id = row_key(&view.key);
+    let catalog = match data.catalog() {
+        CatalogState::Ready(catalog) => Some(catalog),
+        _ => None,
+    };
+    let SettingKind::Catalog {
+        provider_kind,
+        provider_kinds,
+        ..
+    } = &view.kind
+    else {
+        return el();
+    };
+    let (provider_view, effort_view) = model_siblings(view, snapshot);
+    let model = value_in_force(view).unwrap_or_default();
+    let effort = effort_view.and_then(value_in_force);
+    // The provider: the one its own setting names, else the one the model
+    // belongs to among those the row may pick from.
+    let kinds: Vec<String> = match provider_kind {
+        Some(kind) => vec![kind.clone()],
+        None => provider_kinds.clone(),
+    };
+    let instance = provider_view.and_then(value_in_force).or_else(|| {
+        let catalog = catalog.as_ref()?;
+        let fits = |p: &&moxen_agent_data::catalog::Provider| {
+            p.enabled && (kinds.is_empty() || kinds.contains(&p.driver))
+        };
+        catalog
+            .providers
+            .iter()
+            .filter(fits)
+            .find(|p| p.models.iter().any(|m| m.slug == model))
+            .or_else(|| catalog.providers.iter().find(fits))
+            .map(|p| p.instance.clone())
+    });
+    let provider = catalog
+        .as_ref()
+        .zip(instance.as_ref())
+        .and_then(|(catalog, instance)| catalog.provider(instance).cloned());
+    let model_name = provider
+        .as_ref()
+        .and_then(|p| p.models.iter().find(|m| m.slug == model))
+        .map(|m| m.name.clone())
+        .or_else(|| (!model.is_empty()).then(|| model.clone()))
+        .unwrap_or_else(|| message("settings.providerDefault").to_string());
+    let mut selection = moxen_agent_data::catalog::Selection {
+        instance: instance.clone().unwrap_or_default(),
+        model: model.clone(),
+        options: vec![],
+    };
+    let mut effort_label = None;
+    if let Some(catalog) = &catalog {
+        selection = catalog.rebase(None, &selection.instance, &selection.model);
+        if let Some(effort) = &effort
+            && let Some(knob) = catalog.model(&selection).and_then(|m| {
+                m.knobs
+                    .iter()
+                    .find(|k| moxen_agent_data::catalog::is_effort(&k.id))
+            })
+        {
+            effort_label = knob
+                .choices
+                .iter()
+                .find(|c| &c.id == effort)
+                .map(|c| c.label.clone());
+            selection = selection.with_option(&knob.id, effort);
+        }
+    }
+    let target = crate::pickers::SettingTarget {
+        model_key: view.key.clone(),
+        effort_key: effort_view.map(|v| v.key.clone()),
+        provider_key: provider_view.map(|v| v.key.clone()),
+        kinds,
+        anchor: format!("{row_id}-picker"),
+    };
+    let ink = provider.as_ref().map_or(t.ink_1, |p| {
+        crate::look::provider_ink(&p.driver, &p.instance, t)
+    });
+    let mut pill = moxen_ui::controls::button(
+        row()
+            .h(28.)
+            .pl(8.)
+            .pr(8.)
+            .gap(6.)
+            .items_center()
+            .radius(radius::SM),
+        &format!("{row_id}-picker"),
+        &format!("{} · {model_name}", view.label),
+        t,
+    )
+    .fill(t.surface_raised_2)
+    .border(1., t.line_2)
+    .on_press(move |s: &mut State| {
+        s.pickers
+            .open_for_setting(target.clone(), selection.clone());
+    })
+    .children(
+        provider
+            .as_ref()
+            .map(|p| crate::look::provider_tile(&p.driver, t, 14.)),
+    )
+    .child(text(model_name).font(type_::UI_MEDIUM).color(ink));
+    if let Some(label) = effort_label {
+        pill = pill.child(text(label).font(type_::UI).color(t.effort));
+    }
+    pill.child(icon(&icons::DOWN, 12.).color(t.ink_3))
+}
+
+/// The reset button of a row drawing `views`, while any of them differs from
+/// its default: one press returns them all, one write at a time.
+pub(super) fn reset_for(row_id: &str, views: &[&SettingView], t: moxen_ui::Palette) -> Option<El> {
+    let keys: Vec<String> = views
+        .iter()
+        .filter(|view| view.modified())
+        .map(|view| view.key.clone())
+        .collect();
+    if keys.is_empty() {
+        return None;
+    }
+    let plain = language::desktop("Reset to default", "Restablecer");
+    let tooltip = match views {
+        [view] => default_words(view)
+            .map_or_else(|| plain.to_string(), |words| format!("{plain} · {words}")),
+        _ => plain.to_string(),
+    };
+    Some(field::reset_button(
+        row_id,
+        &tooltip,
+        t,
+        move |s: &mut State| {
+            if s.settings.reset_pending || !s.settings.resetting.is_empty() {
+                return;
+            }
+            s.settings.resetting = keys.clone();
+            s.settings.advance_reset(s.source.server_mut());
+        },
+    ))
+}
+
+/// What a setting returns to when reset, in the words its control uses.
+fn default_words(view: &SettingView) -> Option<String> {
+    match (&view.kind, &view.default) {
+        (SettingKind::Boolean, SettingValue::Flag(on)) => Some(
+            if *on {
+                language::desktop("On", "Activado")
+            } else {
+                language::desktop("Off", "Desactivado")
+            }
+            .to_string(),
+        ),
+        (SettingKind::Enum(choices), SettingValue::Text(value)) => choices
+            .iter()
+            .find(|choice| &choice.value == value)
+            .map(|choice| super::choice_label(&choice.value, &choice.label)),
+        (SettingKind::Enum(_), SettingValue::Unset) => {
+            Some(labels::default_label(view.effective.as_ref()))
+        }
+        (SettingKind::Integer { unit, .. }, SettingValue::Number(n)) => Some(match unit {
+            Some(unit) if !unit.is_empty() => format!("{n} {unit}"),
+            _ => format!("{n}"),
+        }),
+        _ => None,
+    }
 }
 
 pub(super) fn row_key(key: &str) -> String {
@@ -331,6 +605,10 @@ fn control(
         SettingKind::Duration(presets) | SettingKind::Line(presets) => {
             (preset_field(ui, view, presets, theme, popups), false)
         }
+        SettingKind::Catalog {
+            source: CatalogSource::Model,
+            ..
+        } => (model_pill(data, snapshot, view, theme), false),
         SettingKind::Catalog {
             source,
             provider_kind,
@@ -482,15 +760,9 @@ fn switch_control(ui: &Ui, view: &SettingView, theme: Theme) -> El {
             s.settings.set(s.source.server_mut(), &key, next);
         });
     let _ = ui;
-    switch.build(&moxen_ui::kit::kit(theme))
-}
-
-/// The switch for a boolean setting, for a page that places it itself
-/// (Version control's forge switch sits in its section header).
-pub(super) fn switch_for(ui: &Ui, view: &SettingView, theme: Theme) -> El {
     row()
-        .key(row_key(&view.key))
-        .child(switch_control(ui, view, theme))
+        .key(format!("{}-switch", row_key(&view.key)))
+        .child(switch.build(&moxen_ui::kit::kit(theme)))
 }
 
 /// Whether a switch shows On: its own value, else the value in force for it.
@@ -515,13 +787,17 @@ pub(crate) fn switch_checked(view: &SettingView) -> bool {
 /// the page's Reset takes it back to following. A provider's copy keeps its
 /// select, whose Default entry says it follows the global one.
 fn segments(view: &SettingView, choices: &[Choice]) -> Option<Vec<(String, String)>> {
-    let follows = view.default == SettingValue::Unset
-        && !(view.key.starts_with("longThreads.")
-            && view
-                .effective
-                .as_ref()
-                .is_some_and(|e| e.value != SettingValue::Unset));
-    if !(2..=3).contains(&choices.len()) || follows {
+    // A setting that follows another when unset (a provider's Hand off
+    // follows Long threads') is drawn the same way: the segment in force
+    // shows chosen, and the row's ↺ gives it back to following. Only one
+    // with nothing in force to show falls back to the select's "Default".
+    let follows_nothing = view.default == SettingValue::Unset
+        && view.value == SettingValue::Unset
+        && view
+            .effective
+            .as_ref()
+            .is_none_or(|e| e.value == SettingValue::Unset);
+    if !(2..=3).contains(&choices.len()) || follows_nothing {
         return None;
     }
     let segments: Vec<(String, String)> = choices
@@ -606,7 +882,7 @@ fn select_named(
     let open = ui.select.as_deref() == Some(&key);
     let labels: Vec<String> = options.iter().map(|(_, label)| label.clone()).collect();
     let key_toggle = view.key.clone();
-    let mut select = field::select(&row_id, &labels)
+    let mut select = field::select_showing(&row_id, &labels, chosen)
         .label(view.label.clone())
         .current(Some(chosen))
         .open(open)
@@ -630,7 +906,7 @@ fn select_named(
     // The listbox is an anchored overlay: it must hang off the window's own
     // root to escape the page's clipping viewport, so the caller mounts what
     // this pushes after the modal.
-    select.build(&moxen_ui::kit::kit(theme), popups)
+    select.build(&moxen_ui::kit::select_kit(theme), popups)
 }
 
 /// The provider/model/effort pickers, from the provider catalog.
@@ -875,6 +1151,7 @@ fn text_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32, multiline
         .cloned()
         .unwrap_or_else(|| TextEdit::new(starting.clone()));
     let key_edit = key.clone();
+    let stored = starting.clone();
     let _width = (width - 32.).min(360.);
     let input = text_input(&draft, if multiline { type_::BODY } else { type_::UI })
         .key(&row_id)
@@ -882,7 +1159,7 @@ fn text_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32, multiline
         .label(view.label.clone())
         .placeholder(&placeholder, t.ink_3)
         .caret(t.ink_1, t.accent_soft)
-        .fill(t.surface_sunk)
+        .fill(field::field_fill(t))
         .radius(radius::SM)
         .border_sides([1., 1., 1., 1.], t.line_2)
         .px(8.)
@@ -913,13 +1190,27 @@ fn text_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32, multiline
                 }
             },
         );
+        // Save only means something while the draft differs from what is
+        // stored; the footer says which, and Revert drops the draft.
+        let drafted = ui.drafts.get(&key).map(|edit| edit.text.clone());
+        let dirty = drafted
+            .as_deref()
+            .is_some_and(|text| text.trim() != stored.trim());
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘↵"
+        } else {
+            "Ctrl+↵"
+        };
         let key2 = key.clone();
-        let check = moxen_ui::controls::button(
-            row().size(28., 28.).center(),
-            &format!("{row_id}-save"),
-            &format!("Save {}", view.label),
-            t,
-        )
+        let save_label = language::desktop("Save", "Guardar");
+        let save = if dirty {
+            field::primary_button(&format!("{row_id}-save"), save_label, t)
+        } else {
+            field::secondary_button(&format!("{row_id}-save"), save_label, theme)
+                .disabled(true)
+                .opacity(0.5)
+        }
+        .help(format!("{} {shortcut}", language::tr(save_label)))
         .on_press(move |s: &mut State| {
             let text = s
                 .settings
@@ -928,19 +1219,48 @@ fn text_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32, multiline
                 .map(|edit| edit.text.clone())
                 .unwrap_or_default();
             s.settings.set(s.source.server_mut(), &key2, text.trim());
-        })
-        .child(icon(&icons::CHECK, 14.).color(t.ink_2));
+        });
+        let status = if dirty {
+            language::desktop("Unsaved changes", "Cambios sin guardar")
+        } else if stored.trim().is_empty() {
+            language::desktop("Empty, nothing is added", "Vacío, no se añade nada")
+        } else {
+            language::desktop("Saved", "Guardado")
+        };
+        let key3 = key.clone();
+        let mut footer = row().w_full().items_center().gap(8.).child(
+            text(language::tr(status))
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .grow(1.),
+        );
+        if dirty {
+            footer = footer.child(
+                moxen_ui::controls::button(
+                    row().h(28.).px(10.).items_center(),
+                    &format!("{row_id}-revert"),
+                    language::desktop("Revert", "Descartar"),
+                    t,
+                )
+                .on_press(move |s: &mut State| {
+                    s.settings.drafts.remove(&key3);
+                })
+                .child(
+                    text(language::tr(language::desktop("Revert", "Descartar")))
+                        .font(type_::UI_MEDIUM)
+                        .color(t.ink_2),
+                ),
+            );
+        }
         return col()
             .w_full()
-            .gap(6.)
-            .child(rune::auto_grow(field, 2, 6))
-            .child(row().justify_end().child(check));
+            .gap(10.)
+            .child(rune::auto_grow(field.min_h(112.), 5, 14))
+            .child(footer.child(save));
     }
     let key_for_submit = key.clone();
-    input
-        .h(28.)
-        .single_line()
-        .on_submit(move |s: &mut State, _: &mut rune::Tx| {
+    input.w(field::SELECT_WIDTH).h(28.).single_line().on_submit(
+        move |s: &mut State, _: &mut rune::Tx| {
             let text = s
                 .settings
                 .drafts
@@ -949,7 +1269,8 @@ fn text_control(ui: &Ui, view: &SettingView, theme: Theme, width: f32, multiline
                 .unwrap_or_default();
             s.settings
                 .set(s.source.server_mut(), &key_for_submit, text.trim());
-        })
+        },
+    )
 }
 
 fn placeholder_of(view: &SettingView) -> String {

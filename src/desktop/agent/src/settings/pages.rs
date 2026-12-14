@@ -1,7 +1,7 @@
 //! The pages: each of the server's own sections rendered generically, with
 //! the special pages (providers, MCP, skills, memory) layered on top.
 
-use moxen_agent_data::{language::message, settings::Snapshot};
+use moxen_agent_data::{language, settings::Snapshot};
 use moxen_ui::{Theme, field, tokens::type_};
 use rune::{El, row, text};
 
@@ -22,6 +22,7 @@ pub fn view(
         return vec![];
     };
     match ui.page.as_str() {
+        "defaults" => return super::defaults::view(s, theme, snapshot, width, popups),
         "providers" => return super::providers::overview(s, theme, snapshot, width),
         "providers:add" => return super::providers::add_wizard_page(s, theme),
         "sessions" => return super::sessions::view(s, theme, snapshot, width, popups),
@@ -30,11 +31,7 @@ pub fn view(
         "git" => return super::vcs::view(s, theme, snapshot, width, popups),
         "mcp" => return super::listeditor::mcp_page(s, theme, snapshot, width, popups),
         "skills" => return super::manager::skills(s, theme, snapshot, width),
-        "memory" => {
-            let mut out = generic(s, ui, snapshot, theme, width, popups);
-            out.extend(super::manager::memory(s, theme, snapshot, width));
-            return out;
-        }
+        "memory" => return super::manager::memory(s, theme, snapshot, width, popups),
         page if page.starts_with("account:") => {
             let mut out = vec![];
             let account = s.source.server().provider_accounts().and_then(|arc| {
@@ -58,7 +55,43 @@ pub fn view(
         }
         page if page.starts_with("provider:") => {
             let mut out = super::providers::page(s, theme, snapshot, width);
-            out.extend(generic(s, ui, snapshot, theme, width, popups));
+            // A page that already shows its accounts needs no "None yet"
+            // card when the table has nothing else for it.
+            if out.is_empty() || !page_rows(snapshot, page).is_empty() {
+                out.extend(generic(s, ui, snapshot, theme, width, popups));
+            }
+            // Codex runs only as ChatGPT's paired companion: its runtime
+            // rows (executable, config directory, launch arguments) sit on
+            // ChatGPT's page under their own title.
+            if page == "provider:chatgpt" {
+                let rows: Vec<El> = page_rows(snapshot, super::RETIRED_CODEX)
+                    .into_iter()
+                    .filter(|v| v.group.as_deref() == Some("Runtime"))
+                    .flat_map(|v| {
+                        render::setting_row(
+                            s.source.server(),
+                            ui,
+                            snapshot,
+                            v,
+                            theme,
+                            width,
+                            popups,
+                        )
+                    })
+                    .collect();
+                if !rows.is_empty() {
+                    out.push(field::group(
+                        "settings-codex-companion",
+                        Some(language::desktop("Codex companion", "Compañero de Codex")),
+                        Some(language::desktop(
+                            "Pair a signed-in Codex with ChatGPT for live usage and image generation.",
+                            "Empareja un Codex con sesión iniciada para ver el uso en vivo y generar imágenes.",
+                        )),
+                        rows,
+                        theme,
+                    ));
+                }
+            }
             // The harness's servers are cards of their own, not a
             // "1 profile" row.
             if page == "provider:harness"
@@ -94,9 +127,13 @@ pub(super) fn page_rows<'a>(
     snapshot
         .settings
         .iter()
-        .filter(|v| v.section == page && !v.hidden)
+        .filter(|v| v.section == page && !v.hidden && !TUI_ONLY.contains(&v.key.as_str()))
         .collect()
 }
+
+/// Settings only the terminal app reads: the desktop neither shows nor
+/// finds them (the terminal's own colour theme).
+pub(super) const TUI_ONLY: [&str; 1] = ["ui.theme"];
 
 /// The section's rows, grouped the way the table groups them.
 fn generic(
@@ -121,9 +158,12 @@ fn generic(
             None,
             vec![
                 row().px(16.).py(14.).child(
-                    text(message("settings.noneYet"))
-                        .font(type_::UI)
-                        .color(theme.palette().ink_3),
+                    text(language::desktop(
+                        "Nothing to set here yet",
+                        "Aún no hay nada que ajustar aquí",
+                    ))
+                    .font(type_::UI)
+                    .color(theme.palette().ink_3),
                 ),
             ],
             theme,
@@ -138,10 +178,27 @@ fn generic(
             None => groups.push((group, vec![at])),
         }
     }
+    // Settings that stand alone, and groups the table leaves unnamed, share
+    // one card with their neighbours instead of each drawing its own box; a
+    // named group of two or more keeps its card and its title.
+    let mut loose: Vec<El> = Vec::new();
+    let mut loose_at = 0;
+    let flush = |loose: &mut Vec<El>, at: usize, out: &mut Vec<El>| {
+        if !loose.is_empty() {
+            out.push(field::group(
+                &format!("settings-group-{at}"),
+                None,
+                None,
+                std::mem::take(loose),
+                theme,
+            ));
+        }
+    };
     for (at, (group, rows)) in groups.iter().enumerate() {
         let mut els: Vec<El> = Vec::new();
+        let mut shown = 0;
         for at in rows {
-            els.extend(render::setting_row(
+            let row = render::setting_row(
                 s.source.server(),
                 ui,
                 snapshot,
@@ -149,20 +206,29 @@ fn generic(
                 theme,
                 width,
                 popups,
-            ));
+            );
+            shown += usize::from(!row.is_empty());
+            els.extend(row);
         }
-        let title = if rows.len() < 2 || group.is_empty() {
-            None
-        } else {
-            Some(group.as_str())
-        };
+        if shown == 0 {
+            continue;
+        }
+        if shown < 2 || group.is_empty() {
+            if loose.is_empty() {
+                loose_at = at;
+            }
+            loose.extend(els);
+            continue;
+        }
+        flush(&mut loose, loose_at, &mut out);
         out.push(field::group(
             &format!("settings-group-{at}"),
-            title,
+            Some(group.as_str()),
             None,
             els,
             theme,
         ));
     }
+    flush(&mut loose, loose_at, &mut out);
     out
 }

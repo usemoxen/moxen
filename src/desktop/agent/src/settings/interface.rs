@@ -3,11 +3,8 @@
 //! and panels, and how often live data is read again.
 
 use moxen_agent_data::{language, settings::Snapshot};
-use moxen_ui::{
-    Theme, field,
-    tokens::{radius, type_},
-};
-use rune::{El, col, el, row, text};
+use moxen_ui::{Theme, field, tokens::type_};
+use rune::{El, col, row, text};
 
 use crate::State;
 
@@ -100,10 +97,14 @@ pub fn view(
     let mut out = vec![];
     // The window's look and the terminal theme live on Theming.
     let mut scene = vec![];
-    if let Some(tiles) = backdrop(snapshot, theme) {
-        scene.push(tiles);
+    let backdrop_off = backdrop_value(snapshot).as_deref() == Some("off");
+    if let Some(choice) = backdrop(s, snapshot, theme) {
+        scene.extend(choice);
     }
-    scene.extend(rows(s, snapshot, SCENE, theme, width, popups));
+    // A model's scene only shows on a backdrop that is drawn.
+    if !backdrop_off {
+        scene.extend(rows(s, snapshot, SCENE, theme, width, popups));
+    }
     if !scene.is_empty() {
         out.push(titled(
             language::desktop("New thread scene", "Escena de un hilo nuevo"),
@@ -211,131 +212,58 @@ fn titled(title: &str, aside: Option<&str>, body: El, theme: Theme) -> El {
     col().w_full().gap(8.).child(head).child(body)
 }
 
-/// The backdrop, picked from three preview tiles: what each one looks like,
-/// its name and what it does.
-fn backdrop(snapshot: &Snapshot, theme: Theme) -> Option<El> {
-    let t = theme.palette();
+/// The backdrop's current value, falling back to what applies when unset.
+fn backdrop_value(snapshot: &Snapshot) -> Option<String> {
     let view = snapshot.find(BACKDROP).filter(|v| !v.hidden)?;
-    let current = match &view.value {
+    Some(match &view.value {
         moxen_agent_data::settings::SettingValue::Unset => view
             .effective
             .as_ref()
             .map(|e| e.value.wire())
             .unwrap_or_else(|| view.default.wire()),
         value => value.wire(),
-    };
-    let tiles = [
-        (
-            "animated",
-            language::desktop("Animated", "Animado"),
-            language::desktop("Moves gently", "Se mueve suave"),
-        ),
-        (
-            "static",
-            language::desktop("Still", "Quieto"),
-            language::desktop("Drawn once", "Se dibuja una vez"),
-        ),
-        (
-            "off",
-            language::desktop("Off", "Apagado"),
-            language::desktop("Plain canvas", "Lienzo liso"),
-        ),
-    ];
-    let mut strip = row().w_full().gap(10.);
-    for (value, name, what) in tiles {
-        let chosen = current == value;
-        let lit = value != "off";
-        // The scene's own tones: the canvas with the accent glow the
-        // backdrop paints, or the bare canvas.
-        let mut preview = row()
-            .w_full()
-            .h(64.)
-            .items_center()
-            .justify_center()
-            .fill(t.surface_canvas);
-        if lit {
-            preview = preview.linear_gradient(
-                0.35,
-                [
-                    (0., t.surface_canvas),
-                    (0.6, t.accent_soft),
-                    (1., t.surface_raised_2),
-                ],
-            );
+    })
+}
+
+/// The backdrop: three short choices on a segmented control, in a row like
+/// every other setting's.
+fn backdrop(s: &State, snapshot: &Snapshot, theme: Theme) -> Option<Vec<El>> {
+    let t = theme.palette();
+    let view = snapshot.find(BACKDROP).filter(|v| !v.hidden)?;
+    let current = backdrop_value(snapshot).unwrap_or_default();
+    let choices: Vec<(String, String)> = [
+        ("animated", language::desktop("Animated", "Animado")),
+        ("static", language::desktop("Still", "Quieto")),
+        ("off", language::desktop("Off", "Apagado")),
+    ]
+    .iter()
+    .map(|(value, words)| (value.to_string(), language::tr(words).to_string()))
+    .collect();
+    let key = view.key.clone();
+    let id = render::row_key(&view.key);
+    let control = field::segmented(
+        &id,
+        &view.label,
+        &choices,
+        &current,
+        t,
+        move |s: &mut State, value: &str| {
+            s.settings.set(s.source.server_mut(), &key, value);
+        },
+    );
+    let description = language::tr(language::desktop(
+        "The scene behind the thread list and a new thread's composer",
+        "La escena detrás de la lista de hilos y del compositor de un hilo nuevo",
+    ));
+    Some(vec![
+        field::SettingRow {
+            key: &id,
+            label: &view.label,
+            description: Some(&description),
+            reset: render::reset_for(&id, &[view], t),
+            applies: None,
+            highlight: s.settings.hit.as_deref() == Some(view.key.as_str()),
         }
-        preview = preview.child(
-            el().w(120.)
-                .h(10.)
-                .radius(radius::FULL)
-                .fill(t.surface_raised_2)
-                .border_sides([1., 1., 1., 1.], t.line_2),
-        );
-        let key = view.key.clone();
-        let pick = value.to_string();
-        strip = strip.child(
-            moxen_ui::controls::button(
-                col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .padding(if chosen { 2. } else { 1. })
-                    .radius(radius::MD + 2.)
-                    .fill(if chosen { t.accent } else { t.line_1 }),
-                &format!("backdrop-{value}"),
-                name,
-                t,
-            )
-            .checked(chosen)
-            .on_press(move |s: &mut State| {
-                s.settings.set(s.source.server_mut(), &key, &pick);
-            })
-            .child(
-                col()
-                    .w_full()
-                    .radius(radius::MD)
-                    .clip_rounded(radius::MD)
-                    .child(preview)
-                    .child(
-                        row()
-                            .w_full()
-                            .px(12.)
-                            .py(8.)
-                            .items_center()
-                            .fill(t.surface_raised)
-                            .child(
-                                text(language::tr(name))
-                                    .font(type_::UI_MEDIUM)
-                                    .color(t.ink_1),
-                            )
-                            .child(el().grow(1.))
-                            .child(text(language::tr(what)).font(type_::SMALL).color(t.ink_3)),
-                    ),
-            ),
-        );
-    }
-    Some(
-        col()
-            .key("setting-ui-backdrop")
-            .w_full()
-            .gap(10.)
-            .px(16.)
-            .py(12.)
-            .child(
-                col()
-                    .gap(2.)
-                    .child(
-                        text(view.label.clone())
-                            .font(type_::UI_MEDIUM)
-                            .color(t.ink_1),
-                    )
-                    .child(
-                        text(language::tr(language::desktop(
-                            "The scene behind the thread list and a new thread's composer",
-                            "La escena detrás de la lista de hilos y del compositor de un hilo nuevo",
-                        )))
-                        .font(type_::SMALL)
-                        .color(t.ink_3),
-                    ),
-            )
-            .child(strip),
-    )
+        .build(control, false, t),
+    ])
 }

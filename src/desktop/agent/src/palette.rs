@@ -1,5 +1,5 @@
 //! The command palette: threads (searched through the server's
-//! `threads.search`), commands, panels and help, in one list on Cmd/Ctrl+K.
+//! `threads.search`), commands, panels and help, in one list on Cmd/Ctrl+P.
 //!
 //! Rows are grouped as the prototype groups them — Suggested, Threads, New
 //! thread, Thread, then the app's own screens — with every thread named once,
@@ -645,7 +645,11 @@ impl Palette {
             kind: Kind::Command,
             lead: Lead::Glyph(&glyphs::NEW_THREAD),
             subtitle: None,
-            hint: selected.map(|thread| thread.model.clone()),
+            // The project a new thread starts in, as the TUI's palette says;
+            // the open thread's model is not the one a new thread takes.
+            hint: selected
+                .map(|thread| thread.project.clone())
+                .filter(|project| !project.is_empty()),
             keys: Some(format!("{} N", words::modifier())),
             confirm: false,
             action: Action::NewThread(None),
@@ -676,7 +680,7 @@ impl Palette {
                 kind: Kind::Command,
                 lead: Lead::Glyph(&glyphs::COMPACT),
                 subtitle: None,
-                hint: Some(thread.model.clone()),
+                hint: None,
                 keys: None,
                 confirm: false,
                 action: Action::Compact,
@@ -1265,8 +1269,8 @@ impl Palette {
             .w_full()
             .items_center()
             .gap(10.)
-            .child(icon(&icons::MARK, 11.).color(t.ink_2))
-            .child(text(MOXEN).font(type_::SMALL).color(t.ink_2))
+            .child(moxen_ui::brand::agent_mark(10., t.ink_2, t.accent))
+            .child(moxen_ui::brand::wordmark(type_::SMALL, t.ink_2))
             .child(el().grow(1.));
         let armed = self
             .armed
@@ -1587,6 +1591,7 @@ mod tests {
             Arc::new(vec![Message::User {
                 text: "Retry the uploads".into(),
                 images: vec![],
+                media: vec![],
                 ms: 0,
             }])
         }

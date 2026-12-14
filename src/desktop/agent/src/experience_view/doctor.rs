@@ -5,7 +5,6 @@
 use moxen_agent_data::{
     experience::Record,
     language::{self, message},
-    model::ThreadSource,
 };
 use moxen_ui::{Theme, controls::button, field, tokens::type_};
 use rune::{Color, El, ScrollSpec, col, el, row, text};
@@ -20,14 +19,14 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     let modal_x = ((width - modal_w) / 2.).max(0.);
     let modal_y = ((height - modal_h) / 2.).max(0.);
     let diagnosis = s
-        .experience
-        .doctor
+        .source
+        .server()
         .diagnosis()
         .and_then(|answer| match &*answer {
             Ok(value) => Some(value.clone()),
             Err(_) => None,
         });
-    let records = s.experience.doctor.records();
+    let records = s.source.server().records();
     let mut body = col().key("doctor-body").w_full().gap(16.);
     // The checks the server ran, one row each.
     if let Some(diagnosis) = &diagnosis {
@@ -216,7 +215,7 @@ fn record_card(record: &Record, theme: Theme) -> El {
                 t,
             )
             .on_press(move |s: &mut State| {
-                s.experience.doctor.fix_record(fix.clone());
+                s.source.server_mut().fix_record(fix.clone());
             }),
         );
     }

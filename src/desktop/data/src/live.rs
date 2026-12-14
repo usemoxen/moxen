@@ -625,6 +625,11 @@ struct State {
     limits: Option<Arc<LimitsData>>,
     limits_at: Option<Instant>,
     limits_reading: bool,
+    /// The branch checked out in each folder local threads run in, by
+    /// folder: a local thread records no branch of its own, so its row
+    /// read it from here. Read at most every `CHECKOUTS_EVERY`.
+    checkouts: HashMap<String, String>,
+    checkouts_at: Option<Instant>,
     /// Usage protection: the forecasts and the recovery queue, once read.
     protection: Option<Arc<ProtectionData>>,
     protection_reading: bool,
@@ -1436,6 +1441,7 @@ fn session(target: ClientTarget, shared: &Arc<Shared>) -> Result<(), WireError> 
                 });
                 follow(shared);
                 research_follow(shared);
+                read_checkouts(shared);
             } else if frame["kind"] == "event" {
                 shared.update(|state| apply_app_event(state, &frame["event"]));
             }
@@ -2345,13 +2351,17 @@ impl ThreadSource for ServerSource {
             .map(|slot| slot.uuid.clone())
     }
     fn thread_branch(&self, id: ThreadId) -> Option<String> {
-        self.shared
-            .state
-            .lock()
-            .expect("live state")
-            .slots
-            .get(id)
-            .and_then(|slot| slot.branch.clone())
+        let state = self.shared.state.lock().expect("live state");
+        let slot = state.slots.get(id)?;
+        // A worktree thread names its own branch; a local one runs on
+        // whatever its folder has checked out.
+        slot.branch.clone().or_else(|| {
+            slot.worktree
+                .is_none()
+                .then(|| slot.cwd.as_ref().and_then(|cwd| state.checkouts.get(cwd)))
+                .flatten()
+                .cloned()
+        })
     }
     fn thread_worktree(&self, id: ThreadId) -> bool {
         self.shared
@@ -2623,6 +2633,18 @@ impl ThreadSource for ServerSource {
     }
     fn read_limits(&mut self) {
         read_limits(&self.shared);
+    }
+    fn limits_due(&self) -> bool {
+        let state = self.shared.state.lock().expect("live state");
+        state.wire.is_some()
+            && !state.limits_reading
+            && state
+                .limits_at
+                .is_none_or(|at| at.elapsed() >= LIMITS_EVERY)
+    }
+    fn expire_limits(&mut self) {
+        let mut state = self.shared.state.lock().expect("live state");
+        state.limits_at = None;
     }
     fn refresh_limits(&mut self) {
         refresh_limits(&self.shared);
@@ -3135,10 +3157,18 @@ impl ThreadSource for ServerSource {
                 .as_deref()
                 .and_then(|project| project_selection(&state, project))
         });
+        // `thread.create` only accepts sticky interaction modes (`default`,
+        // `research`, `orchestrate`). `review` is a one-off per-turn mode sent
+        // on `thread.turn.start`, and research scope variants map to `research`.
+        let (create_mode, start_once) = match draft.interaction_mode.as_str() {
+            "review" => ("default", Some("review".to_string())),
+            "research" | "research-multiple" => ("research", draft.prompt.once.clone()),
+            "orchestrate" => ("orchestrate", draft.prompt.once.clone()),
+            _ => ("default", draft.prompt.once.clone()),
+        };
         // A research first prompt is answered, not parked: the thread opts in
         // before its first send, as the TUI's new-thread opt-in does.
-        let research = draft.interaction_mode == "research"
-            || draft.prompt.once.as_deref() == Some("research");
+        let research = create_mode == "research" || start_once.as_deref() == Some("research");
         let created_id = research.then(|| {
             format!(
                 "desktop-{}-{}",
@@ -3169,7 +3199,7 @@ impl ThreadSource for ServerSource {
                 .collect();
             let mut create = json!({
                 "title": title,
-                "interactionMode": draft.interaction_mode,
+                "interactionMode": create_mode,
             });
             if let Some(uuid) = &created_id {
                 create["threadId"] = uuid.clone().into();
@@ -3208,7 +3238,7 @@ impl ThreadSource for ServerSource {
                 }
             });
             let mut start = json!({ "threadId": uuid, "message": message });
-            if let Some(mode) = &draft.prompt.once {
+            if let Some(mode) = &start_once {
                 start["interactionMode"] = mode.clone().into();
             }
             if let Some(selection) = selection {
@@ -3402,17 +3432,29 @@ impl ThreadSource for ServerSource {
         )
     }
     fn set_modes(&mut self, id: ThreadId, runtime: &str, interaction: &str) {
+        // Shown at once, as a model change is; the shell's next snapshot
+        // confirms it.
+        let sticky = matches!(interaction, "default" | "research" | "orchestrate");
         let (uuid, runtime_changed, interaction_changed) = {
-            let state = self.shared.state.lock().expect("live state");
-            let Some(slot) = state.slots.get(id) else {
+            let mut state = self.shared.state.lock().expect("live state");
+            let Some(slot) = state.slots.get_mut(id) else {
                 return;
             };
-            (
+            let changed = (
                 slot.uuid.clone(),
                 slot.thread.runtime_mode != runtime,
-                slot.thread.interaction_mode != interaction,
-            )
+                sticky && slot.thread.interaction_mode != interaction,
+            );
+            slot.thread.runtime_mode = runtime.to_string();
+            if sticky {
+                slot.thread.interaction_mode = interaction.to_string();
+            }
+            changed
         };
+        if !runtime_changed && !interaction_changed {
+            return;
+        }
+        self.shared.update(|_| {});
         let (runtime, interaction) = (runtime.to_string(), interaction.to_string());
         background(&self.shared, move |wire| {
             if runtime_changed {
@@ -4941,7 +4983,37 @@ fn read_tree(wire: &Wire, uuid: &str, root: Option<String>) -> Result<Patch, Str
     if paths.is_empty() {
         return Ok(Patch::Missing);
     }
-    Ok(Patch::Ready(git::parse_patch(&ask(&root, "diff", &paths)?)))
+    match ask(&root, "diff", &paths) {
+        Ok(patch) => Ok(Patch::Ready(git::parse_patch(&patch))),
+        // The server caps one answer (256 KB, as the TUI's overlay does): a
+        // large tree is read a file at a time instead, and a file too large
+        // on its own is listed by name without its lines rather than
+        // failing the whole tab.
+        Err(error) if too_large(&error) && paths.len() > 1 => {
+            let mut files = vec![];
+            for path in paths {
+                match ask(&root, "diff", &[path]) {
+                    Ok(patch) => files.extend(git::parse_patch(&patch)),
+                    Err(error) if too_large(&error) => files.push(git::PatchFile {
+                        path: path.to_string(),
+                        additions: 0,
+                        deletions: 0,
+                        binary: false,
+                        lines: vec![],
+                    }),
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(Patch::Ready(files))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the server refused a git answer for its size (Node's
+/// `maxBuffer`), rather than for a real failure.
+fn too_large(error: &str) -> bool {
+    error.contains("maxBuffer")
 }
 
 /// Reads the thread's live context breakdown and its last recorded reading.
@@ -5071,13 +5143,65 @@ fn refresh_limits(shared: &Arc<Shared>) {
     });
 }
 
+/// How often the branch checked out in local threads' folders is read again.
+const CHECKOUTS_EVERY: Duration = Duration::from_secs(30);
+
+/// Reads the branch each local thread's folder has checked out, once per
+/// folder (`git.overview`, through any thread in it), on a slow timer: the
+/// rows of threads on the main checkout named no branch at all.
+fn read_checkouts(shared: &Arc<Shared>) {
+    let folders: Vec<(String, String)> = {
+        let mut state = shared.state.lock().expect("live state");
+        let due = state
+            .checkouts_at
+            .is_none_or(|at| at.elapsed() >= CHECKOUTS_EVERY);
+        if !due || state.wire.is_none() {
+            return;
+        }
+        state.checkouts_at = Some(Instant::now());
+        let mut seen = HashSet::new();
+        state
+            .slots
+            .iter()
+            .filter(|slot| slot.present && slot.branch.is_none() && slot.worktree.is_none())
+            .filter_map(|slot| Some((slot.cwd.clone()?, slot.uuid.clone())))
+            .filter(|(cwd, _)| seen.insert(cwd.clone()))
+            .collect()
+    };
+    if folders.is_empty() {
+        return;
+    }
+    let target = shared.clone();
+    with_wire(shared, move |wire| {
+        let mut found = HashMap::new();
+        for (cwd, uuid) in folders {
+            let Ok(value) = wire.query("git.overview", json!({ "threadId": uuid, "limit": 1 }))
+            else {
+                continue;
+            };
+            if let Some(branch) = Overview::from_json(&value).checked_out() {
+                found.insert(cwd, branch.to_string());
+            }
+        }
+        // Only a branch that moved redraws the window.
+        let same = target.state.lock().expect("live state").checkouts == found;
+        if !same {
+            target.update(|state| state.checkouts = found);
+        }
+    });
+}
+
+/// How often the plan windows are read again: the TUI's default
+/// (`USAGE_REFRESH_MS`).
+pub const LIMITS_EVERY: Duration = Duration::from_secs(20);
+
 /// The account's plan windows, re-read on the TUI's slow timer: live events
 /// refresh the server's copy, this just picks it up.
 fn read_limits(shared: &Arc<Shared>) {
     let fresh = shared.update(|state| {
         let due = state
             .limits_at
-            .is_none_or(|at| at.elapsed() >= Duration::from_secs(20));
+            .is_none_or(|at| at.elapsed() >= LIMITS_EVERY);
         if due && !state.limits_reading {
             state.limits_reading = true;
             true
@@ -9574,5 +9698,71 @@ mod tests {
         // palette showing the stale error or empty result.
         let broken = decode_search("encoder", &serde_json::json!({"threads": "oops"}));
         assert!(matches!(broken, SearchState::Error(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_thread_and_set_modes_only_send_sticky_interaction_modes() {
+        let dir = std::env::temp_dir().join(format!("mx-modes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("s.sock");
+        let commands = fake_server(socket.clone()).commands;
+        let mut source = ServerSource::connect(socket.to_string_lossy().into_owned());
+        wait_for("initial thread list", || !source.list_threads().is_empty());
+
+        // Creating a thread in Review mode creates it with sticky `default` and
+        // sends `review` as a one-off on `thread.turn.start`.
+        source.create_thread(NewThread {
+            project: None,
+            prompt: "review this diff".into(),
+            runtime_mode: None,
+            interaction_mode: "review".into(),
+            env_mode: None,
+            branch: None,
+            model: None,
+        });
+        wait_for("review create + start", || {
+            commands.lock().unwrap().ends_with(&[
+                json!({"type":"thread.create","scratch":true,"title":"review this diff","interactionMode":"default"}),
+                json!({"type":"thread.turn.start","threadId":"new-thread","interactionMode":"review","message":{"text":"review this diff"}}),
+            ])
+        });
+
+        // Research scope variants never leak `research-multiple` onto `thread.create`.
+        source.create_thread(NewThread {
+            project: None,
+            prompt: "compare approaches".into(),
+            runtime_mode: None,
+            interaction_mode: "research-multiple".into(),
+            env_mode: None,
+            branch: None,
+            model: None,
+        });
+        wait_for("research create + start", || {
+            let log = commands.lock().unwrap();
+            log.len() >= 2
+                && log[log.len() - 2]["type"] == "thread.create"
+                && log[log.len() - 2]["interactionMode"] == "research"
+                && log[log.len() - 1]["type"] == "thread.turn.start"
+        });
+
+        // `set_modes` never dispatches `thread.interaction-mode.set` with `review`.
+        let before_len = commands.lock().unwrap().len();
+        source.set_modes(0, "auto", "review");
+        wait_for("runtime mode set only", || {
+            commands.lock().unwrap().len() > before_len
+        });
+        let added = commands.lock().unwrap()[before_len..].to_vec();
+        assert!(
+            added.iter().any(|c| c["type"] == "thread.runtime-mode.set"),
+            "{added:?}"
+        );
+        assert!(
+            added
+                .iter()
+                .all(|c| c["type"] != "thread.interaction-mode.set"),
+            "review must never be sent to thread.interaction-mode.set: {added:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

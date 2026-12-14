@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod brand;
 pub mod controls;
 pub mod field;
 pub mod icons;

@@ -40,7 +40,8 @@ pub fn dock(s: &State, theme: Theme, column: f32) -> Option<El> {
     let highlight = s.thread.highlight.min(rows.saturating_sub(1));
     let mut card = col()
         .key("question")
-        .w(column)
+        .w_full()
+        .max_w(column)
         .radius(radius::XL)
         .fill(t.surface_raised)
         .border(1., t.state_wait_line)

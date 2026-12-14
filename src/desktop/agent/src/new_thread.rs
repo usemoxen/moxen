@@ -3,7 +3,7 @@ use moxen_ui::{
     popover::{Item, Menu, Nav},
     tokens::{radius, type_},
 };
-use rune::{El, InlineAlign, InlineBox, ScrollSpec, col, el, icon, row, text};
+use rune::{El, InlineAlign, InlineBox, ScrollSpec, TextEdit, col, el, icon, row, text};
 
 use crate::{
     TITLEBAR, look, pickers,
@@ -40,7 +40,11 @@ fn sentence_chip(
     let lead_width = rune::text::advance(lead, style);
     let tail_width = rune::text::advance(tail, style);
     let label_width = rune::text::advance(label, style);
-    let drawing_width = if picker == Picker::Project { 28. } else { 22. };
+    let drawing_width = if picker == Picker::Project && s.project.is_some() {
+        28.
+    } else {
+        22.
+    };
     let chip_width = (18. + 16. + 16. + label_width + drawing_width).ceil();
     let item = row()
         .items_center()
@@ -72,17 +76,36 @@ fn sentence_chip(
 fn headline(s: &State, theme: Theme, width: f32) -> El {
     let t = theme.palette();
     let snap = s.source.snapshot();
-    let project = &snap.projects[s.project].name;
-    let machine = &snap.machines[s.machine];
-    let clauses = [
+    let project_idx = s.project.filter(|&i| i < snap.projects.len());
+    let machine = snap
+        .machines
+        .get(s.machine)
+        .map(String::as_str)
+        .unwrap_or_else(|| words::this_machine());
+    let (project_label, project_lead) = match project_idx {
+        Some(idx) => {
+            let name = snap.projects[idx].name.as_str();
+            (
+                name,
+                controls::project_badge(name, 28., project_color(idx, t)),
+            )
+        }
+        None => (
+            words::own("no project", "sin proyecto"),
+            icon(&icons::FOLDER, 22.).color(t.ink_3),
+        ),
+    };
+    let selected_project = project_idx.and_then(|idx| snap.projects.get(idx));
+    let show_environment = selected_project.is_some_and(|p| p.is_git_repo == Some(true));
+    let mut clauses = vec![
         sentence_chip(
             s,
             theme,
             Picker::Project,
-            project,
+            project_label,
             "in",
             "",
-            controls::project_badge(project, 28., project_color(s.project, t)),
+            project_lead,
         ),
         sentence_chip(
             s,
@@ -90,7 +113,7 @@ fn headline(s: &State, theme: Theme, width: f32) -> El {
             Picker::Machine,
             machine,
             "on",
-            ",",
+            if show_environment { "," } else { "." },
             icon(
                 if s.machine == 0 {
                     &icons::LAPTOP
@@ -101,26 +124,59 @@ fn headline(s: &State, theme: Theme, width: f32) -> El {
             )
             .color(t.ink_2),
         ),
-        sentence_chip(
+    ];
+    if show_environment {
+        let repo_branch = selected_project.map(|p| p.branch.as_str()).unwrap_or("");
+        let chosen_branch = s.branch.as_deref().unwrap_or(repo_branch);
+        let is_worktree = s.environment == 1;
+        let env_label = if is_worktree {
+            if let Some(branch) = s
+                .branch
+                .as_deref()
+                .filter(|b| !b.is_empty() && *b != repo_branch)
+            {
+                if moxen_agent_data::language::spanish() {
+                    format!("worktree desde {branch}")
+                } else {
+                    format!("worktree from {branch}")
+                }
+            } else {
+                crate::state::environments()[1].clone()
+            }
+        } else if !chosen_branch.is_empty() {
+            if moxen_agent_data::language::spanish() {
+                format!("la copia en {chosen_branch}")
+            } else {
+                format!("the checkout on {chosen_branch}")
+            }
+        } else {
+            crate::state::environments()[0].clone()
+        };
+        let env_icon = if is_worktree {
+            &icons::WORKTREE
+        } else {
+            &icons::GITBRANCH
+        };
+        clauses.push(sentence_chip(
             s,
             theme,
             Picker::Environment,
-            &crate::state::environments()[s.environment],
+            &env_label,
             "in",
             ".",
-            icon(&icons::WORKTREE, 22.).color(t.ink_2),
-        ),
-    ];
+            icon(env_icon, 22.).color(t.ink_2),
+        ));
+    }
     let mut wording = format!("{}{}\n", s.greeting, words::lets_start_a_thread());
     let mut used = 0.;
-    let mut offsets = [0; 3];
+    let mut offsets = Vec::with_capacity(clauses.len());
     // Rune's inline boxes do not form break opportunities on a whitespace-only line.
-    for (i, (slot, _)) in clauses.iter().enumerate() {
+    for (slot, _) in &clauses {
         if used > 0. && used + slot.width() > width {
             wording.push('\n');
             used = 0.;
         }
-        offsets[i] = wording.len();
+        offsets.push(wording.len());
         wording.push('\u{200b}');
         used += slot.width();
     }
@@ -191,7 +247,7 @@ fn editor(s: &State, theme: Theme) -> El {
             .color(model_ink),
     );
     if !effort_label.is_empty() {
-        model = model.child(text(effort_label).font(type_::SMALL).color(t.effort));
+        model = model.child(text(effort_label).font(type_::UI).color(t.effort));
     }
     let model = model
         .child(icon(&icons::DOWN, 12.).color(t.ink_3))
@@ -217,13 +273,11 @@ fn editor(s: &State, theme: Theme) -> El {
         pickers.open == Some(pickers::Kind::Permission),
     )
     .on_press(|s: &mut State| s.pickers.open(pickers::Kind::Permission));
-    let sep = || text("·").font(type_::UI).color(t.ink_3);
     let header = row()
         .w_full()
         .items_center()
-        .gap(2.)
+        .gap(4.)
         .child(mode)
-        .child(sep())
         .child(model)
         .child(el().grow(1.))
         .child(access);
@@ -282,8 +336,7 @@ fn editor(s: &State, theme: Theme) -> El {
         )
         .child(el().size(1., 14.).mx(4.).fill(t.line_2))
         .child(send);
-    let files = (!s.attachments.is_empty())
-        .then(|| crate::attachments_ui::strip(&s.attachments, &s.image_pills, theme));
+    let files = crate::attachments_ui::strip(&s.attachments, &s.image_pills, theme);
     let card = controls::composer(
         &s.edit,
         theme,
@@ -355,7 +408,22 @@ fn editor(s: &State, theme: Theme) -> El {
 
 fn recent(s: &State, t: Palette, narrow: bool) -> El {
     let snap = s.source.snapshot();
-    let head = words::recent_in(&snap.projects[s.project].name);
+    let project_idx = s.project.filter(|&i| i < snap.projects.len());
+    let rows: Vec<_> = snap
+        .threads
+        .iter()
+        .filter(|th| {
+            th.parent.is_none() && !th.settled && project_idx.is_none_or(|idx| th.project == idx)
+        })
+        .take(3)
+        .collect();
+    if rows.is_empty() {
+        return col().key("recent").w_full();
+    }
+    let head = match project_idx {
+        Some(idx) => words::recent_in(&snap.projects[idx].name),
+        None => words::own("Recent threads", "Hilos recientes").to_string(),
+    };
     let mut list = col().key("recent").w_full().child(
         row()
             .h(32.)
@@ -363,12 +431,7 @@ fn recent(s: &State, t: Palette, narrow: bool) -> El {
             .px(8.)
             .child(text(head).font(type_::SMALL).color(t.ink_3)),
     );
-    for thread in snap
-        .threads
-        .iter()
-        .filter(|th| th.project == s.project && th.parent.is_none() && !th.settled)
-        .take(3)
-    {
+    for thread in rows {
         let id = thread.id.clone();
         let mut line = row()
             .w_full()
@@ -415,10 +478,11 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32, reduced_motion: bo
     let top = (height * 0.145 - 3.).max(64.);
     let content = col()
         .key("hero-column")
-        .w(content_width)
+        .w_full()
+        .max_w(672.)
         .pt(top)
         .pb(32.)
-        .child(icon(&icons::MARK, 42.).color(t.ink_1))
+        .child(moxen_ui::brand::agent_mark(32., t.ink_1, t.accent))
         .child(el().h(20.))
         .child(headline(s, theme, content_width))
         .child(el().h(42.))
@@ -433,8 +497,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32, reduced_motion: bo
         .child(
             rune::effect(moxen_backdrops::SLOT)
                 .key("model-backdrop")
-                .absolute(0., 0.)
-                .size(width, height - TITLEBAR)
+                .pin(Some(0.), Some(0.), Some(0.), Some(0.))
                 .effect_data(moxen_backdrops::effect_data(
                     theme == Theme::Dark,
                     reduced_motion || s.still_backdrop,
@@ -447,6 +510,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32, reduced_motion: bo
                 .key("hero-scroll")
                 .w_full()
                 .h(height - TITLEBAR)
+                .px(32.)
                 .items_center()
                 .scroll(ScrollSpec::default())
                 .child(content),
@@ -456,66 +520,244 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32, reduced_motion: bo
 pub fn popup(s: &State, theme: Theme, picker: Picker) -> El {
     let t = theme.palette();
     let snap = s.source.snapshot();
-    let checkout = format!("the checkout on {}", snap.projects[s.project].branch);
-    // The sentence chips' own choices: the projects and machines the server
-    // lists, and where the thread starts. Everything else on the composer
-    // opens one of the pickers' menus.
-    let (label, items, selected, width): (&str, Vec<String>, usize, f32) = match picker {
-        Picker::Project => (
-            words::own("Project", "Proyecto"),
-            snap.projects
-                .iter()
-                .map(|project| project.name.clone())
-                .collect(),
-            s.project,
-            232.,
-        ),
-        Picker::Machine => (
-            words::own("Machine", "Máquina"),
-            snap.machines.clone(),
-            s.machine,
-            235.,
-        ),
-        Picker::Environment => (
-            words::own("Environment", "Entorno"),
-            vec![crate::state::environments()[0].clone(), checkout],
-            s.environment,
-            292.,
-        ),
-    };
-    let lead = |i: usize| match picker {
-        Picker::Project => {
-            controls::project_badge(&snap.projects[i].name, 16., project_color(i, t))
-        }
-        Picker::Machine => icon(
-            if i == 0 {
-                &icons::LAPTOP
-            } else {
-                &icons::SERVER
-            },
-            15.,
-        )
-        .color(t.ink_2),
-        _ => icon(&icons::WORKTREE, 15.).color(t.ink_2),
+    let project_idx = s.project.filter(|&i| i < snap.projects.len());
+    let selected_project = project_idx.and_then(|idx| snap.projects.get(idx));
+    let repo_branch = selected_project.map(|p| p.branch.as_str()).unwrap_or("");
+    let active_branch = s.branch.as_deref().unwrap_or(repo_branch);
+    let query = s.picker_query.text.trim().to_lowercase();
+    let (label, width, max_height): (&str, f32, f32) = match picker {
+        Picker::Project => (words::own("Project", "Proyecto"), 288., 360.),
+        Picker::Machine => (words::own("Machine", "Máquina"), 256., 320.),
+        Picker::Environment => (words::own("Environment", "Entorno"), 324., 400.),
     };
     // The popup carries its own key beside the chip's, so a test (and the
     // focus code) can tell the open menu from the chip it anchored to.
     let mut menu = Menu::new(format!("{}-popup", picker.key()), label)
         .width(width)
-        .max_height(320.)
+        .max_height(max_height)
         .anchor(picker.key(), rune::Side::Bottom, rune::Align::Start, 8.)
         .cursor(
             s.menu_cursor,
             Nav::new(State::menu_cursor_of, State::set_menu_cursor),
         )
-        .dismiss(|s: &mut State, _| s.picker = None);
-    for (i, label) in items.into_iter().enumerate() {
-        menu = menu.item(
-            Item::new(format!("choice-{i}"), label.clone())
-                .lead(lead(i))
-                .checked(i == selected)
-                .on_pick(move |s: &mut State, tx| s.pick(picker, i, tx)),
-        );
+        .dismiss(|s: &mut State, _| {
+            s.picker = None;
+            s.picker_query = TextEdit::default();
+        });
+    match picker {
+        Picker::Project => {
+            menu = menu
+                .search(
+                    &s.picker_query,
+                    |state: &mut State| &mut state.picker_query,
+                    words::own("Search projects…", "Buscar proyectos…"),
+                    |state: &mut State, _| state.menu_cursor = 0,
+                )
+                .escape(|state: &mut State, _| {
+                    if !state.picker_query.text.is_empty() {
+                        state.picker_query = TextEdit::default();
+                        state.menu_cursor = 0;
+                        return true;
+                    }
+                    false
+                })
+                .empty(
+                    words::own("No matching projects", "Sin proyectos coincidentes"),
+                    words::own("Try another name", "Prueba otro nombre"),
+                );
+            for (i, project) in snap.projects.iter().enumerate() {
+                let matches = query.is_empty()
+                    || project.name.to_lowercase().contains(&query)
+                    || project.branch.to_lowercase().contains(&query);
+                if !matches {
+                    continue;
+                }
+                let mut item = Item::new(format!("choice-{i}"), project.name.clone())
+                    .lead(controls::project_badge(
+                        &project.name,
+                        16.,
+                        project_color(i, t),
+                    ))
+                    .checked(project_idx == Some(i))
+                    .on_pick(move |s: &mut State, tx| s.pick(picker, i, tx));
+                if project.is_git_repo == Some(true) && !project.branch.is_empty() {
+                    item = item.meta(project.branch.clone());
+                }
+                menu = menu.item(item);
+            }
+            let scratch_label = words::own("No project (scratch)", "Sin proyecto (borrador)");
+            let scratch_matches = query.is_empty()
+                || scratch_label.to_lowercase().contains(&query)
+                || "no project scratch isolated borrador".contains(&query);
+            if scratch_matches {
+                let scratch_idx = snap.projects.len();
+                menu = menu.item(
+                    Item::new(format!("choice-{scratch_idx}"), scratch_label)
+                        .lead(icon(&icons::FOLDER, 15.).color(t.ink_3))
+                        .description(words::own(
+                            "Isolated scratch folder",
+                            "Carpeta temporal aislada",
+                        ))
+                        .checked(project_idx.is_none())
+                        .on_pick(move |s: &mut State, tx| s.pick(picker, scratch_idx, tx)),
+                );
+            }
+        }
+        Picker::Machine => {
+            for (i, machine) in snap.machines.iter().enumerate() {
+                let glyph = if i == 0 {
+                    &icons::LAPTOP
+                } else {
+                    &icons::SERVER
+                };
+                menu = menu.item(
+                    Item::new(format!("choice-{i}"), machine.clone())
+                        .lead(icon(glyph, 15.).color(t.ink_2))
+                        .checked(i == s.machine)
+                        .on_pick(move |s: &mut State, tx| s.pick(picker, i, tx)),
+                );
+            }
+            menu = menu.item(
+                Item::new(
+                    "choice-remote-soon",
+                    words::own("Remote machines", "Máquinas remotas"),
+                )
+                .lead(icon(&icons::SERVER, 15.).color(t.ink_3))
+                .meta(words::own("Soon", "Próximamente"))
+                .disabled(""),
+            );
+        }
+        Picker::Environment => {
+            let branches = selected_project
+                .map(|p| p.branches.as_slice())
+                .unwrap_or(&[]);
+            if !branches.is_empty() {
+                menu = menu
+                    .search(
+                        &s.picker_query,
+                        |state: &mut State| &mut state.picker_query,
+                        words::own("Search branches…", "Buscar ramas…"),
+                        |state: &mut State, _| state.menu_cursor = 0,
+                    )
+                    .escape(|state: &mut State, _| {
+                        if !state.picker_query.text.is_empty() {
+                            state.picker_query = TextEdit::default();
+                            state.menu_cursor = 0;
+                            return true;
+                        }
+                        false
+                    })
+                    .empty(
+                        words::own("No matching branches", "Sin ramas coincidentes"),
+                        words::own("Try another branch name", "Prueba otro nombre de rama"),
+                    );
+            }
+            if query.is_empty() {
+                let wt_desc = if active_branch.is_empty() {
+                    words::own("Isolated Git worktree", "Worktree de Git aislado").to_string()
+                } else if moxen_agent_data::language::spanish() {
+                    format!("Worktree aislado desde {active_branch}")
+                } else {
+                    format!("Isolated worktree from {active_branch}")
+                };
+                let checkout_desc = if active_branch.is_empty() {
+                    words::own(
+                        "Work in the main checkout",
+                        "Trabajar en la copia principal",
+                    )
+                    .to_string()
+                } else if moxen_agent_data::language::spanish() {
+                    format!("Trabajar directamente en {active_branch}")
+                } else {
+                    format!("Work directly on {active_branch}")
+                };
+                menu = menu
+                    .group(words::own("Environment", "Entorno"))
+                    .item(
+                        Item::new(
+                            "choice-0",
+                            words::own("The project checkout", "La copia del proyecto"),
+                        )
+                        .lead(icon(&icons::FOLDER, 15.).color(t.ink_2))
+                        .description(checkout_desc)
+                        .checked(s.environment == 0)
+                        .on_pick(move |s: &mut State, tx| s.pick(picker, 0, tx)),
+                    )
+                    .item(
+                        Item::new(
+                            "choice-1",
+                            words::own("A new worktree", "Un nuevo worktree"),
+                        )
+                        .lead(icon(&icons::WORKTREE, 15.).color(t.ink_2))
+                        .description(wt_desc)
+                        .checked(s.environment == 1)
+                        .on_pick(move |s: &mut State, tx| s.pick(picker, 1, tx)),
+                    );
+            }
+            let local_names: std::collections::HashSet<&str> = branches
+                .iter()
+                .filter(|b| !b.remote)
+                .map(|b| b.name.as_str())
+                .collect();
+            let local_branches: Vec<_> = branches
+                .iter()
+                .filter(|b| {
+                    !b.remote && (query.is_empty() || b.name.to_lowercase().contains(&query))
+                })
+                .collect();
+            let remote_branches: Vec<_> = branches
+                .iter()
+                .filter(|b| {
+                    if !b.remote {
+                        return false;
+                    }
+                    let short = b
+                        .name
+                        .split_once('/')
+                        .map(|(_, rest)| rest)
+                        .unwrap_or(&b.name);
+                    if local_names.contains(short) {
+                        return false;
+                    }
+                    query.is_empty() || b.name.to_lowercase().contains(&query)
+                })
+                .collect();
+            if !local_branches.is_empty() {
+                let heading = if s.environment == 1 {
+                    words::own("Base branch", "Rama base")
+                } else {
+                    words::own("Branches", "Ramas")
+                };
+                menu = menu.group(heading);
+                for (i, branch) in local_branches.into_iter().enumerate() {
+                    let name = branch.name.clone();
+                    let mut item = Item::new(format!("branch-local-{i}"), name.clone())
+                        .lead(icon(&icons::GITBRANCH, 14.).color(if branch.current {
+                            t.ink_1
+                        } else {
+                            t.ink_3
+                        }))
+                        .checked(branch.name == active_branch)
+                        .on_pick(move |s: &mut State, tx| s.pick_branch(name.clone(), tx));
+                    if branch.current {
+                        item = item.meta(words::own("current", "actual"));
+                    }
+                    menu = menu.item(item);
+                }
+            }
+            if !remote_branches.is_empty() {
+                menu = menu.group(words::own("Remote branches", "Ramas remotas"));
+                for (i, branch) in remote_branches.into_iter().enumerate() {
+                    let name = branch.name.clone();
+                    let item = Item::new(format!("branch-remote-{i}"), name.clone())
+                        .lead(icon(&icons::GITBRANCH, 14.).color(t.ink_3))
+                        .meta(words::own("remote", "remota"))
+                        .checked(branch.name == active_branch)
+                        .on_pick(move |s: &mut State, tx| s.pick_branch(name.clone(), tx));
+                    menu = menu.item(item);
+                }
+            }
+        }
     }
     menu.build(theme)
 }

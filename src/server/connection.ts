@@ -68,7 +68,7 @@ import { isNativeToolDisabled } from "../core/nativetools.js";
 import { moxenToolsOf } from "../core/mcp.js";
 import { readKnowledge, searchKnowledge } from "../core/knowledge/knowledge.js";
 import { mergeProbed, probeSettledSomething, runProbe, testProfile } from "../core/providers/harness/probe.js";
-import { readCommitDetail, readCommitDiff, readOverview } from "../core/git/history.js";
+import { readCommitDetail, readCommitDiff, readOverview, readProjectGit } from "../core/git/history.js";
 import {
   commentOnRequest,
   commitChecks,
@@ -104,6 +104,7 @@ import { improvePrompt } from "../core/threads/promptimprover.js";
 import { resolveClaudeHomePath } from "../core/providers/claude/config.js";
 import { readAttachment, readImageFile, workspaceGit, workspaceRead } from "./workspace.js";
 import { createScratchDir, ensureScratchProject, removeScratchDir } from "../core/projects/scratch.js";
+import { resolveWorkspace } from "../core/projects/workspace.js";
 import { diffCheckpointRange, diffCheckpointStat } from "../core/checkpoints/git.js";
 import { CliError } from "../core/errors.js";
 import { buildIdentity } from "../core/build.js";
@@ -171,6 +172,8 @@ import {
   confirmAgentTaskThread,
   ensureProject,
   handover,
+  provisionWorktree,
+  switchProjectBranch,
   type EnsuredProject,
   inspectThreadView,
   recoverOrphanedTurn,
@@ -3565,6 +3568,49 @@ export class DirectConnection implements ClientApi {
       command.modelSelection ??
       resolveModelSelection(project.defaultModelSelection, config, { prompt: "" });
     const threadId = command.threadId ?? randomUUID();
+    const wantWorktree = !scratch && command.envMode === "worktree";
+    let env: { readonly mode: "local" | "worktree"; readonly path: string; readonly branch: string | null };
+    if (scratch) {
+      env = {
+        mode: "local",
+        path: await createScratchDir(this.storeRoot, threadId),
+        branch: null,
+      };
+    } else if (wantWorktree) {
+      const workspace = await resolveWorkspace(project.workspaceRoot, "repo");
+      const baseBranch = command.branch ?? workspace.branch;
+      if (!workspace.isGitRepository || !baseBranch) {
+        throw new CliError(
+          "WORKTREE_REQUIRES_BRANCH",
+          "A new worktree requires a Git repository with a current branch.",
+          { details: { isGitRepository: workspace.isGitRepository, currentBranch: workspace.branch } },
+        );
+      }
+      const worktree = await provisionWorktree({
+        projectCwd: workspace.workspaceRoot,
+        baseBranch,
+        // When the caller explicitly picked a branch (local or remote), cut
+        // directly from that ref so local commits aren't silently ignored.
+        startFromOrigin: !command.branch,
+        threadId,
+        storeRoot: this.storeRoot,
+        ...(command.title && command.title.trim() && command.title !== "New thread" ? { name: command.title } : {}),
+      });
+      env = { mode: "worktree", path: worktree.path, branch: worktree.branch };
+    } else {
+      let branch = command.branch ?? null;
+      if (branch) {
+        const workspace = await resolveWorkspace(project.workspaceRoot, "repo");
+        if (workspace.isGitRepository && workspace.branch !== branch) {
+          branch = await switchProjectBranch(workspace.workspaceRoot, branch);
+        }
+      }
+      env = {
+        mode: "local",
+        path: project.workspaceRoot,
+        branch,
+      };
+    }
     const created = await createThread(store, {
       id: threadId,
       projectId,
@@ -3572,11 +3618,7 @@ export class DirectConnection implements ClientApi {
       modelSelection,
       runtimeMode: command.runtimeMode ?? defaultRuntimeMode(config, modelSelection.instanceId),
       interactionMode: command.interactionMode ?? config.interactionMode,
-      env: {
-        mode: "local",
-        path: scratch ? await createScratchDir(this.storeRoot, threadId) : project.workspaceRoot,
-        branch: scratch ? null : (command.branch ?? null),
-      },
+      env,
     });
     // A thread born in Research mode has not been offered a run size yet, so
     // its first prompt asks — the same mark a switch into Research mode
@@ -4171,6 +4213,19 @@ export class DirectConnection implements ClientApi {
         return await readAttachment([path.join(this.storeRoot, "attachments"), path.join(appHomeDir(), "attachments")], query.attachmentId);
       case "image.read":
         return await readImageFile(await this.workspaceFor(query.threadId), query.path);
+      case "project.git": {
+        const project = (await listStoredProjects(this.storeRoot)).find((candidate) => candidate.id === query.projectId);
+        if (!project) {
+          throw new CliError("PROJECT_NOT_FOUND", `No project exists with id ${query.projectId}.`, {
+            exitCode: 3,
+            details: { projectId: query.projectId },
+          });
+        }
+        if (project.scratch === true) {
+          return { isRepository: false, currentBranch: null, defaultBranch: null, branches: [] };
+        }
+        return await readProjectGit(project.workspaceRoot);
+      }
       case "git.overview": {
         const cwd = await this.workspaceFor(query.threadId);
         return await readOverview(cwd, {

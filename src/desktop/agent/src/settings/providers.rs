@@ -145,26 +145,64 @@ pub fn overview(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec
             kinds.push(account.kind.clone());
         }
     }
-    let mut cards: Vec<El> = vec![];
-    for kind in &kinds {
-        let rows: Vec<El> = accounts
+    let update_run = s.source.server().provider_update_run();
+    let cli_version = |kind: &str| -> Option<String> {
+        let lookup = match kind {
+            "chatgpt" => "codex",
+            other => other,
+        };
+        let cli_bin = match kind {
+            "claude" => "claude",
+            "chatgpt" | "codex" => "codex",
+            "antigravity" => "agy",
+            "opencode" => "opencode",
+            "vibe" => "vibe",
+            other => other,
+        };
+        update_run
+            .as_ref()?
+            .items
             .iter()
-            .filter(|a| &a.kind == kind)
-            .map(|a| account_row(s, theme, a, width, false))
-            .collect();
-        cards.push(provider_card(
-            kind,
-            &format!("provider:{kind}"),
-            rows,
-            theme,
-        ));
-    }
+            .find(|(id, _)| id == lookup)
+            .and_then(|(_, status)| match status {
+                ProviderUpdateItemStatus::Updated { after: Some(v), .. }
+                | ProviderUpdateItemStatus::UpToDate { version: Some(v) } => {
+                    Some(format!("{cli_bin} {v}"))
+                }
+                _ => None,
+            })
+    };
+    let _ = cli_version;
+    // One card, one row per account: the provider's mark and name over the
+    // account, its usage beside it, every row top-aligned.
+    // Rows read by provider name, then account, as the rail lists them.
+    let mut keyed: Vec<(String, El)> = accounts
+        .iter()
+        .map(|a| {
+            (
+                format!(
+                    "{}\u{0}{}",
+                    super::nav_label(&format!("provider:{}", a.kind)).to_lowercase(),
+                    a.label.to_lowercase()
+                ),
+                account_row(s, theme, a, width, true),
+            )
+        })
+        .collect();
     for (page, instance, mark) in SINGLE_PROVIDERS {
         if provider_enabled(snapshot, page) {
-            let row = single_provider_row(s, theme, page, instance, mark, false);
-            cards.push(provider_card(mark, page, vec![row], theme));
+            keyed.push((
+                super::nav_label(page).to_lowercase(),
+                single_provider_row(s, theme, page, instance, mark, true),
+            ));
         }
     }
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    let _ = &kinds;
+    let columns = page_columns(s.source.server(), true, "");
+    let mut rows: Vec<El> = vec![usage_header(theme, IDENTITY_OVERVIEW, &columns)];
+    rows.extend(keyed.into_iter().map(|(_, row)| row));
+    let cards = vec![field::group("providers-accounts", None, None, rows, theme)];
     let head = row()
         .w_full()
         .items_center()
@@ -178,13 +216,13 @@ pub fn overview(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec
         .child(el().grow(1.))
         .child(
             text(language::desktop(
-                "Percent used · local time",
-                "Porcentaje usado · hora local",
+                "Percent used · resets in local time",
+                "Porcentaje usado · renovación en hora local",
             ))
             .font(type_::SMALL)
             .color(t.ink_3),
         );
-    let mut section = col().w_full().gap(10.).child(head).children(cards);
+    let mut section = col().w_full().gap(8.).child(head).children(cards);
     section = section.child(
         text(language::desktop(
             "Each provider runs its official client with the account's own sign-in.",
@@ -199,50 +237,6 @@ pub fn overview(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec
         out.push(software);
     }
     out
-}
-
-/// One provider's card: its identity column, then its rows split by hairlines.
-fn provider_card(kind: &str, page: &str, rows: Vec<El>, theme: Theme) -> El {
-    let t = theme.palette();
-    let name = super::nav_label(page).to_string();
-    let open = page.to_string();
-    let identity = button(
-        col().w(172.).min_w(172.).px(16.).py(14.).gap(4.),
-        &format!("provider-card-{kind}-open"),
-        &name,
-        t,
-    )
-    .on_press(move |s: &mut State| s.settings.open_page(s.source.server_mut(), &open))
-    .child(
-        row()
-            .items_center()
-            .gap(10.)
-            .child(provider_tile(kind, t))
-            .child(
-                text(name.clone())
-                    .font(type_::UI_MEDIUM)
-                    .color(t.ink_1)
-                    .truncate(),
-            ),
-    );
-    let mut list = col()
-        .grow(1.)
-        .min_w(0.)
-        .border_sides([0., 0., 0., 1.], t.line_1);
-    for (at, one) in rows.into_iter().enumerate() {
-        if at > 0 {
-            list = list.child(el().w_full().h(1.).fill(t.line_1));
-        }
-        list = list.child(one);
-    }
-    row()
-        .key(format!("provider-card-{kind}"))
-        .w_full()
-        .radius(radius::LG)
-        .fill(t.surface_raised)
-        .border(1., t.line_1)
-        .child(identity)
-        .child(list)
 }
 
 /// The updates strip at the top of the overview: shows pending updates with
@@ -645,32 +639,79 @@ pub fn page(s: &State, theme: Theme, snapshot: &Snapshot, width: f32) -> Vec<El>
         .filter(|account| account.kind == kind)
         .collect();
     let mut rows: Vec<El> = Vec::new();
+    if !accounts.is_empty() {
+        let columns = page_columns(s.source.server(), false, &kind);
+        rows.push(usage_header(theme, IDENTITY_PAGE, &columns));
+    }
     for account in &accounts {
         rows.push(account_block(s, theme, account, width));
     }
     if accounts.is_empty() && !ACCOUNT_KINDS.contains(&kind.as_str()) {
         return vec![];
     }
+    let t = theme.palette();
     if accounts.is_empty() {
+        let page = format!("provider:{kind}");
+        let name = super::nav_label(&page);
         rows.push(
-            row().px(16.).py(12.).child(
-                text(message("settings.providers.empty"))
+            col()
+                .w_full()
+                .px(16.)
+                .py(16.)
+                .gap(2.)
+                .child(
+                    text(if language::spanish() {
+                        format!("Sin cuentas de {name}")
+                    } else {
+                        format!("No {name} accounts yet")
+                    })
+                    .font(type_::UI_MEDIUM)
+                    .color(t.ink_1),
+                )
+                .child(
+                    text(language::desktop(
+                        "Add one to sign in with its own client, or to run several side by side.",
+                        "Añade una para iniciar sesión con su propio cliente, o para usar varias a la vez.",
+                    ))
                     .font(type_::SMALL)
-                    .color(theme.palette().ink_3),
-            ),
+                    .color(t.ink_3),
+                ),
         );
     }
-    rows.push(add_link(theme, Some(kind.clone())));
-    vec![field::group(
-        &format!("provider-{}-accounts", kind),
-        Some(message("settings.providers.accountsHeading")),
-        Some(language::desktop(
-            "Each provider runs its official client with the account's own sign-in.",
-            "Cada proveedor ejecuta su cliente oficial con la sesión propia de la cuenta.",
-        )),
-        rows,
-        theme,
-    )]
+    let head = row()
+        .w_full()
+        .h(28.)
+        .items_center()
+        .px(2.)
+        .child(
+            text(message("settings.providers.accountsHeading"))
+                .font(type_::SECTION)
+                .color(t.ink_1),
+        )
+        .child(el().grow(1.))
+        .child(add_button(theme, Some(kind.clone())));
+    vec![
+        col()
+            .w_full()
+            .gap(8.)
+            .child(head)
+            .child(field::group(
+                &format!("provider-{}-accounts", kind),
+                None,
+                None,
+                rows,
+                theme,
+            ))
+            .child(
+                text(language::desktop(
+                    "Each provider runs its official client with the account's own sign-in.",
+                    "Cada proveedor ejecuta su cliente oficial con la sesión propia de la cuenta.",
+                ))
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .px(4.),
+            ),
+    ]
 }
 
 fn account_list(source: &dyn ThreadSource) -> Vec<ProviderAccountSummary> {
@@ -691,33 +732,28 @@ pub fn open_add_wizard(s: &mut State, kind: Option<String>) {
     s.settings.page = "providers:add".into();
 }
 
-/// Primary "+ Add account" button for the Providers overview header.
+/// The "+ Add account" button of the Providers overview header.
 pub(super) fn add_header_button(theme: Theme) -> El {
+    add_button(theme, None)
+}
+
+/// "+ Add account": a normal button in a page or section header, opening
+/// the wizard on `kind` when the page is one provider's.
+pub(super) fn add_button(theme: Theme, kind: Option<String>) -> El {
     let t = theme.palette();
     let label = language::tr(language::desktop("Add account", "Añadir cuenta"));
     button(
-        row().h(28.).px(12.).gap(5.).items_center(),
+        row().h(28.).px(12.).gap(6.).items_center(),
         "providers-account-add",
         &label,
         t,
     )
     .radius(radius::SM)
-    .fill(t.ink_1)
-    .hover_fill(t.ink_2)
-    .on_press(|s: &mut State| open_add_wizard(s, None))
-    .child(icon(&icons::PLUS, 12.).color(t.surface_canvas))
-    .child(text(label).font(type_::UI_MEDIUM).color(t.surface_canvas))
-}
-
-pub(super) fn add_link(theme: Theme, kind: Option<String>) -> El {
-    let t = theme.palette();
-    let mut link = field::link_button(
-        "providers-account-add",
-        message("settings.providers.addTitle"),
-        t,
-    );
-    link = link.on_press(move |s: &mut State| open_add_wizard(s, kind.clone()));
-    link
+    .fill(t.surface_raised_2)
+    .border(1., t.line_2)
+    .on_press(move |s: &mut State| open_add_wizard(s, kind.clone()))
+    .child(icon(&icons::PLUS, 11.).color(t.ink_2))
+    .child(text(label).font(type_::UI_MEDIUM).color(t.ink_1))
 }
 
 /// Full-page 3-step Add Account onboarding flow (`B1 → B2 → B3` in v3 mockups).
@@ -1604,7 +1640,7 @@ pub(super) fn account_block(
     account: &ProviderAccountSummary,
     width: f32,
 ) -> El {
-    account_row(s, theme, account, width, true)
+    account_row(s, theme, account, width, false)
 }
 
 /// An account's row; `tile` draws the provider's mark, which a provider
@@ -1619,26 +1655,55 @@ fn account_row(
     let ui = &s.settings;
     let t = theme.palette();
     let key = format!("account-{}", account.instance_id.replace(['/', '.'], "-"));
+    // On the overview the provider names the row and the account sits
+    // under it; on a provider's own page the account names the row.
+    let overview = tile;
     let mut name_line = row().w_full().min_w(0.).items_center().gap(6.).child(
-        text(account.label.clone())
-            .font(type_::UI_MEDIUM)
-            .color(t.ink_1)
-            .shrink()
-            .truncate(),
+        text(if overview {
+            super::nav_label(&format!("provider:{}", account.kind)).to_string()
+        } else {
+            account.label.clone()
+        })
+        .font(type_::UI_MEDIUM)
+        .color(t.ink_1)
+        .shrink()
+        .truncate(),
     );
-    if let Some(plan) = &account.plan_type {
+    if !overview && let Some(plan) = &account.plan_type {
         name_line = name_line.child(plan_tag(plan, t));
     }
     let mut name_col = col().grow(1.).min_w(0.).gap(2.).child(name_line);
-    if let Some(email) = account.email.as_ref().filter(|e| **e != account.label) {
-        name_col = name_col.child(
+    let email = account.email.as_ref().filter(|e| **e != account.label);
+    let second: Option<El> = if overview {
+        let mut line = row().w_full().min_w(0.).items_center().gap(6.).child(
+            text(account.label.clone())
+                .font(type_::SMALL)
+                .color(t.ink_2),
+        );
+        if let Some(plan) = &account.plan_type {
+            line = line.child(plan_tag(plan, t));
+        }
+        if let Some(email) = email {
+            line = line.child(
+                text(format!("· {email}"))
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+                    .shrink()
+                    .min_w(0.)
+                    .truncate(),
+            );
+        }
+        Some(line)
+    } else {
+        email.map(|email| {
             text(email.clone())
                 .w_full()
                 .font(type_::SMALL)
                 .color(t.ink_3)
-                .truncate(),
-        );
-    }
+                .truncate()
+        })
+    };
+    name_col = name_col.children(second);
     if let Some(reason) = &account.disabled_reason {
         name_col = name_col.child(field::status_dot(field::Status::Fail, reason, t));
     } else if ui.accounts.login.as_deref() == Some(account.instance_id.as_str()) {
@@ -1654,14 +1719,18 @@ fn account_row(
                 .color(t.ink_3),
         );
     }
-    let left_w = if tile { 220. } else { 172. };
+    let left_w = if overview {
+        IDENTITY_OVERVIEW
+    } else {
+        IDENTITY_PAGE
+    };
     let left = row()
         .w(left_w)
         .min_w(left_w)
         .max_w(left_w)
-        .items_center()
+        .items_start()
         .gap(10.)
-        .children(tile.then(|| provider_tile(&account.kind, t)))
+        .children(overview.then(|| provider_tile(&account.kind, t)))
         .child(name_col);
 
     // Signed-out accounts surface their state right in the centre column
@@ -1678,7 +1747,12 @@ fn account_row(
                 t,
             ))
     } else {
-        usage_windows(s.source.server(), theme, &account.instance_id)
+        usage_cells(
+            s.source.server(),
+            theme,
+            &account.instance_id,
+            &page_columns(s.source.server(), tile, &account.kind),
+        )
     };
 
     let siblings = account_list(s.source.server())
@@ -1732,16 +1806,20 @@ fn account_row(
     block.child(
         row()
             .w_full()
-            .items_center()
+            .items_start()
             .gap(16.)
             .px(16.)
-            .py(12.)
-            .min_h(56.)
+            .py(14.)
             .child(left)
             .child(centre)
             .child(actions),
     )
 }
+
+/// The identity column of an overview row (mark, provider, account) and of
+/// a provider page's row (account alone), so usage starts on one edge.
+const IDENTITY_OVERVIEW: f32 = 250.;
+const IDENTITY_PAGE: f32 = 236.;
 
 fn start_login(s: &mut State, kind: &str, id: &str) {
     if kind == "chatgpt" {
@@ -1781,8 +1859,8 @@ pub(super) fn account_page(
         .child(el().grow(1.))
         .child(
             text(language::desktop(
-                "Percent used · local time",
-                "Porcentaje usado · hora local",
+                "Percent used · resets in local time",
+                "Porcentaje usado · renovación en hora local",
             ))
             .font(type_::SMALL)
             .color(t.ink_3),
@@ -2435,34 +2513,47 @@ fn single_provider_row(
     } else {
         format!("Managed by {name}")
     };
-    // Match `A-providers-v3`: the account column always has `Default` on line 1
-    // (plus `Go` tag for OpenCode Go) and muted `Managed by <Name>` on line 2,
-    // aligned to the exact same 172 pt width as multi-account provider rows.
+    let default = language::tr(language::desktop("Default", "Predeterminada")).to_string();
     let mut top = row().items_center().gap(6.).child(
         text(if tile {
             name.to_string()
         } else {
-            language::tr(language::desktop("Default", "Predeterminada")).to_string()
+            default.clone()
         })
         .font(type_::UI_MEDIUM)
         .color(t.ink_1)
         .shrink()
         .truncate(),
     );
-    if !tile && mark == "opencode" {
-        top = top.child(plan_tag("Go", t));
+    let mut second = row().min_w(0.).items_center().gap(6.);
+    if tile {
+        second = second.child(text(default).font(type_::SMALL).color(t.ink_2));
+        if mark == "opencode" {
+            second = second.child(plan_tag("Go", t));
+        }
+        second = second.child(
+            text(format!("· {managed}"))
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .truncate(),
+        );
+    } else {
+        if mark == "opencode" {
+            top = top.child(plan_tag("Go", t));
+        }
+        second = second.child(text(managed).font(type_::SMALL).color(t.ink_3).truncate());
     }
-    let words = col()
-        .gap(2.)
-        .min_w(0.)
-        .child(top)
-        .child(text(managed).font(type_::SMALL).color(t.ink_3).truncate());
-    let left_w = if tile { 220. } else { 172. };
+    let words = col().gap(2.).min_w(0.).child(top).child(second);
+    let left_w = if tile {
+        IDENTITY_OVERVIEW
+    } else {
+        IDENTITY_PAGE
+    };
     let left = row()
         .w(left_w)
         .min_w(left_w)
         .max_w(left_w)
-        .items_center()
+        .items_start()
         .gap(10.)
         .children(tile.then(|| provider_tile(mark, t)))
         .child(words);
@@ -2481,13 +2572,17 @@ fn single_provider_row(
     col().key(&key).w_full().child(
         row()
             .w_full()
-            .items_center()
+            .items_start()
             .gap(16.)
             .px(16.)
-            .py(12.)
-            .min_h(56.)
+            .py(14.)
             .child(left)
-            .child(usage_windows(s.source.server(), theme, instance))
+            .child(usage_cells(
+                s.source.server(),
+                theme,
+                instance,
+                &page_columns(s.source.server(), tile, mark),
+            ))
             .child(open),
     )
 }
@@ -2513,184 +2608,195 @@ pub(super) fn provider_tile(kind: &str, t: moxen_ui::Palette) -> El {
 
 pub(super) fn plan_tag(plan: &str, t: moxen_ui::Palette) -> El {
     row()
-        .px(6.)
-        .py(1.)
-        .radius(radius::FULL)
-        .fill(t.accent_soft)
-        .child(text(plan).font(type_::MICRO).color(t.accent_ink))
+        .px(5.)
+        .radius(radius::XS)
+        .border(1., t.line_2)
+        .child(text(plan).font(type_::MICRO).color(t.ink_2))
 }
 
-/// The usage windows an account row carries in its centre:
-/// - Single-pool providers (Claude, ChatGPT, OpenCode, Mistral Vibe): stacked
-///   fixed-column rows (`Session`, `Weekly`, `Monthly`) that align down the page.
-/// - Multi-pool providers (Antigravity `Gemini` + `Claude & GPT`): side-by-side
-///   pool columns separated by a hairline so the card stays compact and scannable.
+/// The usage columns every account row shares, in the order the header
+/// names them: a window lands in the column of its kind.
+/// Columns are a third of the cells area each, however many a page shows,
+/// so a page with two lines up with one with three.
+const USAGE_COLUMN_SLOTS: f32 = 3.;
+
+const USAGE_COLUMNS: [(&str, &str, &str); 3] = [
+    ("session", "Session", "Sesión"),
+    ("weekly", "Weekly", "Semanal"),
+    ("monthly", "Monthly", "Mensual"),
+];
+
+/// The usage columns the given accounts fill, in the header's order: a page
+/// draws no column every one of its accounts would leave blank.
+pub(super) fn used_columns(source: &dyn ThreadSource, instances: &[String]) -> Vec<&'static str> {
+    let limits = source.limits();
+    let catalog = match source.catalog() {
+        moxen_agent_data::catalog::CatalogState::Ready(catalog) => Some(catalog),
+        _ => None,
+    };
+    let mut kinds: Vec<String> = vec![];
+    for instance in instances {
+        if let Some(provider) = provider_limits(limits.as_deref(), catalog.as_deref(), instance) {
+            kinds.extend(provider.windows.iter().map(|window| window.kind.clone()));
+        }
+    }
+    let known = |kind: &str| USAGE_COLUMNS.iter().any(|(k, ..)| *k == kind);
+    USAGE_COLUMNS
+        .iter()
+        .map(|(kind, ..)| *kind)
+        .filter(|kind| {
+            kinds.iter().any(|k| k == kind)
+                || (*kind == "session" && kinds.iter().any(|k| !known(k)))
+        })
+        .collect()
+}
+
+/// The columns a page's account rows share: on the overview every account
+/// and single sign-in; on a provider's page that provider's accounts.
+fn page_columns(source: &dyn ThreadSource, overview: bool, kind: &str) -> Vec<&'static str> {
+    let mut instances: Vec<String> = account_list(source)
+        .into_iter()
+        .filter(|a| overview || a.kind == kind)
+        .map(|a| a.instance_id)
+        .collect();
+    for (page, instance, _) in SINGLE_PROVIDERS {
+        if overview || page.strip_prefix("provider:") == Some(kind) {
+            instances.push(instance.to_string());
+        }
+    }
+    used_columns(source, &instances)
+}
+
+/// The header over account rows: the usage columns' names, lined up with
+/// the cells under them, past an identity column `identity` wide.
+pub(super) fn usage_header(theme: Theme, identity: f32, columns: &[&str]) -> El {
+    let t = theme.palette();
+    if columns.is_empty() {
+        return el();
+    }
+    let head = row()
+        .key("usage-header")
+        .w_full()
+        .h(32.)
+        .px(16.)
+        .gap(16.)
+        .items_center()
+        .child(el().w(identity).min_w(identity));
+    let mut cells = row().grow(1.).min_w(0.);
+    for (_, en, es) in USAGE_COLUMNS.iter().filter(|(k, ..)| columns.contains(k)) {
+        cells = cells.child(
+            row().w_frac(1. / USAGE_COLUMN_SLOTS).pr(16.).child(
+                text(language::desktop(en, es))
+                    .font(type_::SMALL)
+                    .color(t.ink_3),
+            ),
+        );
+    }
+    head.child(cells).child(el().w(24.).min_w(24.))
+}
+
+/// An account's usage in the shared columns: one line of cells per quota
+/// pool (Antigravity's Gemini and Claude & GPT each get a captioned line),
+/// each cell the percent used, when it resets, and a thin bar.
 fn usage_windows(source: &dyn ThreadSource, theme: Theme, instance: &str) -> El {
+    let all: Vec<&str> = USAGE_COLUMNS.iter().map(|(k, ..)| *k).collect();
+    usage_cells(source, theme, instance, &all)
+}
+
+/// [`usage_windows`] drawing only `columns`.
+fn usage_cells(source: &dyn ThreadSource, theme: Theme, instance: &str, columns: &[&str]) -> El {
     let t = theme.palette();
     let limits: Option<std::sync::Arc<moxen_agent_data::usage::LimitsData>> = source.limits();
     let catalog = match source.catalog() {
         moxen_agent_data::catalog::CatalogState::Ready(catalog) => Some(catalog),
         _ => None,
     };
-    let mut out = col().grow(1.).min_w(0.).gap(6.);
+    let mut out = col().grow(1.).min_w(0.).gap(10.);
     let Some(provider) = provider_limits(limits.as_deref(), catalog.as_deref(), instance) else {
         return out;
     };
-    let groups = plan_usage_groups(&provider.windows);
-    if groups.len() > 1 {
-        let mut pools = row().w_full().items_start().gap(14.);
-        for (group_idx, group) in groups.into_iter().enumerate() {
-            if group_idx > 0 {
-                pools = pools.child(el().w(1.).h(52.).fill(t.line_1));
-            }
-            let mut pool = col().grow(1.).min_w(0.).gap(5.);
-            if let Some(title) = group.title {
-                pool = pool.child(text(title).font(type_::MICRO).color(t.ink_2).truncate());
-            }
-            for usage_row in &group.rows {
-                let frac = (usage_row.used_percent.clamp(0., 100.) / 100.) as f32;
-                let (bar, ink) = if usage_row.used_percent >= 100. {
-                    (t.state_fail, t.state_fail_ink)
-                } else if usage_row.used_percent >= 80. {
-                    (t.state_wait, t.state_wait_ink)
-                } else {
-                    (t.ink_2, t.ink_1)
-                };
-                let reset_short = usage_row
-                    .resets_at
-                    .as_deref()
-                    .map(reset_compact)
-                    .filter(|s| !s.is_empty());
-                pool = pool.child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .gap(8.)
-                        .child(
-                            text(usage_row.label.clone())
-                                .font(type_::SMALL)
-                                .color(t.ink_3)
-                                .w(46.)
-                                .min_w(46.)
-                                .truncate(),
-                        )
-                        .child(
-                            row()
-                                .grow(1.)
-                                .min_w(52.)
-                                .h(4.)
-                                .radius(radius::FULL)
-                                .fill(t.overlay_pressed)
-                                .children((usage_row.used_percent > 0.).then(|| {
-                                    el().h(4.)
-                                        .grow(frac.max(0.03))
-                                        .radius(radius::FULL)
-                                        .fill(bar)
-                                }))
-                                .children(
-                                    (frac < 1.).then(|| el().h(4.).grow((1. - frac).max(0.001))),
-                                ),
-                        )
-                        .child(
-                            text(format!("{}%", usage_row.used_percent.round()))
-                                .font(type_::SMALL.features("'tnum' 1"))
-                                .color(ink)
-                                .w(32.)
-                                .min_w(32.)
-                                .align(rune::Align::End),
-                        )
-                        .children(reset_short.map(|clock| {
-                            text(clock)
-                                .font(type_::MICRO.features("'tnum' 1"))
-                                .color(t.ink_3)
-                                .nowrap()
-                        })),
-                );
-            }
-            pools = pools.child(pool);
+    let kind_of = |id: &str| {
+        provider
+            .windows
+            .iter()
+            .find(|window| window.id == id)
+            .map(|window| window.kind.clone())
+            .unwrap_or_default()
+    };
+    for group in plan_usage_groups(&provider.windows) {
+        let mut line = col().w_full().gap(4.);
+        if let Some(title) = &group.title {
+            line = line.child(text(title.clone()).font(type_::SMALL).color(t.ink_2));
         }
-        out = out.child(pools);
-    } else {
-        const TRACK: f32 = 120.;
-        for group in groups {
-            if let Some(title) = group.title {
-                out = out.child(text(title).font(type_::MICRO).color(t.ink_3));
-            }
-            for usage_row in &group.rows {
-                let percent = (usage_row.used_percent.clamp(0., 100.) / 100.) as f32;
-                // The mockup's thresholds: amber from 80%, red when spent.
-                let (bar, ink) = if usage_row.used_percent >= 100. {
-                    (t.state_fail, t.state_fail_ink)
-                } else if usage_row.used_percent >= 80. {
-                    (t.state_wait, t.state_wait_ink)
-                } else {
-                    (t.ink_2, t.ink_1)
-                };
-                out = out.child(
-                    row()
-                        .items_center()
-                        .gap(12.)
+        let mut cells = row().w_full().items_start();
+        for (kind, ..) in USAGE_COLUMNS.iter().filter(|(k, ..)| columns.contains(k)) {
+            let kind = *kind;
+            let found = group.rows.iter().find(|usage_row| {
+                let own = kind_of(&usage_row.id);
+                own == kind || (kind == "session" && !USAGE_COLUMNS.iter().any(|(k, ..)| *k == own))
+            });
+            let cell = match found {
+                None => col().child(text("—").font(type_::SMALL).color(t.ink_disabled)),
+                Some(usage_row) => {
+                    let used = usage_row.used_percent;
+                    // The mockup's thresholds: amber from 80%, red when spent.
+                    let (bar, ink) = if used >= 100. {
+                        (t.state_fail, t.state_fail_ink)
+                    } else if used >= 80. {
+                        (t.state_wait, t.state_wait_ink)
+                    } else {
+                        (t.ink_2, t.ink_1)
+                    };
+                    let fraction = (used.clamp(0., 100.) / 100.) as f32;
+                    col()
+                        .w_full()
+                        .gap(5.)
                         .child(
-                            text(usage_row.label.clone())
-                                .font(type_::SMALL)
-                                .color(t.ink_3)
-                                .w(88.)
-                                .min_w(88.)
-                                .truncate(),
+                            row()
+                                .w_full()
+                                .gap(6.)
+                                .items_center()
+                                .child(
+                                    text(format!("{}%", used.round()))
+                                        .font(type_::UI_MEDIUM.features("'tnum' 1"))
+                                        .color(ink),
+                                )
+                                .children(usage_row.resets_at.as_deref().map(|reset| {
+                                    text(reset_short(reset))
+                                        .font(type_::SMALL.features("'tnum' 1"))
+                                        .color(t.ink_3)
+                                        .min_w(0.)
+                                        .truncate()
+                                })),
                         )
                         .child(
                             row()
-                                .w(TRACK)
-                                .min_w(TRACK)
-                                .h(4.)
+                                .w_full()
+                                .h(3.)
                                 .radius(radius::FULL)
                                 .fill(t.overlay_pressed)
-                                .children((usage_row.used_percent > 0.).then(|| {
-                                    el().h(4.)
-                                        .w((TRACK * percent).max(3.))
+                                .children((used > 0.).then(|| {
+                                    el().h(3.)
+                                        .w_frac(fraction.max(0.02))
                                         .radius(radius::FULL)
                                         .fill(bar)
                                 })),
                         )
-                        .child(
-                            text(format!("{}%", usage_row.used_percent.round()))
-                                .font(type_::UI.features("'tnum' 1"))
-                                .color(ink)
-                                .w(40.)
-                                .min_w(40.)
-                                .align(rune::Align::End),
-                        )
-                        .children(usage_row.resets_at.as_deref().map(|reset| {
-                            text(reset_clock(reset))
-                                .font(type_::SMALL)
-                                .color(t.ink_3)
-                                .nowrap()
-                        })),
-                );
-            }
+                }
+            };
+            cells = cells.child(cell.w_frac(1. / USAGE_COLUMN_SLOTS).min_w(0.).pr(16.));
         }
+        out = out.child(line.child(cells));
     }
     if let Some(credits) = provider.credits {
         out = out.child(
-            row().items_center().gap(6.).pt(2.).child(
-                row()
-                    .px(7.)
-                    .py(2.)
-                    .gap(5.)
-                    .radius(radius::FULL)
-                    .fill(t.overlay_hover)
-                    .border(1., t.line_1)
-                    .child(
-                        text(message("side.remaining_credits_9c4e"))
-                            .font(type_::MICRO)
-                            .color(t.ink_3),
-                    )
-                    .child(
-                        text(format_credits(credits))
-                            .font(type_::MICRO.features("'tnum' 1"))
-                            .color(t.ink_2),
-                    ),
-            ),
+            text(format!(
+                "{} {}",
+                language::desktop("Credits", "Créditos"),
+                format_credits(credits)
+            ))
+            .font(type_::SMALL)
+            .color(t.ink_2),
         );
     }
     if let Some(reason) = &provider.unavailable {
@@ -2699,7 +2805,9 @@ fn usage_windows(source: &dyn ThreadSource, theme: Theme, instance: &str) -> El 
     out
 }
 
-fn reset_compact(iso: &str) -> String {
+/// A reset as a bare local clock, for a cell under a header that already
+/// says "resets": "14:30" today, "Thu 11:19" on a later day.
+fn reset_short(iso: &str) -> String {
     use jiff::{Timestamp, tz::TimeZone};
     let Ok(at) = iso.trim().parse::<Timestamp>() else {
         return String::new();
@@ -2710,21 +2818,4 @@ fn reset_compact(iso: &str) -> String {
     local
         .strftime(if today { "%H:%M" } else { "%a %H:%M" })
         .to_string()
-}
-
-/// A reset as the local clock: "resets 14:30" today, "resets Mon 09:00"
-/// on a later day.
-fn reset_clock(iso: &str) -> String {
-    use jiff::{Timestamp, tz::TimeZone};
-    let Ok(at) = iso.trim().parse::<Timestamp>() else {
-        return String::new();
-    };
-    let zone = TimeZone::system();
-    let local = at.to_zoned(zone.clone());
-    let today = Timestamp::now().to_zoned(zone).date() == local.date();
-    let clock = local.strftime(if today { "%H:%M" } else { "%a %H:%M" });
-    format!(
-        "{} {clock}",
-        language::tr(language::desktop("resets", "se renueva"))
-    )
 }

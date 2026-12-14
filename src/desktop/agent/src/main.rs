@@ -37,7 +37,7 @@ use moxen_ui::{
     icons,
     tokens::{self, type_},
 };
-use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, icon, row, text};
+use rune::{AppSpec, Cx, El, Key, KeyEvent, Titlebar, Tx, col, el, icon, row, text};
 use state::State;
 
 const SIDEBAR: f32 = 280.;
@@ -148,8 +148,9 @@ fn global_shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     // The rebindable shortcuts (`ui.key*`, shared with the TUI): what the
-    // settings table holds, else the defaults. Cmd+K always toggles the
-    // palette too, alongside `ui.keyPalette` (default Cmd/Ctrl+P).
+    // settings table holds, else the defaults. Cmd+K focuses the sidebar's
+    // search field (opening the sidebar when hidden); Cmd+P (default for
+    // `ui.keyPalette`) toggles the popup command palette.
     use moxen_agent_data::keys;
     let mac = cfg!(target_os = "macos");
     let pressed = |(setting, default): (&str, &str)| {
@@ -170,7 +171,20 @@ fn global_shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         )
     };
     let cmd_k = ev.mods.primary() && !ev.mods.shift && !ev.mods.alt && name == "k";
-    if cmd_k || pressed(keys::PALETTE) {
+    if cmd_k {
+        if s.palette.open {
+            s.palette.close();
+        }
+        let open = s.sidebar_open.unwrap_or(s.window_width >= SIDEBAR_MIN);
+        if !open {
+            s.sidebar_open = Some(true);
+        }
+        let len = s.sidebar_search.text.len();
+        s.sidebar_search.set_selection(0, len);
+        tx.focus_when_shown("sidebar-search", false);
+        return true;
+    }
+    if pressed(keys::PALETTE) {
         s.palette.toggle(s.open, s.source.server_mut());
         if s.palette.open {
             tx.focus_when_shown("palette-search", false);
@@ -276,6 +290,10 @@ fn escape(s: &mut State) -> bool {
         s.filter_open = false;
         return true;
     }
+    if !s.sidebar_search.text.is_empty() {
+        s.sidebar_search = rune::TextEdit::default();
+        return true;
+    }
     // The run view's own layers, and a plan's change request wherever its card
     // sits: the field closes, then a pane opened full screen folds back, then
     // the view returns to the parent thread. None of them stops a turn.
@@ -373,8 +391,35 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
             tx.wake_after(std::time::Duration::from_millis(250));
         }
     }
+    // Plan usage on the TUI's timer, and again as soon as the open thread's
+    // turn starts or ends; the composer's 5h and weekly gauges read it.
+    let running = s.thread.running();
+    if running != s.limits_running {
+        s.limits_running = running;
+        s.source.server_mut().expire_limits();
+    }
+    if s.source.server().limits_due() {
+        s.source.server_mut().read_limits();
+    }
+    tx.wake_after(moxen_agent_data::live::LIMITS_EVERY);
     streamed |= s.pickers.refresh(s.source.server());
+    // What the person picked in an open thread's composer goes to the thread.
+    if s.screen == state::Screen::Thread && s.thread.origin == thread::Origin::Source {
+        streamed |= s.pickers.push(s.source.server_mut());
+    }
     streamed |= s.sync_image_pills();
+    // Keep server-side thread content search in sync with the sidebar's
+    // search box whenever the command palette is not using `search_threads`.
+    if s.palette.open {
+        s.sidebar_search_dispatched.clear();
+    } else {
+        let query = s.sidebar_search.text.trim().to_string();
+        if query != s.sidebar_search_dispatched {
+            s.sidebar_search_dispatched = query.clone();
+            s.source.server_mut().search_threads(&query);
+            streamed = true;
+        }
+    }
     streamed |= s.poll_file_picker();
     streamed |= s.poll_pending_queued_edit(tx);
     if s.pending_picker.is_some() {
@@ -390,6 +435,36 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // The next attempt comes due on its own, with no input to wake the loop.
     if let Some(at) = s.reconnect_at {
         tx.wake_after(at.saturating_duration_since(now));
+    }
+    // Hold the startup loading screen until the catalog, settings, and initial
+    // project git state have arrived (with a bounded fallback so a slow reply
+    // never traps the window). If the live connection drops (e.g. server
+    // restart), re-arm the gate so reconnecting also opens whole.
+    if !s.source.server().preview() {
+        if live::trouble(s.source.as_ref()).is_some() {
+            s.startup_ready = false;
+            s.startup_live_at = None;
+        } else if !s.startup_ready {
+            let since = *s.startup_live_at.get_or_insert(now);
+            let elapsed = now.saturating_duration_since(since);
+            let catalog_done = !matches!(
+                s.source.server().catalog(),
+                moxen_agent_data::catalog::CatalogState::Loading
+            );
+            let settings_done = s.source.server().settings().is_some();
+            let project_git_done = s
+                .project
+                .and_then(|i| s.source.snapshot().projects.get(i))
+                .is_none_or(|p| p.id.is_empty() || p.is_git_repo.is_some())
+                || elapsed >= std::time::Duration::from_millis(1500);
+            let timed_out = elapsed >= std::time::Duration::from_secs(8);
+            if (catalog_done && settings_done && project_git_done) || timed_out {
+                s.startup_ready = true;
+                streamed = true;
+            } else {
+                tx.wake_after(std::time::Duration::from_millis(120));
+            }
+        }
     }
     // A still of a thread with none named: the source's first, as the server
     // lists it. The fixtures keep their own `--fixture` transcript.
@@ -447,6 +522,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // lock.
     s.source.server_mut().focus(id);
     let changed = follow(&mut s.thread, s.source.server(), id) || streamed;
+    if let Some(wait) = s.thread.next_elapsed_tick() {
+        tx.wake_after(wait);
+    }
     // Every image visible in the open thread (user uploads, Read-tool images,
     // and standalone reply images) is requested once each; the source deduplicates
     // requests it already holds.
@@ -1093,6 +1171,30 @@ fn initial() -> State {
         }];
         s.thread.relayout();
     }
+    // `--attach a.png,notes.txt`: files on the draft, for stills of the
+    // composer's pills and thumbnails.
+    if let Some(list) = state::arg_value("--attach") {
+        s.attach(list.split(',').map(std::path::PathBuf::from));
+    }
+    if screen.as_deref() == Some("loading") {
+        s.startup_ready = false;
+    }
+    if screen.as_deref() == Some("retry") {
+        let failed = moxen_agent_data::wire::WireError {
+            code: "CONNECTION_CLOSED".into(),
+            message: "The connection to the Moxen server closed.".into(),
+        };
+        s = State::over(Box::new(crate::live::Live::desktop(Err(failed))));
+    }
+    if screen.as_deref() == Some("filter") {
+        // The Threads funnel's menu, open under the funnel. The funnel's
+        // layout moves the anchor to where it really is on the first frame.
+        s.filter_open = true;
+        s.filter_anchor = [208., 102., 26., 26.];
+        if tab.as_deref() == Some("running") {
+            s.filter_status = Some(crate::state::StatusFilter::Running);
+        }
+    }
     if screen.as_deref() == Some("inspector") {
         // The panel belongs to an open thread. The stills of the agents
         // and background tabs read best on the thread that orchestrates
@@ -1102,7 +1204,16 @@ fn initial() -> State {
             .map(str::to_string)
             .or_else(|| s.source.snapshot().threads.first().map(|t| t.id.clone()));
         s.open_overlay_thread(wanted.as_deref());
-        inspector::open(&mut s, tab.as_deref().unwrap_or("tasks"));
+        if tab.as_deref() == Some("git-commit") {
+            inspector::open(&mut s, "git");
+            let id = s.inspector.thread;
+            let git = s.source.server().git(id);
+            if let Some(commit) = git.overview.as_ref().and_then(|o| o.commits.first()) {
+                s.source.server_mut().open_commit(id, &commit.sha);
+            }
+        } else {
+            inspector::open(&mut s, tab.as_deref().unwrap_or("tasks"));
+        }
         // The stills cannot click: open the first disclosure so the report
         // and output states render in the snapshot too.
         match s.inspector.tab {
@@ -1466,32 +1577,55 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(filters) = sidebar::filter_popover(s, theme) {
         root = root.child(filters);
     }
+    // Window-wide overlays sit beside the root, outside its instant
+    // entrances, so they open with the fade they close with (`layer`).
+    let mut layers: Vec<El> = Vec::new();
     if s.stats.open {
-        root = root.child(stats_view::popover(s, theme, w, h));
+        layers.push(layer("stats", w, h, stats_view::popover(s, theme, w, h)));
     }
     if s.settings.open {
-        root = root.child(settings::view(s, theme, w, h));
+        layers.push(layer("settings", w, h, settings::view(s, theme, w, h)));
     }
     if s.queue.open {
-        root = root.child(queue::view(s, theme, w, h));
+        layers.push(layer("queue", w, h, queue::view(s, theme, w, h)));
     }
     if s.experience.update_open {
-        root = root.child(experience_view::update::view(s, theme, w, h));
+        layers.push(layer(
+            "update",
+            w,
+            h,
+            experience_view::update::view(s, theme, w, h),
+        ));
     }
     if s.experience.changelog_open {
-        root = root.child(experience_view::changelog::view(s, theme, w, h));
+        layers.push(layer(
+            "changelog",
+            w,
+            h,
+            experience_view::changelog::view(s, theme, w, h),
+        ));
     }
     if s.experience.doctor_open {
-        root = root.child(experience_view::doctor::view(s, theme, w, h));
+        layers.push(layer(
+            "doctor",
+            w,
+            h,
+            experience_view::doctor::view(s, theme, w, h),
+        ));
     }
     if s.experience.servers_open {
-        root = root.child(experience_view::servers::view(s, theme, w, h));
+        layers.push(layer(
+            "servers",
+            w,
+            h,
+            experience_view::servers::view(s, theme, w, h),
+        ));
     }
     if s.palette.open {
-        root = root.child(s.palette.view(s, theme, w, h));
+        layers.push(layer("palette", w, h, s.palette.view(s, theme, w, h)));
     }
     if s.rename_thread.is_some() {
-        root = root.child(palette::rename_view(s, theme, w, h));
+        layers.push(layer("rename", w, h, palette::rename_view(s, theme, w, h)));
     }
     if let Some(modal) = thread::usage_limit::continue_modal_view(s, theme) {
         root = root.child(modal);
@@ -1505,61 +1639,114 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(toast) = notice_toast(s, theme, w) {
         root = root.child(toast);
     }
-    root
+    el().w_full().h_full().child(root).children(layers)
 }
 
-/// The window while its connection is not there: what it is doing, or what
-/// went wrong and the one thing that puts it right. Nothing else is drawn —
-/// a sidebar of rows the server has not sent would be invented — and the
-/// fixtures, whose connection is not a connection, answer `None` and never
-/// see this screen.
+/// A window-wide overlay (the palette, Settings, a dialog) as a layer of its
+/// own. The window's root mounts what it gains whole (`instant_entrances`),
+/// which every overlay inside it inherited: each closed with its fade but
+/// opened at once. The layer enters and leaves with Rune's fade, and what it
+/// holds keeps the window's rule, so a Settings page switched to still shows
+/// whole. The layer has to stay out of the root: the rule is inherited.
+fn layer(key: &str, w: f32, h: f32, overlay: El) -> El {
+    el().key(format!("{key}-layer"))
+        .absolute(0., 0.)
+        .size(w, h)
+        .child(
+            el().key(format!("{key}-layer-body"))
+                .size(w, h)
+                .instant_entrances()
+                .child(overlay),
+        )
+}
+
+/// The window while connecting or waiting for initial startup data (catalog,
+/// settings, workspace git state), or when the connection failed and offers a
+/// Retry. Fixtures start with `startup_ready = true` and no trouble, so they
+/// answer `None` unless `--screen loading` explicitly asks for this screen.
 fn connection(s: &State, theme: moxen_ui::Theme, width: f32, height: f32) -> Option<El> {
     use moxen_agent_data::model::Connection;
     let t = theme.palette();
-    let (title, detail, retry) = match live::trouble(s.source.as_ref())? {
-        Connection::Failed { message, .. } => (words::unreachable(), message, true),
-        Connection::Connecting | Connection::Starting => {
-            (words::connecting(), String::new(), false)
+    let (title, detail, retry, loading) = match live::trouble(s.source.as_ref()) {
+        Some(Connection::Failed { message, .. }) => (words::unreachable(), message, true, false),
+        Some(Connection::Connecting | Connection::Starting) => {
+            (words::connecting(), String::new(), false, true)
         }
-        Connection::Live => return None,
+        Some(Connection::Live) | None if !s.startup_ready => (
+            language::desktop("Loading workspace…", "Cargando espacio de trabajo…"),
+            String::new(),
+            false,
+            true,
+        ),
+        Some(Connection::Live) | None => return None,
     };
+    let brand_style = rune::TextStyle::new(18., 500.).lh(24.).tracking(-0.08);
     let mut body = col()
         .key("connection")
         .w(width)
         .h(height)
         .items_center()
         .justify_center()
-        .gap(10.)
+        .gap(14.)
         .fill(t.surface_canvas)
+        .window_drag()
         .child(
+            col()
+                .items_center()
+                .gap(10.)
+                .child(moxen_ui::brand::agent_mark(28., t.ink_1, t.accent))
+                .child(
+                    row()
+                        .gap(5.)
+                        .items_center()
+                        .child(moxen_ui::brand::wordmark(brand_style, t.ink_1))
+                        .child(text("Agent").font(brand_style).color(t.ink_3)),
+                ),
+        );
+    if loading {
+        body = body.child(
             row()
                 .gap(8.)
                 .items_center()
-                .child(icon(&icons::MARK, 18.).color(t.ink_2))
-                .child(text(title).font(type_::UI_MEDIUM).color(t.ink_1)),
+                .role("status")
+                .child(moxen_ui::controls::Status::Running.glyph(13., t))
+                .child(text(title).font(type_::SMALL).color(t.ink_3)),
         );
+    } else {
+        body = body.child(
+            row()
+                .gap(8.)
+                .items_center()
+                .role("status")
+                .child(moxen_ui::controls::Status::Failed.glyph(13., t))
+                .child(text(title).font(type_::SMALL).color(t.ink_2)),
+        );
+    }
     if !detail.is_empty() {
         body = body.child(
             text(&detail)
                 .font(type_::SMALL)
                 .color(t.ink_3)
                 .wrap()
-                .w(420.)
+                .align(rune::Align::Center)
+                .max_w(420.)
                 .role("status"),
         );
     }
     if retry {
         body = body.child(
             moxen_ui::controls::button(
-                row().h(30.).px(14.).items_center().gap(6.),
+                row().h(30.).px(16.).items_center().gap(6.),
                 "retry-connection",
                 words::retry(),
                 t,
             )
             .radius(moxen_ui::tokens::radius::FULL)
             .fill(t.overlay_hover)
+            .hover_fill(t.overlay_selected)
+            .border(1., t.line_1)
             .on_press(|s: &mut State| s.source.server_mut().retry())
-            .child(text(words::retry()).font(type_::UI_MEDIUM).color(t.ink_1)),
+            .child(text(words::retry()).font(type_::SMALL).color(t.ink_1)),
         );
     }
     Some(body)
@@ -1578,6 +1765,7 @@ fn ready(s: &State) -> bool {
     match live::trouble(s.source.as_ref()) {
         Some(Connection::Failed { .. }) => true,
         Some(_) => false,
+        None if !s.startup_ready => false,
         None if s.screen == state::Screen::Thread => s.open.is_some() && !s.thread.rows.is_empty(),
         None => true,
     }

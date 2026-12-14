@@ -51,8 +51,17 @@ fn arguments() -> Vec<String> {
 }
 
 fn still() -> bool {
-    arguments()
-        .iter()
-        .any(|arg| arg == "--screen" || arg == "--fixture" || arg == "--scene" || arg == "--snap")
-        || std::env::args().any(|arg| arg.starts_with("--tree"))
+    arguments().iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--screen"
+                | "--fixture"
+                | "--scene"
+                | "--snap"
+                | "--strip"
+                | "--script"
+                | "--video"
+                | "--out"
+        )
+    }) || std::env::args().any(|arg| arg.starts_with("--tree"))
 }

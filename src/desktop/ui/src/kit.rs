@@ -26,7 +26,7 @@ pub fn kit(theme: Theme) -> rune_kit::Kit {
     });
     let c = &mut k.c;
     c.page = t.surface_canvas;
-    c.bg_base = t.surface_raised;
+    c.bg_base = t.surface_sunk;
     c.bg_deep = t.surface_canvas;
     c.layer_01 = t.surface_panel;
     c.layer_02 = t.surface_sunk;
@@ -110,6 +110,15 @@ pub fn kit(theme: Theme) -> rune_kit::Kit {
 
 /// `overlay_hover` and friends are translucent overlays; over a surface they
 /// compose to one opaque colour.
+/// The kit a settings pop-up button builds with: the same kit, with the
+/// field trigger on the raised control surface rather than the sunk well a
+/// text field uses, so a choice reads as a button and a value as an input.
+pub fn select_kit(theme: Theme) -> rune_kit::Kit {
+    let mut k = kit(theme);
+    k.c.bg_base = theme.palette().surface_raised_2;
+    k
+}
+
 fn over(top: rune::Color, bottom: rune::Color) -> rune::Color {
     rune_kit::over(top, bottom)
 }

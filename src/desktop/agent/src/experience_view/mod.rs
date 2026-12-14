@@ -1,9 +1,6 @@
 //! The experience screens: the first-run guide, the update flow, the
-//! release notes, the doctor and the servers — each reading the data
-//! crate's experience, update, records, diagnosis and remote answers,
-//! never the live server.
-
-use moxen_agent_data::mock::MockSource;
+//! release notes, the doctor and the servers — all reading directly from
+//! the app's own `ThreadSource` (live server in desktop, fixtures in stills).
 
 use crate::State;
 
@@ -13,18 +10,9 @@ pub mod onboarding;
 pub mod servers;
 pub mod update;
 
-/// Everything the screens carry between frames. Each screen holds the
-/// desktop's own mock answer store, seeded the way that screen reads;
-/// the live server is never read.
+/// Everything the experience screens carry between frames.
+#[derive(Default)]
 pub struct Ui {
-    /// The guide's source: a first run, the onboarding not completed.
-    pub guide: MockSource,
-    /// The doctor's source: records that need attention, diagnosed.
-    pub doctor: MockSource,
-    /// The update modal's source: an update mid-flight.
-    pub update: MockSource,
-    /// The servers screen's source: remote access, devices and pairing.
-    pub servers: MockSource,
     /// Whether each screen stands open.
     pub onboarding_open: bool,
     pub update_open: bool,
@@ -44,38 +32,7 @@ pub struct Ui {
     pub notice: Option<String>,
 }
 
-impl Default for Ui {
-    fn default() -> Self {
-        let case = |name: &str| {
-            MockSource::with_experience(
-                MockSource::new(),
-                ["--mock-experience".to_string(), name.to_string()],
-            )
-        };
-        let mut doctor = case("problems");
-        moxen_agent_data::model::ThreadSource::read_diagnosis(&mut doctor);
-        Self {
-            guide: case("guide"),
-            doctor,
-            update: case("update"),
-            servers: MockSource::new(),
-            onboarding_open: false,
-            update_open: false,
-            changelog_open: false,
-            doctor_open: false,
-            servers_open: false,
-            step: 0,
-            project: None,
-            update_state: None,
-            pair_address: rune::TextEdit::default(),
-            pair_code: rune::TextEdit::default(),
-            notice: None,
-        }
-    }
-}
-
-/// Open the onboarding guide at a step (the snapshot run and whoever
-/// wires the welcome later).
+/// Open the onboarding guide at a step.
 pub fn open_onboarding(s: &mut State, step: Option<&str>) {
     s.experience.onboarding_open = true;
     s.experience.step = step
@@ -84,10 +41,11 @@ pub fn open_onboarding(s: &mut State, step: Option<&str>) {
         .min(onboarding::STEPS - 1);
 }
 
-/// Open the update modal, with the state the stills ask for.
+/// Open the update modal, asking the server for the latest check.
 pub fn open_update(s: &mut State, state: Option<&str>) {
     s.experience.update_open = true;
     s.experience.update_state = state.map(str::to_string);
+    s.source.server_mut().read_updates();
 }
 
 /// Open the release notes.
@@ -95,14 +53,16 @@ pub fn open_changelog(s: &mut State) {
     s.experience.changelog_open = true;
 }
 
-/// Open the doctor.
+/// Open the doctor, triggering a fresh diagnosis read from the server.
 pub fn open_doctor(s: &mut State) {
     s.experience.doctor_open = true;
+    s.source.server_mut().read_diagnosis();
 }
 
-/// Open the servers screen.
+/// Open the servers screen, reading live remote state from the server.
 pub fn open_servers(s: &mut State) {
     s.experience.servers_open = true;
+    s.source.server_mut().read_remote();
 }
 
 /// A step count in the guide's own words.

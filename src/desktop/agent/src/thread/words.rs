@@ -392,10 +392,6 @@ pub fn denied() -> &'static str {
     )
 }
 
-pub fn steer_and_queue() -> &'static str {
-    own("Enter steers · Tab queues", "Enter desvía · Tab encola")
-}
-
 pub fn context_share() -> &'static str {
     own("Context used", "Contexto usado")
 }

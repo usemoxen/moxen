@@ -681,6 +681,73 @@ fn render_badge_pill(badge: &UiBadge, t: Palette) -> El {
         .child(text(&badge.label).font(type_::MICRO).color(ink).nowrap())
 }
 
+enum ImageLoad {
+    Ready(RenderedPixels),
+    Loading,
+    Failed(String),
+}
+
+fn image_load_state(s: &State, img: &UiImage) -> ImageLoad {
+    let source = Picture::Reply {
+        thread: s.thread.source_id,
+        path: img.src.clone(),
+    };
+    match s.source.server().image(&source) {
+        None => ImageLoad::Loading,
+        Some(Err(why)) => ImageLoad::Failed(why),
+        Some(Ok(_)) => match processed_image_cached(s, img) {
+            Some(rendered) => ImageLoad::Ready(rendered),
+            None => ImageLoad::Failed(super::words::picture_unreadable().to_string()),
+        },
+    }
+}
+
+fn render_image_placeholder(
+    theme: Theme,
+    key: String,
+    message: &str,
+    retry_sources: Vec<Picture>,
+) -> El {
+    let t = theme.palette();
+    let mut box_row = row()
+        .w_full()
+        .min_h(64.)
+        .px(12.)
+        .py(10.)
+        .gap(10.)
+        .center()
+        .radius(radius::MD)
+        .fill(t.surface_raised)
+        .border(1., t.line_1)
+        .child(
+            text(message)
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .wrap()
+                .shrink(),
+        );
+    if !retry_sources.is_empty() {
+        let retry_label = language::desktop("Retry", "Reintentar");
+        box_row = box_row.child(
+            controls::button(
+                row().h(24.).px(10.).center().radius(radius::SM),
+                &key,
+                retry_label,
+                t,
+            )
+            .fill(t.overlay_hover)
+            .border(1., t.line_1)
+            .on_press(move |s: &mut State| {
+                for src in &retry_sources {
+                    s.source.server_mut().retry_image(src);
+                }
+            })
+            .child(text(retry_label).font(type_::SMALL).color(t.ink_2)),
+        );
+    }
+    box_row
+}
+
 fn render_image(ctx: &RenderCtx<'_>, img: &UiImage, pos: &str, width: f32) -> El {
     let t = ctx.theme.palette();
     let max_w = (width - 2.).max(80.);
@@ -692,8 +759,8 @@ fn render_image(ctx: &RenderCtx<'_>, img: &UiImage, pos: &str, width: f32) -> El
         .map(str::to_string)
         .unwrap_or_else(|| image_viewer::display_name(Path::new(&img.src)));
     let mut out = col().w_full().gap(4.);
-    match processed_image_cached(ctx.s, img) {
-        Some((_, pixels, orig_w, orig_h, _)) => {
+    match image_load_state(ctx.s, img) {
+        ImageLoad::Ready((_, pixels, orig_w, orig_h, _)) => {
             let scale = (max_w / orig_w.max(1) as f32)
                 .min(MAX_H / orig_h.max(1) as f32)
                 .min(1.);
@@ -723,21 +790,25 @@ fn render_image(ctx: &RenderCtx<'_>, img: &UiImage, pos: &str, width: f32) -> El
                 ),
             );
         }
-        None => {
-            out = out.child(
-                row()
-                    .w_full()
-                    .h(64.)
-                    .center()
-                    .radius(radius::MD)
-                    .fill(t.surface_raised)
-                    .border(1., t.line_1)
-                    .child(
-                        text(super::words::picture_loading())
-                            .font(type_::SMALL)
-                            .color(t.ink_3),
-                    ),
-            );
+        ImageLoad::Loading => {
+            out = out.child(render_image_placeholder(
+                ctx.theme,
+                format!("ui-image-retry-{}-{pos}", ctx.block_key),
+                super::words::picture_loading(),
+                Vec::new(),
+            ));
+        }
+        ImageLoad::Failed(why) => {
+            let retry_source = Picture::Reply {
+                thread: ctx.s.thread.source_id,
+                path: img.src.clone(),
+            };
+            out = out.child(render_image_placeholder(
+                ctx.theme,
+                format!("ui-image-retry-{}-{pos}", ctx.block_key),
+                &why,
+                vec![retry_source],
+            ));
         }
     }
     if let Some(caption) = &img.caption
@@ -956,20 +1027,27 @@ fn render_blend(
                 );
             out = out.child(wipe_box);
         } else {
-            out = out.child(
-                row()
-                    .w_full()
-                    .h(64.)
-                    .center()
-                    .radius(radius::MD)
-                    .fill(t.surface_raised)
-                    .border(1., t.line_1)
-                    .child(
-                        text(super::words::picture_loading())
-                            .font(type_::SMALL)
-                            .color(t.ink_3),
-                    ),
-            );
+            let mut failed_msg = None;
+            let mut retry_sources = Vec::new();
+            for side in [a, b] {
+                if let ImageLoad::Failed(why) = image_load_state(ctx.s, side) {
+                    if failed_msg.is_none() {
+                        failed_msg = Some(why);
+                    }
+                    retry_sources.push(Picture::Reply {
+                        thread: ctx.s.thread.source_id,
+                        path: side.src.clone(),
+                    });
+                }
+            }
+            out = out.child(render_image_placeholder(
+                ctx.theme,
+                format!("ui-blend-retry-{}-{pos}", ctx.block_key),
+                failed_msg
+                    .as_deref()
+                    .unwrap_or_else(|| super::words::picture_loading()),
+                retry_sources,
+            ));
         }
     } else {
         let rendered = match active {
@@ -1011,20 +1089,32 @@ fn render_blend(
                 ),
             );
         } else {
-            out = out.child(
-                row()
-                    .w_full()
-                    .h(64.)
-                    .center()
-                    .radius(radius::MD)
-                    .fill(t.surface_raised)
-                    .border(1., t.line_1)
-                    .child(
-                        text(super::words::picture_loading())
-                            .font(type_::SMALL)
-                            .color(t.ink_3),
-                    ),
-            );
+            let sides: Vec<&UiImage> = match active {
+                BlendView::A => vec![a],
+                BlendView::B => vec![b],
+                _ => vec![a, b],
+            };
+            let mut failed_msg = None;
+            let mut retry_sources = Vec::new();
+            for side in sides {
+                if let ImageLoad::Failed(why) = image_load_state(ctx.s, side) {
+                    if failed_msg.is_none() {
+                        failed_msg = Some(why);
+                    }
+                    retry_sources.push(Picture::Reply {
+                        thread: ctx.s.thread.source_id,
+                        path: side.src.clone(),
+                    });
+                }
+            }
+            out = out.child(render_image_placeholder(
+                ctx.theme,
+                format!("ui-blend-retry-{}-{pos}", ctx.block_key),
+                failed_msg
+                    .as_deref()
+                    .unwrap_or_else(|| super::words::picture_loading()),
+                retry_sources,
+            ));
         }
     }
     if let Some(caption) = caption

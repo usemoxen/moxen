@@ -77,7 +77,7 @@ import {
   type ProviderAccountSaveInput,
   type ProviderAccountSummary,
 } from "../core/types.js";
-import type { GitBranch, GitCommit, GitCommitDetail, GitOverview, GitWorktreeStatus } from "../core/git/history.js";
+import type { GitBranch, GitCommit, GitCommitDetail, GitOverview, GitWorktreeStatus, ProjectGit } from "../core/git/history.js";
 import type {
   ForgeCheckRun,
   ForgeChecks,
@@ -144,6 +144,7 @@ export type {
   GitCommitFile,
   GitOverview,
   GitWorktreeStatus,
+  ProjectGit,
 } from "../core/git/history.js";
 export type {
   ForgeCheckRun,
@@ -200,6 +201,7 @@ export type CommandBody =
       readonly modelSelection?: ModelSelection;
       readonly runtimeMode?: RuntimeMode;
       readonly interactionMode?: InteractionMode;
+      readonly envMode?: "local" | "worktree";
       readonly branch?: string | null;
     }
   | {
@@ -930,6 +932,8 @@ export type Query =
       readonly branch?: string;
       readonly limit?: number;
     }
+  /** Repository detection and branch list for a registered project (New Thread picker). */
+  | { readonly type: "project.git"; readonly projectId: string }
   | { readonly type: "git.commit.diff"; readonly threadId: string; readonly sha: string }
   /**
    * The running turn's live diff overlay, for a client on another machine
@@ -1070,6 +1074,7 @@ export interface QueryResults {
   "acp.registry.list": { readonly agents: readonly AcpRegistryPreset[]; readonly source: "network" | "cache" | "empty" };
   "app.update.check": UpdateCheck;
   "git.overview": GitOverview;
+  "project.git": ProjectGit;
   "workspace.git": { readonly stdout: string };
   "workspace.read": { readonly content: string };
   "attachment.read": { readonly mimeType: string; readonly dataUrl: string };
@@ -1402,6 +1407,7 @@ export function decodeCommand(value: unknown): Command {
         // Absent modes stay absent: the server fills them from config.
         ...optionalEnum(record, "runtimeMode", RUNTIME_MODES, type),
         ...(record.interactionMode !== undefined ? { interactionMode: requestedInteractionMode(record.interactionMode, type) } : {}),
+        ...optionalEnum(record, "envMode", ["local", "worktree"] as const, type),
         ...(typeof record.branch === "string" ? { branch: record.branch } : {}),
       };
     }
@@ -2297,6 +2303,8 @@ export function decodeQuery(value: unknown): Query {
         ...optionalString(record, "branch"),
         ...optionalNumber(record, "limit", type),
       };
+    case "project.git":
+      return { type, projectId: requireField(record.projectId, type, "projectId") };
     case "git.commit.diff":
       return { type, threadId: requireThreadId(record.threadId), sha: requireField(record.sha, type, "sha") };
     case "forge.detect":

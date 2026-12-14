@@ -4,6 +4,7 @@
 //! source, so a live window edits the server's table and a still edits the
 //! fixture's.
 
+pub mod defaults;
 pub mod editors;
 pub mod interface;
 pub mod labels;
@@ -74,6 +75,10 @@ impl Editor {
 pub struct Ui {
     pub open: bool,
     pub page: String,
+    /// The page the content's scroll belongs to: when the page changes the
+    /// next poll scrolls back to the top, so a new page never opens part way
+    /// down. Search sets it itself when it scrolls to a result.
+    pub scrolled_page: String,
     pub search: TextEdit,
     pub hit: Option<String>,
     flash_until: Option<std::time::Instant>,
@@ -114,6 +119,7 @@ impl Default for Ui {
         Self {
             open: false,
             page: "general".into(),
+            scrolled_page: "general|".into(),
             search: TextEdit::default(),
             hit: None,
             flash_until: None,
@@ -205,7 +211,18 @@ impl Ui {
         }
         if let Some(key) = self.resetting.pop() {
             self.drafts.remove(&key);
-            self.set(source, &key, "");
+            // The server clears a key only when it has no default; one with a
+            // default takes that default back (an empty value is refused as
+            // "must be true or false").
+            let default =
+                self.snapshot(source)
+                    .and_then(|arc| {
+                        (*arc).as_ref().ok().and_then(|snapshot| {
+                            snapshot.find(&key).map(|view| view.default.wire())
+                        })
+                    })
+                    .unwrap_or_default();
+            self.set(source, &key, &default);
             self.reset_pending = true;
         }
         true
@@ -345,13 +362,25 @@ impl Ui {
     }
 
     /// Open the window on a page, reading what that page needs.
+    /// What the content column is showing: the page, and the editor or
+    /// list opened on it. A change scrolls the column back to the top.
+    pub fn view_id(&self) -> String {
+        let sub = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.key().to_string())
+            .or_else(|| self.list.as_ref().map(|list| list.key.clone()))
+            .unwrap_or_default();
+        format!("{}|{sub}", self.page)
+    }
+
     pub fn open_page(&mut self, source: &mut dyn ThreadSource, page: &str) {
         // Memory and its manager are one page now; a link to the old one
         // lands on it.
-        let page = if page == "memory-manager" {
-            "memory"
-        } else {
-            page
+        let page = match page {
+            "memory-manager" => "memory",
+            RETIRED_CODEX => "provider:chatgpt",
+            page => page,
         };
         if self.page == "providers:add" && page != "providers:add" {
             self.abort_pending_wizard(source);
@@ -475,14 +504,16 @@ pub const CATEGORIES: [(&str, &[&str]); 5] = [
     ),
     (
         "Providers",
+        // Overview first, then the providers by name (see [`rank`]).
+        // Standalone Codex is retired from provider lists: its companion
+        // settings live on ChatGPT's page.
         &[
             "providers",
-            "provider:claude",
-            "provider:opencode",
-            "provider:codex",
             "provider:antigravity",
-            "provider:vibe",
             "provider:chatgpt",
+            "provider:claude",
+            "provider:vibe",
+            "provider:opencode",
         ],
     ),
     ("ACP", &["provider:acp"]),
@@ -494,7 +525,9 @@ pub const CATEGORIES: [(&str, &[&str]); 5] = [
 /// the TUI's own words for the pages the table has no section for.
 pub fn nav_label(section: &str) -> &str {
     match section {
+        "defaults" => language::desktop("New threads", "Hilos nuevos"),
         "sessions" => language::desktop("Sessions and usage", "Sesiones y uso"),
+        "git" => language::desktop("Version control", "Control de versiones"),
         "providers" => message("settings.providers.overview"),
         "theming" => language::desktop("Theming", "Temas"),
         _ => SETTING_SECTIONS
@@ -548,6 +581,9 @@ pub fn rail_sections(snapshot: Option<&Snapshot>) -> Vec<String> {
     };
     let mut sections: Vec<String> = vec!["providers".into(), "provider:acp".into()];
     for section in listed {
+        if section == RETIRED_CODEX {
+            continue;
+        }
         if !sections.contains(&section) {
             sections.push(section);
         }
@@ -566,30 +602,39 @@ pub fn rail_sections(snapshot: Option<&Snapshot>) -> Vec<String> {
     sections
 }
 
+/// Standalone Codex's section: off the rail, its companion rows shown on
+/// ChatGPT's page instead, and a link to it lands there.
+pub const RETIRED_CODEX: &str = "provider:codex";
+
 /// Where a page sits on the rail: its category, then its place in it. A page
 /// no category names trails the rest, in the table's own order, so a newer
 /// server's section still shows up.
-fn rank(section: &str) -> (usize, usize) {
-    for (at, (_, pages)) in CATEGORIES.iter().enumerate() {
+fn rank(section: &str) -> (usize, usize, String) {
+    for (at, (category, pages)) in CATEGORIES.iter().enumerate() {
         if let Some(page) = pages.iter().position(|page| *page == section) {
-            return (at, page);
+            // Providers read by name under the overview, whatever order a
+            // newer server lists them in.
+            if *category == "Providers" && section != "providers" {
+                return (at, 1, nav_label(section).to_lowercase());
+            }
+            return (at, page, String::new());
         }
     }
-    let kind = if section.starts_with("provider:") {
-        CATEGORIES
+    if section.starts_with("provider:") {
+        let providers = CATEGORIES
             .iter()
-            .position(|(category, _)| *category == "Providers")
-    } else {
-        Some(0)
-    };
+            .position(|(category, _)| *category == "Providers");
+        return (
+            providers.unwrap_or(CATEGORIES.len()),
+            1,
+            nav_label(section).to_lowercase(),
+        );
+    }
     let table = SETTING_SECTIONS
         .iter()
         .position(|(id, _)| *id == section)
         .unwrap_or(SETTING_SECTIONS.len());
-    (
-        kind.unwrap_or(CATEGORIES.len()),
-        SETTING_SECTIONS.len() + table,
-    )
+    (0, SETTING_SECTIONS.len() + table, String::new())
 }
 
 pub(crate) fn nav_icon(section: &str, t: Palette) -> El {
@@ -959,7 +1004,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
                 section
             }
         },
-        |v| v.label.as_str(),
+        |v| labels::desktop_label(v),
     );
     let parent = account.map(|a| {
         if lone {
@@ -1005,6 +1050,9 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         if ui.page == "providers" {
             actions.push(providers::add_header_button(theme));
         }
+        if ui.page == "git" {
+            actions.extend(vcs::header_actions(s, theme));
+        }
         if let Some(a) = account
             && let Some(plan) = &a.plan_type
         {
@@ -1031,7 +1079,7 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         .key("settings-page-inner")
         .w_full()
         .self_center()
-        .gap(12.)
+        .gap(16.)
         .px(28.)
         .pt(18.)
         .pb(40.);
@@ -1068,6 +1116,12 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     }
     if let Some((notice, error)) = &ui.notice {
         inner = inner.child(field::inline_notice("settings-notice", notice, *error, t));
+    }
+    // A model row's picker: the composer's own popover, writing to the row.
+    if s.pickers.target.is_some()
+        && let Some(menu) = s.pickers.menu(theme)
+    {
+        popups.push(menu);
     }
     page = page.child(
         col()

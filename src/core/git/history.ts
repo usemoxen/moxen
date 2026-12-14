@@ -299,6 +299,35 @@ export interface GitOverviewOptions {
   readonly autoFetch?: boolean;
 }
 
+export interface ProjectGit {
+  readonly isRepository: boolean;
+  readonly currentBranch: string | null;
+  readonly defaultBranch: string | null;
+  readonly branches: readonly GitBranch[];
+}
+
+/** Fast repository check and branch list for a project directory (no commit log). */
+export async function readProjectGit(cwd: string): Promise<ProjectGit> {
+  const root = await gitRoot(cwd);
+  if (root === null) {
+    return { isRepository: false, currentBranch: null, defaultBranch: null, branches: [] };
+  }
+  const [status, branches, remoteHead] = await Promise.all([
+    readStatus(cwd),
+    readBranches(cwd),
+    git(cwd, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]),
+  ]);
+  const fromRemote = remoteHead?.trim().replace(/^origin\//u, "") || null;
+  const local = (name: string) => branches.some((entry) => !entry.remote && entry.name === name);
+  const defaultBranch = fromRemote ?? (local("main") ? "main" : local("master") ? "master" : null);
+  return {
+    isRepository: true,
+    currentBranch: status?.branch ?? null,
+    defaultBranch,
+    branches,
+  };
+}
+
 /** One round trip for the panel: everything it draws on open. */
 export async function readOverview(cwd: string, options: GitOverviewOptions = {}): Promise<GitOverview> {
   const root = await gitRoot(cwd);

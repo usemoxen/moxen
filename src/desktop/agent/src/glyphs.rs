@@ -110,3 +110,11 @@ outline!(
     BRANCH,
     r#"<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-4 3-6 5"/>"#
 );
+outline!(
+    VIDEO,
+    r#"<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M10 9.5 15 12l-5 2.5z"/>"#
+);
+outline!(
+    AUDIO,
+    r#"<path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/>"#
+);

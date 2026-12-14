@@ -13,8 +13,6 @@ use rune::{El, col, el, icon, row, text};
 
 use crate::State;
 
-use super::render;
-
 /// A theme as the grid offers it: its id (None for Moxen's own), name,
 /// appearance and the palette it paints.
 struct Choice {
@@ -107,6 +105,8 @@ pub fn view(
     width: f32,
     popups: &mut Vec<El>,
 ) -> Vec<El> {
+    // The terminal's own theme is TUI-only (`pages::TUI_ONLY`).
+    let _ = (snapshot, popups);
     let t = theme.palette();
     let spanish = language::spanish();
     let matching = s.theme.is_none();
@@ -311,29 +311,6 @@ pub fn view(
         theme,
     ));
 
-    // -- The terminal app's own theme, a server setting.
-    if let Some(view) = snapshot.find("ui.theme").filter(|v| !v.hidden) {
-        let rows = render::setting_row_described(
-            s.source.server(),
-            &s.settings,
-            snapshot,
-            view,
-            Some(if spanish {
-                "Los colores de la app de terminal"
-            } else {
-                "The colours the terminal app draws in"
-            }),
-            theme,
-            width,
-            popups,
-        );
-        out.push(titled(
-            "Terminal",
-            None,
-            field::group("theming-terminal", None, None, rows, theme),
-            theme,
-        ));
-    }
     out
 }
 
@@ -349,45 +326,24 @@ fn card(s: &State, choice: &Choice, editing_light: bool, t: Palette) -> El {
     // The ring marks the slot being edited; the other slot's theme carries
     // a badge instead, as the mockup does.
     let chosen_here = chosen && choice.light == editing_light;
-    let badge = (chosen && !chosen_here).then(|| {
+    // The other slot's theme says so in its caption, beside its name, so
+    // nothing is drawn over the miniature.
+    let in_use = (chosen && !chosen_here).then(|| {
         let spanish = language::spanish();
-        row()
-            .absolute(8., 52.)
-            .items_center()
-            .gap(4.)
-            .px(6.)
-            .py(2.)
-            .radius(radius::SM)
-            .fill(t.surface_float)
-            .border_sides([1., 1., 1., 1.], t.line_2)
-            .child(
-                icon(
-                    if choice.light {
-                        &icons::SUN
-                    } else {
-                        &icons::MOON
-                    },
-                    10.,
-                )
-                .color(t.ink_2),
-            )
-            .child(
-                text(match (choice.light, spanish) {
-                    (true, false) => "Used while light",
-                    (false, false) => "Used while dark",
-                    (true, true) => "En uso en claro",
-                    (false, true) => "En uso en oscuro",
-                })
-                .font(type_::MICRO)
-                .color(t.ink_1),
-            )
+        text(match (choice.light, spanish) {
+            (true, false) => "Used while light",
+            (false, false) => "Used while dark",
+            (true, true) => "En uso en claro",
+            (false, true) => "En uso en oscuro",
+        })
+        .font(type_::SMALL)
+        .color(t.ink_3)
     });
     let line = |w: f32, color| el().h(3.).w(w).radius(2.).fill(color);
     let mini = row()
         .w_full()
         .h(84.)
         .fill(p.surface_canvas)
-        .children(badge)
         .child(
             col()
                 .w(26.)
@@ -470,6 +426,7 @@ fn card(s: &State, choice: &Choice, editing_light: bool, t: Palette) -> El {
                     .px(12.)
                     .py(9.)
                     .fill(t.surface_raised)
+                    .gap(8.)
                     .child(
                         text(choice.label)
                             .font(type_::UI_MEDIUM)
@@ -478,6 +435,7 @@ fn card(s: &State, choice: &Choice, editing_light: bool, t: Palette) -> El {
                             .min_w(0.)
                             .truncate(),
                     )
+                    .children(in_use)
                     .child(
                         el().size(14., 14.)
                             .center()

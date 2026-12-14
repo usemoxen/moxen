@@ -72,6 +72,184 @@ pub fn applies(when: &str) -> String {
     }
 }
 
+/// A row's description: concise one-line desktop copy for known settings
+/// (keeping long CLI/TUI explanations in the CLI and docs), falling back to
+/// the server table's own description for any newer setting.
+/// The desktop's own name for a setting where the table's reads against
+/// its control: the built-in tools list is switches that are on while a tool
+/// is available, so it is not "… off" here.
+pub fn desktop_label(view: &SettingView) -> &str {
+    if view.key.ends_with(".disabledNativeTools") {
+        return language::desktop("Built-in tools", "Herramientas integradas");
+    }
+    &view.label
+}
+
+pub fn desktop_description(view: &SettingView) -> String {
+    let exact: Option<(&str, &str)> = match view.key.as_str() {
+        "projectPolicy" => Some((
+            "What happens when a prompt targets an unregistered folder",
+            "Qué ocurre cuando un mensaje apunta a una carpeta sin registrar",
+        )),
+        "workspaceMode" => Some((
+            "Whether a project root is its Git repository or the folder itself",
+            "Si la raíz del proyecto es el repositorio Git o la propia carpeta",
+        )),
+        "ui.checkUpdates" | "updates.checkLatest" => Some((
+            "Check for newer Moxen and provider releases when opening Settings",
+            "Comprobar nuevas versiones de Moxen y proveedores al abrir Ajustes",
+        )),
+        "remote.enabled" => Some((
+            "Reach this machine's server from another device",
+            "Acceder al servidor de este equipo desde otro dispositivo",
+        )),
+        "provider" => Some((
+            "Default provider when a project doesn't specify one",
+            "Proveedor por defecto cuando un proyecto no indica otro",
+        )),
+        "model" => Some((
+            "Starting model for new threads on the selected provider",
+            "Modelo inicial para hilos nuevos en el proveedor elegido",
+        )),
+        "thinkingEffort" => Some((
+            "Default reasoning effort for models that support it",
+            "Esfuerzo de razonamiento por defecto en los modelos compatibles",
+        )),
+        "runtimeMode" => Some((
+            "How much a new thread may do without asking",
+            "Cuánto puede hacer un hilo nuevo sin pedir permiso",
+        )),
+        "interactionMode" => Some((
+            "Starting workflow mode for new threads",
+            "Modo de trabajo inicial para hilos nuevos",
+        )),
+        "threadEnvMode" => Some((
+            "Where new project threads start by default",
+            "Dónde empiezan por defecto los hilos nuevos de un proyecto",
+        )),
+        "instructions" => Some((
+            "Added to every session's system prompt, before provider and project rules",
+            "Se añade al prompt de sistema antes de las reglas de proveedor y proyecto",
+        )),
+        "memory" => Some((
+            "Agents keep what they learn across sessions, for every provider. Off, memories can be read but not changed.",
+            "Los agentes guardan lo que aprenden entre sesiones, con cualquier proveedor. Desactivada, se pueden leer pero no cambiar.",
+        )),
+        "memoryEmbeddings" => Some((
+            "Find memories by meaning with a local model of about 207 MB",
+            "Buscar memorias por su significado con un modelo local de unos 207 MB",
+        )),
+        "memoryEmbeddingLoading" => Some((
+            "Keeping it loaded makes searches faster and uses more memory",
+            "Mantenerlo cargado acelera las búsquedas y usa más memoria",
+        )),
+        "remote.interfaces" => Some((
+            "The local network, Tailscale, or both. Never every address at once.",
+            "La red local, Tailscale o ambas. Nunca todas las direcciones a la vez.",
+        )),
+        "memory.enabled" => Some((
+            "Keep shared project and global memories across threads",
+            "Guardar memorias compartidas de proyecto y globales entre hilos",
+        )),
+        "memory.semanticSearch" => Some((
+            "Index memories locally for meaning and paraphrase search",
+            "Indexar memorias en local para búsqueda semántica",
+        )),
+        "forge.ghPath" => Some((
+            "Path to the GitHub CLI (leave blank to use PATH)",
+            "Ruta a la CLI de GitHub (vacío para usar el PATH)",
+        )),
+        "forge.glabPath" => Some((
+            "Path to the GitLab CLI (leave blank to use PATH)",
+            "Ruta a la CLI de GitLab (vacío para usar el PATH)",
+        )),
+        "harness.maxConcurrency" | "harness.concurrency" | "providers.harness.slots" => Some((
+            "Maximum concurrent requests per model server unless overridden",
+            "Máximo de peticiones simultáneas por servidor salvo ajuste propio",
+        )),
+        "harness.keepRecentTokens" | "providers.harness.keepRecentTokens" => Some((
+            "Recent conversation tokens kept verbatim when summarizing",
+            "Tokens recientes conservados tal cual al resumir",
+        )),
+        "harness.modelPrices" | "modelPrices" => Some((
+            "Custom per-million-token USD rates; overrides shipped pricing",
+            "Tarifas propias por millón de tokens en USD; prevalecen sobre las incluidas",
+        )),
+        _ => None,
+    };
+    if let Some((en, es)) = exact {
+        return language::desktop(en, es).to_string();
+    }
+    let suffix = view.key.rsplit('.').next().unwrap_or(&view.key);
+    let by_suffix: Option<(&str, &str)> = match suffix {
+        "executable" | "binary" | "binaryPath" | "command" if view.key.contains('.') => Some((
+            "Executable path or command resolved from PATH",
+            "Ruta del ejecutable o comando desde el PATH",
+        )),
+        "handoff" if view.key != "longThreads.handoff" => Some((
+            "What happens when a thread passes its hand-off threshold",
+            "Qué ocurre cuando un hilo supera el umbral de traspaso",
+        )),
+        "handoffAt" if view.key != "longThreads.handoffAt" => Some((
+            "Context share or token count where hand-off triggers",
+            "Parte del contexto o tokens para activar el traspaso",
+        )),
+        "compaction" if view.key != "longThreads.compaction" => Some((
+            "Who compacts threads on this provider as context fills",
+            "Quién compacta los hilos de este proveedor al llenarse el contexto",
+        )),
+        "compactAt" if view.key != "longThreads.compactAt" => Some((
+            "Context share or token count where Moxen compacts",
+            "Parte del contexto o tokens donde compacta Moxen",
+        )),
+        "handoffModels" | "modelOverrides" | "autoHandoffModels" => Some((
+            "Per-model hand-off and compaction overrides",
+            "Ajustes de traspaso y compactación por modelo",
+        )),
+        "mcpExclude" | "mcpServers" if view.key != "mcpServers" => Some((
+            "Which MCP servers threads on this provider can use",
+            "Qué servidores MCP pueden usar los hilos de este proveedor",
+        )),
+        "disabledTools" | "nativeTools" => Some((
+            "Built-in provider tools to switch off",
+            "Herramientas nativas del proveedor que desactivar",
+        )),
+        "webOrder" | "webSearchOrder" => Some((
+            "Priority order for web search and fetch tools",
+            "Orden de prioridad para herramientas de búsqueda y lectura web",
+        )),
+        "memory" if view.key.contains('.') => Some((
+            "Allow threads on this provider to use Moxen's shared memory",
+            "Permitir que los hilos de este proveedor usen la memoria compartida",
+        )),
+        "instructions" if view.key.contains('.') => Some((
+            "Extra system instructions appended for this provider",
+            "Instrucciones extra de sistema para este proveedor",
+        )),
+        "model" if view.key.contains('.') => Some((
+            "Default model for new threads on this provider",
+            "Modelo por defecto para hilos nuevos en este proveedor",
+        )),
+        "thinkingEffort" | "effort" if view.key.contains('.') => Some((
+            "Default reasoning effort on this provider",
+            "Esfuerzo de razonamiento por defecto en este proveedor",
+        )),
+        "runtimeMode" if view.key.contains('.') => Some((
+            "Permission mode for new threads on this provider",
+            "Modo de permisos para hilos nuevos en este proveedor",
+        )),
+        "modelPrices" | "modelInputPrices" => Some((
+            "Custom per-million-token USD rates; overrides shipped pricing",
+            "Tarifas propias por millón de tokens en USD; prevalecen sobre las incluidas",
+        )),
+        _ => None,
+    };
+    if let Some((en, es)) = by_suffix {
+        return language::desktop(en, es).to_string();
+    }
+    description(view)
+}
+
 /// A row's description: what the setting does, when a change applies, and what
 /// the server says is in force right now.
 pub fn description(view: &SettingView) -> String {

@@ -17,6 +17,7 @@ pub const NAMES: &[&str] = &[
 ];
 
 /// One usage window as the composer's status bar shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meter {
     /// `5h`, `wk`, `mo`, etc.
     pub key: std::borrow::Cow<'static, str>,

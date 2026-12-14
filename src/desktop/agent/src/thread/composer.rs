@@ -17,21 +17,20 @@ use crate::state::State;
 use super::{Origin, words};
 
 /// The composer: the same chips, field and bar the new-thread screen has,
-/// with Stop beside Send while a turn runs. The draft's files ride above the
+/// with Stop beside Send while a turn runs. The draft's images ride above the
 /// bar, and anything the composer has to say — a file it could not read, a
 /// dialog that would not open — says it under the card, where the new-thread
 /// screen says the same.
 pub fn composer(s: &State, theme: Theme, column: f32, narrow: bool) -> El {
-    let files = (!s.attachments.is_empty())
-        .then(|| crate::attachments_ui::strip(&s.attachments, &s.image_pills, theme));
+    let files = crate::attachments_ui::strip(&s.attachments, &s.image_pills, theme);
     let card = if narrow {
         s.pickers
             .narrow_thread_composer(theme, s.thread.running(), files)
-            .w(column)
+            .w_full()
     } else {
         s.pickers
             .thread_composer(theme, s.thread.running(), files)
-            .w(column)
+            .w_full()
     };
     let usage_banner = (s.thread.origin == Origin::Source)
         .then(|| s.source.server().usage_limit(s.thread.source_id))
@@ -40,7 +39,7 @@ pub fn composer(s: &State, theme: Theme, column: f32, narrow: bool) -> El {
     let queued = (s.thread.origin == Origin::Source)
         .then(|| s.source.server().queued(s.thread.source_id))
         .filter(|list| !list.is_empty());
-    let mut stack = col().w(column).gap(6.);
+    let mut stack = col().w_full().max_w(column).gap(6.);
     if let Some(banner) = usage_banner {
         stack = stack.child(banner);
     }
@@ -319,21 +318,8 @@ pub fn status(s: &State, theme: Theme, column: f32) -> El {
                 .color(t.state_wait_ink),
         );
     }
-    let running = s.thread.running();
-    if running {
-        let hint = words::steer_and_queue();
-        let sep = if s.thread.fixture.branch.is_empty() && uncommitted == 0 {
-            ""
-        } else {
-            "· "
-        };
-        branch = branch.child(
-            text(format!("{sep}{hint}"))
-                .font(type_::SMALL)
-                .color(t.ink_3),
-        );
-    }
-    let checkout = !s.thread.fixture.branch.is_empty() || uncommitted > 0 || running;
+    // The keys live in the Send and Queue tooltips, not on this line.
+    let checkout = !s.thread.fixture.branch.is_empty() || uncommitted > 0;
     let has_context = fixture.context_size > 0 || fixture.context_used > 0;
     let context_block = has_context.then(|| {
         let mut ctx = row()
@@ -369,7 +355,8 @@ pub fn status(s: &State, theme: Theme, column: f32) -> El {
     });
     row()
         .key("thread-status")
-        .w(column)
+        .w_full()
+        .max_w(column)
         .h(28.)
         .pt(6.)
         .px(4.)

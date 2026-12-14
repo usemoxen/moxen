@@ -40,14 +40,6 @@ pub enum Scope {
 }
 
 impl Scope {
-    /// The scope a research mode id and this setting make on the wire.
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Single => "research",
-            Self::Multiple => "research-multiple",
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Single => words::own("Single", "Simple"),
@@ -63,6 +55,10 @@ impl Scope {
         }
     }
 }
+
+/// The model picker's provider rail: wide enough for "Antigravity (Default)"
+/// and "Amazon AWS Bedrock" without cutting them short.
+const RAIL_W: f32 = 196.;
 
 /// Which picker is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +78,22 @@ impl Kind {
             _ => Self::Model,
         }
     }
+}
+
+/// A settings row the model picker writes to instead of the composer: the
+/// keys its picks land in, which providers it offers, and the row it hangs
+/// from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingTarget {
+    pub model_key: String,
+    pub effort_key: Option<String>,
+    /// Where the chosen provider's instance is written, when the row picks
+    /// the provider too (New threads, Prompt improver).
+    pub provider_key: Option<String>,
+    /// The provider drivers it offers; empty offers every one.
+    pub kinds: Vec<String>,
+    /// The key of the control the popover anchors to.
+    pub anchor: String,
 }
 
 /// The composer's choices and which picker is open.
@@ -110,6 +122,10 @@ pub struct Pickers {
     /// model, effort and permissions stand in the chips, and a new draft's
     /// defaults only for a thread that is not there yet (`LOCAL-079`).
     follows: Option<Followed>,
+    /// A settings row the open model picker serves, and the composer's own
+    /// selection, put aside until it closes.
+    pub target: Option<SettingTarget>,
+    stash: Option<Selection>,
 }
 
 /// An open thread's own composer values, as the source last reported them.
@@ -146,6 +162,8 @@ impl Pickers {
             approval_pending: false,
             notice: None,
             follows: None,
+            target: None,
+            stash: None,
         }
     }
 
@@ -211,6 +229,63 @@ impl Pickers {
             },
         });
         self.follow(source);
+    }
+
+    /// Sends the open thread's composer choices to its source when the
+    /// person changed them here: a mode or permission picked, a model or an
+    /// effort chosen. They stood in the chips but never reached the server,
+    /// so the thread ran on as before (the TUI sends them at once). A value
+    /// not yet read from the thread is never sent over it, and a model
+    /// picker serving a Settings row writes there instead. Says whether it
+    /// sent anything.
+    pub fn push(&mut self, source: &mut dyn ThreadSource) -> bool {
+        if self.target.is_some() || self.stash.is_some() {
+            return false;
+        }
+        let runtime = self.permission_id();
+        let interaction = self.mode_id();
+        let selection = self.selection.clone();
+        let Some(follows) = &mut self.follows else {
+            return false;
+        };
+        let mut sent = false;
+        let known = !follows.runtime.is_empty() && !follows.interaction.is_empty();
+        // Review is a one-off per-turn mode, never persisted on the thread via
+        // `thread.interaction-mode.set` (which only accepts sticky modes).
+        let sticky_interaction = if interaction == "review" {
+            follows.interaction.as_str()
+        } else {
+            interaction
+        };
+        if known && (follows.runtime != runtime || follows.interaction != sticky_interaction) {
+            source.set_modes(follows.thread, runtime, sticky_interaction);
+            follows.runtime = runtime.to_string();
+            follows.interaction = sticky_interaction.to_string();
+            sent = true;
+        }
+        if !follows.selection.model.is_empty()
+            && !selection.model.is_empty()
+            && follows.selection != selection
+        {
+            source.set_model(follows.thread, selection.clone());
+            follows.selection = selection;
+            sent = true;
+        }
+        sent
+    }
+
+    /// Restores the mode chip to the open thread's sticky mode after a one-off
+    /// turn mode (such as `review`) is sent.
+    pub fn reset_one_off_mode(&mut self) {
+        let Some(follows) = &self.follows else {
+            return;
+        };
+        if let Some(at) = INTERACTION_MODES
+            .iter()
+            .position(|(id, _)| *id == follows.interaction)
+        {
+            self.mode = at;
+        }
     }
 
     /// Takes the open thread's values again, when the source reports them
@@ -329,6 +404,31 @@ impl Pickers {
 
     pub fn close(&mut self) {
         self.open = None;
+        if let Some(selection) = self.stash.take() {
+            self.selection = selection;
+        }
+        self.target = None;
+    }
+
+    /// Opens the model picker for a settings row: it shows and edits
+    /// `selection` (the row's provider, model and effort), and gives the
+    /// composer its own back when it closes.
+    pub fn open_for_setting(&mut self, target: SettingTarget, selection: Selection) {
+        self.close();
+        self.stash = Some(std::mem::replace(&mut self.selection, selection));
+        self.target = Some(target);
+        self.open(Kind::Model);
+    }
+
+    /// The catalog's providers the open picker offers.
+    fn offered(&self) -> Vec<&Provider> {
+        let kinds = self.target.as_ref().map(|target| &target.kinds);
+        self.catalog
+            .offerable()
+            .filter(|provider| {
+                kinds.is_none_or(|kinds| kinds.is_empty() || kinds.contains(&provider.driver))
+            })
+            .collect()
     }
 
     /// Puts a draft in the field with the caret at its end, for the snapshot
@@ -486,8 +586,8 @@ impl Pickers {
         // The prototype's picker reads the providers alphabetically, which
         // also keeps the group a window clamps short of from being the one
         // that carries a sign-in hint.
-        let mut providers: Vec<&Provider> = self.catalog.offerable().collect();
-        providers.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut providers: Vec<&Provider> = self.offered();
+        providers.sort_by_key(|provider| provider.name.to_lowercase());
         let show_rail = providers.len() > 1;
         let selected_provider = self
             .model_provider
@@ -495,9 +595,15 @@ impl Pickers {
             .filter(|id| providers.iter().any(|p| p.instance == *id));
 
         let mut menu = Menu::new("model-picker", words::model_title())
-            .width(if show_rail { 548. } else { 384. })
-            .fixed_height(376.)
-            .anchor(MODEL_CHIP, Side::Top, Align::Start, 8.)
+            .width(if show_rail { 600. } else { 384. })
+            .fixed_height(376.);
+        // From a settings row it hangs below the row's control; from the
+        // composer, above its chip.
+        menu = match &self.target {
+            Some(target) => menu.anchor(target.anchor.clone(), Side::Bottom, Align::End, 6.),
+            None => menu.anchor(MODEL_CHIP, Side::Top, Align::Start, 8.),
+        };
+        let mut menu = menu
             .search(
                 &self.query,
                 |state: &mut State| &mut state.pickers.query,
@@ -643,9 +749,9 @@ impl Pickers {
             }
             let rail = col()
                 .key("model-picker-rail")
-                .w(158.)
-                .min_w(158.)
-                .max_w(158.)
+                .w(RAIL_W)
+                .min_w(RAIL_W)
+                .max_w(RAIL_W)
                 .min_h(0.)
                 .border_sides([0., 1., 0., 0.], t.line_1)
                 .scroll(rune::ScrollSpec::default())
@@ -740,6 +846,36 @@ impl Pickers {
         }
         let current = self.current_effort();
         let title = words::effort_title();
+        // A model with many efforts (GPT-6.3 Astra has seven, up to
+        // Persistent) ran past the picker's edge. The segments keep their
+        // room when they fit beside the title, share the width more tightly
+        // when they do not, and move under the title when even that is too
+        // wide; past that they wrap rather than overflow.
+        let menu_w = if align_rail { 600. } else { 384. };
+        let title_w = rune::text::advance(&title, type_::SMALL) + 8.;
+        let beside = if align_rail {
+            menu_w - 16. - (RAIL_W - 8.) - 8.
+        } else {
+            menu_w - 16. - title_w
+        };
+        let under = menu_w - 16.;
+        let natural = |pad: f32| {
+            levels
+                .iter()
+                .map(|(_, label)| rune::text::advance(label, type_::UI_MEDIUM) + 2. * pad + 2.)
+                .sum::<f32>()
+                + 2. * (levels.len() as f32 - 1.)
+                + 6.
+        };
+        let (pad, stacked) = if natural(9.) <= beside {
+            (9., false)
+        } else if natural(5.) <= beside || align_rail {
+            (5., false)
+        } else {
+            (5., true)
+        };
+        let room = if stacked { under } else { beside };
+        let tight = pad < 9.;
         let mut pills = row()
             .items_center()
             .gap(2.)
@@ -747,6 +883,9 @@ impl Pickers {
             .radius(radius::MD)
             .fill(t.overlay_hover)
             .border(1., t.line_1);
+        if tight {
+            pills = pills.w(room).max_w(room).flex_wrap();
+        }
         for (id, label) in &levels {
             let active = current.as_deref() == Some(id.as_str());
             let value = id.clone();
@@ -760,52 +899,59 @@ impl Pickers {
                 },
                 id
             );
-            let mut btn = moxen_ui::controls::button(
-                row().h(24.).px(9.).items_center().justify_center(),
-                &key,
-                label,
-                t,
-            )
-            .radius(radius::SM)
-            .checked(active)
-            .fill(if active {
-                t.surface_raised
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover_fill(if active {
-                t.surface_raised
-            } else {
-                t.overlay_pressed
-            })
-            .border(1., if active { t.line_2 } else { Color::TRANSPARENT })
-            .child(
-                text(label.clone())
-                    .font(if active {
-                        type_::UI_MEDIUM
-                    } else {
-                        type_::SMALL
-                    })
-                    .color(if active { t.ink_1 } else { t.ink_2 })
-                    .nowrap(),
-            );
+            let segment = row().h(24.).px(pad).items_center().justify_center();
+            let segment = if tight { segment.grow(1.) } else { segment };
+            let mut btn = moxen_ui::controls::button(segment, &key, label, t)
+                .radius(radius::SM)
+                .checked(active)
+                .fill(if active {
+                    t.surface_raised
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(if active {
+                    t.surface_raised
+                } else {
+                    t.overlay_pressed
+                })
+                .border(1., if active { t.line_2 } else { Color::TRANSPARENT })
+                .child(
+                    text(label.clone())
+                        .font(if active {
+                            type_::UI_MEDIUM
+                        } else {
+                            type_::SMALL
+                        })
+                        .color(if active { t.ink_1 } else { t.ink_2 })
+                        .nowrap(),
+                );
             btn = if close_on_pick {
                 btn.on_press(move |state: &mut State| state.pickers.choose_effort(&knob, &value))
             } else {
-                btn.on_press(move |state: &mut State| state.pickers.set_effort(&knob, &value))
+                btn.on_press(move |state: &mut State| state.pick_effort(&knob, &value))
             };
             pills = pills.child(btn);
         }
+        if stacked {
+            return Some(
+                col()
+                    .key("effort-footer")
+                    .w_full()
+                    .gap(6.)
+                    .child(text(&title).font(type_::SMALL).color(t.ink_3))
+                    .child(pills),
+            );
+        }
         let mut bar = row().key("effort-footer").w_full().items_center().gap(8.);
         if align_rail {
-            // Left rail is 158pt wide; panel footer has 8pt left padding, so a
-            // 150pt label slot lines the segmented control up flush with the
-            // right model list column (zero overhang past the rail divider).
+            // The panel footer has 8pt left padding, so a slot 8pt short of
+            // the rail lines the segmented control up flush with the model
+            // list column (zero overhang past the rail divider).
             bar = bar
                 .child(
                     row()
-                        .w(150.)
-                        .min_w(150.)
+                        .w(RAIL_W - 8.)
+                        .min_w(RAIL_W - 8.)
                         .items_center()
                         .child(text(&title).font(type_::SMALL).color(t.ink_3)),
                 )
@@ -1133,24 +1279,41 @@ impl Pickers {
                 .help(words::external_editor_note()),
             )
             .child(el().size(1., 14.).mx(4.).fill(t.line_2));
-        let bar = if running {
-            bar.child(
-                moxen_ui::controls::icon_button(
-                    "stop",
-                    crate::thread::words::stop(),
-                    &crate::glyphs::STOP,
-                    t,
-                    true,
-                )
-                .radius(radius::FULL)
-                .fill(t.state_fail_soft)
-                .hover_fill(t.state_fail_soft)
-                .on_press(|state: &mut State| state.stop_thread()),
+        // One round button, two jobs: while a turn runs with nothing typed
+        // it stops the agent; once there is a message it sends it (steering
+        // the turn), and a quiet Stop waits beside it.
+        let stop = |primary: bool| {
+            let button = moxen_ui::controls::button(
+                row().size(30., 30.).center(),
+                "stop",
+                crate::thread::words::stop(),
+                t,
             )
-            .child(send.help(moxen_agent_data::language::desktop(
-                "Steer (Enter) · Queue (Tab)",
-                "Desviar (Enter) · Encolar (Tab)",
-            )))
+            .radius(radius::FULL)
+            .help(crate::thread::words::stop())
+            .on_press(|state: &mut State| state.stop_thread());
+            if primary {
+                button
+                    .fill(t.surface_inverse)
+                    .hover_fill(t.surface_inverse)
+                    .press_fill(t.surface_inverse)
+                    .child(icon(&crate::glyphs::STOP, 12.).color(t.ink_inverse))
+            } else {
+                button
+                    .fill(Color::TRANSPARENT)
+                    .border(1., t.line_2)
+                    .child(icon(&crate::glyphs::STOP, 11.).color(t.ink_2))
+            }
+        };
+        let bar = if running && can_send {
+            bar.child(stop(false)).child(el().w(4.)).child(send.help(
+                moxen_agent_data::language::desktop(
+                    "Steer (Enter) · Queue (Tab)",
+                    "Desviar (Enter) · Encolar (Tab)",
+                ),
+            ))
+        } else if running {
+            bar.child(stop(true))
         } else {
             bar.child(send)
         };
@@ -1182,15 +1345,13 @@ impl Pickers {
 
     fn header(&self, theme: Theme, narrow: bool) -> El {
         let t = theme.palette();
-        let sep = || text("·").font(type_::UI).color(t.ink_3);
         let mut head = row()
             .w_full()
             .items_center()
-            .gap(2.)
+            .gap(4.)
             .px(6.)
             .pt(6.)
             .child(self.mode_chip(t))
-            .child(sep())
             .child(self.model_chip(t))
             .child(el().grow(1.));
         if !narrow {
@@ -1265,7 +1426,7 @@ impl Pickers {
                 .color(model_ink),
         );
         if !effort.is_empty() {
-            btn = btn.child(text(effort).font(type_::SMALL).color(t.effort));
+            btn = btn.child(text(effort).font(type_::UI).color(t.effort));
         }
         btn.child(icon(&icons::DOWN, 12.).color(t.ink_3))
             .on_press(|state: &mut State| state.pickers.open(Kind::Model))
@@ -1356,14 +1517,8 @@ impl Pickers {
 /// stays out of the header: it is on the composer's bar, and a provider's
 /// group is about its models.
 fn group_label(provider: &Provider) -> String {
-    match provider.driver.as_str() {
-        "claudeAgent" | "claude" => "Claude".into(),
-        "codex" | "chatgpt" => "Codex".into(),
-        "opencode" => "OpenCode".into(),
-        "antigravity" | "agy" => "Antigravity".into(),
-        "vibe" => "Mistral Vibe".into(),
-        _ => provider.name.clone(),
-    }
+    // The same name the rail beside it gives the provider.
+    provider.name.clone()
 }
 
 /// A provider's name over its models. A provider that cannot start a thread

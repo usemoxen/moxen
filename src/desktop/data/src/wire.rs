@@ -287,7 +287,12 @@ impl Wire {
     /// A query (`type` names it, the rest are its fields).
     #[allow(dead_code)]
     pub fn query(&self, kind: &str, fields: Value) -> Result<Value, WireError> {
-        self.request("query", Some(typed(kind, fields)))
+        let timeout = if matches!(kind, "image.read" | "attachment.read") {
+            Duration::from_secs(60)
+        } else {
+            REQUEST_TIMEOUT
+        };
+        self.request_with_timeout("query", Some(typed(kind, fields)), timeout)
     }
 
     /// A command (`type` names it, the rest are its fields).

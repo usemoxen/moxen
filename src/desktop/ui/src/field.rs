@@ -4,7 +4,7 @@
 //! controls the design system defines (steppers, token chips, radio cards,
 //! inline notices).
 
-use rune::{Align, El, TextEdit, col, el, icon, row, text, text_input};
+use rune::{El, TextEdit, col, el, icon, row, text, text_input};
 
 use crate::{
     Palette, Theme,
@@ -17,19 +17,30 @@ use crate::{
 /// control aligns to the same edge.
 pub const CONTROL: f32 = 240.;
 
-pub const SELECT_WIDTH: f32 = 190.;
+pub const SELECT_WIDTH: f32 = 280.;
 pub const CONTROL_HEIGHT: f32 = 28.;
 
-/// A settings select: the kit's bordered field trigger, as a desktop
-/// settings window draws a pop-up button, wide enough for its longest
-/// choice (within limits) so a row's value is never cut short.
+/// A settings select: a raised pop-up button (see [`crate::kit::select_kit`])
+/// as wide as its longest choice, within limits, so it hugs its words
+/// instead of stretching into a well.
 pub fn select(key: &str, labels: &[String]) -> rune_kit::Select {
-    let longest = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-    let width = (longest as f32 * 7.6 + 52.).clamp(140., 320.);
+    select_showing(key, labels, "")
+}
+
+/// [`select`], sized to fit `shown` too when the closed button words its
+/// value differently from the options (`Automatic · English`).
+pub fn select_showing(key: &str, labels: &[String], shown: &str) -> rune_kit::Select {
+    let longest = labels
+        .iter()
+        .map(|l| l.chars().count())
+        .chain([shown.chars().count()])
+        .max()
+        .unwrap_or(0);
+    let width = (longest as f32 * 7.2 + 40.).clamp(96., SELECT_WIDTH);
     rune_kit::Select::new(key, labels)
         .appearance(rune_kit::SelectAppearance::Field)
         .width(width)
-        .menu_width(width.max(CONTROL))
+        .menu_width(width.max(180.))
 }
 
 pub fn page_header(
@@ -183,9 +194,8 @@ pub fn set_row(
         key,
         label,
         description,
-        modified: false,
+        reset: None,
         applies: None,
-        dependent: None,
         highlight,
     }
     .build(control, stack, t)
@@ -195,86 +205,79 @@ pub struct SettingRow<'a> {
     pub key: &'a str,
     pub label: &'a str,
     pub description: Option<&'a str>,
-    pub modified: bool,
+    /// The row's reset button ([`reset_button`]) while its value differs from
+    /// the default; it sits just before the control.
+    pub reset: Option<El>,
     pub applies: Option<&'a str>,
-    /// None for a root, otherwise whether its parent enables this row.
-    pub dependent: Option<bool>,
     pub highlight: bool,
 }
 
 impl SettingRow<'_> {
     pub fn build(self, control: El, stack: bool, t: Palette) -> El {
-        let mut name = row().items_center().gap(6.).child(
+        let mut name = row().items_center().gap(8.).child(
             text(self.label)
                 .font(type_::UI_MEDIUM)
                 .color(t.ink_1)
                 .truncate(),
         );
-        if let Some(tag) = self.applies {
-            name = name.child(
-                row()
-                    .gap(3.)
-                    .px(4.)
-                    .radius(radius::XS)
-                    .border(1., t.line_1)
-                    .items_center()
-                    .child(icon(&icons::REFRESH, 10.).color(t.ink_3))
-                    .child(text(tag).font(type_::MICRO).color(t.ink_3)),
-            );
+        if let Some(when) = self.applies {
+            // When a change takes effect is a quiet aside, not a badge.
+            name = name.child(text(when).font(type_::MICRO).color(t.ink_3));
         }
+        // A changed value says so beside its name, where every row's ↺
+        // lines up, rather than in front of controls of every width.
+        name = name.children(self.reset);
         let words = col()
             .grow(1.)
             .min_w(0.)
+            .gap(2.)
             .child(name)
             .children(self.description.map(|desc| {
                 text(desc)
                     .w_full()
+                    .max_w(DESCRIPTION_WIDTH)
                     .wrap()
                     .font(type_::SMALL)
                     .color(t.ink_3)
                     .label(desc)
             }));
-        let mut head = row()
-            .w_full()
-            .gap(8.)
-            .items_center()
-            .children(
-                self.dependent
-                    .map(|_| el().size(12., 16.).border_sides([0., 0., 1., 1.], t.line_2)),
-            )
-            .child(words);
+        let head = row().w_full().gap(16.).items_center().child(words);
         let node = if stack {
-            col().gap(6.).child(head).child(control.w_full())
+            col().gap(10.).child(head).child(control.w_full())
         } else {
-            head = head.child(
-                row()
-                    .min_w(SELECT_WIDTH)
-                    .justify_end()
-                    .items_center()
-                    .child(control),
-            );
-            head
+            head.child(row().justify_end().items_center().child(control))
         };
-        let mut node = node.w_full().key(self.key).px(16.).py(9.).min_h(46.);
-        if self.modified {
-            node = node.child(
-                el().key(format!("{}-modified", self.key))
-                    .absolute(5., 21.)
-                    .size(5., 5.)
-                    .radius(radius::FULL)
-                    .fill(t.accent),
-            );
-        }
+        let mut node = node.w_full().key(self.key).px(16.).py(11.).min_h(52.);
         if self.highlight {
             node = node
                 .fill(t.accent_soft)
                 .border_sides([0., 0., 0., 2.], t.accent);
         }
-        if self.dependent == Some(false) {
-            node = node.opacity(0.5).inert();
-        }
         node
     }
+}
+
+/// The widest a row's description runs, so long sentences wrap into a
+/// readable column instead of reaching the control.
+pub const DESCRIPTION_WIDTH: f32 = 520.;
+
+/// A setting's reset button: a quiet ↺ before the control of a row whose
+/// value differs from its default. The tooltip names what it returns to.
+pub fn reset_button<S: 'static>(
+    key: &str,
+    tooltip: &str,
+    t: Palette,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    button(
+        row().size(18., 18.).center().radius(radius::XS),
+        &format!("{key}-reset"),
+        tooltip,
+        t,
+    )
+    .help(tooltip)
+    .on_press(on_press)
+    .child(icon(&icons::REFRESH, 11.).color(t.ink_3))
 }
 
 /// A row-level note in the wait tone, as the prototype's inline warnings.
@@ -330,7 +333,7 @@ pub fn secondary_button(key: &str, label: &str, theme: Theme) -> El {
         label,
         t,
     )
-    .fill(t.surface_raised)
+    .fill(t.surface_raised_2)
     .hover_fill(t.overlay_hover)
     .border(1., t.line_2)
     .child(text(label).font(type_::UI_MEDIUM).color(t.ink_1))
@@ -377,7 +380,7 @@ pub fn one_line_field(
         .label(label)
         .placeholder(placeholder, t.ink_3)
         .caret(t.ink_1, t.accent_soft)
-        .fill(t.surface_sunk)
+        .fill(field_fill(t))
         .radius(radius::SM)
         .border_sides([1., 1., 1., 1.], t.line_2)
 }
@@ -412,17 +415,22 @@ pub fn chip<S: 'static>(
         )
 }
 
-/// A radio card: a title, a description and a dot that fills when chosen.
-pub fn radio_card<S: 'static>(
+/// A radio card: a title, a description, an optional warning tag, and a dot
+/// that fills when chosen.
+#[allow(clippy::too_many_arguments)]
+pub fn radio_card_tagged<S: 'static>(
     key: &str,
     title: &str,
     description: &str,
+    tag: Option<&str>,
     chosen: bool,
     t: Palette,
     on_pick: impl Fn(&mut S) + Clone + 'static,
 ) -> El {
     let dot = if chosen {
         el().size(14., 14.)
+            .center()
+            .mt(2.)
             .radius(radius::FULL)
             .fill(t.accent)
             .child(
@@ -432,15 +440,34 @@ pub fn radio_card<S: 'static>(
             )
     } else {
         el().size(14., 14.)
+            .mt(2.)
             .radius(radius::FULL)
             .fill(rune::Color::TRANSPARENT)
             .border_sides([1.5, 1.5, 1.5, 1.5], t.ink_3)
     };
+    let mut head = row().w_full().items_center().gap(6.).child(
+        text(title)
+            .font(type_::UI_MEDIUM)
+            .color(t.ink_1)
+            .grow(1.)
+            .min_w(0.)
+            .truncate(),
+    );
+    if let Some(badge) = tag {
+        head = head.child(
+            row()
+                .px(6.)
+                .py(1.)
+                .radius(radius::XS)
+                .fill(t.state_wait_soft)
+                .child(text(badge).font(type_::MICRO).color(t.state_wait_ink)),
+        );
+    }
     button(
         row()
             .w_full()
             .items_start()
-            .gap(8.)
+            .gap(10.)
             .padding(12.)
             .radius(radius::MD),
         key,
@@ -450,23 +477,33 @@ pub fn radio_card<S: 'static>(
     .fill(if chosen {
         t.accent_soft
     } else {
-        rune::Color::TRANSPARENT
+        t.surface_raised
     })
-    .border_sides(
-        [1.5, 1.5, 1.5, 1.5],
-        if chosen { t.accent } else { t.line_2 },
-    )
+    .border_sides([1., 1., 1., 1.], if chosen { t.accent } else { t.line_1 })
     .checked(chosen)
     .on_press(move |s: &mut S| on_pick(s))
     .child(dot)
     .child(
-        col()
-            .gap(2.)
-            .grow(1.)
-            .min_w(0.)
-            .child(text(title).font(type_::UI_MEDIUM).color(t.ink_1))
-            .child(text(description).font(type_::SMALL).color(t.ink_3)),
+        col().gap(3.).grow(1.).min_w(0.).child(head).child(
+            text(description)
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .w_full()
+                .wrap(),
+        ),
     )
+}
+
+/// A radio card: a title, a description and a dot that fills when chosen.
+pub fn radio_card<S: 'static>(
+    key: &str,
+    title: &str,
+    description: &str,
+    chosen: bool,
+    t: Palette,
+    on_pick: impl Fn(&mut S) + Clone + 'static,
+) -> El {
+    radio_card_tagged(key, title, description, None, chosen, t, on_pick)
 }
 
 /// A segmented control: a few short choices side by side on one track, the
@@ -489,19 +526,20 @@ pub fn segmented<S: 'static>(
         .padding(2.)
         .gap(2.)
         .radius(radius::MD)
-        .fill(t.surface_raised_2);
+        .fill(t.surface_sunk)
+        .border_sides([1., 1., 1., 1.], t.line_1);
     for (value, words) in options {
         let chosen = value == current;
         let value = value.clone();
         let on_pick = on_pick.clone();
         let mut segment = button(
-            row().h(24.).px(10.).items_center().radius(radius::XS),
+            row().h(22.).px(10.).items_center().radius(radius::SM - 1.),
             &format!("{key}-segment-{}", value.replace([' ', '/', '['], "-")),
             words,
             t,
         )
         .fill(if chosen {
-            t.surface_float
+            t.surface_raised_2
         } else {
             rune::Color::TRANSPARENT
         });
@@ -513,11 +551,11 @@ pub fn segmented<S: 'static>(
             segment
                 .checked(chosen)
                 .on_press(move |s: &mut S| on_pick(s, &value))
-                .child(text(words.clone()).font(type_::SMALL).color(if chosen {
-                    t.ink_1
-                } else {
-                    t.ink_3
-                })),
+                .child(
+                    text(words.clone())
+                        .font(if chosen { type_::UI_MEDIUM } else { type_::UI })
+                        .color(if chosen { t.ink_1 } else { t.ink_2 }),
+                ),
         );
     }
     track
@@ -550,7 +588,7 @@ pub fn search_field<S: 'static>(
         .gap(6.)
         .px(8.)
         .radius(radius::SM)
-        .fill(t.surface_sunk)
+        .fill(field_fill(t))
         .border_sides([1., 1., 1., 1.], t.line_2)
         .child(icon(&icons::SEARCH, 13.).color(t.ink_3))
         .child(
@@ -581,18 +619,15 @@ pub fn hint(keycap: &str, message: &str, t: Palette) -> El {
         )
 }
 
-/// How wide a stepper is: the same for every number setting, so a page's
-/// numbers line up and the unit sits in the same place whether the setting
-/// carries one or not.
-pub const STEPPER: f32 = 136.;
+/// The fill of a field you type into: a step below the card it sits on,
+/// never the near-black well a pop-up button is not.
+pub fn field_fill(t: Palette) -> rune::Color {
+    t.surface_canvas
+}
 
-/// A number field with a separate unit and a vertical stepper.
-///
-/// One geometry for every number setting. The value is shown as the caller
-/// words it (`14`, `3`, `128K`), right-aligned in a slot wide enough for the
-/// longest of them; the unit holds its own slot, drawn in the same small,
-/// muted style and left empty rather than closing the gap when the setting has
-/// none, so neither the buttons nor the value move from row to row.
+/// A number field: the value and its unit in a recessed field as wide as
+/// they need, then a small separate stepper, as a desktop settings window
+/// draws one.
 #[allow(clippy::too_many_arguments)]
 pub fn number_field<S: 'static>(
     key: &str,
@@ -606,67 +641,82 @@ pub fn number_field<S: 'static>(
     t: Palette,
     on_change: impl Fn(&mut S, f64) + Clone + 'static,
 ) -> El {
+    let arrow = |up: bool, off: bool| {
+        let glyph = icon(&icons::DOWN, 8.).color(if off { t.ink_disabled } else { t.ink_2 });
+        if up {
+            glyph.rotate(std::f32::consts::PI)
+        } else {
+            glyph
+        }
+    };
     let down = {
         let on_change = on_change.clone();
         let next = (value - step).max(min);
         button(
-            row().size(23., 14.).center().radius(radius::XS),
+            row().w_full().h(13.).center().radius(radius::XS),
             &format!("{key}-stepper-down"),
             &format!("Decrease {label}"),
             t,
         )
         .disabled(value <= min)
         .on_press(move |s: &mut S| on_change(s, next))
-        .child(icon(&icons::DOWN, 9.).color(if value <= min {
-            t.ink_disabled
-        } else {
-            t.ink_2
-        }))
+        .child(arrow(false, value <= min))
     };
     let up = button(
-        row().size(23., 14.).center().radius(radius::XS),
+        row().w_full().h(13.).center().radius(radius::XS),
         &format!("{key}-stepper-up"),
         &format!("Increase {label}"),
         t,
     )
     .disabled(value >= max)
     .on_press(move |s: &mut S| on_change(s, (value + step).min(max)))
-    .child(
-        icon(&icons::DOWN, 9.)
-            .rotate(std::f32::consts::PI)
-            .color(if value >= max {
-                t.ink_disabled
-            } else {
-                t.ink_2
-            }),
-    );
+    .child(arrow(true, value >= max));
+    // Wide enough for the value and its unit, never narrower than a
+    // two-digit number, so short values still read as a field.
+    let unit = unit.unwrap_or_default();
+    let width = (shown.chars().count() as f32 * 8.
+        + unit.chars().count() as f32 * 6.6
+        + if unit.is_empty() { 0. } else { 4. }
+        + 22.)
+        .max(56.);
     row()
         .key(format!("{key}-stepper"))
-        .w(STEPPER)
-        .h(28.)
+        .h(CONTROL_HEIGHT)
         .items_center()
-        .radius(radius::SM)
-        .fill(t.surface_sunk)
-        .border_sides([1., 1., 1., 1.], t.line_2)
+        .gap(4.)
         .child(
-            text(shown)
-                .key(format!("{key}-stepper-value"))
-                .font(type_::UI.features("'tnum' 1"))
-                .color(t.ink_1)
-                .w(56.)
-                .align(Align::End),
-        )
-        .child(
-            text(unit.unwrap_or_default())
-                .key(format!("{key}-stepper-unit"))
-                .font(type_::SMALL)
-                .color(t.ink_3)
-                .w(54.)
-                .pl(4.),
+            row()
+                .w(width)
+                .h(CONTROL_HEIGHT)
+                .items_center()
+                .justify_end()
+                .gap(4.)
+                .px(10.)
+                .radius(radius::SM)
+                .fill(field_fill(t))
+                .border_sides([1., 1., 1., 1.], t.line_2)
+                .child(
+                    text(shown)
+                        .key(format!("{key}-stepper-value"))
+                        .font(type_::UI.features("'tnum' 1"))
+                        .color(t.ink_1),
+                )
+                .child(
+                    text(unit)
+                        .key(format!("{key}-stepper-unit"))
+                        .font(type_::SMALL)
+                        .color(t.ink_3),
+                ),
         )
         .child(
             col()
-                .border_sides([0., 0., 0., 1.], t.line_2)
+                .w(16.)
+                .h(CONTROL_HEIGHT)
+                .py(1.)
+                .justify_center()
+                .radius(radius::SM)
+                .fill(t.surface_raised_2)
+                .border_sides([1., 1., 1., 1.], t.line_2)
                 .child(up)
                 .child(down),
         )

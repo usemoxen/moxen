@@ -174,3 +174,41 @@ fn the_titlebar_keeps_its_controls_at_narrow_widths() {
         full
     );
 }
+
+/// The palette and Settings open with the fade they close with. The window's
+/// root mounts what it gains whole, and the overlays used to live inside it,
+/// so they closed fading and opened at once.
+#[test]
+fn window_overlays_fade_in_as_they_fade_out() {
+    let cmd = |name: &str| {
+        (
+            Key::Text(name.into()),
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        )
+    };
+    let mut rt = app(1440.);
+    let (key, mods) = cmd("p");
+    press(&mut rt, key, mods);
+    assert!(rt.state.palette.open);
+    let opacity = |rt: &Runtime<State>, key: &str| rt.presented(key).map(|(_, o)| o);
+    let entering = opacity(&rt, "palette-layer").expect("the palette's layer");
+    assert!(entering < 0.9, "the palette fades in, at {entering}");
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(opacity(&rt, "palette-layer"), Some(1.));
+
+    rt.update(|s, _| s.palette.close());
+    rt.frame(1. / 60.);
+    rt.update(|s, _| crate::settings::open(s, "general"));
+    rt.frame(1. / 60.);
+    // An update nothing in the window asked for lands at once; a press does
+    // not. Either way the layer is there once it settles.
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(opacity(&rt, "settings-layer"), Some(1.));
+}

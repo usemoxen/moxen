@@ -325,6 +325,7 @@ pub enum Block {
         key: String,
         text: String,
         images: Vec<moxen_agent_data::attachments::Thumbnail>,
+        media: Vec<moxen_agent_data::attachments::MediaAttachment>,
         at: String,
     },
     Assistant {
@@ -473,10 +474,16 @@ pub fn project(rows: &[Row], fixture: &Fixture) -> Vec<Block> {
             None | Some(Block::User { .. }) | Some(Block::Notice { .. })
         );
         blocks.push(match &row.message {
-            Message::User { text, images, .. } => Block::User {
+            Message::User {
+                text,
+                images,
+                media,
+                ..
+            } => Block::User {
                 key: row.key.clone(),
                 text: text.clone(),
                 images: images.clone(),
+                media: media.clone(),
                 at: sent_at(fixture, &row.key),
             },
             // A reply carrying a research plan is not one paragraph: the
@@ -854,7 +861,8 @@ fn block_of(
             text: body,
             at,
             images,
-        }) => user(s, theme, key, body, at, images),
+            media,
+        }) => user(s, theme, key, body, at, images, media),
         Some(Block::Assistant {
             key,
             text: body,
@@ -957,9 +965,68 @@ pub(super) fn without_image_markers(body: &str) -> String {
         .to_string()
 }
 
+fn format_media_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{} KB", (bytes as f64 / 1024.0).round() as u64)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn media_meta(item: &moxen_agent_data::attachments::MediaAttachment) -> String {
+    let kind_label = std::path::Path::new(&item.name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| !ext.is_empty() && ext.len() <= 5)
+        .map(str::to_ascii_uppercase)
+        .unwrap_or_else(|| match item.kind {
+            moxen_agent_data::attachments::MediaKind::Video => "Video".into(),
+            moxen_agent_data::attachments::MediaKind::Audio => "Audio".into(),
+        });
+    match item.size_bytes {
+        Some(size) => format!("{kind_label} · {}", format_media_size(size)),
+        None => kind_label,
+    }
+}
+
+/// True when `parsed` contains visible text other than chips that duplicate an
+/// attached video/audio card (so a video-only send renders just its media card).
+fn has_prose_outside_media(
+    parsed: &crate::attachments_ui::ParsedUserText,
+    media: &[moxen_agent_data::attachments::MediaAttachment],
+) -> bool {
+    if !parsed.has_prose {
+        return false;
+    }
+    if media.is_empty() {
+        return true;
+    }
+    let mut cursor = 0usize;
+    for chip in &parsed.chips {
+        if parsed.display[cursor..chip.range.start]
+            .chars()
+            .any(|ch| !ch.is_whitespace())
+        {
+            return true;
+        }
+        if matches!(chip.kind, crate::attachments_ui::UserChipKind::File) {
+            let label = &parsed.display[chip.range.clone()];
+            if !media.iter().any(|item| item.name == label) {
+                return true;
+            }
+        }
+        cursor = chip.range.end;
+    }
+    parsed.display[cursor..]
+        .chars()
+        .any(|ch| !ch.is_whitespace())
+}
+
 /// A prompt, right-aligned in its own bubble, with clickable `#N` image
-/// thumbnails and inline `Image #N` / file pill chips (matching TUI parity)
-/// that open the unified full-screen image viewer on click.
+/// thumbnails, video/audio media cards, and inline `Image #N` / file pill chips
+/// (matching TUI parity).
 fn user(
     s: &State,
     theme: Theme,
@@ -967,6 +1034,7 @@ fn user(
     body: &str,
     at: &str,
     images: &[moxen_agent_data::attachments::Thumbnail],
+    media: &[moxen_agent_data::attachments::MediaAttachment],
 ) -> El {
     let t = theme.palette();
     let parsed = crate::attachments_ui::parse_user_chips(body);
@@ -1066,7 +1134,73 @@ fn user(
         }
         bubble = bubble.child(strip);
     }
-    if !parsed.display.is_empty() && (parsed.has_prose || images.is_empty()) {
+    if !media.is_empty() {
+        let mut strip = row()
+            .key(format!("user-media-{key}"))
+            .flex_wrap()
+            .items_center()
+            .gap(6.);
+        for (idx, item) in media.iter().enumerate() {
+            let card_key = format!("user-media-{key}-{idx}");
+            let glyph = match item.kind {
+                moxen_agent_data::attachments::MediaKind::Video => &crate::glyphs::VIDEO,
+                moxen_agent_data::attachments::MediaKind::Audio => &crate::glyphs::AUDIO,
+            };
+            let meta = media_meta(item);
+            let card_body = row()
+                .h(42.)
+                .px(10.)
+                .gap(9.)
+                .items_center()
+                .radius(radius::MD)
+                .fill(t.surface_raised)
+                .border(1., t.line_1)
+                .child(
+                    row()
+                        .size(26., 26.)
+                        .center()
+                        .radius(radius::SM)
+                        .fill(t.accent.alpha(0.14))
+                        .border(1., t.accent.alpha(0.24))
+                        .child(icon(glyph, 13.).color(t.accent_ink)),
+                )
+                .child(
+                    col()
+                        .gap(1.)
+                        .max_w(260.)
+                        .child(
+                            text(&item.name)
+                                .font(type_::UI_MEDIUM)
+                                .color(t.ink_1)
+                                .truncate()
+                                .nowrap(),
+                        )
+                        .child(
+                            text(meta)
+                                .font(type_::MICRO.features("'tnum' 1"))
+                                .color(t.ink_3)
+                                .nowrap(),
+                        ),
+                );
+            let card = if let Some(path) = item.path.clone() {
+                let open_label = format!("Open {}", item.name);
+                controls::button(card_body, &card_key, &open_label, t)
+                    .radius(radius::MD)
+                    .hover_fill(t.surface_raised_2)
+                    .help(open_label)
+                    .on_press(move |_: &mut State| {
+                        crate::attachments_ui::open_local_file(&path);
+                    })
+            } else {
+                card_body.key(card_key)
+            };
+            strip = strip.child(card);
+        }
+        bubble = bubble.child(strip);
+    }
+    let show_text = !parsed.display.is_empty()
+        && (has_prose_outside_media(&parsed, media) || (images.is_empty() && media.is_empty()));
+    if show_text {
         let mut msg = text(&parsed.display)
             .font(type_::BODY)
             .color(t.ink_1)
@@ -1075,7 +1209,9 @@ fn user(
             .selectable(true);
         let img_style = crate::attachments_ui::image_pill_style(t);
         let file_style = crate::attachments_ui::file_pill_style(t);
-        let mut has_image_links = false;
+        let mut has_links = false;
+        let media_paths: Vec<Option<std::path::PathBuf>> =
+            media.iter().map(|item| item.path.clone()).collect();
         for chip in &parsed.chips {
             match chip.kind {
                 crate::attachments_ui::UserChipKind::Image(num) => {
@@ -1096,15 +1232,27 @@ fn user(
                             chip.range.clone(),
                             format!("img:{img_idx}"),
                         ));
-                        has_image_links = true;
+                        has_links = true;
                     }
                 }
                 crate::attachments_ui::UserChipKind::File => {
-                    msg = msg.pill(chip.range.clone(), file_style);
+                    let label = &parsed.display[chip.range.clone()];
+                    if let Some(media_idx) = media.iter().position(|item| item.name == label) {
+                        msg = msg.pill(chip.range.clone(), img_style);
+                        if media_paths[media_idx].is_some() {
+                            msg = msg.link(rune::Link::new(
+                                chip.range.clone(),
+                                format!("media:{media_idx}"),
+                            ));
+                            has_links = true;
+                        }
+                    } else {
+                        msg = msg.pill(chip.range.clone(), file_style);
+                    }
                 }
             }
         }
-        if has_image_links {
+        if has_links {
             let set_links = viewer_set.clone();
             msg = msg.on_link(move |s: &mut State, id: &str, _| {
                 if let Some(idx) = id
@@ -1112,6 +1260,12 @@ fn user(
                     .and_then(|v| v.parse::<usize>().ok())
                 {
                     s.viewer = crate::image_viewer::ImageViewer::open(set_links.clone(), idx);
+                } else if let Some(idx) = id
+                    .strip_prefix("media:")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    && let Some(Some(path)) = media_paths.get(idx)
+                {
+                    crate::attachments_ui::open_local_file(path);
                 }
             });
         }

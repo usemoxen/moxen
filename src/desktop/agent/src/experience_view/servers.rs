@@ -5,7 +5,6 @@
 
 use moxen_agent_data::{
     language::{self, message},
-    model::ThreadSource,
     settings::RemoteState,
 };
 use moxen_ui::{Theme, controls::button, field, tokens::type_};
@@ -21,8 +20,8 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     let modal_x = ((width - modal_w) / 2.).max(0.);
     let modal_y = ((height - modal_h) / 2.).max(0.);
     let remote = s
-        .experience
-        .servers
+        .source
+        .server()
         .remote()
         .and_then(|answer| match &*answer {
             Ok(value) => Some(value.clone()),
@@ -253,7 +252,7 @@ fn pairing_card(state: Option<&RemoteState>, theme: Theme) -> El {
                     theme,
                 )
                 .on_press(|s: &mut State| {
-                    s.experience.servers.cancel_pairing();
+                    s.source.server_mut().cancel_pairing();
                 }),
             );
         }
@@ -265,8 +264,8 @@ fn pairing_card(state: Option<&RemoteState>, theme: Theme) -> El {
                     t,
                 )
                 .on_press(|s: &mut State| {
-                    s.experience.servers.read_remote();
-                    s.experience.servers.pair_remote();
+                    s.source.server_mut().read_remote();
+                    s.source.server_mut().pair_remote();
                 }),
             );
         }
@@ -335,7 +334,7 @@ fn devices_card(state: Option<&RemoteState>, theme: Theme) -> El {
                 t,
             )
             .on_press(move |s: &mut State| {
-                s.experience.servers.revoke_device(&id);
+                s.source.server_mut().revoke_device(&id);
                 s.experience.notice = Some(language::fill(
                     "remote.revoked",
                     &[("{name}", name.as_str())],
@@ -398,14 +397,10 @@ fn pair_with_server(s: &State, theme: Theme) -> El {
             t,
         )
         .on_press(|s: &mut State| {
-            // The source has no pair-with call yet; the draft stands and
-            // the notice says so.
             s.experience.notice = Some(
                 language::desktop(
-                    "Pairing with another server is not wired to the mock \\
-yet; the draft stands.",
-                    "Emparejar con otro servidor aún no está conectado al \\
-mock; el borrador queda preparado.",
+                    "Remote pairing is coming soon.",
+                    "El emparejamiento remoto llegará próximamente.",
                 )
                 .to_string(),
             );

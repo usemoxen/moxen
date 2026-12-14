@@ -23,6 +23,10 @@ outline!(
     r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>"#
 );
 outline!(DOWN, r#"<path d="m6 9 6 6 6-6"/>"#);
+outline!(
+    PULL_REQUEST,
+    r#"<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V10a3 3 0 0 0-3-3h-4m2-2.5L10.5 7 13 9.5"/>"#
+);
 outline!(RIGHT, r#"<path d="m9 6 6 6-6 6"/>"#);
 outline!(LEFT, r#"<path d="m15 6-6 6 6 6"/>"#);
 outline!(

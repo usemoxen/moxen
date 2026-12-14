@@ -5581,6 +5581,35 @@ export async function provisionWorktree(input: {
 }
 
 /**
+ * Switch a project's checkout to `branch` (a local branch or a remote-tracking
+ * ref such as `origin/foo`). Refuses cleanly if uncommitted work would be
+ * overwritten or the ref does not exist.
+ */
+export async function switchProjectBranch(projectCwd: string, branch: string): Promise<string> {
+  const target = branch.trim();
+  if (!target) {
+    throw new CliError("BRANCH_CHECKOUT_FAILED", "Branch name cannot be empty.", { exitCode: 2 });
+  }
+  const hasLocal = await gitOk(projectCwd, ["show-ref", "--verify", "--quiet", `refs/heads/${target}`]);
+  const args = hasLocal
+    ? ["checkout", target]
+    : (await gitOk(projectCwd, ["show-ref", "--verify", "--quiet", `refs/remotes/${target}`]))
+      ? ["checkout", "--track", target]
+      : ["checkout", target];
+  try {
+    await runProcess("git", args, { cwd: projectCwd });
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    throw new CliError("BRANCH_CHECKOUT_FAILED", `Could not switch checkout to ${target}: ${detail}`, {
+      cause,
+      details: { branch: target },
+    });
+  }
+  const head = await runProcess("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: projectCwd, allowFailure: true });
+  return head.exitCode === 0 && head.stdout.trim() && head.stdout.trim() !== "HEAD" ? head.stdout.trim() : target;
+}
+
+/**
  * Free a finished thread's worktree checkout. Build output (`target/`,
  * `node_modules/`, …) is gitignored but lives in every worktree, so they pile
  * up; the branch and its commits stay. No `--force`: git refuses when the

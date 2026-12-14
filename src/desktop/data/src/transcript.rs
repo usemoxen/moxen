@@ -252,9 +252,11 @@ pub fn project(thread: &Value) -> Vec<Row> {
                         // line, not the instructions.
                         let body = crate::git::open_request_summary(&body).unwrap_or(body);
                         let (text, images) = crate::attachments::user_images(message, &body);
+                        let media = crate::attachments::user_media(message);
                         Message::User {
-                            text: crate::attachments::with_recordings(message, text),
+                            text,
                             images,
+                            media,
                             ms: when,
                         }
                     }
@@ -284,9 +286,11 @@ pub fn project(thread: &Value) -> Vec<Row> {
                 _ => {
                     let body = crate::git::open_request_summary(&body).unwrap_or(body);
                     let (text, images) = crate::attachments::user_images(message, &body);
+                    let media = crate::attachments::user_media(message);
                     Message::User {
-                        text: crate::attachments::with_recordings(message, text),
+                        text,
                         images,
+                        media,
                         ms: when,
                     }
                 }

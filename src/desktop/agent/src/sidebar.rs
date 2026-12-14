@@ -1,6 +1,6 @@
 use std::{borrow::Cow, collections::HashSet};
 
-use moxen_agent_data::language;
+use moxen_agent_data::{language, search::SearchState};
 
 use moxen_ui::{
     Palette, Theme,
@@ -8,7 +8,10 @@ use moxen_ui::{
     icons,
     tokens::{radius, type_},
 };
-use rune::{Color, El, GrowthSpec, Icon, ScrollSpec, Spring, Transition, col, el, icon, row, text};
+use rune::{
+    Color, El, GrowthSpec, Key, ScrollSpec, Spring, TextEdit, Transition, col, el, icon, row, text,
+    text_input,
+};
 
 use crate::{
     MOD, SIDEBAR,
@@ -16,34 +19,6 @@ use crate::{
     state::{State, View},
     stats_view, words,
 };
-
-/// One of the footer's two labelled buttons: its icon and its name, half
-/// the row each.
-fn footer_button(key: &str, label: &str, glyph: &'static rune::Icon, t: Palette) -> El {
-    controls::button(
-        row()
-            .h(30.)
-            .px(8.)
-            .gap(8.)
-            .items_center()
-            .w(1.)
-            .grow(1.)
-            .min_w(0.),
-        key,
-        label,
-        t,
-    )
-    .radius(radius::SM)
-    .hover_fill(t.overlay_hover)
-    .hover_group()
-    .child(icon(glyph, 15.).color(t.ink_3).group_color(t.ink_1))
-    .child(
-        text(label)
-            .font(type_::UI)
-            .color(t.ink_2)
-            .group_color(t.ink_1),
-    )
-}
 
 /// The settled section's height, and the height of one of its rows. The
 /// section's own height follows its rows until it reaches the cap, so it never
@@ -59,38 +34,170 @@ pub fn project_color(index: usize, t: Palette) -> Color {
     colors[index % colors.len()]
 }
 
-fn nav(
-    key: &str,
-    title: &str,
-    shortcut: &str,
-    glyph: &'static Icon,
-    t: Palette,
-    active: bool,
-) -> El {
-    let ink = if active { t.ink_1 } else { t.ink_2 };
-    controls::button(
-        row()
-            .w_full()
-            .h(if key == "search" { 28. } else { 32. })
-            .px(10.)
-            .gap(10.)
-            .items_center(),
-        key,
-        title,
+/// Whether `thread` matches the sidebar funnel's active filters.
+fn matches_funnel(s: &State, thread: &Thread) -> bool {
+    s.filter_project.is_none_or(|p| thread.project == p)
+        && s.filter_status.is_none_or(|f| f.holds(thread.status))
+        && s.filter_provider
+            .as_deref()
+            .is_none_or(|p| thread.provider == p)
+}
+
+/// Whether `thread` matches every whitespace-separated lowercase term of the
+/// sidebar search query across its title, project name, branch, provider, or
+/// detail line.
+fn matches_sidebar_query(snap: &Snapshot, thread: &Thread, terms: &[String]) -> bool {
+    if terms.is_empty() {
+        return true;
+    }
+    let project = snap
+        .projects
+        .get(thread.project)
+        .map(|p| p.name.as_str())
+        .unwrap_or_default();
+    let provider = provider_name(&thread.provider);
+    let haystack = format!(
+        "{} {} {} {} {}",
+        thread.title, project, thread.branch, provider, thread.detail
+    )
+    .to_lowercase();
+    terms.iter().all(|term| haystack.contains(term.as_str()))
+}
+
+/// Opens the first thread matching the sidebar's current search query (local
+/// match first, then server message hit). Returns true when a thread opened.
+fn open_first_search_match(s: &mut State) -> bool {
+    let query = s.sidebar_search.text.trim().to_string();
+    if query.is_empty() {
+        return false;
+    }
+    let terms: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    let first_local = {
+        let snap = s.source.snapshot();
+        snap.threads
+            .iter()
+            .filter(|th| {
+                !th.settled && matches_funnel(s, th) && matches_sidebar_query(snap, th, &terms)
+            })
+            .chain(snap.threads.iter().filter(|th| {
+                th.settled && matches_funnel(s, th) && matches_sidebar_query(snap, th, &terms)
+            }))
+            .next()
+            .map(|th| th.id.clone())
+    };
+    if let Some(id) = first_local {
+        s.open_thread(&id);
+        return true;
+    }
+    if !s.palette.open
+        && let SearchState::Done(found) = s.source.server().search_state()
+        && found.query.trim().eq_ignore_ascii_case(&query)
+    {
+        for hit in &found.threads {
+            if let Some(id) = s.source.server().thread_at_uuid(&hit.uuid) {
+                s.open_server_thread(id);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The sidebar's top row: an inline search box (focused by ⌘K) that filters
+/// the sidebar directly, the New thread button beside it, and the funnel
+/// filter button at the right edge.
+fn top_actions(s: &State, t: Palette, filtering: bool) -> El {
+    let search = words::search();
+    let search_keys = format!("{MOD}K");
+    let new_thread = words::message("palette.newThread");
+    let has_query = !s.sidebar_search.text.is_empty();
+    let input = text_input(&s.sidebar_search, type_::UI)
+        .key("sidebar-search")
+        .single_line()
+        .w_full()
+        .grow(1.)
+        .min_w(0.)
+        .label(search)
+        .placeholder(search, t.ink_3)
+        .caret(t.ink_1, t.accent_soft)
+        .on_edit(|s: &mut State| &mut s.sidebar_search)
+        .on_input_key(|s: &mut State, ev: &rune::KeyEvent, _| match ev.key {
+            Key::Escape if !s.sidebar_search.text.is_empty() => {
+                s.sidebar_search = TextEdit::default();
+                true
+            }
+            Key::Enter if !s.sidebar_search.text.trim().is_empty() => {
+                open_first_search_match(s);
+                true
+            }
+            _ => false,
+        });
+    let trailing = if has_query {
+        let clear_label = language::desktop("Clear search", "Limpiar búsqueda");
+        controls::button(
+            row().size(18., 18.).center(),
+            "sidebar-search-clear",
+            clear_label,
+            t,
+        )
+        .radius(radius::XS)
+        .help(clear_label)
+        .child(icon(&icons::CLOSE, 11.).color(t.ink_3))
+        .on_press(|s: &mut State| s.sidebar_search = TextEdit::default())
+    } else {
+        text(&search_keys)
+            .font(type_::MICRO)
+            .color(t.ink_3.alpha(0.7))
+            .pr(2.)
+    };
+    let field = row()
+        .key("search")
+        .h(32.)
+        .pl(9.)
+        .pr(7.)
+        .gap(6.)
+        .items_center()
+        .grow(1.)
+        .min_w(0.)
+        .radius(radius::SM)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(t.overlay_hover)
+        .border(1., t.line_1)
+        .help(format!("{search} ({search_keys})"))
+        .on_press_tx(|_: &mut State, tx| tx.focus("sidebar-search", false))
+        .child(icon(&icons::SEARCH, 14.).color(t.ink_3))
+        .child(input)
+        .child(trailing);
+    let compose = controls::button(row().size(30., 30.).center(), "new-thread", new_thread, t)
+        .radius(radius::SM)
+        .fill(Color::TRANSPARENT)
+        .help(format!("{new_thread} ({MOD}N)"))
+        .child(icon(&icons::EDIT, 15.).color(t.ink_2))
+        .on_press_tx(State::new_thread);
+    let funnel = controls::button(
+        row().size(30., 30.).center(),
+        "filter",
+        words::filter_threads(),
         t,
     )
-    .fill(if active {
-        t.overlay_selected
+    .radius(radius::SM)
+    .help(words::filter_threads())
+    .fill(if filtering {
+        t.accent_soft
     } else {
         Color::TRANSPARENT
     })
-    .help(if shortcut.is_empty() {
-        title.to_string()
-    } else {
-        format!("{title} ({shortcut})")
-    })
-    .child(icon(glyph, 16.).color(ink))
-    .child(text(title).font(type_::UI_MEDIUM).color(ink).grow(1.))
+    .expanded(s.filter_open)
+    .child(icon(&icons::FILTER, 14.).color(if filtering { t.accent_ink } else { t.ink_2 }))
+    .on_layout(|s: &mut State, rect| s.filter_anchor = rect)
+    .on_press(|s: &mut State| s.filter_open = !s.filter_open);
+    let actions = row().gap(2.).items_center().child(compose).child(funnel);
+    row()
+        .w_full()
+        .gap(6.)
+        .items_center()
+        .child(field)
+        .child(actions)
 }
 
 pub(crate) fn thread_row(s: &State, thread: &Thread, t: Palette, show_project: bool) -> El {
@@ -405,8 +512,28 @@ fn rich_thread(s: &State, thread: &Thread, t: Palette, strip: bool) -> El {
                     .shrink()
                     .truncate(),
             );
+    } else if project.is_git_repo == Some(false) {
+        branch = branch
+            .child(icon(&icons::FOLDER, 12.).color(t.ink_3))
+            .child(
+                text(words::no_git_short())
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+                    .grow(1.)
+                    .shrink()
+                    .truncate(),
+            );
     } else {
-        branch = branch.child(el().grow(1.));
+        branch = branch
+            .child(icon(&icons::GITBRANCH, 12.).color(t.ink_3.alpha(0.55)))
+            .child(
+                text(words::no_branch_short())
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+                    .grow(1.)
+                    .shrink()
+                    .truncate(),
+            );
     }
     branch = branch.child(meta_slot(provider_status, thread, t));
     let key = format!("thread-{}", thread.id);
@@ -676,7 +803,9 @@ fn provider_name(kind: &str) -> String {
     }
 }
 
-/// Compact selectable pill used inside the Threads filter popover.
+/// One choice in the Threads filter menu: its glyph, its name and how many
+/// threads it keeps, with a check on the one in force. Every row keeps the
+/// glyph's room, so the names line up whether a row has one or not.
 fn filter_chip(
     key: &str,
     label: &str,
@@ -685,43 +814,59 @@ fn filter_chip(
     chosen: bool,
     t: Palette,
 ) -> El {
-    let mut inner = row().h(28.).px(8.).gap(6.).items_center().min_w(0.);
-    if let Some(lead) = lead {
-        inner = inner.child(lead);
-    }
-    inner = inner.child(
-        text(label)
-            .font(type_::SMALL)
-            .color(if chosen { t.accent_ink } else { t.ink_2 })
-            .shrink()
-            .min_w(0.)
-            .truncate(),
-    );
+    let mut inner = row()
+        .w_full()
+        .h(28.)
+        .px(8.)
+        .gap(8.)
+        .items_center()
+        .min_w(0.)
+        .child(row().size(14., 14.).center().children(lead))
+        .child(
+            text(label)
+                .font(type_::UI)
+                .color(t.ink_1)
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+        );
     if let Some(count) = count {
         inner = inner.child(
             text(count.to_string())
-                .font(type_::MICRO.features("'tnum' 1"))
-                .color(if chosen { t.accent_ink } else { t.ink_3 }),
+                .font(type_::SMALL.features("'tnum' 1"))
+                .color(t.ink_3),
         );
     }
+    let check = row().size(14., 14.).center();
+    inner = inner.child(if chosen {
+        check.child(icon(&icons::CHECK, 14.).color(t.accent_ink))
+    } else {
+        check
+    });
     controls::button(inner, key, label, t)
         .radius(radius::SM)
         .checked(chosen)
-        .fill(if chosen {
-            t.accent_soft
-        } else {
-            t.overlay_hover
-        })
-        .hover_fill(if chosen {
-            t.accent_soft
-        } else {
-            t.overlay_pressed
-        })
-        .border(1., if chosen { t.accent } else { t.line_1 })
 }
 
-/// The funnel's popover: header with live reset, compact project-grouping
-/// toggle, a 2x2 status pill grid, and wrapping project/provider filter chips.
+/// A section of the filter menu: its quiet name over its rows.
+fn filter_section(title: &str, rows: Vec<El>, t: Palette) -> El {
+    col()
+        .w_full()
+        .gap(1.)
+        .child(
+            text(title)
+                .font(type_::MICRO)
+                .color(t.ink_3)
+                .px(8.)
+                .pt(4.)
+                .pb(4.),
+        )
+        .children(rows)
+}
+
+/// The funnel's menu: grouping, then one state, one project and one
+/// provider to keep. Each pick replaces that filter; picking it again, or
+/// "All", clears it.
 pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
     use crate::state::StatusFilter;
     if !s.filter_open {
@@ -729,7 +874,7 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
     }
     let t = theme.palette();
     let snap = s.source.snapshot();
-    const WIDTH: f32 = 276.;
+    const WIDTH: f32 = 248.;
     let [fx, fy, fw, fh] = s.filter_anchor;
     let x = (fx + fw - WIDTH).max(8.);
     let y = fy + fh + 6.;
@@ -737,46 +882,15 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
     let has_filters =
         s.filter_project.is_some() || s.filter_status.is_some() || s.filter_provider.is_some();
 
-    let mut header = row().w_full().items_center().gap(6.).px(2.).pb(6.).child(
-        text(words::filter_threads())
-            .font(type_::UI_MEDIUM)
-            .color(t.ink_1)
-            .grow(1.),
-    );
-    if has_filters {
-        header = header.child(
-            controls::button(
-                row().h(22.).px(8.).center().radius(radius::FULL),
-                "filter-clear",
-                words::clear_filters(),
-                t,
-            )
-            .fill(t.accent_soft)
-            .hover_fill(t.overlay_pressed)
-            .child(
-                text(language::desktop("Reset", "Restablecer"))
-                    .font(type_::MICRO)
-                    .color(t.accent_ink),
-            )
-            .on_press(|s: &mut State| {
-                s.filter_project = None;
-                s.filter_status = None;
-                s.filter_provider = None;
-            }),
-        );
-    }
-
-    let group_card = row()
+    let group_row = row()
         .w_full()
-        .h(34.)
-        .px(10.)
+        .h(32.)
+        .pl(8.)
+        .pr(4.)
         .items_center()
-        .radius(radius::SM)
-        .fill(t.overlay_hover)
-        .border(1., t.line_1)
         .child(
             text(words::group_by_project())
-                .font(type_::SMALL)
+                .font(type_::UI)
                 .color(t.ink_1)
                 .grow(1.),
         )
@@ -789,6 +903,7 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
                 })
                 .build(&moxen_ui::kit::kit(theme)),
         );
+    let rule = || el().w_full().h(1.).my(4.).fill(t.line_1);
 
     let live: Vec<&Thread> = snap
         .threads
@@ -817,65 +932,46 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
             Some(Status::Done.glyph(12., t)),
         ),
     ];
-    let mut status_row_1 = row().w_full().gap(6.);
-    let mut status_row_2 = row().w_full().gap(6.);
-    for (idx, (filter, key, label, lead)) in status_items.into_iter().enumerate() {
-        let count = match filter {
-            None => Some(live.len()),
-            Some(f) => Some(live.iter().filter(|th| f.holds(th.status)).count()),
-        };
-        let chip = filter_chip(
-            &format!("filter-{key}"),
-            label,
-            lead,
-            count,
-            s.filter_status == filter,
-            t,
-        )
-        .w(0.)
-        .grow(1.)
-        .on_press(move |s: &mut State| {
-            s.filter_status = if s.filter_status == filter {
-                None
-            } else {
-                filter
+    let status_rows = status_items
+        .into_iter()
+        .map(|(filter, key, label, lead)| {
+            let count = match filter {
+                None => live.len(),
+                Some(f) => live.iter().filter(|th| f.holds(th.status)).count(),
             };
-        });
-        if idx < 2 {
-            status_row_1 = status_row_1.child(chip);
-        } else {
-            status_row_2 = status_row_2.child(chip);
-        }
-    }
+            filter_chip(
+                &format!("filter-{key}"),
+                label,
+                lead,
+                Some(count),
+                s.filter_status == filter,
+                t,
+            )
+            .on_press(move |s: &mut State| {
+                s.filter_status = if s.filter_status == filter {
+                    None
+                } else {
+                    filter
+                };
+            })
+        })
+        .collect();
 
     let mut panel = col()
         .key("filter-popover")
         .absolute(x, y)
         .w(WIDTH)
         .max_h(520.)
-        .padding(10.)
-        .gap(10.)
+        .padding(6.)
         .radius(radius::LG)
         .fill(t.surface_float)
         .border(1., t.line_2)
         .role("dialog")
         .label(words::filter_threads())
         .scroll(ScrollSpec::default())
-        .child(header)
-        .child(group_card)
-        .child(
-            col()
-                .w_full()
-                .gap(6.)
-                .child(
-                    text(words::status_label())
-                        .font(type_::MICRO)
-                        .color(t.ink_3)
-                        .px(2.),
-                )
-                .child(status_row_1)
-                .child(status_row_2),
-        );
+        .child(group_row)
+        .child(rule())
+        .child(filter_section(words::status_label(), status_rows, t));
 
     let projects: Vec<(usize, &str)> = snap
         .projects
@@ -885,25 +981,25 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
         .map(|(i, project)| (i, project.name.as_str()))
         .collect();
     if projects.len() > 1 || s.filter_project.is_some() {
-        let mut chips = row().w_full().flex_wrap().gap(6.).child(
+        let mut rows = vec![
             filter_chip(
                 "filter-project-any",
                 language::desktop("All", "Todos"),
                 None,
-                None,
+                Some(live.len()),
                 s.filter_project.is_none(),
                 t,
             )
             .on_press(|s: &mut State| s.filter_project = None),
-        );
+        ];
         for (i, name) in projects {
             let count = live.iter().filter(|th| th.project == i).count();
             let chosen = s.filter_project == Some(i);
-            chips = chips.child(
+            rows.push(
                 filter_chip(
                     &format!("filter-project-{i}"),
                     name,
-                    Some(controls::project_badge(name, 13., project_color(i, t))),
+                    Some(controls::project_badge(name, 14., project_color(i, t))),
                     Some(count),
                     chosen,
                     t,
@@ -913,18 +1009,9 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
                 }),
             );
         }
-        panel = panel.child(
-            col()
-                .w_full()
-                .gap(6.)
-                .child(
-                    text(words::project_label())
-                        .font(type_::MICRO)
-                        .color(t.ink_3)
-                        .px(2.),
-                )
-                .child(chips),
-        );
+        panel = panel
+            .child(rule())
+            .child(filter_section(words::project_label(), rows, t));
     }
 
     let mut names: Vec<String> = live
@@ -935,23 +1022,23 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
     names.sort_unstable();
     names.dedup();
     if names.len() > 1 || s.filter_provider.is_some() {
-        let mut chips = row().w_full().flex_wrap().gap(6.).child(
+        let mut rows = vec![
             filter_chip(
                 "filter-provider-any",
                 language::desktop("All", "Todos"),
                 None,
-                None,
+                Some(live.len()),
                 s.filter_provider.is_none(),
                 t,
             )
             .on_press(|s: &mut State| s.filter_provider = None),
-        );
+        ];
         for name in names {
             let chosen = s.filter_provider.as_deref() == Some(name.as_str());
             let count = live.iter().filter(|th| th.provider == name).count();
-            let lead = crate::look::provider_tile(&name, t, 13.);
+            let lead = crate::look::provider_tile(&name, t, 14.);
             let label = provider_name(&name);
-            chips = chips.child(
+            rows.push(
                 filter_chip(
                     &format!("filter-provider-{name}"),
                     &label,
@@ -965,17 +1052,29 @@ pub fn filter_popover(s: &State, theme: Theme) -> Option<El> {
                 }),
             );
         }
-        panel = panel.child(
-            col()
-                .w_full()
-                .gap(6.)
-                .child(
-                    text(words::provider_label())
-                        .font(type_::MICRO)
-                        .color(t.ink_3)
-                        .px(2.),
-                )
-                .child(chips),
+        panel = panel
+            .child(rule())
+            .child(filter_section(words::provider_label(), rows, t));
+    }
+
+    if has_filters {
+        panel = panel.child(rule()).child(
+            controls::button(
+                row().w_full().h(28.).px(8.).items_center(),
+                "filter-clear",
+                words::clear_filters(),
+                t,
+            )
+            .child(
+                text(words::clear_filters())
+                    .font(type_::UI)
+                    .color(t.accent_ink),
+            )
+            .on_press(|s: &mut State| {
+                s.filter_project = None;
+                s.filter_status = None;
+                s.filter_provider = None;
+            }),
         );
     }
 
@@ -1000,25 +1099,10 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
     let snap = s.source.snapshot();
     let filtering =
         s.filter_project.is_some() || s.filter_status.is_some() || s.filter_provider.is_some();
-    // The list's heading, with the funnel at its end: grouping and every
-    // filter live in one menu instead of three fixed tabs.
-    let mut heading = row()
-        .w_full()
-        .h(36.)
-        .mt(6.)
-        .pl(10.)
-        .pr(2.)
-        .items_center()
-        .gap(6.)
-        .border_sides([1., 0., 0., 0.], t.line_1)
-        .child(
-            text(words::threads())
-                .font(type_::SMALL)
-                .color(t.ink_3)
-                .grow(1.),
-        );
-    if filtering {
-        heading = heading.child(
+    let query = s.sidebar_search.text.trim();
+    let searching = !query.is_empty();
+    let clear_bar = filtering.then(|| {
+        row().w_full().pt(6.).justify_end().child(
             controls::button(
                 row().h(22.).px(8.).center(),
                 "clear-filters",
@@ -1026,6 +1110,7 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                 t,
             )
             .radius(radius::FULL)
+            .fill(t.accent_soft)
             .child(
                 text(words::clear_filters())
                     .font(type_::MICRO)
@@ -1036,112 +1121,227 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                 s.filter_status = None;
                 s.filter_provider = None;
             }),
-        );
-    }
-    let tabs = heading.child(
-        controls::button(
-            row().size(26., 26.).center(),
-            "filter",
-            words::filter_threads(),
-            t,
         )
-        .help(words::filter_threads())
-        .fill(if filtering {
-            t.accent_soft
-        } else {
-            Color::TRANSPARENT
-        })
-        .expanded(s.filter_open)
-        .child(icon(&icons::FILTER, 14.).color(if filtering { t.accent_ink } else { t.ink_2 }))
-        .on_layout(|s: &mut State, rect| s.filter_anchor = rect)
-        .on_press(|s: &mut State| s.filter_open = !s.filter_open),
-    );
+    });
     let mut list = col()
         .key("sidebar-scroll")
         .w_full()
         .grow(1.)
         .min_h(0.)
         .px(10.)
-        .pt(6.)
+        .pt(8.)
         .scroll(ScrollSpec::default())
         // The list gives the settled section its room at once: a spring here
         // would slide the footer's controls up the window every frame of it.
         .motion(Spring::NONE)
         .gap(4.);
-    // A research run is one row of the list — its parent thread — with the
-    // roles it has out working indented under it (LOCAL-075). They lead the
-    // list while the run is going, whichever filter is showing.
-    if s.research_run.open {
-        list = list.child(crate::research_run::sidebar_family(s, t));
-    } else if s.research_run.plan_open {
-        list = list.child(crate::research_run::sidebar_parent(s, t));
-    }
-    let roots = || {
-        snap.threads
+    if searching {
+        let terms: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+        let active_hits: Vec<&Thread> = snap
+            .threads
             .iter()
-            .filter(|thread| thread.parent.is_none() && !thread.settled)
-            .filter(|thread| s.filter_project.is_none_or(|p| thread.project == p))
-            .filter(|thread| s.filter_status.is_none_or(|f| f.holds(thread.status)))
-            .filter(|thread| {
-                s.filter_provider
-                    .as_deref()
-                    .is_none_or(|p| thread.provider == p)
+            .filter(|th| {
+                !th.settled && matches_funnel(s, th) && matches_sidebar_query(snap, th, &terms)
             })
-    };
-    if filtering && roots().next().is_none() {
-        list = list.child(
-            text(words::no_thread_matches_filter())
-                .font(type_::SMALL)
-                .color(t.ink_3)
-                .px(10.)
-                .py(8.),
-        );
-    }
-    match s.filter {
-        View::All => {
-            for thread in roots() {
-                list = list.child(thread_family(s, thread, t, true));
+            .collect();
+        let settled_hits: Vec<&Thread> = snap
+            .threads
+            .iter()
+            .filter(|th| {
+                th.settled && matches_funnel(s, th) && matches_sidebar_query(snap, th, &terms)
+            })
+            .collect();
+        let mut listed_uuids: HashSet<String> = HashSet::new();
+        for th in active_hits.iter().chain(settled_hits.iter()) {
+            listed_uuids.insert(th.id.clone());
+            if let Some(id) = s.source.thread_of(&th.id)
+                && let Some(uuid) = s.source.server().thread_uuid(id)
+            {
+                listed_uuids.insert(uuid.to_string());
             }
         }
-        View::Projects => {
-            for (i, project) in snap.projects.iter().enumerate() {
-                // A project's header is there for the threads under it: with
-                // no live thread there is nothing to put under it, and the
-                // live run's tab was a column of headers standing over
-                // nothing. The TUI's grouped sidebar keeps a project only
-                // while one of its threads is live (`src/tui/model/sidebar.ts`,
-                // `buildSidebarSections`), and so does this one. Its settled
-                // threads stay in the Settled section, where they belong.
-                if !roots().any(|thread| thread.project == i) {
-                    continue;
-                }
-                let closed = s.projects_closed.contains(&i);
+        for th in &active_hits {
+            list = list.child(thread_row(s, th, t, true));
+        }
+        if !settled_hits.is_empty() {
+            list = list.child(
+                text(words::settled())
+                    .font(type_::MICRO)
+                    .color(t.ink_3)
+                    .px(10.)
+                    .pt(if active_hits.is_empty() { 2. } else { 8. })
+                    .pb(2.),
+            );
+            for th in &settled_hits {
+                list = list.child(thread_row(s, th, t, true));
+            }
+        }
+        let search_state = if s.palette.open {
+            SearchState::Idle
+        } else {
+            s.source.server().search_state()
+        };
+        let mut has_message_hits = false;
+        if let SearchState::Done(found) = &search_state
+            && found.query.trim().eq_ignore_ascii_case(query)
+        {
+            let msg_hits: Vec<_> = found
+                .threads
+                .iter()
+                .filter(|r| !listed_uuids.contains(&r.uuid))
+                .filter_map(|r| {
+                    let hit = r
+                        .hits
+                        .iter()
+                        .find(|h| h.kind != "title")
+                        .or_else(|| r.hits.first())?;
+                    Some((r, hit))
+                })
+                .collect();
+            if !msg_hits.is_empty() {
+                has_message_hits = true;
                 list = list.child(
-                    controls::button(
-                        row().h(30.).items_center().gap(6.).px(10.),
-                        &format!("group-{i}"),
-                        &project.name,
-                        t,
-                    )
-                    .expanded(!closed)
-                    .child(
-                        icon(if closed { &icons::RIGHT } else { &icons::DOWN }, 12.).color(t.ink_3),
-                    )
-                    .child(controls::project_badge(
-                        &project.name,
-                        16.,
-                        project_color(i, t),
-                    ))
-                    .child(text(&project.name).font(type_::UI_MEDIUM).color(t.ink_2))
-                    .on_press(move |s: &mut State| {
-                        if !s.projects_closed.remove(&i) {
-                            s.projects_closed.insert(i);
-                        }
-                    }),
+                    text(language::message("sidebar.in_messages_b894"))
+                        .font(type_::MICRO)
+                        .color(t.ink_3)
+                        .px(10.)
+                        .pt(if active_hits.is_empty() && settled_hits.is_empty() {
+                            2.
+                        } else {
+                            8.
+                        })
+                        .pb(2.),
                 );
-                if !closed {
-                    for thread in roots().filter(|thread| thread.project == i) {
-                        list = list.child(thread_family(s, thread, t, false));
+                for (res, hit) in msg_hits {
+                    let uuid = res.uuid.clone();
+                    let snippet = hit.snippet.clone();
+                    let title = row().w_full().items_center().gap(6.).child(
+                        text(&res.title)
+                            .font(type_::UI)
+                            .color(t.ink_1)
+                            .truncate()
+                            .grow(1.)
+                            .shrink(),
+                    );
+                    let detail = (!snippet.is_empty()).then(|| {
+                        text(snippet)
+                            .font(type_::SMALL)
+                            .color(t.ink_3)
+                            .w_full()
+                            .truncate()
+                    });
+                    let selected = s
+                        .source
+                        .server()
+                        .thread_at_uuid(&uuid)
+                        .is_some_and(|id| s.open == Some(id));
+                    list = list.child(
+                        controls::sidebar_row(
+                            &format!("search-msg-{uuid}"),
+                            &res.title,
+                            title,
+                            detail,
+                            t,
+                            selected,
+                        )
+                        .on_press(move |s: &mut State| {
+                            if let Some(id) = s.source.server().thread_at_uuid(&uuid) {
+                                s.open_server_thread(id);
+                            }
+                        }),
+                    );
+                }
+            }
+        }
+        let searching_server = matches!(search_state, SearchState::Loading(_));
+        if searching_server {
+            list = list.child(
+                text(language::message("sidebar.searching_messages_16f2"))
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+                    .px(10.)
+                    .py(6.),
+            );
+        } else if active_hits.is_empty() && settled_hits.is_empty() && !has_message_hits {
+            list = list.child(
+                text(language::fill("mem.noMatches", &[("{query}", query)]))
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+                    .px(10.)
+                    .py(8.),
+            );
+        }
+    } else {
+        // A research run is one row of the list — its parent thread — with the
+        // roles it has out working indented under it (LOCAL-075). They lead the
+        // list while the run is going, whichever filter is showing.
+        if s.research_run.open {
+            list = list.child(crate::research_run::sidebar_family(s, t));
+        } else if s.research_run.plan_open {
+            list = list.child(crate::research_run::sidebar_parent(s, t));
+        }
+        let roots = || {
+            snap.threads
+                .iter()
+                .filter(|thread| thread.parent.is_none() && !thread.settled)
+                .filter(|thread| matches_funnel(s, thread))
+        };
+        if filtering && roots().next().is_none() {
+            list = list.child(
+                text(words::no_thread_matches_filter())
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+                    .px(10.)
+                    .py(8.),
+            );
+        }
+        match s.filter {
+            View::All => {
+                for thread in roots() {
+                    list = list.child(thread_family(s, thread, t, true));
+                }
+            }
+            View::Projects => {
+                for (i, project) in snap.projects.iter().enumerate() {
+                    // A project's header is there for the threads under it: with
+                    // no live thread there is nothing to put under it, and the
+                    // live run's tab was a column of headers standing over
+                    // nothing. The TUI's grouped sidebar keeps a project only
+                    // while one of its threads is live (`src/tui/model/sidebar.ts`,
+                    // `buildSidebarSections`), and so does this one. Its settled
+                    // threads stay in the Settled section, where they belong.
+                    if !roots().any(|thread| thread.project == i) {
+                        continue;
+                    }
+                    let closed = s.projects_closed.contains(&i);
+                    list = list.child(
+                        controls::button(
+                            row().h(30.).items_center().gap(6.).px(10.),
+                            &format!("group-{i}"),
+                            &project.name,
+                            t,
+                        )
+                        .expanded(!closed)
+                        .child(
+                            icon(if closed { &icons::RIGHT } else { &icons::DOWN }, 12.)
+                                .color(t.ink_3),
+                        )
+                        .child(controls::project_badge(
+                            &project.name,
+                            16.,
+                            project_color(i, t),
+                        ))
+                        .child(text(&project.name).font(type_::UI_MEDIUM).color(t.ink_2))
+                        .on_press(move |s: &mut State| {
+                            if !s.projects_closed.remove(&i) {
+                                s.projects_closed.insert(i);
+                            }
+                        }),
+                    );
+                    if !closed {
+                        for thread in roots().filter(|thread| thread.project == i) {
+                            list = list.child(thread_family(s, thread, t, false));
+                        }
                     }
                 }
             }
@@ -1186,39 +1386,55 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
     // identity across the section opening (a key, so Rune matches the row it
     // already has instead of fading in a new one), and their own layout
     // changes land at once rather than sliding on the default spring.
+    let stats_label = language::desktop("Stats", "Estadísticas");
     let controls = col()
         .key("sidebar-footer-controls")
         .w_full()
         .px(10.)
-        .pt(4.)
-        .pb(8.)
-        .gap(2.)
+        .pt(6.)
+        .pb(10.)
+        .gap(4.)
         .motion(Spring::NONE)
         .child(settled)
         .child(
-            // Settings and Stats share the row with their names, rather than
-            // two bare icons with the row's width empty beside them.
+            // Settings aligns left with Settled above; Stats sits as a quiet
+            // icon button flush right under Settled's disclosure chevron.
             row()
                 .w_full()
                 .h(32.)
                 .items_center()
                 .gap(4.)
                 .child(
-                    footer_button("settings", "Settings", &icons::GEAR, t).on_press_tx(
-                        |s: &mut State, tx| {
-                            s.settings.toggle(s.source.server_mut());
-                            tx.focus_when_shown("settings-search", false);
-                        },
-                    ),
-                )
-                .child(
-                    footer_button(
-                        "stats",
-                        language::desktop("Stats", "Estadísticas"),
-                        &icons::CHART,
+                    controls::button(
+                        row().h(32.).px(10.).gap(8.).items_center(),
+                        "settings",
+                        "Settings",
                         t,
                     )
-                    .on_press(stats_view::toggle),
+                    .radius(radius::SM)
+                    .hover_fill(t.overlay_hover)
+                    .hover_group()
+                    .child(icon(&icons::GEAR, 14.).color(t.ink_2).group_color(t.ink_1))
+                    .child(
+                        text("Settings")
+                            .font(type_::UI)
+                            .color(t.ink_2)
+                            .group_color(t.ink_1),
+                    )
+                    .on_press_tx(|s: &mut State, tx| {
+                        s.settings.toggle(s.source.server_mut());
+                        tx.focus_when_shown("settings-search", false);
+                    }),
+                )
+                .child(el().grow(1.))
+                .child(
+                    controls::button(row().size(32., 32.).center(), "stats", stats_label, t)
+                        .radius(radius::SM)
+                        .hover_fill(t.overlay_hover)
+                        .hover_group()
+                        .help(stats_label)
+                        .child(icon(&icons::CHART, 15.).color(t.ink_3).group_color(t.ink_1))
+                        .on_press(stats_view::toggle),
                 ),
         );
     let mut footer = col()
@@ -1277,6 +1493,7 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                 ),
         );
     }
+    let brand_style = rune::TextStyle::new(14., 500.).lh(20.).tracking(-0.04);
     col()
         .key("sidebar")
         .w(SIDEBAR)
@@ -1296,54 +1513,31 @@ pub fn view(s: &State, theme: Theme, leading: f32) -> El {
                 .key("sidebar-chrome")
                 .w_full()
                 .h(crate::TITLEBAR)
-                .pl(crate::toggle_x(leading) + 28. + 8.)
+                .pl(crate::toggle_x(leading) + 28. + 10.)
                 .pr(10.)
-                .gap(6.)
+                .gap(7.)
                 .items_center()
                 .motion(Spring::NONE)
                 .window_drag()
-                .child(icon(&icons::MARK, 16.).color(t.ink_1))
+                .child(moxen_ui::brand::agent_mark(12., t.ink_1, t.accent))
                 .child(
                     row()
                         .key("sidebar-brand")
                         .gap(4.)
+                        .items_center()
                         .motion(Spring::NONE)
-                        .child(text("Moxen").font(type_::UI_MEDIUM).color(t.ink_1))
-                        .child(text("Agent").font(type_::UI_MEDIUM).color(t.ink_3)),
+                        .child(moxen_ui::brand::wordmark(brand_style, t.ink_1))
+                        .child(text("Agent").font(brand_style).color(t.ink_3)),
                 ),
         )
         .child(
             col()
                 .motion(Spring::NONE)
                 .px(10.)
-                .pt(4.)
-                .child(
-                    nav(
-                        "new-thread",
-                        words::message("palette.newThread"),
-                        &format!("{MOD}N"),
-                        &icons::EDIT,
-                        t,
-                        s.selected.is_none(),
-                    )
-                    .on_press_tx(State::new_thread),
-                )
-                .child(
-                    nav(
-                        "search",
-                        words::search(),
-                        &format!("{MOD}K"),
-                        &icons::SEARCH,
-                        t,
-                        false,
-                    )
-                    .on_press(|s: &mut State| {
-                        s.palette.show(s.open, s.source.server_mut());
-                        s.palette.tab = crate::palette::Tab::Threads;
-                    }),
-                )
-                .child(el().h(4.))
-                .child(tabs),
+                .pt(10.)
+                .pb(4.)
+                .child(top_actions(s, t, filtering))
+                .children(clear_bar),
         )
         .child(list)
         .child(footer.child(controls))
@@ -1409,19 +1603,23 @@ mod tests {
         );
     }
 
-    /// A row's second line is never a mark on its own: a live thread's
-    /// checkout is read on request, so the live row had no branch name and
-    /// drew the provider's glyph alone under its title.
+    /// A row's second line plainly names the absence of git/branch when none
+    /// applies, alongside its status and provider mark.
     #[test]
     fn a_row_with_no_branch_names_its_provider_and_summary() {
         // The fixture's rows name their branch on the bottom-left and their
         // concise status beside the provider mark on the bottom-right.
         let rt = runtime(State::default());
         assert_eq!(line(&rt, "thread-retry"), ["retry-backoff", "Needs you"]);
-        // A thread with no branch read still carries its status beside the
-        // provider mark at the bottom-right (replaced by Settle on hover).
+        // A thread with no branch read says so plainly ("No branch") beside its
+        // status and provider mark at the bottom-right.
         let rt = runtime(State::over(Box::new(crate::fixtures::Fixtures::live())));
-        assert_eq!(line(&rt, "thread-live-parent"), ["Done"]);
+        assert_eq!(line(&rt, "thread-live-parent"), ["No branch", "Done"]);
+        // A thread in a non-git project says "No git".
+        let mut non_git = crate::fixtures::Fixtures::live();
+        non_git.set_project_git_repo_for_test(0, Some(false));
+        let rt = runtime(State::over(Box::new(non_git)));
+        assert_eq!(line(&rt, "thread-live-parent"), ["No git", "Done"]);
     }
 
     /// The settle control is a "Settle" button centred on the card's last
@@ -1777,5 +1975,47 @@ mod tests {
         rt.update(|s, _| s.filter_status = None);
         rt.frame(1. / 60.);
         assert_eq!(count(&rt, "thread-live-stream"), 1);
+    }
+
+    /// The top row holds the inline search box, New thread, and the funnel to
+    /// its right, with no "Threads" heading below it; typing in search filters
+    /// the sidebar directly.
+    #[test]
+    fn sidebar_search_filters_list_and_funnel_sits_beside_new_thread() {
+        let mut rt = runtime(State::default());
+        let elements = rt.elements();
+        let rect = |key: &str| {
+            elements
+                .iter()
+                .find(|el| el.key.as_deref() == Some(key))
+                .map(|el| el.rect)
+                .unwrap_or_else(|| panic!("no element keyed {key:?}"))
+        };
+        let search = rect("search");
+        let compose = rect("new-thread");
+        let filter = rect("filter");
+        assert!(
+            compose[0] > search[0] && filter[0] > compose[0],
+            "search ({search:?}) -> new-thread ({compose:?}) -> filter ({filter:?})"
+        );
+        assert!(
+            (compose[1] - filter[1]).abs() <= 1.0,
+            "funnel sits on the same row as new-thread"
+        );
+        assert!(
+            !elements
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Threads")),
+            "the Threads heading is removed"
+        );
+
+        rt.update(|s, _| s.sidebar_search = rune::TextEdit::new("retry"));
+        rt.frame(1. / 60.);
+        assert_eq!(count(&rt, "thread-retry"), 1, "matching thread stays");
+        assert_eq!(
+            count(&rt, "thread-scroll"),
+            0,
+            "non-matching thread is filtered out"
+        );
     }
 }

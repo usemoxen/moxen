@@ -221,25 +221,31 @@ fn a_server_the_table_gives_no_switch_reads_always_on() {
     assert!(said(&rt, "Always on"));
 }
 
-/// The Interface page picks its Backdrop from three preview tiles —
-/// Animated, Still, Off — as the v3 redesign draws it, not a select.
+/// The Interface page picks its Backdrop on a segmented control —
+/// Animated, Still, Off — not a select, and a model's scene only shows
+/// while a backdrop is drawn.
 #[test]
-fn the_interface_page_picks_the_backdrop_from_tiles() {
+fn the_interface_page_picks_the_backdrop_on_a_segmented_control() {
     let mut rt = app(1440.);
     page(&mut rt, "interface");
     assert!(said(&rt, "New thread scene"));
-    for tile in ["animated", "static", "off"] {
+    for choice in ["animated", "static", "off"] {
         assert!(
-            rt.presented(&format!("backdrop-{tile}")).is_some(),
-            "{tile} tile"
+            rt.presented(&format!("setting-ui-backdrop-segment-{choice}"))
+                .is_some(),
+            "{choice} segment"
         );
     }
     assert!(rt.presented("setting-ui-backdrop-trigger").is_none());
     // The table's `static` reads "Still" here, as the reference does.
     assert!(said(&rt, "Still"));
     assert_eq!(setting(&rt, "ui.backdrop"), "animated");
-    click(&mut rt, "backdrop-off");
+    let model_scenes = rt.presented("setting-ui-modelScenes").is_some();
+    click(&mut rt, "setting-ui-backdrop-segment-off");
     assert_eq!(setting(&rt, "ui.backdrop"), "off");
+    if model_scenes {
+        assert!(rt.presented("setting-ui-modelScenes").is_none());
+    }
 }
 
 /// The rows the reference shows and the table carries stay on the page.
@@ -256,18 +262,20 @@ fn the_appearance_page_keeps_the_rows_the_table_carries() {
     ] {
         assert!(rt.presented(key).is_some(), "{key}");
     }
-    // The terminal's theme lives on Theming now, beside the window's own.
+    // The terminal's own theme is the terminal's business: the desktop
+    // neither shows it nor finds it.
     page(&mut rt, "theming");
     assert!(
-        rt.presented("setting-ui-theme").is_some(),
+        rt.presented("setting-ui-theme").is_none(),
         "setting-ui-theme"
     );
 }
 
-/// The rail lists the providers in the table's own order: Claude, OpenCode,
-/// Codex, Antigravity, Mistral Vibe.
+/// The rail lists the overview first, then the providers by name, and
+/// leaves standalone Codex out: a link to it lands on ChatGPT's page, which
+/// carries the Codex companion's settings.
 #[test]
-fn the_rail_lists_the_providers_in_the_reference_order() {
+fn the_rail_lists_the_providers_by_name_under_the_overview() {
     let mut rt = app(1440.);
     page(&mut rt, "general");
     let at = |key: &str| {
@@ -276,11 +284,12 @@ fn the_rail_lists_the_providers_in_the_reference_order() {
             .0[1]
     };
     let order = [
-        ("Claude", at("settings-nav-provider:claude")),
-        ("OpenCode", at("settings-nav-provider:opencode")),
-        ("Codex", at("settings-nav-provider:codex")),
+        ("Overview", at("settings-nav-providers")),
         ("Antigravity", at("settings-nav-provider:antigravity")),
+        ("ChatGPT", at("settings-nav-provider:chatgpt")),
+        ("Claude Code", at("settings-nav-provider:claude")),
         ("Mistral Vibe", at("settings-nav-provider:vibe")),
+        ("OpenCode", at("settings-nav-provider:opencode")),
     ];
     for pair in order.windows(2) {
         assert!(
@@ -290,6 +299,9 @@ fn the_rail_lists_the_providers_in_the_reference_order() {
             pair[1].0
         );
     }
+    assert!(rt.presented("settings-nav-provider:codex").is_none());
+    page_at(&mut rt, "provider:codex");
+    assert_eq!(rt.state.settings.page, "provider:chatgpt");
 }
 
 /// A window too short for the rail's groups: the list is taller than the
@@ -377,9 +389,6 @@ fn every_select_kind_opens_and_writes_its_pick() {
     for (page, key, option, written) in [
         ("general", "projectPolicy", 1, "existing"),
         ("long-threads", "longThreads.handoffAt", 1, "8K"),
-        // A model and an effort offer the provider's own default first.
-        ("defaults", "model", 1, "fable-5-1"),
-        ("defaults", "thinkingEffort", 1, "low"),
     ] {
         let mut rt = app(1440.);
         page_at(&mut rt, page);
@@ -450,13 +459,11 @@ fn an_unset_line_reads_as_the_default_it_falls_back_to() {
     assert!(said(&rt, "of the window"));
 }
 
-/// Every number setting draws the same control: one width, the value in the
-/// same slot and the unit in the same place, whether the setting carries a
-/// unit or not, and whatever its digits.
+/// Every number setting draws the same control: a field as wide as its value
+/// and unit need, the unit right after the value, then the stepper.
 #[test]
 fn every_number_setting_draws_the_same_stepper() {
     let kinds = [
-        ("sessions", "usageColdResumeTokens", "64K", "tokens"),
         ("sessions", "usageMinimumSession", "3", "%"),
         ("sessions", "usageLimitContinues", "2", ""),
         ("interface", "ui.usageRefreshSeconds", "20", "s"),
@@ -477,7 +484,6 @@ fn every_number_setting_draws_the_same_stepper() {
             .presented(&format!("{id}-stepper"))
             .unwrap_or_else(|| panic!("{key}: no stepper"))
             .0;
-        assert_eq!(stepper[2], moxen_ui::field::STEPPER, "{key}: width");
         let value = rt
             .presented(&format!("{id}-stepper-value"))
             .unwrap_or_else(|| panic!("{key}: no value slot"))
@@ -496,21 +502,18 @@ fn every_number_setting_draws_the_same_stepper() {
             unit,
             "{key}: unit"
         );
-        let slot_at = [
-            (value[0] - stepper[0]) as i32,
-            (slot[0] - stepper[0]) as i32,
-        ];
-        seen.push((stepper, [slot_at[0] as f32, slot_at[1] as f32, slot[2], 0.]));
-        assert_eq!(
-            slot_at[1] - slot_at[0],
-            56,
+        // The unit sits right after the value, inside the same field.
+        let gap = slot[0] - (value[0] + value[2]);
+        assert!(
+            (0. ..=6.).contains(&gap),
             "{key}: the unit follows the value"
         );
-    }
-    let first = seen[0];
-    for (stepper, layout) in &seen {
-        assert_eq!(stepper[2], first.0[2], "one width for every stepper");
-        assert_eq!(layout[..3], first.1[..3], "one layout for every stepper");
+        // Its field fits the value and the unit: nothing spills past it.
+        assert!(
+            slot[0] + slot[2] <= stepper[0] + stepper[2],
+            "{key}: the unit runs past the field"
+        );
+        seen.push((stepper, [0.; 4]));
     }
 }
 
@@ -559,24 +562,23 @@ fn the_rail_files_its_pages_the_way_the_tui_does() {
     let expected = [
         "MOXEN",
         "General",
-        "Defaults",
+        "New threads",
         "Sessions and usage",
         "Long threads",
         "Agent context",
         "Memory",
         "Interface",
         "Theming",
-        "Git and forges",
+        "Version control",
         "PROVIDERS",
         "Overview",
         // A provider with one account lists no child: the account is the
         // provider itself.
-        "Claude Code",
-        "OpenCode",
-        "Codex",
         "Antigravity",
-        "Mistral Vibe",
         "ChatGPT",
+        "Claude Code",
+        "Mistral Vibe",
+        "OpenCode",
         "ACP",
         "ACP",
         "MOXEN HARNESS",
@@ -586,7 +588,7 @@ fn the_rail_files_its_pages_the_way_the_tui_does() {
         "Skills",
     ];
     assert_eq!(listed, expected, "the rail's groups, labels and order");
-    for old in ["Extensions", "Appearance", "New threads"] {
+    for old in ["Extensions", "Appearance"] {
         assert!(!listed.contains(&old), "{old} is gone from the rail");
     }
 }
@@ -667,34 +669,71 @@ fn the_providers_overview_lists_every_provider_the_server_reports() {
 /// picker's own words, even for a model the picker hides: never a raw slug.
 #[test]
 fn a_provider_page_names_its_model_and_effort_as_the_picker_does() {
-    let mut rt = app(1440.);
-    page_at(&mut rt, "provider:codex");
-    assert!(said(&rt, "GPT-6-Sol"), "the model reads by its name");
-    assert!(said(&rt, "Medium"), "the effort reads by its label");
-    assert!(rt.state.settings.select.is_none());
-    // The listbox offers the same words, with the value it holds kept.
-    click(&mut rt, "setting-providers-codex-model-trigger");
-    rt.frame(1. / 60.);
-    assert!(said(&rt, "GPT-6-Sol"));
-    // A provider that runs as one sign-in has its page too, and names its
-    // values the same way.
+    // A provider that runs as one sign-in names its values in one pill.
     let mut rt = app(1440.);
     page_at(&mut rt, "provider:vibe");
     assert!(said(&rt, "Vibe 1"), "the Mistral Vibe model reads by name");
     assert!(said(&rt, "Medium"), "its effort reads by its label");
+    assert!(
+        rt.presented("setting-providers-vibe-thinkingEffort")
+            .is_none(),
+        "the effort is the model pill's, not a row of its own"
+    );
+}
+
+/// New threads picks provider, model and effort in one pill that opens the
+/// composer's own picker; a pick writes the settings, not the composer.
+#[test]
+fn the_model_row_opens_the_picker_and_writes_its_pick() {
+    let mut rt = app(1440.);
+    page_at(&mut rt, "defaults");
+    assert!(
+        rt.presented("setting-provider").is_none(),
+        "provider folds in"
+    );
+    assert!(
+        rt.presented("setting-thinkingEffort").is_none(),
+        "effort folds in"
+    );
+    let composer = rt.state.pickers.selection.clone();
+    click(&mut rt, "setting-model-picker");
+    rt.frame(1. / 60.);
+    assert!(rt.state.pickers.target.is_some());
+    assert!(
+        rt.presented("model-picker").is_some(),
+        "the picker did not open"
+    );
+    click(&mut rt, "model-picker-claudeAgent-fable-5-1");
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(setting(&rt, "model"), "fable-5-1");
+    assert!(rt.state.pickers.open.is_none());
+    assert!(rt.state.pickers.target.is_none());
+    assert_eq!(
+        rt.state.pickers.selection, composer,
+        "the composer kept its own"
+    );
 }
 
 #[test]
-fn dormant_children_cannot_change_and_reset_only_touches_this_page() {
+fn dormant_children_stay_hidden_and_reset_only_touches_this_page() {
     let mut rt = app(1440.);
     page(&mut rt, "sessions");
     let key = "setting-usageColdResumeTokens-stepper-up";
-    click(&mut rt, key);
+    // A child whose parent does not allow it is left out, not greyed.
+    assert!(rt.presented("setting-usageColdResumeTokens").is_none());
     assert_eq!(setting(&rt, "usageColdResumeTokens"), "65536");
     click(&mut rt, "setting-usageColdResume-segment-handoff");
+    assert!(rt.presented("setting-usageColdResumeTokens").is_some());
+    assert!(
+        rt.presented("setting-usageColdResumeTokens-reset")
+            .is_none(),
+        "a default value has no reset button"
+    );
     click(&mut rt, key);
     assert!(
-        rt.presented("setting-usageColdResumeTokens-modified")
+        rt.presented("setting-usageColdResumeTokens-reset")
             .is_some()
     );
     assert_ne!(setting(&rt, "usageColdResumeTokens"), "65536");
@@ -714,6 +753,31 @@ fn dormant_children_cannot_change_and_reset_only_touches_this_page() {
             .any(|v| v.section == "sessions" && v.modified())
     );
     assert_eq!(setting(&rt, "providers.codex.model"), "gpt-6-sol");
+}
+
+/// A setting changed from its default carries a ↺ before its control, and
+/// pressing it returns that one setting to its default.
+#[test]
+fn a_changed_setting_resets_from_its_own_row() {
+    let mut rt = app(1440.);
+    page(&mut rt, "sessions");
+    let reset = "setting-usageLimitContinues-reset";
+    assert!(
+        rt.presented(reset).is_none(),
+        "unchanged rows have no reset"
+    );
+    let before = setting(&rt, "usageLimitContinues");
+    click(&mut rt, "setting-usageLimitContinues-stepper-up");
+    assert_ne!(setting(&rt, "usageLimitContinues"), before);
+    click(&mut rt, reset);
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(setting(&rt, "usageLimitContinues"), before);
+    assert!(
+        rt.find(reset).is_none(),
+        "the button leaves with the change"
+    );
 }
 
 /// A switch left unset shows the value in force for it, as the TUI's
@@ -787,17 +851,21 @@ fn account_rows_show_windows_and_drop_the_lone_in_use_mark() {
     assert!(!said(&rt, "One sign-in for the whole client"));
 }
 
-/// Version control reads like the v3 page: Git's version and state, each
-/// forge CLI with its sign-ins or what fixes it, the forge switch in the
-/// section header, and the executable paths folded until opened.
+/// Version control reads like the v3 page: Git's version and state, the
+/// forge switch as the Forges card's first row, each forge CLI with its
+/// sign-ins or what fixes it, and the executable paths folded until opened.
 #[test]
 fn version_control_shows_the_machines_tools_and_folds_the_paths() {
     let mut rt = app(1440.);
     page_at(&mut rt, "git");
     assert!(said(&rt, "2.50.1"));
-    assert!(said(&rt, "Signed in on 2 hosts"));
+    assert!(said(&rt, "Signed in"));
     assert!(said(&rt, "studio-work"));
-    assert!(said(&rt, "Not installed"));
+    assert!(said(&rt, "glab is not installed"));
+    assert!(
+        rt.presented("forge-gitlab-fix").is_some(),
+        "no fix for GitLab"
+    );
     assert!(said(&rt, "gh and glab from PATH"));
     assert!(
         rt.find("setting-forge-ghPath").is_none(),
@@ -808,8 +876,11 @@ fn version_control_shows_the_machines_tools_and_folds_the_paths() {
         rt.find("setting-forge-ghPath").is_some(),
         "the paths did not open"
     );
-    click(&mut rt, "setting-forge-enabled");
+    click(&mut rt, "setting-forge-enabled-switch");
     assert_eq!(setting(&rt, "forge.enabled"), "false");
+    // Off, the forge rows have nothing to say.
+    rt.frame(1. / 60.);
+    assert!(rt.find("forge-github").is_none());
 }
 
 /// A provider with several accounts folds them under a chevron on its rail
@@ -865,21 +936,20 @@ fn search_results_count_show_values_and_clear() {
     assert!(rt.state.settings.search.text.is_empty());
 }
 
-/// The providers overview is one card per provider under an updates strip
-/// that counts what can be updated.
+/// The providers overview is one card with a row per account under an
+/// updates strip that counts what can be updated; each row names its
+/// provider and opens its page.
 #[test]
-fn providers_overview_is_a_card_per_provider_under_an_updates_strip() {
+fn providers_overview_is_one_card_of_accounts_under_an_updates_strip() {
     let mut rt = app(1440.);
     page_at(&mut rt, "providers");
     assert!(said(&rt, "1 update available"));
-    for kind in ["claude", "chatgpt", "opencode", "vibe"] {
-        assert!(
-            rt.find(&format!("provider-card-{kind}")).is_some(),
-            "no card for {kind}"
-        );
+    assert!(rt.find("providers-accounts").is_some(), "no accounts card");
+    for name in ["Claude Code", "ChatGPT", "OpenCode", "Mistral Vibe"] {
+        assert!(said(&rt, name), "no row for {name}");
     }
-    click(&mut rt, "provider-card-claude-open");
-    assert_eq!(rt.state.settings.page, "provider:claude");
+    click(&mut rt, "provider-row-vibe-open");
+    assert_eq!(rt.state.settings.page, "provider:vibe");
 }
 
 /// Clicking an account row opens its dedicated Account page (Usage cards,
@@ -1121,4 +1191,28 @@ fn theming_picks_a_theme_per_appearance() {
     assert_eq!(rt.state.theme_light, Some("catppuccin-latte"));
     assert_eq!(rt.state.theme_dark, Some("dracula"));
     moxen_ui::themes::set_chosen(None, None);
+}
+
+/// "Side panel on open" picks the tab the panel shows the first time it
+/// opens in a session; later openings keep the tab the person left it on.
+#[test]
+fn the_side_panel_opens_on_the_tab_the_setting_names() {
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.settings
+            .set(s.source.server_mut(), "ui.defaultSidePanel", "agents");
+        s.inspector.seeded = false;
+        s.inspector.open = true;
+    });
+    for _ in 0..3 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(rt.state.inspector.tab, crate::inspector::Tab::Agents);
+    rt.update(|s, _| s.inspector.tab = crate::inspector::Tab::Git);
+    rt.frame(1. / 60.);
+    assert_eq!(
+        rt.state.inspector.tab,
+        crate::inspector::Tab::Git,
+        "only the first opening follows the setting"
+    );
 }

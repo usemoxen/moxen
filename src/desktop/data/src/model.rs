@@ -88,6 +88,7 @@ pub enum Message {
     User {
         text: String,
         images: Vec<Thumbnail>,
+        media: Vec<crate::attachments::MediaAttachment>,
         /// When it was sent, in Unix milliseconds; 0 when unknown.
         ms: i64,
     },
@@ -977,6 +978,14 @@ pub trait ThreadSource {
     }
     /// Reads the account's plan usage.
     fn read_limits(&mut self) {}
+    /// Whether the plan usage is due another read (the TUI's 20 s timer).
+    /// Only looks: the window's poll asks every frame, so it must not write.
+    fn limits_due(&self) -> bool {
+        false
+    }
+    /// Makes the next `read_limits` read at once: a turn started or ended,
+    /// which is when the windows move (the TUI re-reads on each turn too).
+    fn expire_limits(&mut self) {}
     /// Asks each provider that can report it cheaply to re-read its plan
     /// windows (`usage.refresh`), then keeps the answer. The TUI asks on
     /// opening the settings page: a provider that never ran a turn has no

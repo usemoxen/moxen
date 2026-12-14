@@ -355,9 +355,8 @@ fn keep_in_reserve(ui: &Ui, snapshot: &Snapshot, theme: Theme) -> Option<El> {
                 "Automatic work waits while less than this is left",
                 "El trabajo automático espera si queda menos margen",
             )),
-            modified: session.modified() || weekly.modified(),
+            reset: render::reset_for(&render::row_key(MIN_SESSION), &[session, weekly], t),
             applies: None,
-            dependent: None,
             highlight: ui.hit.as_deref() == Some(MIN_SESSION)
                 || ui.hit.as_deref() == Some(MIN_WEEKLY),
         }
@@ -492,6 +491,9 @@ fn finish_row(
     theme: Theme,
 ) -> Vec<El> {
     let t = theme.palette();
+    if !view.visible(snapshot) {
+        return vec![];
+    }
     let applies = view.applies_at.map(labels::applies);
     let id = render::row_key(&view.key);
     let mut rows = vec![
@@ -499,9 +501,8 @@ fn finish_row(
             key: &id,
             label,
             description,
-            modified: view.modified(),
+            reset: render::reset_for(&id, &[view], t),
             applies: applies.as_deref(),
-            dependent: view.visible_when.as_ref().map(|_| view.visible(snapshot)),
             highlight: ui.hit.as_deref() == Some(view.key.as_str()),
         }
         .build(control, false, t),

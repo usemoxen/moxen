@@ -2748,3 +2748,91 @@ describe("DirectConnection update broadcast", () => {
     }
   });
 });
+
+describe("DirectConnection thread.create envMode", () => {
+  it("provisions an isolated git worktree when envMode is worktree", async () => {
+    const harness = await testHarness();
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
+    try {
+      const workspaceRoot = await realpath(harness.work);
+      const ensured = await ensureStoredProject(storeRoot(), { workspaceRoot });
+      const created = await connection.dispatch({
+        type: "thread.create",
+        projectId: ensured.project.id,
+        title: "Isolated feature",
+        envMode: "worktree",
+      });
+      const inspected = await connection.query({ type: "thread.inspect", threadId: created.threadId });
+      const thread = inspected.thread as unknown as {
+        worktreePath: string | null;
+        branch: string | null;
+      };
+      expect(thread.worktreePath).toBeTruthy();
+      expect(thread.worktreePath).not.toBe(workspaceRoot);
+      expect(thread.branch).toBeTruthy();
+      expect(decodeCommand({ type: "thread.create", projectId: "p1", envMode: "worktree" })).toMatchObject({
+        type: "thread.create",
+        projectId: "p1",
+        envMode: "worktree",
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("reports repository status and branches via project.git and supports explicit branch selection", async () => {
+    const harness = await testHarness();
+    const connection = new DirectConnection({ store: harness.store, storeRoot: harness.root, drivers: harness.drivers });
+    try {
+      const workspaceRoot = await realpath(harness.work);
+      // Create a second local branch in the git repo
+      const { execFileSync } = await import("node:child_process");
+      execFileSync("git", ["branch", "feat/demo-branch"], { cwd: workspaceRoot });
+      const gitProject = await ensureStoredProject(storeRoot(), { workspaceRoot });
+
+      // Non-git folder project
+      const nonGitDir = path.join(harness.root, "plain-folder");
+      await mkdir(nonGitDir, { recursive: true });
+      const nonGitProject = await ensureStoredProject(storeRoot(), { workspaceRoot: await realpath(nonGitDir) });
+
+      const gitInfo = await connection.query({ type: "project.git", projectId: gitProject.project.id });
+      expect(gitInfo.isRepository).toBe(true);
+      expect(gitInfo.currentBranch).toBeTruthy();
+      expect(gitInfo.branches.map((b) => b.name)).toContain("feat/demo-branch");
+
+      const nonGitInfo = await connection.query({ type: "project.git", projectId: nonGitProject.project.id });
+      expect(nonGitInfo).toEqual({
+        isRepository: false,
+        currentBranch: null,
+        defaultBranch: null,
+        branches: [],
+      });
+
+      // Worktree cut from explicit branch
+      const wt = await connection.dispatch({
+        type: "thread.create",
+        projectId: gitProject.project.id,
+        title: "Branch worktree",
+        envMode: "worktree",
+        branch: "feat/demo-branch",
+      });
+      const wtInspect = await connection.query({ type: "thread.inspect", threadId: wt.threadId });
+      expect((wtInspect.thread as unknown as { worktreePath: string | null }).worktreePath).toBeTruthy();
+
+      // Local checkout switches to explicit branch
+      const local = await connection.dispatch({
+        type: "thread.create",
+        projectId: gitProject.project.id,
+        title: "Local branch switch",
+        envMode: "local",
+        branch: "feat/demo-branch",
+      });
+      const localInspect = await connection.query({ type: "thread.inspect", threadId: local.threadId });
+      expect((localInspect.thread as unknown as { branch: string | null }).branch).toBe("feat/demo-branch");
+      const currentAfter = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: workspaceRoot, encoding: "utf8" }).trim();
+      expect(currentAfter).toBe("feat/demo-branch");
+    } finally {
+      await connection.close();
+    }
+  });
+});

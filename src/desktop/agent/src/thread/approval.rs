@@ -103,7 +103,8 @@ fn request(s: &State, theme: Theme, permission: &Permission, column: f32) -> El 
         );
     let mut card = col()
         .key("approval")
-        .w(column)
+        .w_full()
+        .max_w(column)
         .radius(radius::LG)
         .fill(if matches!(theme, Theme::Light) {
             t.surface_panel

@@ -34,7 +34,7 @@ pub fn view(s: &State, theme: Theme, editor: &Editor, width: f32) -> El {
         return col();
     };
     let mut out = col().gap(12.);
-    out = out.child(back_row(theme));
+    out = out.child(back_row(theme, super::nav_label(&ui.page)));
     match editor {
         Editor::WebOrder(_) => out.child(web_order(s, theme, snapshot, &view, width)),
         Editor::McpAccess(_) => out.child(checklist(
@@ -58,10 +58,16 @@ pub fn view(s: &State, theme: Theme, editor: &Editor, width: f32) -> El {
     }
 }
 
-fn back_row(theme: Theme) -> El {
+/// The way back to the page the editor was opened from, named after it.
+fn back_row(theme: Theme, parent: &str) -> El {
     let t = theme.palette();
     button(
-        row().h(24.).items_center().gap(4.),
+        row()
+            .h(24.)
+            .pr(6.)
+            .items_center()
+            .gap(2.)
+            .radius(radius::SM),
         "editor-back",
         message("ui.back"),
         t,
@@ -70,13 +76,29 @@ fn back_row(theme: Theme) -> El {
         s.settings.editor = None;
         s.settings.manager.editor_model = None;
     })
-    .child(icon(&icons::RIGHT, 12.).color(t.accent_ink).rotate(180.))
+    .child(icon(&icons::LEFT, 14.).color(t.ink_2))
     .child(
-        text(message("ui.back"))
-            .font(type_::UI_MEDIUM)
-            .color(t.accent_ink),
+        text(language::tr(parent).to_string())
+            .font(type_::UI)
+            .color(t.ink_2),
     )
 }
+
+/// A quiet line under an editor's card: what applies when. Keys live in
+/// the controls' tooltips, never in a hint row.
+fn note(words: &str, t: moxen_ui::Palette) -> El {
+    text(words.to_string())
+        .font(type_::SMALL)
+        .color(t.ink_3)
+        .px(4.)
+        .w_full()
+        .wrap()
+}
+
+const NEXT_SESSION: (&str, &str) = (
+    "Changes apply from the next session.",
+    "Los cambios se aplican desde la próxima sesión.",
+);
 
 fn title_style() -> rune::tok::TextStyle {
     rune::tok::TextStyle::new(18., 600.)
@@ -131,17 +153,17 @@ fn web_order(s: &State, theme: Theme, snapshot: &Snapshot, view: &SettingView, w
             });
         }
     }
-    let mut body = col().gap(4.);
     if rows.is_empty() {
-        body = body.child(
-            text(language::desktop(
+        return col().child(note(
+            language::desktop(
                 "This provider has no web tools to rank yet.",
                 "Este proveedor aún no tiene herramientas web que ordenar.",
-            ))
-            .font(type_::UI)
-            .color(t.ink_3),
-        );
+            ),
+            t,
+        ));
     }
+    let mut used: Vec<El> = Vec::new();
+    let mut unused: Vec<El> = Vec::new();
     for row_data in rows {
         let OrderRow {
             id,
@@ -154,133 +176,190 @@ fn web_order(s: &State, theme: Theme, snapshot: &Snapshot, view: &SettingView, w
         let locked_now = locked
             .as_deref()
             .is_some_and(|reason| reason != "unknown" && rank.is_none());
-        let mut row_el = row().key(&row_key).w_full().items_center().gap(8.);
-        if let Some(rank) = rank {
-            row_el = row_el.child(
-                el().size(20., 20.)
-                    .center()
-                    .radius(radius::XS)
-                    .fill(t.surface_sunk)
-                    .child(text(rank.to_string()).font(type_::SMALL).color(t.ink_2)),
-            );
-        } else {
-            row_el = row_el.child(
-                el().w(20.)
-                    .center()
-                    .child(text("·").font(type_::SMALL).color(t.ink_3)),
-            );
-        }
-        row_el = row_el.child(
-            col().grow(1.).min_w(0.).gap(2.).child(
+        // The tool's name over its id, or over why it cannot be used.
+        let words = col()
+            .grow(1.)
+            .min_w(0.)
+            .gap(2.)
+            .child(
                 text(label.clone())
                     .font(type_::UI_MEDIUM)
                     .color(if locked_now { t.ink_3 } else { t.ink_1 }),
-            ),
-        );
-        if let Some(reason) = locked {
-            row_el = row_el.child(
-                text(language::tr(&reason))
+            )
+            .child(match &locked {
+                Some(reason) => text(language::tr(reason).to_string())
                     .font(type_::SMALL)
                     .color(t.state_wait_ink),
-            );
-        } else {
-            row_el = row_el.child(text(summary).font(type_::SMALL).color(t.ink_3));
-        }
-        // The actions: move up/down and remove when ranked; rank when not.
+                None => text(summary).font(type_::CODE_UI).color(t.ink_3),
+            });
+        let mut row_el = row()
+            .key(&row_key)
+            .w_full()
+            .min_h(52.)
+            .px(16.)
+            .py(9.)
+            .items_center()
+            .gap(12.);
         if let Some(rank) = rank {
-            if rank > 1 {
+            row_el = row_el
+                .child(
+                    el().size(22., 22.)
+                        .center()
+                        .radius(radius::FULL)
+                        .fill(t.surface_raised_2)
+                        .border(1., t.line_2)
+                        .child(
+                            text(rank.to_string())
+                                .font(type_::SMALL.features("'tnum' 1"))
+                                .color(t.ink_1),
+                        ),
+                )
+                .child(words);
+            let up = {
                 let (ids, key) = (ranked.clone(), key.clone());
-                row_el = row_el.child(
-                    quiet_icon(
-                        &format!("{row_key}-up"),
-                        &icons::DOWN,
-                        "Move up",
-                        t,
-                        move |s: &mut State| {
-                            let mut ids = ids.clone();
-                            ids.swap(rank - 1, rank - 2);
-                            s.settings.set(s.source.server_mut(), &key, &ids.join(","));
-                        },
-                    )
-                    .rotate(180.),
-                );
-            }
-            if rank < ranked.len() {
+                quiet_icon(
+                    &format!("{row_key}-up"),
+                    &icons::DOWN,
+                    language::desktop("Move up", "Subir"),
+                    t,
+                    move |s: &mut State| {
+                        let mut ids = ids.clone();
+                        ids.swap(rank - 1, rank - 2);
+                        s.settings.set(s.source.server_mut(), &key, &ids.join(","));
+                    },
+                )
+                .rotate(std::f32::consts::PI)
+                .disabled(rank <= 1)
+                .opacity(if rank <= 1 { 0.35 } else { 1. })
+            };
+            let down = {
                 let (ids, key) = (ranked.clone(), key.clone());
-                row_el = row_el.child(quiet_icon(
+                quiet_icon(
                     &format!("{row_key}-down"),
                     &icons::DOWN,
-                    "Move down",
+                    language::desktop("Move down", "Bajar"),
                     t,
                     move |s: &mut State| {
                         let mut ids = ids.clone();
                         ids.swap(rank - 1, rank);
                         s.settings.set(s.source.server_mut(), &key, &ids.join(","));
                     },
-                ));
-            }
-            let (ids, key) = (ranked.clone(), key.clone());
-            row_el = row_el.child(quiet_icon(
-                &format!("{row_key}-out"),
-                &icons::CLOSE,
-                "Take out of the order",
-                t,
-                move |s: &mut State| {
-                    let ids: Vec<String> = ids
-                        .iter()
-                        .enumerate()
-                        .filter(|(at, _)| *at != rank - 1)
-                        .map(|(_, id)| id.clone())
-                        .collect();
-                    s.settings.set(s.source.server_mut(), &key, &ids.join(","));
-                },
-            ));
-        } else if !locked_now {
-            let (ids, key) = (ranked.clone(), key.clone());
-            row_el = row_el.child(
-                button(
-                    row().h(24.).px(8.).items_center().radius(radius::SM),
-                    &format!("{row_key}-in"),
-                    &format!("Rank {label}"),
-                    t,
                 )
-                .on_press(move |s: &mut State| {
-                    let mut ids = ids.clone();
-                    ids.push(id.clone());
-                    s.settings.set(s.source.server_mut(), &key, &ids.join(","));
-                })
-                .child(
-                    text(language::desktop("Rank", "Ordenar"))
-                        .font(type_::SMALL)
-                        .color(t.accent_ink),
-                ),
-            );
+                .disabled(rank >= ranked.len())
+                .opacity(if rank >= ranked.len() { 0.35 } else { 1. })
+            };
+            let out = {
+                let (ids, key) = (ranked.clone(), key.clone());
+                quiet_icon(
+                    &format!("{row_key}-out"),
+                    &icons::CLOSE,
+                    language::desktop("Stop using", "Dejar de usar"),
+                    t,
+                    move |s: &mut State| {
+                        let ids: Vec<String> = ids
+                            .iter()
+                            .enumerate()
+                            .filter(|(at, _)| *at != rank - 1)
+                            .map(|(_, id)| id.clone())
+                            .collect();
+                        s.settings.set(s.source.server_mut(), &key, &ids.join(","));
+                    },
+                )
+            };
+            used.push(row_el.child(up).child(down).child(out));
+        } else {
+            row_el = row_el.child(words);
+            if !locked_now {
+                let (ids, key) = (ranked.clone(), key.clone());
+                row_el = row_el.child(
+                    field::secondary_button(
+                        &format!("{row_key}-in"),
+                        language::desktop("Add", "Añadir"),
+                        theme,
+                    )
+                    .label(format!("Rank {label}"))
+                    .on_press(move |s: &mut State| {
+                        let mut ids = ids.clone();
+                        ids.push(id.clone());
+                        s.settings.set(s.source.server_mut(), &key, &ids.join(","));
+                    }),
+                );
+            }
+            unused.push(row_el);
         }
-        body = body.child(
-            row()
-                .px(4.)
-                .py(4.)
-                .child(row_el)
-                .radius(radius::SM)
-                .hover_fill(t.overlay_hover),
+    }
+    let head = |title: &str, aside: Option<El>| {
+        row()
+            .w_full()
+            .h(28.)
+            .items_center()
+            .px(2.)
+            .child(text(title.to_string()).font(type_::SECTION).color(t.ink_1))
+            .child(el().grow(1.))
+            .children(aside)
+    };
+    let mut out = col().gap(8.);
+    let clear = (!ranked.is_empty()).then(|| {
+        let key = key.clone();
+        moxen_ui::controls::button(
+            row().h(28.).px(10.).items_center().radius(radius::SM),
+            "wo-clear",
+            language::desktop("No preference", "Sin preferencia"),
+            t,
+        )
+        .on_press(move |s: &mut State| s.settings.set(s.source.server_mut(), &key, ""))
+        .child(
+            text(language::desktop("No preference", "Sin preferencia"))
+                .font(type_::UI_MEDIUM)
+                .color(t.ink_2),
+        )
+    });
+    out = out.child(head(language::desktop("In order", "En orden"), clear));
+    if used.is_empty() {
+        used.push(
+            col()
+                .px(16.)
+                .py(14.)
+                .gap(2.)
+                .child(
+                    text(language::desktop("No preference", "Sin preferencia"))
+                        .font(type_::UI_MEDIUM)
+                        .color(t.ink_1),
+                )
+                .child(
+                    text(language::desktop(
+                        "The model picks among these itself. Add tools to have it try them in order.",
+                        "El modelo elige entre ellas. Añade herramientas para que las pruebe en orden.",
+                    ))
+                    .font(type_::SMALL)
+                    .color(t.ink_3),
+                ),
         );
     }
-    let footer = if ranked.is_empty() {
-        language::fill("wo.footer", &[("{state}", message("wo.noPreference"))])
-    } else {
-        language::fill(
-            "wo.footer",
-            &[(
-                "{state}",
-                &language::fill("wo.ranked", &[("{count}", &ranked.len().to_string())]),
-            )],
-        )
-    };
+    out = out.child(field::group("wo-used", None, None, used, theme));
+    if !unused.is_empty() {
+        out = out
+            .child(
+                head(
+                    language::desktop("Not in the order", "Fuera del orden"),
+                    None,
+                )
+                .pt(12.),
+            )
+            .child(field::group("wo-unused", None, None, unused, theme));
+    }
     let _ = (s, snapshot, width);
-    col()
-        .gap(8.)
-        .child(elevated(body, theme))
-        .child(field::hint("esc", &footer, t))
+    out.child(note(
+        &format!(
+            "{} {}",
+            language::desktop(
+                "It is advice in the prompt: no tool is switched off.",
+                "Es un consejo en el prompt: no se desactiva ninguna herramienta.",
+            ),
+            language::desktop(NEXT_SESSION.0, NEXT_SESSION.1)
+        ),
+        t,
+    ))
 }
 
 fn quiet_icon<S: 'static>(
@@ -421,8 +500,13 @@ fn checklist(
             }
         }
     }
-    let mut body = col().gap(2.);
     let mut on = 0;
+    let mut list: Vec<El> = Vec::new();
+    let toggleable: Vec<String> = rows
+        .iter()
+        .filter(|row| row.locked.is_none())
+        .map(|row| row.name.clone())
+        .collect();
     for row in &rows {
         let checked = if row.locked.is_some() {
             row.always_on
@@ -437,74 +521,128 @@ fn checklist(
             view.key.replace(['.', '[', ']', ':'], "-"),
             row.name.replace('/', "-")
         );
-        let key = key.clone();
-        let name = row.name.clone();
-        let excluded = excluded.clone();
-        let can_toggle = row.locked.is_none();
-        let mut row_el = rune::row()
-            .key(&row_key)
-            .w_full()
-            .items_center()
-            .gap(10.)
-            .px(8.)
-            .py(8.)
-            .radius(radius::SM);
-        if can_toggle {
-            row_el = row_el.hover_fill(t.overlay_hover);
-        }
-        row_el = row_el.child(
-            el().size(16., 16.)
-                .radius(4.)
-                .fill(if checked { t.accent } else { t.surface_sunk })
-                .border_sides([1., 1., 1., 1.], if checked { t.accent } else { t.line_2 })
-                .children((checked).then(|| icon(&icons::CHECK, 11.).color(t.ink_inverse))),
-        );
-        row_el = row_el.child(
-            col().grow(1.).min_w(0.).gap(2.).child(
-                text(row.label.clone())
-                    .font(type_::UI_MEDIUM)
-                    .color(if row.locked.is_some() {
-                        t.ink_3
-                    } else {
-                        t.ink_1
-                    }),
-            ),
-        );
-        if let Some(reason) = &row.locked {
-            row_el = row_el.child(
-                text(language::tr(reason))
-                    .font(type_::SMALL)
-                    .color(t.state_wait_ink),
-            );
-        } else {
-            row_el = row_el.child(text(row.summary.clone()).font(type_::SMALL).color(t.ink_3));
-        }
-        if can_toggle {
-            row_el = row_el.on_press(move |s: &mut State| {
-                let mut names: Vec<String> = excluded.clone();
-                if names.contains(&name) {
-                    names.retain(|other| other != &name);
+        let words = col()
+            .grow(1.)
+            .min_w(0.)
+            .gap(2.)
+            .child(text(row.label.clone()).font(type_::UI_MEDIUM).color(
+                if row.locked.is_some() && !row.always_on {
+                    t.ink_3
                 } else {
-                    names.push(name.clone());
-                }
-                s.settings
-                    .set(s.source.server_mut(), &key, &names.join(","));
-            });
-        }
-        body = body.child(row_el);
+                    t.ink_1
+                },
+            ))
+            .children((!row.summary.is_empty()).then(|| {
+                text(row.summary.clone())
+                    .font(type_::SMALL)
+                    .color(t.ink_3)
+                    .w_full()
+                    .truncate()
+            }));
+        let control: El = match &row.locked {
+            Some(reason) => text(language::tr(reason).to_string())
+                .font(type_::SMALL)
+                .color(if row.always_on {
+                    t.ink_3
+                } else {
+                    t.state_wait_ink
+                })
+                .max_w(220.)
+                .align(rune::Align::End)
+                .wrap(),
+            None => {
+                let (key, name, excluded) = (key.clone(), row.name.clone(), excluded.clone());
+                rune::row().key(format!("{row_key}-switch")).child(
+                    rune_kit::Switch::new(checked)
+                        .hide_label()
+                        .label(row.label.clone())
+                        .on_toggle(move |s: &mut State| {
+                            let mut names: Vec<String> = excluded.clone();
+                            if names.contains(&name) {
+                                names.retain(|other| other != &name);
+                            } else {
+                                names.push(name.clone());
+                            }
+                            s.settings
+                                .set(s.source.server_mut(), &key, &names.join(","));
+                        })
+                        .build(&moxen_ui::kit::kit(theme)),
+                )
+            }
+        };
+        list.push(
+            rune::row()
+                .key(&row_key)
+                .w_full()
+                .min_h(52.)
+                .px(16.)
+                .py(9.)
+                .items_center()
+                .gap(16.)
+                .child(words)
+                .child(control),
+        );
     }
-    let footer = language::fill(
-        "ma.footer",
-        &[
-            ("{on}", &on.to_string()),
-            ("{total}", &rows.len().to_string()),
-        ],
-    );
+    // All on and All off, the TUI's `a` and `n`, as buttons over the list.
+    let bulk = |label: &'static str, id: &str, names: Vec<String>| {
+        let key = key.clone();
+        moxen_ui::controls::button(
+            rune::row().h(28.).px(10.).items_center().radius(radius::SM),
+            id,
+            label,
+            t,
+        )
+        .on_press(move |s: &mut State| {
+            s.settings
+                .set(s.source.server_mut(), &key, &names.join(","));
+        })
+        .child(text(label).font(type_::UI_MEDIUM).color(t.ink_2))
+    };
+    let mut kept_off: Vec<String> = excluded
+        .iter()
+        .filter(|name| !toggleable.contains(name))
+        .cloned()
+        .collect();
+    let all_on = kept_off.clone();
+    kept_off.extend(toggleable.iter().cloned());
+    let all_off = kept_off;
+    let head = rune::row()
+        .w_full()
+        .h(28.)
+        .items_center()
+        .gap(4.)
+        .px(2.)
+        .child(
+            text(format!(
+                "{on} {} {}",
+                language::desktop("of", "de"),
+                rows.len()
+            ))
+            .font(type_::SECTION)
+            .color(t.ink_1),
+        )
+        .child(
+            text(language::desktop("on", "activas"))
+                .font(type_::UI)
+                .color(t.ink_3),
+        )
+        .child(el().grow(1.))
+        .child(bulk(
+            language::desktop("All on", "Todas"),
+            "ma-all-on",
+            all_on,
+        ))
+        .child(bulk(
+            language::desktop("All off", "Ninguna"),
+            "ma-all-off",
+            all_off,
+        ));
     let _ = (s, ui, width);
     col()
         .gap(8.)
-        .child(elevated(body, theme))
-        .child(field::hint("esc", &footer, t))
+        .child(head)
+        .child(field::group("ma-list", None, None, list, theme))
+        .child(note(language::desktop(NEXT_SESSION.0, NEXT_SESSION.1), t))
 }
 
 /// The per-model hand-off and compaction overrides: one row per model, one
@@ -792,7 +930,13 @@ fn model_overrides(
         return col()
             .gap(12.)
             .child(page)
-            .child(field::hint("esc", message("ho.footerModel"), t));
+            .child(note(
+                language::desktop(
+                    "Changes apply from the next message. Reset follows the provider again.",
+                    "Los cambios se aplican desde el próximo mensaje. Restablecer vuelve a seguir al proveedor.",
+                ),
+                t,
+            ));
     }
     // The list: one row per model, with what it has of its own.
     let mut body = col().gap(2.);
@@ -862,18 +1006,16 @@ fn model_overrides(
         .iter()
         .filter(|(slug, _, _)| own(slug).iter().any(|value| value.is_some()))
         .count();
-    let footer = language::fill(
-        "ho.footerList",
-        &[
-            ("{set}", &set.to_string()),
-            ("{total}", &entries.len().to_string()),
-        ],
-    );
+    let footer = if language::spanish() {
+        format!("{set} de {} con valores propios.", entries.len())
+    } else {
+        format!("{set} of {} with their own values.", entries.len())
+    };
     let _ = width;
     col()
         .gap(8.)
         .child(elevated(body, theme))
-        .child(field::hint("esc", &footer, t))
+        .child(note(&footer, t))
 }
 
 fn enum_choices(view: &SettingView) -> Vec<Choice> {
@@ -1037,7 +1179,7 @@ fn model_prices(
     col()
         .gap(8.)
         .child(elevated(body, theme))
-        .child(field::hint("esc", &footer, t))
+        .child(note(&footer, t))
 }
 
 #[allow(clippy::too_many_arguments)]

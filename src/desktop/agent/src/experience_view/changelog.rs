@@ -5,7 +5,6 @@
 use moxen_agent_data::{
     experience::{self, list},
     language::{self, message},
-    model::ThreadSource,
 };
 use moxen_ui::{Theme, controls::button, tokens::type_};
 use rune::{Color, El, ScrollSpec, col, el, row, text};
@@ -20,8 +19,8 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
     let modal_x = ((width - modal_w) / 2.).max(0.);
     let modal_y = ((height - modal_h) / 2.).max(0.);
     let releases = s
-        .experience
-        .guide
+        .source
+        .server()
         .experience()
         .and_then(|answer| match &*answer {
             Ok(value) => Some(value.clone()),

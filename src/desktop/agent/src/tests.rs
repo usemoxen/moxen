@@ -508,6 +508,33 @@ fn an_unreachable_server_shows_the_connection_screen_and_a_retry() {
     assert!(wire.presented("connection").is_some());
 }
 
+#[test]
+fn startup_loading_screen_holds_until_startup_data_is_ready() {
+    let state = State {
+        startup_ready: false,
+        ..State::default()
+    };
+    let mut rt = Runtime::new(state, view, (1440., 900.), Env::new(true, 2.));
+    rt.text = TextSystem::new(tokens::FONTS, tokens::FAMILIES);
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::key);
+    rt.frame(0.);
+    assert!(
+        rt.presented("connection").is_some(),
+        "loading screen covers the window until startup data settles"
+    );
+    assert!(
+        rt.presented("sidebar").is_none(),
+        "sidebar does not flash in before startup data is ready"
+    );
+    rt.update(|s, _| s.startup_ready = true);
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.presented("connection").is_none());
+    assert!(rt.presented("sidebar").is_some());
+}
+
 /// A failed connection is asked for again on its own, a second later, then
 /// twice as long each time, so a server that restarts comes back on its own
 /// and a machine with none is not asked every frame.
@@ -602,8 +629,8 @@ fn click(rt: &mut Runtime<State>, key: &str) {
 }
 
 /// The new thread's paperclip asks the host for a multi-file dialog, what it
-/// answers becomes chips, a chip's × takes that file off again, and Send
-/// carries what is left — then the draft starts clean.
+/// answers becomes pills in the prompt, deleting a pill takes that file off
+/// again, and Send carries what is left — then the draft starts clean.
 #[test]
 fn the_new_thread_paperclip_attaches_files_and_send_carries_them() {
     let notes = temp_file("notes.md");
@@ -618,10 +645,12 @@ fn the_new_thread_paperclip_attaches_files_and_send_carries_them() {
         .expect("the dialog is open");
     rt.frame(1. / 60.);
     assert_eq!(rt.state.attachments, vec![notes.clone(), shot.clone()]);
-    assert!(rt.presented("attachment-0").is_some(), "notes has a chip");
-    assert!(rt.presented("attachment-1").is_some(), "shot has a chip");
-    // A chip's × takes that one file off the draft.
-    click(&mut rt, "attachment-1-remove");
+    assert_eq!(rt.state.edit.pills().count(), 2, "each file has a pill");
+    // Deleting a pill takes that one file off the draft.
+    rt.update(|s, _| {
+        crate::attachments_ui::remove_pill(&mut s.edit, &shot);
+        s.sync_image_pills();
+    });
     assert_eq!(rt.state.attachments, vec![notes.clone()]);
     // Send: the draft carries the file and the composer is a draft again.
     rt.update(|_, tx| tx.focus("message", false));
@@ -631,10 +660,10 @@ fn the_new_thread_paperclip_attaches_files_and_send_carries_them() {
     for _ in 0..30 {
         rt.frame(1. / 60.);
     }
-    assert!(rt.presented("attachment-0").is_none(), "and has no chips");
+    assert_eq!(rt.state.edit.pills().count(), 0, "and has no pills");
     let receipt = rt.state.message.clone().unwrap_or_default();
     assert!(
-        receipt.ends_with("· 9 characters · 1 files"),
+        receipt.ends_with("· 1 files"),
         "the draft the source kept carries one file: {receipt}"
     );
     let _ = std::fs::remove_file(notes);
@@ -683,16 +712,17 @@ fn the_new_thread_composer_takes_dropped_files_once() {
     rt.drop_files(vec![notes.clone()], Some((x, y)));
     rt.frame(1. / 60.);
     assert_eq!(rt.state.attachments, vec![notes.clone()]);
-    assert!(rt.presented("attachment-0").is_some());
+    assert_eq!(rt.state.edit.pills().count(), 1);
     rt.drop_files(vec![notes.clone()], Some((x, y)));
     rt.frame(1. / 60.);
     assert_eq!(rt.state.attachments, vec![notes.clone()], "one, not two");
+    assert_eq!(rt.state.edit.pills().count(), 1, "and one pill");
     let _ = std::fs::remove_file(notes);
 }
 
 /// An open thread's composer attaches files the same way the draft's does:
-/// the paperclip opens the dialog, a drop lands on the card, and a chip's ×
-/// takes the file back off.
+/// the paperclip opens the dialog, a drop lands on the card, and deleting a
+/// file's pill takes the file back off.
 #[test]
 fn a_threads_composer_attaches_files_by_click_and_drop() {
     let notes = temp_file("thread-notes.md");
@@ -713,13 +743,16 @@ fn a_threads_composer_attaches_files_by_click_and_drop() {
         .expect("the dialog is open");
     rt.frame(1. / 60.);
     assert_eq!(rt.state.attachments, vec![notes.clone()]);
-    assert!(rt.presented("attachment-0").is_some());
+    assert_eq!(rt.state.pickers.edit.pills().count(), 1);
     // The drop, on the composer itself.
     let (x, y) = rt.find("composer").expect("the composer");
     rt.drop_files(vec![brief.clone()], Some((x, y)));
     rt.frame(1. / 60.);
     assert_eq!(rt.state.attachments, vec![notes.clone(), brief.clone()]);
-    click(&mut rt, "attachment-0-remove");
+    rt.update(|s, _| {
+        crate::attachments_ui::remove_pill(&mut s.pickers.edit, &notes);
+        s.sync_image_pills();
+    });
     assert_eq!(rt.state.attachments, vec![brief.clone()]);
     let _ = std::fs::remove_file(notes);
     let _ = std::fs::remove_file(brief);
@@ -1681,28 +1714,47 @@ fn settling_the_open_thread_advances_to_the_next_active_thread() {
 }
 
 #[test]
-fn cmd_k_and_cmd_p_toggle_the_command_palette_via_key_command() {
+fn cmd_k_focuses_sidebar_search_and_cmd_p_toggles_command_palette() {
     let mut rt = app(1440.);
     let cmd = Mods {
         cmd: true,
         ..Mods::default()
     };
     assert!(!rt.state.palette.open);
-    press(&mut rt, Key::Command('k'), cmd);
-    assert!(
-        rt.state.palette.open,
-        "Cmd+K delivered as Key::Command('k') must open the command palette"
-    );
+    // Cmd+K focuses the sidebar's inline search instead of opening the palette,
+    // and reveals the sidebar if it was hidden.
+    rt.update(|s, _| s.sidebar_open = Some(false));
+    rt.frame(1. / 60.);
     press(&mut rt, Key::Command('k'), cmd);
     assert!(
         !rt.state.palette.open,
-        "Cmd+K again must close the command palette"
+        "Cmd+K must focus sidebar search rather than open the command palette"
     );
+    assert_eq!(
+        rt.state.sidebar_open,
+        Some(true),
+        "Cmd+K opens the sidebar when hidden"
+    );
+    // Typing after Cmd+K goes straight into the sidebar's search field.
+    press(&mut rt, Key::Text("retry".into()), Mods::default());
+    assert_eq!(
+        rt.state.sidebar_search.text, "retry",
+        "Cmd+K must focus sidebar-search"
+    );
+
+    // Cmd+P toggles the popup command palette.
     press(&mut rt, Key::Command('p'), cmd);
     assert!(
         rt.state.palette.open,
         "Cmd+P delivered as Key::Command('p') must open the command palette"
     );
+    press(&mut rt, Key::Command('p'), cmd);
+    assert!(
+        !rt.state.palette.open,
+        "Cmd+P again must close the command palette"
+    );
+    press(&mut rt, Key::Command('p'), cmd);
+    assert!(rt.state.palette.open);
     press(&mut rt, Key::Escape, Mods::default());
     assert!(!rt.state.palette.open);
 
@@ -1726,6 +1778,113 @@ fn cmd_k_and_cmd_p_toggle_the_command_palette_via_key_command() {
     rt.frame(1. / 60.);
     assert!(rt.state.palette.open);
     assert_eq!(rt.state.edit.text, "keep me");
+}
+
+#[test]
+fn cut_and_paste_across_composers_preserves_image_pills_and_clean_numbering() {
+    let dir = std::env::temp_dir().join(format!("moxen-cut-paste-img-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let png = b"\x89PNG\r\n\x1a\n";
+    let imgs: Vec<_> = (1..=4)
+        .map(|n| {
+            let p = dir.join(format!("shot-{n}.png"));
+            std::fs::write(&p, png).expect("write stub png");
+            p
+        })
+        .collect();
+
+    let mut rt = app(1440.);
+    // Thread A: attach 3 images with surrounding text.
+    rt.update(|s, _| {
+        s.open_server_thread(1);
+        s.attach([imgs[0].clone()]);
+        s.pickers.edit.insert("vs ");
+        s.attach([imgs[1].clone()]);
+        s.pickers.edit.insert("after\n");
+        s.attach([imgs[2].clone()]);
+        s.pickers.edit.insert("sidebar");
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.image_pills.get(&imgs[0]), Some(&1));
+    assert_eq!(rt.state.image_pills.get(&imgs[1]), Some(&2));
+    assert_eq!(rt.state.image_pills.get(&imgs[2]), Some(&3));
+
+    // Focus composer, select all, Cmd+X (cut).
+    let cmd = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    rt.update(|s, tx| {
+        let len = s.pickers.edit.text.len();
+        s.pickers.edit.set_selection(0, len);
+        tx.focus("message", false);
+    });
+    rt.frame(1. / 60.);
+    press(&mut rt, Key::Command('x'), cmd);
+    let copied = rt
+        .copy_request
+        .take()
+        .expect("Cmd+X must write clipboard content")
+        .content()
+        .clone();
+    assert!(
+        copied.html().is_some_and(|h| h.contains("data-pill=")),
+        "clipboard HTML must carry pill metadata"
+    );
+    assert!(rt.state.pickers.edit.text.is_empty());
+
+    // Switch to Thread B, focus composer, and paste our own pill copy.
+    rt.update(|s, tx| {
+        s.open_server_thread(2);
+        tx.focus("message", false);
+    });
+    rt.frame(1. / 60.);
+    rt.paste_content(copied);
+    rt.frame(1. / 60.);
+
+    assert_eq!(rt.state.attachments.len(), 3);
+    assert_eq!(rt.state.image_pills.get(&imgs[0]), Some(&1));
+    assert_eq!(rt.state.image_pills.get(&imgs[1]), Some(&2));
+    assert_eq!(rt.state.image_pills.get(&imgs[2]), Some(&3));
+    let wire = crate::attachments_ui::serialize_prompt_text(&rt.state.pickers.edit);
+    assert!(
+        wire.contains("[Image #1]") && wire.contains("[Image #2]") && wire.contains("[Image #3]"),
+        "{wire}"
+    );
+
+    // Attaching a 4th image must be #4 (never #7).
+    rt.update(|s, _| s.attach([imgs[3].clone()]));
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.image_pills.get(&imgs[3]), Some(&4));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plain_text_image_tokens_do_not_shift_new_image_numbers() {
+    let dir = std::env::temp_dir().join(format!("moxen-plain-img-num-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let png = b"\x89PNG\r\n\x1a\n";
+    let imgs: Vec<_> = (1..=4)
+        .map(|n| {
+            let p = dir.join(format!("plain-{n}.png"));
+            std::fs::write(&p, png).expect("write stub png");
+            p
+        })
+        .collect();
+
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.edit = rune::TextEdit::new("[Image #1] vs [Image #2]\n[Image #3] notes");
+        s.attach(imgs.clone());
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.image_pills.get(&imgs[0]), Some(&1));
+    assert_eq!(rt.state.image_pills.get(&imgs[1]), Some(&2));
+    assert_eq!(rt.state.image_pills.get(&imgs[2]), Some(&3));
+    assert_eq!(rt.state.image_pills.get(&imgs[3]), Some(&4));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1897,6 +2056,54 @@ fn project_picker_searches_projects_and_environment_picker_shows_branches() {
 }
 
 #[test]
+fn environment_picker_defaults_to_project_checkout_and_lists_it_first() {
+    let mut rt = app(1440.);
+    // Default environment is index 0: the project checkout on the repo's branch.
+    assert_eq!(rt.state.environment, 0);
+    assert_eq!(label(&rt, "environment"), "the checkout on main");
+
+    // Open the Environment picker: "The project checkout" is first (choice-0)
+    // and "A new worktree" is second (choice-1).
+    rt.update(|s, _| s.toggle_picker(crate::state::Picker::Environment));
+    rt.frame(1. / 60.);
+    let (checkout_rect, _) = rt
+        .presented("environment-popup-choice-0")
+        .expect("project checkout must be choice-0");
+    let (worktree_rect, _) = rt
+        .presented("environment-popup-choice-1")
+        .expect("new worktree must be choice-1");
+    assert!(
+        label(&rt, "environment-popup-choice-0").contains("The project checkout"),
+        "choice-0 must be The project checkout, got {}",
+        label(&rt, "environment-popup-choice-0")
+    );
+    assert!(
+        label(&rt, "environment-popup-choice-1").contains("A new worktree"),
+        "choice-1 must be A new worktree, got {}",
+        label(&rt, "environment-popup-choice-1")
+    );
+    assert!(
+        checkout_rect[1] < worktree_rect[1],
+        "The project checkout must appear above A new worktree"
+    );
+
+    // Switching to choice-1 picks a new worktree, and sending resets the next
+    // new thread back to the project checkout on main.
+    rt.update(|s, tx| s.pick(crate::state::Picker::Environment, 1, tx));
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.environment, 1);
+    assert_eq!(label(&rt, "environment"), "a new worktree");
+    rt.update(|s, tx| {
+        s.edit = rune::TextEdit::new("start in a worktree");
+        s.send(tx);
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.environment, 0);
+    assert!(rt.state.branch.is_none());
+    assert_eq!(label(&rt, "environment"), "the checkout on main");
+}
+
+#[test]
 fn non_git_project_hides_worktree_environment_chip() {
     use crate::fixtures::ThreadSource as _;
     let mut fx = crate::fixtures::Fixtures::default();
@@ -1965,4 +2172,394 @@ fn moxen_ui_image_renders_when_loaded_and_surfaces_errors_instead_of_loading() {
         rt.presented("ui-image-ui-img-test-ui-0-0").is_some(),
         "loaded moxen-ui image must render as clickable image button"
     );
+}
+
+/// A file that is not an image sits in the prompt as a pill where it was
+/// dropped, as an image's does, rather than as a chip above the composer:
+/// nothing rides above the field, the message carries its chip where the
+/// pill stood, deleting the pill detaches the file and undo brings it back.
+#[test]
+fn an_attached_file_is_an_inline_pill_not_a_chip_above_the_composer() {
+    let dir = std::env::temp_dir().join(format!("moxen-file-pill-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("notes.txt");
+    std::fs::write(&file, "a note").expect("write note");
+
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.edit.insert("read");
+        s.attach([file.clone()]);
+        s.edit.insert("first");
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.attachments, vec![file.clone()]);
+    assert!(
+        rt.presented("attachments").is_none(),
+        "no strip above the prompt for a file"
+    );
+    let pills: Vec<String> = rt
+        .state
+        .edit
+        .pills()
+        .map(|(_, id)| id.to_string())
+        .collect();
+    assert_eq!(pills, vec![crate::attachments_ui::file_pill_id(&file)]);
+    let chip = moxen_agent_data::attachments::path_chip(&file, false);
+    let sent = crate::attachments_ui::serialize_prompt_text(&rt.state.edit);
+    assert_eq!(sent, format!("read {chip} first"));
+    // The wire does not name the file a second time after the text.
+    let prompt = crate::state::prompt_with_files(&sent, &rt.state.attachments).unwrap();
+    let wire = prompt.wire();
+    assert_eq!(wire["text"].as_str().unwrap().matches(&chip).count(), 1);
+
+    rt.update(|s, _| {
+        let len = s.edit.text.len();
+        s.edit.set_selection(0, len);
+        s.edit.insert("");
+        s.sync_image_pills();
+    });
+    assert!(
+        rt.state.attachments.is_empty(),
+        "deleting the pill detaches it"
+    );
+    rt.update(|s, _| {
+        s.edit.undo();
+        s.sync_image_pills();
+    });
+    assert_eq!(
+        rt.state.attachments,
+        vec![file.clone()],
+        "undo re-attaches it"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the person picks in an open thread's composer reaches the thread:
+/// the permission, the mode and the model. They used to change the chips
+/// only, and the thread ran on as before until the TUI changed them.
+#[test]
+fn an_open_threads_composer_picks_reach_the_thread() {
+    let mut rt = app(1440.);
+    let (x, y) = rt.find("thread-restore").expect("a sidebar row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let id = rt.state.open.expect("the row opened a thread");
+    let before = rt.state.source.server().list_threads()[id].clone();
+    let runtime = crate::words::RUNTIME_MODES
+        .iter()
+        .position(|mode| *mode != before.runtime_mode)
+        .unwrap();
+    let mode = moxen_agent_data::model::INTERACTION_MODES
+        .iter()
+        .position(|(mode, _)| *mode != before.interaction_mode)
+        .unwrap();
+    rt.update(move |s, _| {
+        s.pickers.choose_permission(runtime);
+        s.pickers.choose_mode(mode);
+        s.pickers.choose_model("claudeAgent", "sonnet-5-5");
+    });
+    rt.frame(1. / 60.);
+    let after = rt.state.source.server().list_threads()[id].clone();
+    assert_eq!(after.runtime_mode, crate::words::RUNTIME_MODES[runtime]);
+    assert_eq!(
+        after.interaction_mode,
+        moxen_agent_data::model::INTERACTION_MODES[mode].0
+    );
+    assert_eq!(
+        rt.state.source.server().selection(id).map(|s| s.model),
+        Some("sonnet-5-5".to_string())
+    );
+    // And the chips keep what was picked rather than snapping back.
+    rt.frame(1. / 60.);
+    assert!(
+        label(&rt, "chip-permission").contains(&crate::words::runtime_name(
+            crate::words::RUNTIME_MODES[runtime]
+        ))
+    );
+}
+
+/// Switching from a long scrolled thread to a shorter thread swaps the
+/// transcript cleanly at its settled bottom — never leaving the previous
+/// thread's rows fading out or sliding the new thread down from an
+/// overscrolled offset.
+#[test]
+fn switching_from_a_long_thread_to_a_shorter_one_lands_cleanly_at_the_bottom() {
+    let tall_thread = || {
+        let mut fixture = moxen_agent_data::thread_fixtures::get("long");
+        let mut messages = Vec::new();
+        for i in 0..24 {
+            messages.push(serde_json::json!({
+                "id": format!("tall-u-{i}"),
+                "role": "user",
+                "text": format!("Question {i}: explain the upload retry pipeline in detail."),
+                "createdAt": format!("2026-11-12T09:{:02}:00Z", i),
+            }));
+            messages.push(serde_json::json!({
+                "id": format!("tall-a-{i}"),
+                "role": "assistant",
+                "text": format!(
+                    "Answer {i}: putChunk retries 429 responses and records the manifest once every \
+                     chunk settles cleanly across storage edges.\n\n\
+                     - first verify the chunk digest\n\
+                     - then commit the manifest atomically"
+                ),
+                "createdAt": format!("2026-11-12T09:{:02}:30Z", i),
+            }));
+        }
+        fixture.thread["messages"] = serde_json::Value::Array(messages);
+        fixture.thread["activities"] = serde_json::Value::Array(vec![]);
+        crate::thread::Thread::of(fixture)
+    };
+
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.screen = crate::state::Screen::Thread;
+        s.thread = tall_thread();
+    });
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    let old_last_key = rt.state.thread.blocks.last().unwrap().key().to_string();
+    assert!(
+        rt.presented(&old_last_key).is_some(),
+        "the long thread's newest row should be visible before switching"
+    );
+    assert_eq!(
+        rt.scroll_at_bottom(crate::thread::TRANSCRIPT),
+        Some(true),
+        "the tall thread should open pinned at its bottom"
+    );
+
+    // Click a shorter thread in the sidebar (an animated input commit).
+    let (x, y) = rt.find("thread-restore").expect("a sidebar row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+
+    // Frame 1 after the click: the previous thread must already be gone (no
+    // fading ghost rows) and the new thread must already be mounted at its
+    // settled bottom rather than pushed above the viewport and gliding down.
+    let new_last_key = rt.state.thread.blocks.last().unwrap().key().to_string();
+    assert_ne!(old_last_key, new_last_key);
+    assert!(
+        rt.presented(&old_last_key).is_none(),
+        "previous thread's row lingered after switching threads: {:?}",
+        rt.presented(&old_last_key)
+    );
+    let (first_rect, first_opacity) = rt
+        .presented(&new_last_key)
+        .expect("new thread's newest row must be visible on frame 1");
+    assert!(
+        first_opacity > 0.99,
+        "new thread should appear opaque immediately, got opacity {first_opacity}"
+    );
+    assert_eq!(
+        rt.scroll_at_bottom(crate::thread::TRANSCRIPT),
+        Some(true),
+        "new thread should open pinned at its bottom"
+    );
+
+    // Advance 60 frames (1 second) and verify the row did not slide into place.
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    let (settled_rect, _) = rt
+        .presented(&new_last_key)
+        .expect("new thread's newest row remains visible");
+    assert!(
+        (first_rect[1] - settled_rect[1]).abs() < 2.0,
+        "new thread slid from y={} to y={} after switching (overscrolled/slack bug)",
+        first_rect[1],
+        settled_rect[1]
+    );
+
+    // Also cover switching from a tall overflowing thread scrolled up off its
+    // bottom to a shorter overflowing thread (`long`).
+    rt.update(|s, _| {
+        s.open = None;
+        s.thread = tall_thread();
+    });
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    let (vp, _) = rt
+        .presented(crate::thread::TRANSCRIPT)
+        .expect("transcript viewport");
+    rt.wheel(vp[0] + vp[2] / 2., vp[1] + vp[3] / 2., 600.);
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(
+        rt.scroll_at_bottom(crate::thread::TRANSCRIPT),
+        Some(false),
+        "wheeling up should detach the tall thread from its bottom"
+    );
+    let tall_last_key = rt.state.thread.blocks.last().unwrap().key().to_string();
+    rt.update(|s, _| {
+        s.thread = crate::thread::Thread::open("long");
+    });
+    rt.frame(1. / 60.);
+    let long_last_key = rt.state.thread.blocks.last().unwrap().key().to_string();
+    assert!(
+        rt.presented(&tall_last_key).is_none(),
+        "detached previous thread's row must not linger"
+    );
+    let (long_f1, long_op) = rt
+        .presented(&long_last_key)
+        .expect("shorter overflowing thread's newest row must be visible on frame 1");
+    assert!(long_op > 0.99);
+    assert_eq!(
+        rt.scroll_at_bottom(crate::thread::TRANSCRIPT),
+        Some(true),
+        "new thread must open pinned at its bottom even when the previous thread was scrolled up"
+    );
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    let (long_f60, _) = rt
+        .presented(&long_last_key)
+        .expect("shorter overflowing thread's newest row remains visible");
+    assert!(
+        (long_f1[1] - long_f60[1]).abs() < 2.0,
+        "shorter overflowing thread slid from y={} to y={} after switching",
+        long_f1[1],
+        long_f60[1]
+    );
+}
+
+/// Video and audio attachments keep their inline pill chip when serialized
+/// from the composer (matching TUI) and render as structured media cards in
+/// transcript user bubbles instead of raw `▶`/`♪` text lines.
+#[test]
+fn video_and_audio_attachments_keep_inline_pills_and_render_media_cards() {
+    let dir = std::env::temp_dir().join(format!("moxen-media-test-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let video = dir.join("Cap 2026-12-07 at 11.48.59.mp4");
+    std::fs::write(&video, vec![0u8; 4096]).expect("write stub video");
+
+    let mut rt = app(1440.);
+    rt.update(|s, _| {
+        s.attach([video.clone()]);
+        s.edit.insert("- Can you fix this too?");
+    });
+    rt.frame(1. / 60.);
+    let serialized = crate::attachments_ui::serialize_prompt_text(&rt.state.edit);
+    let expected_chip = moxen_agent_data::attachments::path_chip(&video, false);
+    assert_eq!(
+        serialized,
+        format!("{expected_chip} - Can you fix this too?"),
+        "video pill must remain in the serialized prompt text"
+    );
+
+    // Render a thread containing a video message (both with inline chip and
+    // legacy without inline chip) plus an audio recording.
+    let mut fixture = moxen_agent_data::thread_fixtures::get("long");
+    fixture.thread["messages"] = serde_json::json!([
+        {
+            "id": "m-video",
+            "role": "user",
+            "text": format!("{expected_chip} - Can you fix this too?"),
+            "createdAt": "2026-12-13T11:47:00Z",
+            "attachments": [{
+                "type": "video",
+                "name": "Cap 2026-12-07 at 11.48.59.mp4",
+                "mimeType": "video/mp4",
+                "sizeBytes": 466944,
+                "path": video.to_string_lossy(),
+            }]
+        },
+        {
+            "id": "m-audio",
+            "role": "user",
+            "text": "Listen to this clip",
+            "createdAt": "2026-12-13T11:48:00Z",
+            "attachments": [{
+                "type": "audio",
+                "name": "standup.wav",
+                "mimeType": "audio/wav",
+                "sizeBytes": 1_258_291,
+                "path": dir.join("standup.wav").to_string_lossy(),
+            }]
+        }
+    ]);
+    fixture.thread["activities"] = serde_json::json!([]);
+    rt.update(|s, _| {
+        s.screen = crate::state::Screen::Thread;
+        s.thread = crate::thread::Thread::of(fixture);
+    });
+    for _ in 0..5 {
+        rt.frame(1. / 60.);
+    }
+    assert!(
+        rt.presented("user-media-m-video-0").is_some(),
+        "video attachment must render a structured media card"
+    );
+    assert!(
+        rt.presented("user-media-m-audio-0").is_some(),
+        "audio attachment must render a structured media card"
+    );
+    let texts: Vec<String> = rt
+        .state
+        .thread
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            crate::thread::Block::User { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().all(|t| !t.contains('▶') && !t.contains('♪')),
+        "raw Unicode ▶/♪ markers must never be concatenated into bubble prose: {texts:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Selecting Research (default Multiple scope) on New Thread submits the valid
+/// server mode `research` (never `research-multiple`), and picking Review on
+/// an open thread keeps the thread's sticky mode untouched and reverts after
+/// sending the one-off review turn.
+#[test]
+fn research_multiple_and_review_modes_stay_protocol_valid() {
+    let mut rt = app(1440.);
+    // Research (default Scope::Multiple) on New Thread:
+    let research_idx = moxen_agent_data::model::INTERACTION_MODES
+        .iter()
+        .position(|(id, _)| *id == "research")
+        .unwrap();
+    rt.update(|s, tx| {
+        s.pickers.choose_mode(research_idx);
+        s.edit.text = "Compare the two caches".into();
+        s.send(tx);
+    });
+    // Open a thread, switch composer mode to Review, and verify the thread's
+    // sticky mode is NOT overwritten with `review`.
+    let (x, y) = rt.find("thread-restore").expect("a sidebar row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let id = rt.state.open.expect("open thread");
+    let sticky_before = rt.state.source.server().list_threads()[id]
+        .interaction_mode
+        .clone();
+    let review_idx = moxen_agent_data::model::INTERACTION_MODES
+        .iter()
+        .position(|(id, _)| *id == "review")
+        .unwrap();
+    rt.update(|s, _| s.pickers.choose_mode(review_idx));
+    rt.frame(1. / 60.);
+    assert_eq!(
+        rt.state.source.server().list_threads()[id].interaction_mode,
+        sticky_before,
+        "choosing Review must not mutate the thread's sticky interaction_mode"
+    );
+    assert_eq!(rt.state.pickers.mode_id(), "review");
+    // Sending the one-off review turn resets the mode chip back to the thread's sticky mode.
+    rt.update(|s, tx| {
+        s.pickers.edit.text = "Review this change".into();
+        s.send_to_thread(tx);
+    });
+    assert_eq!(rt.state.pickers.mode_id(), sticky_before);
 }

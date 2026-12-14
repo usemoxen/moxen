@@ -10,7 +10,7 @@ use moxen_agent_data::{
 };
 use moxen_ui::{
     Theme, field, icons,
-    tokens::{Elevation, radius, type_},
+    tokens::{radius, type_},
 };
 use rune::{El, col, el, icon, row, text};
 
@@ -97,31 +97,53 @@ pub fn view(
     out
 }
 
-/// A brand mark in a small rounded tile, as the mockup's rows carry it.
+/// Header actions for the Version control page: "Checked X ago" + "Check again".
+pub(super) fn header_actions(s: &State, theme: Theme) -> Vec<El> {
+    let t = theme.palette();
+    let environment = s.source.server().git_environment();
+    let checked_at = environment
+        .as_deref()
+        .and_then(|answer| answer.as_ref().ok())
+        .and_then(|env| env.checked_at);
+    let mut actions = vec![];
+    let stamp = checked(checked_at);
+    if !stamp.is_empty() {
+        actions.push(text(stamp).font(type_::SMALL).color(t.ink_3));
+    }
+    actions.push(
+        field::secondary_button(
+            "git-check-again",
+            language::tr(language::desktop("Check again", "Comprobar de nuevo")).as_ref(),
+            theme,
+        )
+        .on_press(|s: &mut State| s.source.server_mut().read_git_environment()),
+    );
+    actions
+}
+
+/// A tool's mark in a small rounded tile at the head of its row, centred on
+/// the row's two lines of text.
 fn tile(id: &str, t: moxen_ui::Palette) -> El {
     let glyph = moxen_ui::marks::mark(id).map_or_else(
-        || icon(&icons::GITBRANCH, 18.).color(t.ink_2),
-        |mark| icon(mark, 20.).color(moxen_ui::marks::color(id, t)),
+        || {
+            icon(
+                if id == "pull-requests" {
+                    &icons::PULL_REQUEST
+                } else {
+                    &icons::GITBRANCH
+                },
+                16.,
+            )
+            .color(t.ink_2)
+        },
+        |mark| icon(mark, 16.).color(moxen_ui::marks::color(id, t)),
     );
-    el().size(40., 40.)
+    el().size(32., 32.)
         .center()
         .radius(radius::MD)
         .fill(t.surface_raised_2)
         .border_sides([1., 1., 1., 1.], t.line_1)
         .child(glyph)
-}
-
-fn card(key: &str, body: El, theme: Theme) -> El {
-    let t = theme.palette();
-    Elevation::Raised.apply(
-        col()
-            .key(key)
-            .w_full()
-            .radius(radius::LG)
-            .fill(t.surface_raised)
-            .child(body),
-        theme,
-    )
 }
 
 /// How long ago the machine was read, in the page's words.
@@ -179,28 +201,17 @@ fn git_card(env: Option<&Environment>, failed: Option<&str>, theme: Theme) -> El
             t,
         ),
     };
-    let again = field::secondary_button(
-        "git-check-again",
-        language::tr(language::desktop("Check again", "Comprobar de nuevo")).as_ref(),
-        theme,
-    )
-    .on_press(|s: &mut State| s.source.server_mut().read_git_environment());
     let body = row()
         .w_full()
         .items_center()
-        .gap(14.)
+        .gap(12.)
         .px(16.)
-        .py(14.)
+        .py(11.)
+        .min_h(56.)
         .child(tile("git", t))
         .child(words)
-        .child(status)
-        .child(
-            text(checked(env.and_then(|env| env.checked_at)))
-                .font(type_::SMALL)
-                .color(t.ink_3),
-        )
-        .child(again);
-    card("git-status", body, theme)
+        .child(status);
+    field::group("git-status", None, None, vec![body], theme)
 }
 
 /// A section title, a quiet aside after it, and an element at its right.
@@ -220,45 +231,100 @@ fn titled(title: &str, aside: Option<&str>, right: Option<El>, body: El, theme: 
     col().w_full().gap(8.).child(head).child(body)
 }
 
-/// One forge CLI's row: its mark, name and version, a status sentence, the
-/// hosts it is signed in to, and the fix right under a problem.
+/// One forge CLI's row, shaped like a setting: its name over its CLI and
+/// version (and the hosts it is signed in to), and on the right its state —
+/// who it is signed in as, or the one thing that fixes it.
 fn forge_row(tool: &ForgeTool, theme: Theme) -> El {
     let t = theme.palette();
+    let spanish = language::spanish();
     let name = match tool.kind.as_str() {
         "github" => "GitHub",
         "gitlab" => "GitLab",
         other => other,
     };
-    let mut head = row()
-        .items_center()
-        .gap(8.)
-        .child(text(name.to_string()).font(type_::UI_MEDIUM).color(t.ink_1));
-    let cli_line = match &tool.version {
+    let mut detail = match &tool.version {
         Some(version) => format!("{} {version}", tool.cli),
         None => tool.cli.clone(),
     };
-    head = head.child(text(cli_line).font(type_::CODE_UI).color(t.ink_3));
-    let spanish = language::spanish();
-    let status = match (tool.installed, tool.sign_ins.len()) {
-        (false, _) => field::status_dot(
-            field::Status::None,
-            if spanish {
-                "No instalado"
+    if !tool.installed {
+        detail = if spanish {
+            format!("{} no está instalado", tool.cli)
+        } else {
+            format!("{} is not installed", tool.cli)
+        };
+    } else if tool.sign_ins.len() > 1 {
+        for one in &tool.sign_ins {
+            detail.push_str(" · ");
+            detail.push_str(&one.host);
+            if let Some(account) = &one.account {
+                detail.push_str(&format!(" ({account})"));
+            }
+        }
+    } else if let Some(one) = tool.sign_ins.first()
+        && one.host != "github.com"
+        && one.host != "gitlab.com"
+    {
+        detail.push_str(&format!(" · {}", one.host));
+    }
+    let words = col()
+        .grow(1.)
+        .min_w(0.)
+        .gap(2.)
+        .child(text(name.to_string()).font(type_::UI_MEDIUM).color(t.ink_1))
+        .child(
+            text(detail)
+                .font(type_::SMALL)
+                .color(t.ink_3)
+                .w_full()
+                .truncate(),
+        );
+    let fix_button = |label: String, copy: String, mono: bool| {
+        moxen_ui::controls::button(
+            row()
+                .h(28.)
+                .px(10.)
+                .gap(6.)
+                .items_center()
+                .radius(radius::SM),
+            &format!("forge-{}-fix", tool.kind),
+            &if spanish {
+                format!("Copiar {copy}")
             } else {
-                "Not installed"
+                format!("Copy {copy}")
+            },
+            t,
+        )
+        .help(if spanish {
+            "Copia la orden; ejecútala en un terminal y pulsa Comprobar de nuevo"
+        } else {
+            "Copies the command; run it in a terminal, then Check again"
+        })
+        .fill(t.surface_raised_2)
+        .border(1., t.line_2)
+        .on_press_tx(move |_: &mut State, tx| tx.copy(copy.clone()))
+        .child(icon(&icons::COPY, 12.).color(t.ink_2))
+        .child(
+            text(label)
+                .font(if mono {
+                    type_::CODE_UI
+                } else {
+                    type_::UI_MEDIUM
+                })
+                .color(t.ink_1),
+        )
+    };
+    let right: El = match (&tool.fix, tool.installed, tool.sign_ins.first()) {
+        (_, true, Some(one)) if tool.sign_ins.len() == 1 => field::status_dot(
+            field::Status::Ok,
+            &match &one.account {
+                Some(account) if spanish => format!("Sesión iniciada como {account}"),
+                Some(account) => format!("Signed in as {account}"),
+                None if spanish => "Sesión iniciada".into(),
+                None => "Signed in".into(),
             },
             t,
         ),
-        (true, 0) => field::status_dot(
-            field::Status::Warn,
-            if spanish {
-                "Sin sesión iniciada"
-            } else {
-                "Not signed in"
-            },
-            t,
-        ),
-        (true, 1) => field::status_dot(
+        (_, true, Some(_)) => field::status_dot(
             field::Status::Ok,
             if spanish {
                 "Sesión iniciada"
@@ -267,80 +333,50 @@ fn forge_row(tool: &ForgeTool, theme: Theme) -> El {
             },
             t,
         ),
-        (true, n) => field::status_dot(
-            field::Status::Ok,
-            &if spanish {
-                format!("Sesión iniciada en {n} hosts")
+        (Some(fix), _, _) if !fix.starts_with("http") => fix_button(fix.clone(), fix.clone(), true),
+        (Some(url), _, _) => fix_button(
+            if spanish {
+                "Copiar enlace".into()
             } else {
-                format!("Signed in on {n} hosts")
+                "Copy install link".into()
+            },
+            url.clone(),
+            false,
+        ),
+        (None, true, None) => field::status_dot(
+            field::Status::Warn,
+            if spanish {
+                "Sin sesión iniciada"
+            } else {
+                "Not signed in"
+            },
+            t,
+        ),
+        (None, false, _) => field::status_dot(
+            field::Status::None,
+            if spanish {
+                "No instalado"
+            } else {
+                "Not installed"
             },
             t,
         ),
     };
-    let mut words = col().gap(6.).grow(1.).min_w(0.).child(head).child(status);
-    if !tool.sign_ins.is_empty() {
-        let mut hosts = col().gap(4.).pt(4.);
-        for one in &tool.sign_ins {
-            hosts =
-                hosts.child(
-                    row()
-                        .gap(16.)
-                        .child(
-                            text(one.host.clone())
-                                .font(type_::UI)
-                                .color(t.ink_1)
-                                .w(160.)
-                                .truncate(),
-                        )
-                        .children(one.account.clone().map(|account| {
-                            text(account).font(type_::UI).color(t.ink_3).truncate()
-                        })),
-                );
-        }
-        words = words.child(hosts);
-    }
-    if let Some(fix) = &tool.fix {
-        if fix.starts_with("http") {
-            words = words.child(
-                text(if spanish {
-                    format!("Instálalo desde {fix}")
-                } else {
-                    format!("Install it from {fix}")
-                })
-                .font(type_::SMALL)
-                .color(t.ink_2)
-                .wrap(),
-            );
-        } else {
-            words = words.child(
-                row()
-                    .w_full()
-                    .max_w(420.)
-                    .px(10.)
-                    .py(6.)
-                    .radius(radius::SM)
-                    .fill(t.surface_sunk)
-                    .border_sides([1., 1., 1., 1.], t.line_1)
-                    .child(field::command_row::<State>(
-                        &format!("forge-{}-fix", tool.kind),
-                        fix,
-                        if spanish { "Copiar" } else { "Copy" },
-                        theme,
-                    )),
-            );
-        }
-    }
     row()
         .key(format!("forge-{}", tool.kind))
         .w_full()
-        .gap(14.)
+        .items_center()
+        .gap(16.)
         .px(16.)
-        .py(14.)
+        .py(11.)
+        .min_h(56.)
         .child(tile(&tool.kind, t))
         .child(words)
+        .child(right)
 }
 
-/// The Forges section: one row per CLI under the master switch.
+/// The Forges section: the switch that uses them, then one row per CLI
+/// while it is on.
 fn forges(
     s: &State,
     snapshot: &Snapshot,
@@ -349,44 +385,53 @@ fn forges(
     width: f32,
     popups: &mut Vec<El>,
 ) -> Option<El> {
-    let _ = (width, popups);
     let switch = snapshot.find(FORGE_SWITCH).filter(|v| !v.hidden);
     let on = switch.is_none_or(render::switch_checked);
-    let right = switch.map(|view| {
-        let t = theme.palette();
-        row()
-            .items_center()
-            .gap(10.)
-            .child(
-                text(language::tr(language::desktop(
-                    "Use forges for pull requests",
-                    "Usar forjas para pull requests",
-                )))
-                .font(type_::SMALL)
-                .color(t.ink_2),
-            )
-            .child(render::switch_for(&s.settings, view, theme))
-    });
-    let rows: Vec<El> = env
-        .map(|env| {
-            env.forges
-                .iter()
-                .map(|tool| forge_row(tool, theme))
-                .collect()
-        })
-        .unwrap_or_default();
-    if rows.is_empty() && right.is_none() {
-        return None;
+    let mut rows: Vec<El> = Vec::new();
+    if let Some(view) = switch {
+        let switch_rows = render::setting_row_custom(
+            s.source.server(),
+            &s.settings,
+            snapshot,
+            view,
+            Some(language::desktop(
+                "Use forges for pull requests",
+                "Usar forjas para pull requests",
+            )),
+            Some(Some(language::desktop(
+                "Open and read pull requests through GitHub's and GitLab's own CLIs",
+                "Abrir y leer pull requests con las CLI de GitHub y GitLab",
+            ))),
+            theme,
+            width,
+            popups,
+        );
+        // The switch row carries a tile like the forge rows under it, so
+        // every name in the card starts on one edge.
+        let mut switch_rows = switch_rows.into_iter();
+        if let Some(first) = switch_rows.next() {
+            rows.push(
+                row()
+                    .w_full()
+                    .items_center()
+                    .pl(16.)
+                    .child(tile("pull-requests", theme.palette()))
+                    .child(first.grow(1.).min_w(0.)),
+            );
+        }
+        rows.extend(switch_rows);
     }
-    let mut body = field::group("git-forges", None, None, rows, theme);
-    if !on {
-        body = body.opacity(0.5);
+    if on && let Some(env) = env {
+        rows.extend(env.forges.iter().map(|tool| forge_row(tool, theme)));
+    }
+    if rows.is_empty() {
+        return None;
     }
     Some(titled(
         language::desktop("Forges", "Forjas"),
-        Some(language::desktop("GitHub and GitLab", "GitHub y GitLab")),
-        right,
-        body,
+        None,
+        None,
+        field::group("git-forges", None, None, rows, theme),
         theme,
     ))
 }
@@ -402,12 +447,17 @@ fn repository(
     let mut rows = vec![];
     for (key, en, es) in REPO {
         if let Some(view) = snapshot.find(key).filter(|v| !v.hidden) {
-            rows.extend(render::setting_row_described(
+            let short_label = (key == "branchPruneDays").then_some(language::desktop(
+                "Delete finished branches after",
+                "Borrar ramas terminadas tras",
+            ));
+            rows.extend(render::setting_row_custom(
                 s.source.server(),
                 &s.settings,
                 snapshot,
                 view,
-                Some(&language::tr(language::desktop(en, es))),
+                short_label,
+                Some(Some(language::desktop(en, es))),
                 theme,
                 width,
                 popups,

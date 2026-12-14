@@ -517,6 +517,14 @@ pub fn no_branch() -> &'static str {
     own("This thread has no branch", "Este hilo no tiene rama")
 }
 
+pub fn no_git_short() -> &'static str {
+    own("No git", "Sin git")
+}
+
+pub fn no_branch_short() -> &'static str {
+    own("No branch", "Sin rama")
+}
+
 pub fn dismiss() -> &'static str {
     own("Dismiss", "Descartar")
 }

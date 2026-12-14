@@ -131,14 +131,11 @@ pub struct Ui {
     pub diff_built: bool,
     /// Inline filter for the Git tab's local branches list.
     pub git_branch_query: rune::TextEdit,
-    /// Whether the Git tab's local branches list is expanded past its initial cap.
-    pub git_branches_expanded: bool,
     /// Whether the Git tab's commit list is expanded past its initial cap.
     pub git_commits_expanded: bool,
     /// Whether the Git tab's pull-request list is expanded past its initial cap.
     pub git_prs_expanded: bool,
-    /// Whether the open commit's full body is expanded.
-    pub git_commit_body_expanded: bool,
+    pub git_trailers_expanded: bool,
     /// Which file diffs inside the open commit are expanded, by path.
     pub git_commit_files_open: HashSet<String>,
 }
@@ -159,10 +156,9 @@ impl Default for Ui {
             asked: None,
             diff_built: false,
             git_branch_query: rune::TextEdit::default(),
-            git_branches_expanded: false,
             git_commits_expanded: false,
             git_prs_expanded: false,
-            git_commit_body_expanded: false,
+            git_trailers_expanded: false,
             git_commit_files_open: HashSet::new(),
         }
     }
@@ -316,30 +312,47 @@ pub fn view(s: &State, theme: Theme, height: f32) -> El {
         .border_sides([0., 0., 0., 1.], t.line_1)
         .child(
             col()
-                .key("inspector-scroll")
+                .key(format!("inspector-thread-{id}"))
+                .transition(rune::Transition::none())
                 .w_full()
                 .grow(1.)
                 .min_h(0.)
-                .motion(rune::Spring::NONE)
-                .scroll(ScrollSpec::default())
-                .scroll_edge_fade(8.)
                 .child(
                     col()
-                        .w_full()
-                        .children(
-                            s.inspector
-                                .tasks_shown
-                                .then(|| tasks::section(s, theme, id)),
+                        .key(
+                            if s.inspector.tab == Tab::Git
+                                && s.source.server().git(id).commit.is_some()
+                            {
+                                "inspector-commit-scroll"
+                            } else {
+                                "inspector-scroll"
+                            },
                         )
-                        .child(strip(s, theme, id))
+                        .transition(rune::Transition::none())
+                        .w_full()
+                        .grow(1.)
+                        .min_h(0.)
+                        .motion(rune::Spring::NONE)
+                        .scroll(ScrollSpec::default())
+                        .scroll_edge_fade(8.)
                         .child(
                             col()
-                                .key("inspector-content")
                                 .w_full()
-                                .px(12.)
-                                .py(12.)
-                                .gap(12.)
-                                .child(content),
+                                .children(
+                                    s.inspector
+                                        .tasks_shown
+                                        .then(|| tasks::section(s, theme, id)),
+                                )
+                                .child(strip(s, theme, id))
+                                .child(
+                                    col()
+                                        .key("inspector-content")
+                                        .w_full()
+                                        .px(12.)
+                                        .py(12.)
+                                        .gap(12.)
+                                        .child(content),
+                                ),
                         ),
                 ),
         )

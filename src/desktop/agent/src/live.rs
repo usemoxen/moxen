@@ -22,7 +22,7 @@ use moxen_agent_data::{
 use moxen_ui::controls::Status;
 
 use crate::{
-    fixtures::{Draft, Project, Snapshot, Thread, ThreadSource},
+    fixtures::{Draft, Project, ProjectBranch, Snapshot, Thread, ThreadSource},
     words,
 };
 
@@ -120,9 +120,36 @@ impl Live {
         let listed_ids: std::collections::HashSet<ThreadId> = order.iter().copied().collect();
         let projects: Vec<Project> = source_projects
             .iter()
-            .map(|project| Project {
-                name: project.title.clone(),
-                branch: String::new(),
+            .map(|project| {
+                let git = self.server.project_git(&project.id);
+                let is_git_repo = git.as_ref().map(|g| g.is_repository);
+                let branch = git
+                    .as_ref()
+                    .and_then(|g| {
+                        g.current_branch
+                            .clone()
+                            .or_else(|| g.default_branch.clone())
+                    })
+                    .unwrap_or_default();
+                let branches = git
+                    .map(|g| {
+                        g.branches
+                            .into_iter()
+                            .map(|b| ProjectBranch {
+                                name: b.name,
+                                current: b.current,
+                                remote: b.remote,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Project {
+                    id: project.id.clone(),
+                    name: project.title.clone(),
+                    branch,
+                    is_git_repo,
+                    branches,
+                }
             })
             .collect();
         let mut threads = Vec::with_capacity(order.len());
@@ -144,6 +171,16 @@ impl Live {
                 .unwrap_or(0);
             rows.insert(uuid.clone(), id);
             back.insert(id, uuid.clone());
+            let worktree = self.server.thread_worktree(id);
+            let mut branch = self.branch_of(id);
+            if branch.is_empty()
+                && !worktree
+                && let Some(proj) = projects.get(project)
+                && proj.is_git_repo == Some(true)
+                && !proj.branch.is_empty()
+            {
+                branch = proj.branch.clone();
+            }
             threads.push(Thread {
                 id: uuid,
                 project,
@@ -153,8 +190,8 @@ impl Live {
                 detail: thread.status.label().to_string(),
                 age: thread.activity.clone(),
                 status: status(thread.status),
-                branch: self.branch_of(id),
-                worktree: self.server.thread_worktree(id),
+                branch,
+                worktree,
                 provider: self.provider_of(id, catalog.as_deref()),
                 parent: self
                     .server
@@ -183,11 +220,20 @@ impl Live {
 /// starts the thread on the project's model, rather than being handed an empty
 /// one that resolves to whatever its own default is.
 fn new_thread(draft: Draft, project: Option<String>) -> Result<NewThread, String> {
+    let env_mode = project.as_ref().map(|_| {
+        if draft.worktree {
+            "worktree".to_string()
+        } else {
+            "local".to_string()
+        }
+    });
     Ok(NewThread {
         project,
         prompt: crate::state::prompt_with_files(&draft.message, &draft.attachments)?,
         runtime_mode: Some(draft.runtime_mode),
         interaction_mode: draft.interaction_mode,
+        env_mode,
+        branch: draft.branch,
         model: draft
             .selection
             .filter(|selection| !selection.instance.is_empty() && !selection.model.is_empty()),
@@ -222,7 +268,7 @@ impl ThreadSource for Live {
     }
 
     fn submit(&mut self, draft: Draft) -> Result<(), String> {
-        let project = self.project_id(draft.project);
+        let project = draft.project.and_then(|at| self.project_id(at));
         self.server.create_thread(new_thread(draft, project)?);
         Ok(())
     }
@@ -275,9 +321,11 @@ mod tests {
 
     fn draft(selection: Option<Selection>) -> Draft {
         Draft {
-            project: 0,
+            project: Some(0),
             machine: "this machine".into(),
             environment: "a new worktree".into(),
+            worktree: true,
+            branch: None,
             mode: "Build".into(),
             model: "test-model".into(),
             effort: String::new(),

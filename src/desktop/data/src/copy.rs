@@ -68,6 +68,7 @@ mod tests {
         Message::User {
             text: text.into(),
             images: vec![],
+            media: vec![],
             ms: 0,
         }
     }

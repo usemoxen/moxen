@@ -252,6 +252,16 @@ impl Asset {
         }
     }
 
+    /// Whether `path`'s extension names a video attachment.
+    pub fn is_video_path(path: &Path) -> bool {
+        video_mime(path).is_some()
+    }
+
+    /// Whether `path`'s extension names an audio recording attachment.
+    pub fn is_audio_path(path: &Path) -> bool {
+        audio_mime(path).is_some()
+    }
+
     pub fn image(mut name: String, mut image: Image, many: bool) -> Result<Self, String> {
         if image.bytes.is_empty() || image.bytes.len() > READ_LIMIT {
             return Err(format!(
@@ -328,18 +338,16 @@ impl Prompt {
         for asset in &self.assets {
             match asset {
                 Asset::Path { path, directory } => {
+                    let chip = path_chip(path, *directory);
+                    // A composer that placed the file inline already wrote
+                    // its chip where the person put it.
+                    if text.contains(&chip) {
+                        continue;
+                    }
                     if !text.is_empty() {
                         text.push(' ');
                     }
-                    let icon = if *directory { "📁" } else { "📄" };
-                    let name = asset.name().replace(['\r', '\n'], " ").replace(']', "\\]");
-                    let path = path
-                        .to_string_lossy()
-                        .replace('>', "%3E")
-                        .replace('<', "%3C")
-                        .replace('\r', "%0D")
-                        .replace('\n', "%0A");
-                    text.push_str(&format!("[{icon} {name}](<{path}>)"));
+                    text.push_str(&chip);
                 }
                 Asset::Image { name, image } => {
                     let mime = image.format.mime_type();
@@ -392,6 +400,25 @@ impl Prompt {
         }
         message
     }
+}
+
+/// A file or folder as the message text names it, the TUI's chip:
+/// `[📄 name](<path>)`, or `📁` for a folder.
+pub fn path_chip(path: &std::path::Path, directory: bool) -> String {
+    let icon = if directory { "📁" } else { "📄" };
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .replace(['\r', '\n'], " ")
+        .replace(']', "\\]");
+    let path = path
+        .to_string_lossy()
+        .replace('>', "%3E")
+        .replace('<', "%3C")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A");
+    format!("[{icon} {name}](<{path}>)")
 }
 
 pub fn file_chips(text: &str) -> (String, Vec<(String, String)>) {
@@ -462,6 +489,59 @@ pub fn decode(value: &Value) -> Result<Arc<Image>, String> {
         return Err(bad());
     }
     Ok(Arc::new(Image::from_bytes(format, bytes)))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    Video,
+    Audio,
+}
+
+/// A non-image media attachment (video or audio recording) carried by a user
+/// message, rendered as a structured media card rather than raw text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaAttachment {
+    pub kind: MediaKind,
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub size_bytes: Option<u64>,
+}
+
+/// The videos and audio recordings a message carries, in order, for structured
+/// rendering in user bubbles.
+pub fn user_media(message: &Value) -> Vec<MediaAttachment> {
+    message["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let kind = match item["type"].as_str()? {
+                "video" => MediaKind::Video,
+                "audio" => MediaKind::Audio,
+                _ => return None,
+            };
+            let fallback = match kind {
+                MediaKind::Video => "Video",
+                MediaKind::Audio => "Recording",
+            };
+            let name = item["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(fallback)
+                .to_owned();
+            let path = item["path"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let size_bytes = item["sizeBytes"].as_u64();
+            Some(MediaAttachment {
+                kind,
+                name,
+                path,
+                size_bytes,
+            })
+        })
+        .collect()
 }
 
 /// The videos a message carries, by name and path, to attach again when a

@@ -42,11 +42,11 @@ pub enum Screen {
 }
 
 /// The environments in the language the app resolved, for the chips and
-/// the menu both.
+/// the menu both: project checkout first (the default), then a new worktree.
 pub fn environments() -> [String; 2] {
     [
-        crate::words::new_worktree().to_string(),
         crate::words::the_checkout().to_string(),
+        crate::words::new_worktree().to_string(),
     ]
 }
 
@@ -137,6 +137,13 @@ pub struct State {
     /// A new thread a source is starting: its own id arrives with the next
     /// snapshot, and the window opens it then.
     pub awaiting_thread: bool,
+    /// True once initial live startup data (connection, catalog, settings,
+    /// and initial project git status) has settled so the window opens whole
+    /// instead of popping in piece by piece. Preview/fixture runs start ready.
+    pub startup_ready: bool,
+    /// When the live connection first became `Connection::Live`, used to bound
+    /// how long startup waits on slow git/catalog replies.
+    pub startup_live_at: Option<Instant>,
     /// When the window asks for its connection again after a failure, and how
     /// long it waited last time: a server that restarts comes back without a
     /// click, and a machine with none is not asked every frame.
@@ -165,6 +172,9 @@ pub struct State {
     /// 1-based `#N` tag assigned to each attached image inserted as an inline
     /// `Image #N` pill in the active composer (`[Image #N]` on the wire).
     pub image_pills: HashMap<PathBuf, usize>,
+    /// Last pill-bearing selection copied/cut from a composer, so pasting into
+    /// another composer restores the live pills and renumbers them cleanly.
+    pub copied_draft: Option<crate::attachments_ui::CopiedDraft>,
     /// Which composer currently owns `attachments`, `image_pills`, and the
     /// active `TextEdit` (`edit` for `NewThread`, `pickers.edit` for a thread).
     pub draft_key: DraftKey,
@@ -197,6 +207,9 @@ pub struct State {
     /// The row a first settle press armed, and when: its family still runs,
     /// so only a second press within a few seconds stops it and settles.
     pub settle_armed: Option<(String, std::time::Instant)>,
+    /// Whether the open thread was running when plan usage was last asked
+    /// for: a turn starting or ending reads it again, as the TUI does.
+    pub limits_running: bool,
     pub sidebar_open: Option<bool>,
     pub settled_open: bool,
     pub delegated_open: HashSet<String>,
@@ -216,6 +229,10 @@ pub struct State {
     /// The funnel's popover is open, hanging under the funnel's rect.
     pub filter_open: bool,
     pub filter_anchor: [f32; 4],
+    /// Live search field in the sidebar (`Cmd+K` focuses it).
+    pub sidebar_search: TextEdit,
+    /// Last trimmed sidebar query sent to `source.search_threads`.
+    pub sidebar_search_dispatched: String,
     pub selected: Option<String>,
     pub picker: Option<Picker>,
     /// Filter query for the open sentence chip's menu (project or branch search).
@@ -307,6 +324,7 @@ impl State {
             Screen::Work | Screen::Thread => {}
         }
         let initial_project = (!source.snapshot().projects.is_empty()).then_some(0);
+        let preview = source.server().preview();
         let mut s = Self {
             source,
             settings: crate::settings::Ui::default(),
@@ -318,6 +336,8 @@ impl State {
             screen,
             open: None,
             awaiting_thread: false,
+            startup_ready: preview,
+            startup_live_at: None,
             reconnect_at: None,
             reconnect_wait: Duration::ZERO,
             window_width: 1440.,
@@ -335,6 +355,7 @@ impl State {
             edit: TextEdit::default(),
             attachments: Vec::new(),
             image_pills: HashMap::new(),
+            copied_draft: None,
             draft_key: DraftKey::NewThread,
             drafts: HashMap::new(),
             editing_queued: false,
@@ -369,7 +390,10 @@ impl State {
             notice: None,
             filter_open: false,
             filter_anchor: [0.; 4],
+            sidebar_search: TextEdit::default(),
+            sidebar_search_dispatched: String::new(),
             settle_armed: None,
+            limits_running: false,
             greeting: match jiff::Zoned::now().hour() {
                 0..=4 => crate::words::still_up(),
                 5..=11 => crate::words::good_morning(),
@@ -683,6 +707,19 @@ impl State {
         self.editing_queued = incoming.editing_queued;
     }
 
+    /// Syncs `self.thread` immediately when `self.open` switches to another
+    /// thread so the transcript swaps on the same frame as the title bar,
+    /// composer, and inspector instead of lagging one poll behind.
+    fn sync_open_thread(&mut self) {
+        let Some(id) = self.open else {
+            return;
+        };
+        self.source.server_mut().focus(id);
+        if self.thread.origin != crate::thread::Origin::Source || self.thread.source_id != id {
+            self.thread = crate::thread::Thread::from_source(self.source.server(), id);
+        }
+    }
+
     /// Opens the thread a sidebar row, a search result or the new thread's
     /// recent list names: the row carries the source's own id.
     pub fn open_thread(&mut self, id: &str) {
@@ -694,6 +731,7 @@ impl State {
         self.picker = None;
         self.selected = Some(id.into());
         self.open = open;
+        self.sync_open_thread();
         self.palette.follow(open);
         self.screen = Screen::Thread;
         self.stream = None;
@@ -711,6 +749,7 @@ impl State {
         self.switch_draft_to(DraftKey::Thread(id));
         self.picker = None;
         self.open = Some(id);
+        self.sync_open_thread();
         self.palette.follow(Some(id));
         self.screen = Screen::Thread;
         self.stream = None;
@@ -766,11 +805,33 @@ impl State {
     }
 
     pub fn attach(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        // Synchronize before allocating numbers so pills just deleted or cut
+        // release their numbers immediately rather than waiting for `poll`.
+        self.sync_image_pills();
         let mut added = false;
+        let mut cleared_selection = false;
         for path in paths {
             if !self.attachments.contains(&path) {
                 let is_image = moxen_agent_data::attachments::Asset::image_format(&path).is_some();
                 if is_image {
+                    // If the user selected an existing pill and pasted a new
+                    // image over it, delete the selection first so the replaced
+                    // pill's number is freed before allocating the new one.
+                    if !cleared_selection {
+                        cleared_selection = true;
+                        let had_selection = {
+                            let edit = self.active_edit_mut();
+                            if edit.anchor != edit.focus {
+                                edit.insert("");
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if had_selection {
+                            self.sync_image_pills();
+                        }
+                    }
                     let num = {
                         let edit = if self.screen == Screen::Thread {
                             &self.pickers.edit
@@ -782,6 +843,11 @@ impl State {
                     self.image_pills.insert(path.clone(), num);
                     let edit = self.active_edit_mut();
                     crate::attachments_ui::insert_image_pill(edit, num, &path);
+                } else {
+                    // Any other file sits in the prompt where it was dropped,
+                    // as images do, rather than above the composer.
+                    let edit = self.active_edit_mut();
+                    crate::attachments_ui::insert_file_pill(edit, &path);
                 }
                 self.attachments.push(path);
                 added = true;
@@ -794,37 +860,87 @@ impl State {
         }
     }
 
+    /// Captures pill-bearing composer selections on Cmd+C / Cmd+X so pasting
+    /// into another composer preserves the live image/file pills and renumbers
+    /// images cleanly for the destination draft.
+    pub fn copy_from_draft(&mut self) -> Option<rune::ClipboardContent> {
+        let edit = if self.screen == Screen::Thread {
+            &self.pickers.edit
+        } else {
+            &self.edit
+        };
+        let (content, copied) = crate::attachments_ui::copy_selection_with_pills(edit)?;
+        self.copied_draft = Some(copied);
+        Some(content)
+    }
+
     /// A paste into the composer: an image on the clipboard (a screenshot,
     /// an image copied from a browser) becomes a PNG file attached to the
-    /// draft, and files copied in the file manager are attached as they are.
-    /// Anything else is text, left to the field. Returns whether the paste
-    /// was taken.
+    /// draft, files copied in the file manager are attached as they are, and
+    /// pill-bearing text cut/copied from another Moxen composer restores its
+    /// pills and attachments with clean numbering. Anything else is text, left
+    /// to the field. Returns whether the paste was taken.
     pub fn paste_into_draft(&mut self, content: &rune::ClipboardContent) -> bool {
         if !content.files().is_empty() {
             self.attach(content.files().iter().cloned());
             return true;
         }
-        let Some(image) = content.image() else {
-            return false;
-        };
-        match save_pasted_image(image.png()) {
-            Ok(path) => self.attach([path]),
-            Err(error) => {
-                self.message = Some(format!("{}: {error}", crate::words::attach_failed()));
+        if let Some(image) = content.image() {
+            match save_pasted_image(image.png()) {
+                Ok(path) => self.attach([path]),
+                Err(error) => {
+                    self.message = Some(format!("{}: {error}", crate::words::attach_failed()));
+                }
+            }
+            return true;
+        }
+        let exact_own = self.copied_draft.as_ref().is_some_and(|c| {
+            c.plain == content.text()
+                && (content.has_own_pills() || content.html() == Some(c.html.as_str()))
+        });
+        if exact_own || content.has_own_pills() {
+            let copied = if exact_own {
+                self.copied_draft.clone()
+            } else {
+                content.html().and_then(|html| {
+                    let frag = TextEdit::from_html(html);
+                    let pills: Vec<_> = frag.pills().map(|(r, id)| (r, id.to_string())).collect();
+                    (!pills.is_empty()).then_some(crate::attachments_ui::CopiedDraft {
+                        plain: content.text().to_string(),
+                        html: html.to_string(),
+                        text: frag.text.clone(),
+                        pills,
+                    })
+                })
+            };
+            if let Some(copied) = copied {
+                let edit = if self.screen == Screen::Thread {
+                    &mut self.pickers.edit
+                } else {
+                    &mut self.edit
+                };
+                crate::attachments_ui::paste_with_pills(
+                    edit,
+                    &mut self.attachments,
+                    &mut self.image_pills,
+                    &copied.text,
+                    &copied.pills,
+                );
+                self.message = None;
+                return true;
             }
         }
-        true
+        false
     }
 
     /// Takes the attachment at `at` off the draft, removing its paired inline
-    /// `Image #N` pill from the composer as well.
+    /// pill from the composer as well.
     pub fn detach(&mut self, at: usize) {
         if at < self.attachments.len() {
             let removed = self.attachments.remove(at);
-            if self.image_pills.remove(&removed).is_some() {
-                let edit = self.active_edit_mut();
-                crate::attachments_ui::remove_image_pill(edit, &removed);
-            }
+            self.image_pills.remove(&removed);
+            let edit = self.active_edit_mut();
+            crate::attachments_ui::remove_pill(edit, &removed);
             if self.viewer.as_ref().is_some_and(|v| {
                 v.current().is_some_and(|item| {
                     item.source == crate::image_viewer::ImageSource::File(removed.clone())
@@ -982,6 +1098,7 @@ impl State {
         self.message = None;
 
         let mut restored_images: HashMap<usize, PathBuf> = HashMap::new();
+        let mut restored_files: Vec<PathBuf> = Vec::new();
         let mut next_num = 1usize;
         for asset in prompt.assets {
             match asset {
@@ -993,27 +1110,28 @@ impl State {
                     }
                 }
                 Asset::Path { path, .. } => {
-                    if !self.attachments.contains(&path) {
-                        self.attachments.push(path);
+                    if !restored_files.contains(&path) {
+                        restored_files.push(path);
                     }
                 }
                 // A video stays where it is: its path goes back on the draft.
                 Asset::Video { path, .. } => {
-                    if !self.attachments.contains(&path) {
-                        self.attachments.push(path);
+                    if !restored_files.contains(&path) {
+                        restored_files.push(path);
                     }
                 }
                 // A recording stays where it is too: its path goes back on the draft.
                 Asset::Audio { path, .. } => {
-                    if !self.attachments.contains(&path) {
-                        self.attachments.push(path);
+                    if !restored_files.contains(&path) {
+                        restored_files.push(path);
                     }
                 }
             }
         }
 
         // Rebuild the prompt text, turning `[Image #N]` tokens back into live
-        // inline `Image #N` pills backed by the restored image files.
+        // inline `Image #N` pills backed by the restored image files, and file
+        // chips back into file pills.
         let mut used: HashSet<usize> = HashSet::new();
         let src = prompt.text.as_str();
         let mut cursor = 0usize;
@@ -1028,9 +1146,11 @@ impl State {
                         && let Some(path) = restored_images.get(&num).cloned()
                     {
                         let prefix = &src[cursor..start];
-                        if !prefix.is_empty() {
-                            self.pickers.edit.insert(prefix);
-                        }
+                        crate::attachments_ui::insert_text_with_file_chips(
+                            &mut self.pickers.edit,
+                            prefix,
+                            &mut self.attachments,
+                        );
                         self.image_pills.insert(path.clone(), num);
                         crate::attachments_ui::insert_image_pill(
                             &mut self.pickers.edit,
@@ -1047,10 +1167,18 @@ impl State {
                         continue;
                     }
                 }
-                self.pickers.edit.insert(&src[cursor..start + 7]);
+                crate::attachments_ui::insert_text_with_file_chips(
+                    &mut self.pickers.edit,
+                    &src[cursor..start + 7],
+                    &mut self.attachments,
+                );
                 cursor = start + 7;
             } else {
-                self.pickers.edit.insert(&src[cursor..]);
+                crate::attachments_ui::insert_text_with_file_chips(
+                    &mut self.pickers.edit,
+                    &src[cursor..],
+                    &mut self.attachments,
+                );
                 break;
             }
         }
@@ -1063,6 +1191,13 @@ impl State {
         for (num, path) in remaining {
             self.image_pills.insert(path.clone(), num);
             crate::attachments_ui::insert_image_pill(&mut self.pickers.edit, num, &path);
+        }
+        // Files the prompt carried beside its text: a pill each, at the end.
+        for path in restored_files {
+            if !self.attachments.contains(&path) {
+                crate::attachments_ui::insert_file_pill(&mut self.pickers.edit, &path);
+                self.attachments.push(path);
+            }
         }
         self.editing_queued = true;
     }
@@ -1101,7 +1236,7 @@ impl State {
         if text.is_empty() && self.attachments.is_empty() {
             return;
         }
-        let prompt = match self.prompt(&text) {
+        let mut prompt = match self.prompt(&text) {
             Ok(prompt) => prompt,
             Err(error) => {
                 // The draft stays: the files are still the person's.
@@ -1109,9 +1244,17 @@ impl State {
                 return;
             }
         };
+        // Review is a one-off per-turn mode, never a sticky thread mode.
+        let one_off_review = self.pickers.mode_id() == "review";
+        if one_off_review && prompt.once.is_none() {
+            prompt.once = Some("review".into());
+        }
         let id = self.thread.source_id;
         let reply = self.source.server_mut().send_message(id, prompt, delivery);
         self.pickers.edit = TextEdit::default();
+        if one_off_review {
+            self.pickers.reset_one_off_mode();
+        }
         self.attachments.clear();
         self.image_pills.clear();
         self.editing_queued = false;
@@ -1189,7 +1332,7 @@ impl State {
         let project_entry = project_idx.and_then(|i| snap.projects.get(i));
         let project = project_entry.map(|project| project.name.clone());
         let is_git_repo = project_entry.is_some_and(|p| p.is_git_repo == Some(true));
-        let worktree = is_git_repo && self.environment == 0;
+        let worktree = is_git_repo && self.environment == 1;
         let branch = if is_git_repo {
             self.branch.clone()
         } else {
@@ -1219,11 +1362,7 @@ impl State {
             permission: crate::words::runtime_name(self.pickers.permission_id()),
             message: message.into(),
             attachments: self.attachments.clone(),
-            interaction_mode: if self.pickers.mode_id() == "research" {
-                self.pickers.research_scope.id().to_string()
-            } else {
-                self.pickers.mode_id().to_string()
-            },
+            interaction_mode: self.pickers.mode_id().to_string(),
             runtime_mode: self.pickers.permission_id().to_string(),
             selection: Some(self.pickers.selection.clone()),
         };
@@ -1250,6 +1389,8 @@ impl State {
                 self.edit = TextEdit::default();
                 self.attachments.clear();
                 self.image_pills.clear();
+                self.environment = 0;
+                self.branch = None;
                 self.message = receipt;
                 self.awaiting_thread = live;
             }

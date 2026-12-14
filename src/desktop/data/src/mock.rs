@@ -957,6 +957,7 @@ impl MockSource {
                 vec![Message::User {
                     text: title,
                     images: vec![],
+                    media: vec![],
                     ms: 0,
                 }]
             })
@@ -1077,7 +1078,7 @@ impl MockSource {
             )
             .collect();
         let messages = threads.iter().map(|t| vec![
-            Message::User { text: format!("Please investigate: {}. Keep the change focused and verify the result.", t.title), images: vec![], ms: MOCK_SENT_MS },
+            Message::User { text: format!("Please investigate: {}. Keep the change focused and verify the result.", t.title), images: vec![], media: vec![], ms: MOCK_SENT_MS },
             Message::Assistant{ text: "I traced the event from the control to its view state. The state updates correctly; I’m checking the layout and keyboard path before changing the presentation.".into(), at: "Thu 09:38".into(), ms: MOCK_SENT_MS + 20_000 },
             tool("read", "src/model_picker.rs", "124 lines · src/model_picker.rs\n\nfn open_picker(&mut self) {\n    self.picker_open = true;\n    self.search.focus();\n}"),
             tool("thought", "Keep focus inside the picker until a selection is made.", "Opening a picker should put focus in search. Escape returns focus to the trigger; choosing a model should preserve the draft and effort. I’ll verify each path independently."),
@@ -3257,21 +3258,38 @@ impl MockSource {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let images = prompt
-            .assets
-            .into_iter()
-            .filter_map(|asset| {
-                let Asset::Image { name, image } = asset else {
-                    return None;
-                };
-                let source = Picture::Stored(image.id.to_string());
-                self.images.insert(source.clone(), image);
-                Some(Thumbnail { name, source })
-            })
-            .collect();
+        let mut images = Vec::new();
+        let mut media = Vec::new();
+        for asset in prompt.assets {
+            match asset {
+                Asset::Image { name, image } => {
+                    let source = Picture::Stored(image.id.to_string());
+                    self.images.insert(source.clone(), image);
+                    images.push(Thumbnail { name, source });
+                }
+                Asset::Video {
+                    name, path, size, ..
+                } => media.push(crate::attachments::MediaAttachment {
+                    kind: crate::attachments::MediaKind::Video,
+                    name,
+                    path: Some(path),
+                    size_bytes: Some(size),
+                }),
+                Asset::Audio {
+                    name, path, size, ..
+                } => media.push(crate::attachments::MediaAttachment {
+                    kind: crate::attachments::MediaKind::Audio,
+                    name,
+                    path: Some(path),
+                    size_bytes: Some(size),
+                }),
+                Asset::Path { .. } => {}
+            }
+        }
         Message::User {
             text,
             images,
+            media,
             ms: 0,
         }
     }

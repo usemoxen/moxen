@@ -5,7 +5,7 @@
 use moxen_agent_data::{
     catalog::CatalogState,
     language::{self, message},
-    model::{Project, ThreadSource},
+    model::Project,
 };
 use moxen_ui::{Palette, Theme, controls::button, field, marks, tokens::type_};
 use rune::{Color, El, ScrollSpec, col, el, row, text};
@@ -123,7 +123,7 @@ ajustes.",
 /// The providers to sign in to, one card each with its mark.
 fn providers(s: &State, theme: Theme) -> El {
     let t = theme.palette();
-    let catalog = match s.experience.guide.catalog() {
+    let catalog = match s.source.server().catalog() {
         CatalogState::Ready(catalog) => Some(catalog),
         _ => None,
     };
@@ -222,7 +222,7 @@ fn sign_in_button(driver: &str, theme: Theme) -> El {
 /// The project to build in, as radio cards.
 fn project_step(s: &State, theme: Theme) -> El {
     let t = theme.palette();
-    let projects = s.experience.guide.projects();
+    let projects = s.source.server().projects();
     let mut list = col().key("onboarding-projects").w_full().gap(8.);
     if projects.is_empty() {
         return list.child(
@@ -302,7 +302,7 @@ fn language_step(theme: Theme) -> El {
             })
             .border_sides([1., 1., 1., 1.], t.line_1)
             .on_press(move |s: &mut State| {
-                s.experience.guide.set_setting("ui.language", code);
+                s.source.server_mut().set_setting("ui.language", code);
                 moxen_agent_data::language::apply(Some(code), None);
             })
             .child(
@@ -364,7 +364,7 @@ fn footer(step: usize, theme: Theme) -> El {
         .on_press(move |s: &mut State| {
             if last {
                 // The server keeps the completion; the page closes.
-                s.experience.guide.update_experience(serde_json::json!({
+                s.source.server_mut().update_experience(serde_json::json!({
                     "onboardingCompleted": true
                 }));
                 s.experience.onboarding_open = false;

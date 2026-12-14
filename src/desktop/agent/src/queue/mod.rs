@@ -9,8 +9,7 @@ use std::collections::HashMap;
 use moxen_agent_data::{
     attachments::Prompt,
     language::{self, message},
-    mock::MockSource,
-    model::{Delivery, QueueEdit, Queued, Status, Thread, ThreadId, ThreadSource},
+    model::{Delivery, QueueEdit, Queued, Status, Thread, ThreadId},
 };
 use moxen_ui::{Palette, Theme, controls::button, field, tokens::type_};
 use rune::{Color, El, ScrollSpec, TextEdit, col, el, row, text, text_input};
@@ -49,11 +48,9 @@ pub struct Authoring {
 }
 
 /// Everything the modal carries between frames.
+#[derive(Default)]
 pub struct Ui {
     pub open: bool,
-    /// The modal's own mock source: the thread is running and its queue
-    /// holds what the preview seeds plus what the person adds.
-    pub source: MockSource,
     pub thread: ThreadId,
     /// The message taken back for editing, as the composer holds it.
     pub edit: Option<TextEdit>,
@@ -72,34 +69,10 @@ pub struct Ui {
     pub select: Option<String>,
 }
 
-impl Default for Ui {
-    fn default() -> Self {
-        let mut source = MockSource::preview();
-        // The preview thread runs, so queued sends really queue.
-        for extra in [
-            "Then rerun the desktop checks before the release.",
-            "Finally, update the release notes with the fix.",
-        ] {
-            let _ = source.send_message(0, Prompt::from(extra), Delivery::Queue);
-        }
-        Self {
-            open: false,
-            source,
-            thread: 0,
-            edit: None,
-            draft: TextEdit::default(),
-            notice: None,
-            conditions_open: None,
-            authoring: None,
-            conditions: HashMap::new(),
-            select: None,
-        }
-    }
-}
-
-/// Open the modal (the snapshot run and whoever wires a button later).
+/// Open the modal on the active thread (or thread 0 in snapshot stills).
 pub fn open(s: &mut State) {
     s.queue.open = true;
+    s.queue.thread = s.open.unwrap_or(0);
 }
 
 pub fn close(s: &mut State) {
@@ -123,8 +96,9 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         message("queue.section.running"),
         t,
     ));
-    let running = ui
+    let running = s
         .source
+        .server()
         .list_threads()
         .into_iter()
         .find(|thread| thread.status == Status::Running);
@@ -138,7 +112,8 @@ pub fn view(s: &State, theme: Theme, width: f32, height: f32) -> El {
         message("queue.section.upNext"),
         t,
     ));
-    let entries = ui.source.queued(ui.thread);
+    let thread_id = s.open.unwrap_or(ui.thread);
+    let entries = s.source.server().queued(thread_id);
     if entries.is_empty() {
         body = body.child(quiet_line(message("queue.headline.nothing"), t));
     }
@@ -338,9 +313,10 @@ fn entry_card(s: &State, entry: &Queued, theme: Theme) -> El {
         "Move earlier",
         up_disabled,
         move |s: &mut State| {
-            s.queue
-                .source
-                .edit_queued(s.queue.thread, &earlier_key, QueueEdit::Earlier);
+            let id = s.open.unwrap_or(s.queue.thread);
+            s.source
+                .server_mut()
+                .edit_queued(id, &earlier_key, QueueEdit::Earlier);
         },
         t,
     ));
@@ -351,9 +327,10 @@ fn entry_card(s: &State, entry: &Queued, theme: Theme) -> El {
         "Move later",
         down_disabled,
         move |s: &mut State| {
-            s.queue
-                .source
-                .edit_queued(s.queue.thread, &later_key, QueueEdit::Later);
+            let id = s.open.unwrap_or(s.queue.thread);
+            s.source
+                .server_mut()
+                .edit_queued(id, &later_key, QueueEdit::Later);
         },
         t,
     ));
@@ -368,10 +345,11 @@ fn entry_card(s: &State, entry: &Queued, theme: Theme) -> El {
         .on_press(move |s: &mut State| {
             // Taking it back moves it out of the queue; the composer
             // sends it back, edited or as it stood.
+            let id = s.open.unwrap_or(s.queue.thread);
             let taken = s
-                .queue
                 .source
-                .take_queued(s.queue.thread, &edit_key)
+                .server_mut()
+                .take_queued(id, &edit_key)
                 .unwrap_or_else(|| Prompt::from(edit_text.as_str()));
             let mut edit = TextEdit::default();
             edit.text = taken.text;
@@ -404,7 +382,8 @@ fn entry_card(s: &State, entry: &Queued, theme: Theme) -> El {
             theme,
         )
         .on_press(move |s: &mut State| {
-            s.queue.source.send_queued_now(s.queue.thread, &now_key);
+            let id = s.open.unwrap_or(s.queue.thread);
+            s.source.server_mut().send_queued_now(id, &now_key);
             s.queue.notice = Some(language::fill(
                 "queue.about.message",
                 &[("{model}", now_text.as_str())],
@@ -419,9 +398,10 @@ fn entry_card(s: &State, entry: &Queued, theme: Theme) -> El {
             t,
         )
         .on_press(move |s: &mut State| {
-            s.queue
-                .source
-                .edit_queued(s.queue.thread, &remove_key, QueueEdit::Remove);
+            let id = s.open.unwrap_or(s.queue.thread);
+            s.source
+                .server_mut()
+                .edit_queued(id, &remove_key, QueueEdit::Remove);
         }),
     );
     card = card.child(actions);
@@ -556,8 +536,9 @@ fn authoring_fields(s: &State, key: &str, authoring: &Authoring, theme: Theme) -
     let t = theme.palette();
     let ui = &s.queue;
     let mut out = col().w_full().gap(8.);
-    let providers: Vec<String> = ui
+    let providers: Vec<String> = s
         .source
+        .server()
         .limits()
         .map(|limits| {
             let mut ids: Vec<String> = limits.providers.keys().cloned().collect();
@@ -565,7 +546,7 @@ fn authoring_fields(s: &State, key: &str, authoring: &Authoring, theme: Theme) -
             ids
         })
         .unwrap_or_default();
-    let threads: Vec<Thread> = ui.source.list_threads();
+    let threads: Vec<Thread> = s.source.server().list_threads();
     // The provider picker, for the allowance kinds.
     if matches!(authoring.kind, "reset" | "usage") && !providers.is_empty() {
         let labels: Vec<String> = providers.iter().map(|id| provider_label(id)).collect();
@@ -794,11 +775,11 @@ fn composer(s: &State, theme: Theme) -> El {
                     if text.is_empty() {
                         return;
                     }
-                    let _ = s.queue.source.send_message(
-                        s.queue.thread,
-                        Prompt::from(text),
-                        Delivery::Queue,
-                    );
+                    let id = s.open.unwrap_or(s.queue.thread);
+                    let _ =
+                        s.source
+                            .server_mut()
+                            .send_message(id, Prompt::from(text), Delivery::Queue);
                     s.queue.notice = Some(
                         language::desktop(
                             "The edited message is back in the queue.",
@@ -818,8 +799,9 @@ fn composer(s: &State, theme: Theme) -> El {
                 let Some(edit) = s.queue.edit.take() else {
                     return;
                 };
-                let _ = s.queue.source.send_message(
-                    s.queue.thread,
+                let id = s.open.unwrap_or(s.queue.thread);
+                let _ = s.source.server_mut().send_message(
+                    id,
                     Prompt::from(edit.text.as_str()),
                     Delivery::Queue,
                 );
@@ -845,11 +827,11 @@ fn composer(s: &State, theme: Theme) -> El {
                     if text.is_empty() {
                         return;
                     }
-                    let _ = s.queue.source.send_message(
-                        s.queue.thread,
-                        Prompt::from(text),
-                        Delivery::Queue,
-                    );
+                    let id = s.open.unwrap_or(s.queue.thread);
+                    let _ =
+                        s.source
+                            .server_mut()
+                            .send_message(id, Prompt::from(text), Delivery::Queue);
                     s.queue.notice = Some(
                         language::desktop(
                             "The message waits in the queue.",

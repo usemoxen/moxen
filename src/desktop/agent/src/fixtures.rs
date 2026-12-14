@@ -3,9 +3,21 @@ use std::{collections::HashMap, path::PathBuf};
 use moxen_agent_data::model::ThreadId;
 use moxen_ui::controls::Status;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectBranch {
+    pub name: String,
+    pub current: bool,
+    pub remote: bool,
+}
+
 pub struct Project {
+    pub id: String,
     pub name: String,
     pub branch: String,
+    /// `Some(true)` for a Git repository, `Some(false)` for a non-Git folder,
+    /// `None` while `project.git` has not answered yet.
+    pub is_git_repo: Option<bool>,
+    pub branches: Vec<ProjectBranch>,
 }
 
 pub struct Thread {
@@ -25,9 +37,11 @@ pub struct Thread {
 }
 
 pub struct Draft {
-    pub project: usize,
+    pub project: Option<usize>,
     pub machine: String,
     pub environment: String,
+    pub worktree: bool,
+    pub branch: Option<String>,
     pub mode: String,
     pub model: String,
     pub effort: String,
@@ -99,14 +113,70 @@ impl Default for Fixtures {
     fn default() -> Self {
         use Status::*;
         let projects = [
-            ("harbor-api", "main"),
-            ("atlas-desktop", "main"),
-            ("ledger-sync", "main"),
+            (
+                "harbor-api",
+                "main",
+                vec![
+                    ProjectBranch {
+                        name: "main".into(),
+                        current: true,
+                        remote: false,
+                    },
+                    ProjectBranch {
+                        name: "feat/retry-backoff".into(),
+                        current: false,
+                        remote: false,
+                    },
+                    ProjectBranch {
+                        name: "release/2.4".into(),
+                        current: false,
+                        remote: false,
+                    },
+                    ProjectBranch {
+                        name: "origin/main".into(),
+                        current: false,
+                        remote: true,
+                    },
+                    ProjectBranch {
+                        name: "origin/staging".into(),
+                        current: false,
+                        remote: true,
+                    },
+                ],
+            ),
+            (
+                "atlas-desktop",
+                "main",
+                vec![
+                    ProjectBranch {
+                        name: "main".into(),
+                        current: true,
+                        remote: false,
+                    },
+                    ProjectBranch {
+                        name: "fix/window-restore".into(),
+                        current: false,
+                        remote: false,
+                    },
+                ],
+            ),
+            (
+                "ledger-sync",
+                "main",
+                vec![ProjectBranch {
+                    name: "main".into(),
+                    current: true,
+                    remote: false,
+                }],
+            ),
         ]
         .into_iter()
-        .map(|(name, branch)| Project {
+        .map(|(name, branch, branches)| Project {
+            id: name.into(),
             name: name.into(),
             branch: branch.into(),
+            is_git_repo: Some(true),
+            branches,
         })
         .collect();
         let mut threads: Vec<_> = [
@@ -350,6 +420,17 @@ impl Fixtures {
     /// The default fixtures, with the server holding `image` as the picture
     /// the open thread read at `path`.
     #[cfg(test)]
+    pub fn add_non_git_project(&mut self, name: &str) {
+        self.snapshot.projects.push(Project {
+            id: name.into(),
+            name: name.into(),
+            branch: String::new(),
+            is_git_repo: Some(false),
+            branches: Vec::new(),
+        });
+    }
+
+    #[cfg(test)]
     pub fn with_picture(
         thread: usize,
         path: &str,
@@ -459,8 +540,15 @@ fn live_snapshot() -> Snapshot {
     .collect();
     Snapshot {
         projects: vec![Project {
+            id: "harbor-api".into(),
             name: "harbor-api".into(),
             branch: "main".into(),
+            is_git_repo: Some(true),
+            branches: vec![ProjectBranch {
+                name: "main".into(),
+                current: true,
+                remote: false,
+            }],
         }],
         threads: std::iter::once(parent)
             .chain(children)
@@ -593,8 +681,15 @@ fn settled_snapshot() -> Snapshot {
         projects: PROJECTS
             .iter()
             .map(|name| Project {
+                id: (*name).into(),
                 name: (*name).into(),
                 branch: "main".into(),
+                is_git_repo: Some(true),
+                branches: vec![ProjectBranch {
+                    name: "main".into(),
+                    current: true,
+                    remote: false,
+                }],
             })
             .collect(),
         threads: active
@@ -666,5 +761,14 @@ impl ThreadSource for Fixtures {
 
     fn row_of(&self, id: ThreadId) -> Option<String> {
         self.threads.get(&id).cloned()
+    }
+}
+
+#[cfg(test)]
+impl Fixtures {
+    pub fn set_project_git_repo_for_test(&mut self, idx: usize, is_git_repo: Option<bool>) {
+        if let Some(project) = self.snapshot.projects.get_mut(idx) {
+            project.is_git_repo = is_git_repo;
+        }
     }
 }
