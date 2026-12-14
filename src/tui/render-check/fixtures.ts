@@ -1,3 +1,4 @@
+import { boardFixtureQuery } from "./boardFixture.js";
 import { createElement, type ComponentProps } from "react";
 import { App as RealApp } from "../app/app.js";
 import type { ClientApi, ShellFrame, ThreadFrame } from "../../server/api.js";
@@ -747,6 +748,7 @@ export const client: ClientApi = {
   // The TUI reads through its subscriptions; the one query it makes is the
   // composer's skill inventory for the open thread's provider.
   query: (async (query: { type: string; instanceId?: string }) => {
+    if (query.type.startsWith("board.")) return boardFixtureQuery(query);
     if (query.type === "skills.list") {
       return query.instanceId === "claudeAgent" ? CLAUDE_SKILLS : { trigger: "/", skills: [], commands: [] };
     }

@@ -2,9 +2,10 @@
 
 Moxen Board tracks work as issues on the Moxen server and links each issue
 to the Moxen threads doing it. It is built in slices (LOCAL-097); this page
-describes what exists now: the store (LOCAL-098) and the server, CLI and
-agent tools over it (LOCAL-099). The TUI and desktop screens, and assigning
-an issue to a run that starts a thread, come next.
+describes what exists now: the store (LOCAL-098), the server, CLI and
+agent tools over it (LOCAL-099), and the TUI screens (LOCAL-100). The
+desktop app and assigning an issue to a run that starts a thread come
+next.
 
 ## Model
 
@@ -97,3 +98,37 @@ wrapped as untrusted data, since people and other agents wrote it. They
 refuse Done and Canceled, which are the user's decisions, and a comment
 from a thread that is a run on the issue records the run's model and
 effort.
+
+## In the TUI
+
+Ctrl+G (or **Open Moxen Board** in the command palette) opens the board
+full screen over the app; Ctrl+G or Esc closes it. Four screens are tabs,
+`1`–`4` or Tab to switch:
+
+- **Your turn**: issues waiting on you, grouped by reason, most urgent
+  first, each with the run it is about and what to do; runs working with
+  nothing to decide are listed under them.
+- **List**: every issue grouped by stage, work in flight first, with
+  priority, size, labels, sub-issue progress and the latest run. `/`
+  searches keys, titles and areas; `e` unfolds Done, Canceled and
+  Duplicate, which otherwise take one line each.
+- **Field**: one row per issue with a track across Open, Picked up, In
+  review, Checked and Done, its stop drawn as the run's state (`◐`
+  working, `!` needs you, `?` lost contact, `✓` done); Canceled and
+  Duplicate sit apart below.
+- **Kanban**: a column per progress stage, ←→↑↓ to move between cards.
+
+Enter opens an issue's page: the description, sub-issues and comments on
+the left, properties and runs on the right (one above the other below 100
+columns). Everywhere, `[` and `]` (←→ on Field and the issue page, H/L on
+Kanban) step the selected issue back or forward a stage, but never into
+Done: `d` marks Done and asks again before it does. `c` comments, `o` opens
+the latest run's thread in the Agent view. An open board asks the server
+for the event log's head every two seconds and reads again only when it
+moved.
+
+Not in the TUI yet: creating or editing an issue's fields (use
+`moxen board create` / `edit`, or an agent), assigning a run (LOCAL-102),
+moving a run to another machine, and answering an approval inline (`o`
+opens the thread instead). The mockup's `^B` became Ctrl+G, since Ctrl+B
+already toggles the sidebar.

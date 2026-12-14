@@ -132,7 +132,8 @@ Conversation rollback and git revert solve different problems. Do not run git re
 Stages: open, picked_up, in_review, checked, done, plus canceled and duplicate (which names the original). There is no backlog. A parent cannot reach in_review while a sub-issue is still open or picked up. Done and Canceled are the user's decisions.
 A run is one Moxen thread on one machine doing build, review or fix work on an issue. An issue has at most one active build or fix run. Your turn lists issues waiting on the user: approvals, lost machines, review loops after three rounds, failed runs, Checked issues and unreviewed ones.` },
       { id: "use", title: "Read and change the board", text: `Agents use board_issues, board_issue, board_create, board_update and board_comment when the board has a project. Read an issue first and pass its version as expected_version: a change made since is refused rather than overwritten. Put progress in a comment, never in the description; a comment from a run records its model and effort.
-From the CLI: moxen board projects, moxen board list, moxen board show <issue>, moxen board create, moxen board edit, moxen board move <issue> <stage>, moxen board comment, moxen board turn, moxen board events and moxen board export. Read each command's help for its options.` },
+From the CLI: moxen board projects, moxen board list, moxen board show <issue>, moxen board create, moxen board edit, moxen board move <issue> <stage>, moxen board comment, moxen board turn, moxen board events and moxen board export. Read each command's help for its options.
+In the TUI, Ctrl+G or Open Moxen Board in the command palette opens Your turn, List, Field and Kanban; Enter opens an issue, [ and ] step its stage, d marks Done after asking twice, c comments and o opens the run's thread.` },
     ],
   },
   {

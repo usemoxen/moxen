@@ -39,6 +39,8 @@ import { fixtureProposal, fixtureSummary, researchClient, type RunStage } from "
 import { SubagentBar } from "../../features/subagentview/subagentbar.js";
 import { BackgroundTasksModal } from "../../features/taskspanel/backgroundtasksmodal.js";
 import { StatsModal } from "../../features/stats/statsmodal.js";
+import { BoardView } from "../../features/board/boardview.js";
+import { BOARD_FIXTURE_NOW, boardFixtureQuery } from "../boardFixture.js";
 import type { UsageStats } from "../../model/stats.js";
 import { PickerModal, type PickerBody } from "../../features/pickers/pickermodal.js";
 import { SkillPicker } from "../../features/composer/skillpicker.js";
@@ -370,6 +372,22 @@ const statsModal = (client: Pick<ClientApi, "query">) => (
 );
 const afterLoad = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 300));
 
+/** The Board over the fixture; `empty` is a machine that never used Board. */
+const boardClient = (empty = false) =>
+  ({ query: async (query: { type: string; issue?: string }) => boardFixtureQuery(query, empty), dispatch: async () => ({}) }) as unknown as Pick<ClientApi, "query" | "dispatch">;
+const boardView = (width: number, height: number, empty = false) => (
+  <Stage width={width} height={height}>
+    <BoardView client={boardClient(empty)} screenWidth={width} screenHeight={height} isToggleKey={() => false} onClose={noop} onOpenThread={noop} now={BOARD_FIXTURE_NOW} pollMs={3_600_000} />
+  </Stage>
+);
+const pressKeys = (...keys: string[]) => async (setup: Parameters<NonNullable<GalleryEntry["drive"]>>[0]) => {
+  for (const key of keys) {
+    await act(async () => (key === "down" ? setup.mockInput.pressArrow("down") : key === "return" ? setup.mockInput.pressEnter() : setup.mockInput.pressKey(key)));
+    await afterLoad();
+  }
+  await setup.flush();
+};
+
 const picker = (id: string, title: string, body: PickerBody, filter = "", height = 16, filterable = true): GalleryEntry => ({
   id,
   group: "pickers",
@@ -489,6 +507,15 @@ const composer = (width: number, mode: InteractionMode, draft: string, running: 
 );
 
 export const FEATURE_GALLERY: GalleryEntry[] = [
+  { id: "board-turn", group: "board", title: "BoardView, Your turn (140×40)", width: 140, height: 40, settleMs: 400, element: () => boardView(140, 40) },
+  { id: "board-turn-80", group: "board", title: "BoardView, Your turn (80×24)", width: 80, height: 24, settleMs: 400, element: () => boardView(80, 24) },
+  { id: "board-list", group: "board", title: "BoardView, List", width: 140, height: 40, settleMs: 400, element: () => boardView(140, 40), drive: pressKeys("2") },
+  { id: "board-list-80", group: "board", title: "BoardView, List (80×24)", width: 80, height: 24, settleMs: 400, element: () => boardView(80, 24), drive: pressKeys("2") },
+  { id: "board-field", group: "board", title: "BoardView, Field", width: 140, height: 40, settleMs: 400, element: () => boardView(140, 40), drive: pressKeys("3") },
+  { id: "board-kanban", group: "board", title: "BoardView, Kanban", width: 140, height: 40, settleMs: 400, element: () => boardView(140, 40), drive: pressKeys("4") },
+  { id: "board-issue", group: "board", title: "BoardView, issue page", width: 140, height: 40, settleMs: 400, element: () => boardView(140, 40), drive: pressKeys("2", "down", "down", "down", "return") },
+  { id: "board-issue-80", group: "board", title: "BoardView, issue page (80×24)", width: 80, height: 24, settleMs: 400, element: () => boardView(80, 24), drive: pressKeys("2", "down", "down", "down", "return") },
+  { id: "board-empty", group: "board", title: "BoardView, no Board project yet", width: 100, height: 24, settleMs: 400, element: () => boardView(100, 24, true) },
   { id: "work-queue", group: "queue", title: "Work queue, several entries", width: 116, height: 34, settleMs: 250, element: () => <WorkQueueModal client={QUEUE_CLIENT} threads={QUEUE_THREADS} screenWidth={116} screenHeight={34} onClose={noop} /> },
   { id: "work-queue-one", group: "queue", title: "Work queue, one entry and one stopped", width: 116, height: 30, settleMs: 250, element: () => <WorkQueueModal client={QUEUE_ONE_CLIENT} threads={QUEUE_THREADS} screenWidth={116} screenHeight={30} onClose={noop} /> },
   { id: "work-queue-running", group: "queue", title: "Work queue, recovery running", width: 116, height: 26, settleMs: 250, element: () => <WorkQueueModal client={QUEUE_RUNNING_CLIENT} threads={[]} screenWidth={116} screenHeight={26} onClose={noop} /> },

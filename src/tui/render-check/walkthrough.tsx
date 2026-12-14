@@ -27,6 +27,7 @@ import { runWorkFoldGuards } from "./scenarios/workFoldGuards.js";
 import { runSkillsAndContext } from "./scenarios/skillsAndContext.js";
 import { runSidePanelButton } from "./scenarios/sidePanelButton.js";
 import { runStatsModal } from "./scenarios/statsModal.js";
+import { runBoard } from "./scenarios/board.js";
 import { runActivityRows } from "./scenarios/activityRows.js";
 import { runLifecycleRows } from "./scenarios/lifecycleRows.js";
 import { runTurnModels, runWrapUpNotes } from "./scenarios/turnModels.js";
@@ -121,6 +122,7 @@ export async function runWalkthrough(): Promise<void> {
   await runSkillsAndContext(setup);
   await runSidePanelButton(setup);
   await runStatsModal(setup);
+  await runBoard(setup);
   await runActivityRows(setup);
   await runLifecycleRows(setup);
   await runBackgroundWork(setup);
