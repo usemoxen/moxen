@@ -10,7 +10,7 @@ import { replaysReasoning, portableToolId } from "./normalize-anthropic.js";
 import { wrapSystemReminder } from "./normalize.js";
 import type { ModelQuirks } from "./quirks.js";
 import type { ToolDefinition, TranscriptMessage } from "./types.js";
-import { isVideoCallName, VIDEO_METADATA_TOOL, videoIdFor } from "./video.js";
+import { isVideoCallName, VIDEO_METADATA_TOOL, videoFunctionReference, videoIdFor } from "./video.js";
 import { recordingReference } from "./listen.js";
 
 export type ResponsesItem = Record<string, unknown>;
@@ -94,15 +94,18 @@ export function buildResponsesInput(
         // A recording by path is listened to through `listen`: the message names it; one sent inline (older clients) goes as audio.
         const listened = attached.filter((media) => isAudioMime(media.mimeType) && media.path !== undefined && media.data === "");
         const recordings = attached.filter((media) => isAudioMime(media.mimeType) && !listened.includes(media));
-        // A video is a reference the model reads through `video_read`; only a model offered that tool is handed one.
+        // A video uses native `input_video_reference` on API-key Responses servers, or a text reference for `video_view` on Sign in with ChatGPT.
         const videos = attached.filter((media) => isVideoMime(media.mimeType) && media.path !== undefined);
         const images = attached.filter((media) => !isAudioMime(media.mimeType) && !isVideoMime(media.mimeType));
         const mention = quirks.images === "native" || images.length === 0 ? "" : `\n\n${images.map((image) => `[Attached image: ${image.name}]`).join("\n")}`;
         const named = listened.map((media) => `\n\n${recordingReference({ name: media.name, path: media.path! })}`).join("");
-        const parts: ResponsesItem[] = [{ type: "input_text", text: `${message.content}${mention}${named}` }];
+        const namedVideos = quirks.chatgptOAuth ? videos.map((media) => `\n\n${videoFunctionReference({ name: media.name, path: media.path! })}`).join("") : "";
+        const parts: ResponsesItem[] = [{ type: "input_text", text: `${message.content}${mention}${named}${namedVideos}` }];
         if (quirks.images === "native") parts.push(...images.map(inputImage));
         parts.push(...recordings.map(inputImage));
-        parts.push(...videos.map((video) => ({ type: "input_video_reference", execution: "client", video_id: videoIdFor({ name: video.name, path: video.path! }) })));
+        if (!quirks.chatgptOAuth) {
+          parts.push(...videos.map((video) => ({ type: "input_video_reference", execution: "client", video_id: videoIdFor({ name: video.name, path: video.path! }) })));
+        }
         input.push({ role: "user", content: parts });
         break;
       }

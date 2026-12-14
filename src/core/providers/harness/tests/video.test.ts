@@ -8,14 +8,18 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
   answerMetadata,
   answerRead,
+  answerVideoMetadata,
+  answerVideoView,
   ffmpegReader,
   frameFilter,
   frameTimes,
   MAX_FRAMES_PER_READ,
   parseProbe,
+  resolveViewSize,
   videoIdFor,
   videosIn,
   videoToolsInstalled,
+  videoViewTools,
   type VideoReader,
 } from "../video.js";
 
@@ -95,6 +99,65 @@ describe("video reads", () => {
     expect(gone.isError).toBe(true);
     // Never the path or a decoder's own words.
     expect(gone.content).not.toContain("/v/gone.mp4");
+  });
+});
+
+describe("video_view function tools", () => {
+  it("computes short-side resolution caps without upscaling, and accepts exact dimensions", () => {
+    expect(resolveViewSize({ width: 1920, height: 1080 }, undefined)).toEqual({ width: 1280, height: 720 });
+    expect(resolveViewSize({ width: 1080, height: 1920 }, 720)).toEqual({ width: 720, height: 1280 });
+    expect(resolveViewSize({ width: 640, height: 480 }, 720)).toBeUndefined();
+    expect(resolveViewSize({ width: 1920, height: 1080 }, { width: 800, height: 600 })).toEqual({ width: 800, height: 600 });
+    expect(resolveViewSize({ width: 1920, height: 1080 }, "invalid")).toBeNull();
+  });
+
+  it("supports metadata-only mode, combined frames+audio, and stateless cursor pagination", async () => {
+    const reader = fakeReader({ duration_seconds: 10, width: 1920, height: 1080, source_fps: 30, has_audio: true });
+    const meta = await answerVideoMetadata("demo-abc", "/v/demo.mp4", reader);
+    expect(JSON.parse(meta.content)).toEqual({
+      duration_seconds: 10,
+      width: 1920,
+      height: 1080,
+      source_fps: 30,
+      has_audio: true,
+      source_ref: "demo-abc",
+    });
+
+    // Metadata-only mode (`modalities: []`).
+    const metaOnly = await answerVideoView("demo-abc", "/v/demo.mp4", { modalities: [] }, { reader });
+    expect(metaOnly.images).toBeUndefined();
+    expect(JSON.parse(metaOnly.content)).toMatchObject({ source_ref: "demo-abc", duration_seconds: 10 });
+
+    // Paginate 5 frames over [0, 5) with 3 frames per page using `videoViewTools` + `cursor`.
+    const refs = new Map<string, string>([["demo-abc", "/v/demo.mp4"]]);
+    const [, viewTool] = videoViewTools((ref) => refs.get(ref) ?? null, (ref, file) => refs.set(ref, file), {
+      reader,
+      canHearAudio: true,
+      maxFramesPerPage: 3,
+    });
+    const ctx = { cwd: "/v", readState: { seen: new Map() }, artifactDir: "/tmp", acceptsImages: true, secretEnv: new Set<string>(), background: {} as never, signal: new AbortController().signal };
+    const page1 = await viewTool!.run({ source_ref: "demo-abc", start: 0, end: 5, fps: 1, modalities: ["frames", "audio"], resolution: 720 } as never, ctx as never);
+    expect(page1.isError).toBeUndefined();
+    const p1 = JSON.parse(page1.content);
+    expect(p1.frames).toEqual([
+      { index: 1, timestamp_seconds: 0 },
+      { index: 2, timestamp_seconds: 1 },
+      { index: 3, timestamp_seconds: 2 },
+    ]);
+    expect(p1.audio).toEqual({ start_seconds: 0, end_seconds: 3 });
+    expect(typeof p1.next_cursor).toBe("string");
+    expect(page1.images?.map((m) => m.mimeType)).toEqual(["image/jpeg", "image/jpeg", "image/jpeg", "audio/wav"]);
+
+    const page2 = await viewTool!.run({ cursor: p1.next_cursor } as never, ctx as never);
+    expect(page2.isError).toBeUndefined();
+    const p2 = JSON.parse(page2.content);
+    expect(p2.frames).toEqual([
+      { index: 1, timestamp_seconds: 3 },
+      { index: 2, timestamp_seconds: 4 },
+    ]);
+    expect(p2.audio).toEqual({ start_seconds: 3, end_seconds: 5 });
+    expect(p2.next_cursor).toBeUndefined();
+    expect(page2.images?.map((m) => m.mimeType)).toEqual(["image/jpeg", "image/jpeg", "audio/wav"]);
   });
 });
 

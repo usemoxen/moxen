@@ -70,7 +70,7 @@ import { driverKindOfInstance } from "../types.js";
 import { prefersColdHandoff } from "../usage/coldresume.js";
 import { usageKeyForInstance } from "../usage/limits.js";
 import { controlPrompt, turnKind, turnProvenance } from "../usage/notice.js";
-import { dispatchThreadNotices, driverKey, ensureDriverSession, executeTurn, imagesOf, runPromotedTurn, type TurnDriver } from "./execute.js";
+import { dispatchThreadNotices, driverKey, driverReadsVideo, ensureDriverSession, executeTurn, fallbackVideosForPrompt, imagesOf, runPromotedTurn, type TurnDriver } from "./execute.js";
 import { pendingRuleUpdate, ruleUpdateBlock, withRuleUpdate, type PendingRuleUpdate } from "./rulefiles.js";
 import { SELF_QUEUED_HEADER, TASK_MESSAGE_HEADER, USAGE_CONTINUE_GRACE_MS, USAGE_CONTINUE_PROMPT, agentMessageBody, startedTurn } from "./views.js";
 import { buildRuntimeInstructions, describeInstructionsChange, instructionMetaOf, instructionsUpdateBlock, planInstructions, projectInstructions, projectMemorySetting, runningModelOf, withInstructionsUpdate, type InstructionState, type InstructionsUpdateChanges } from "./instructions.js";
@@ -4770,14 +4770,6 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
       { exitCode: 2, details: { provider: sendSelection.instanceId, model: sendSelection.model } },
     );
   }
-  const videos = (input.attachments ?? []).filter((upload) => upload.type === "video");
-  if (videos.length > 0 && (driver.capabilities?.videoInput !== true || driver.acceptsVideo?.(sendSelection) === false)) {
-    throw new CliError(
-      "ATTACHMENT_UNSUPPORTED",
-      `Cannot send: ${sendSelection.model} on ${sendSelection.instanceId} cannot read video (${videos.map((upload) => upload.name).join(", ")}). Choose a model that reads video, such as GPT-6.3 Astra; reading it also needs ffmpeg and ffprobe installed.`,
-      { exitCode: 2, details: { provider: sendSelection.instanceId, model: sendSelection.model } },
-    );
-  }
   // Only a user's own message ends a usage wait: an internal origin, a
   // usage-control turn, a reset continuation, a provider control or an
   // explicitly marked dispatch is automatic.
@@ -4811,8 +4803,13 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
   const contextMode = liveContextMode(ctx);
   const uploads = input.attachments ?? [];
   if (sent.delivery === "steered" || sent.delivery === "injected") {
-    // Drivers that cannot take images mid-turn still get them named in the text.
-    const text = imageMention(input.driverPrompt ?? input.prompt.trim(), uploads.map((upload) => upload.name));
+    const nativeVideo = driverReadsVideo(driver, sendSelection);
+    // Drivers that cannot take images mid-turn still get them named in the text;
+    // videos for non-video drivers get their local path appended below instead.
+    const mentioned = uploads.filter((upload) => upload.type !== "video" || nativeVideo);
+    const baseText = imageMention(input.driverPrompt ?? input.prompt.trim(), mentioned.map((upload) => upload.name));
+    const steerMedia = fallbackVideosForPrompt(baseText, providerImages(uploads), driver, sendSelection);
+    const text = steerMedia.prompt;
     // MXN-385: plan the usage warning for this steer and revalidate it at the
     // acceptance boundary; the reservation commits only once the steer lands.
     const notice = await dispatchThreadNotices({
@@ -4832,7 +4829,7 @@ export async function startTurn(ctx: OperationContext, input: StartTurnInput, no
     let delivery: Awaited<ReturnType<typeof deliverSteer>> | undefined;
     try {
       const warning = await notice.revalidate();
-      delivery = await deliverSteer(ctx, driver, thread.id, warning === null ? text : promptWithNotices(text, [warning]), providerImages(uploads), sent.messageId, origin, sent.turn.id);
+      delivery = await deliverSteer(ctx, driver, thread.id, warning === null ? text : promptWithNotices(text, [warning]), steerMedia.images ?? [], sent.messageId, origin, sent.turn.id);
     } finally {
       await notice.finish(delivery === "accepted");
     }

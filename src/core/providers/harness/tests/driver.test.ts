@@ -878,4 +878,30 @@ describe("HarnessDriver video", () => {
     await run(noFfmpeg.startSession({ threadId: "t2", workingDirectory: work, modelSelection: { instanceId: "harness/oa", model: "sees" } }));
     await expect(run(noFfmpeg.sendTurn({ threadId: "t2", prompt: "watch", images: [video] }))).rejects.toMatchObject({ message: expect.stringContaining("needs ffmpeg and ffprobe") });
   });
+
+  it("omits video_read from tools when a video-capable conversation has no attached video", async () => {
+    const requests: ChatRequest[] = [];
+    const driver = new HarnessDriver({
+      config: videoConfig,
+      sessionsDir: path.join(dir, "sessions"),
+      home: dir,
+      sleep: async () => {},
+      video: { installed: () => true, reader },
+      transport: (request) => {
+        requests.push(request);
+        return (async function* () {
+          yield* answer("No video needed.");
+        })();
+      },
+    });
+    const events: ProviderRuntimeEvent[] = [];
+    void Effect.runPromise(Stream.runForEach(driver.streamEvents, (event) => Effect.sync(() => void events.push(event))));
+    await run(driver.startSession({ threadId: "t-no-video", workingDirectory: work, modelSelection: { instanceId: "harness/oa", model: "sees" } }));
+    await run(driver.sendTurn({ threadId: "t-no-video", prompt: "Just text." }));
+    await until(events, (event) => event.type === "turn.completed");
+    expect(requests[0]!.tools.filter((tool) => tool.native)).toHaveLength(0);
+    const { responsesRequestBody } = await import("../transport/responses.js");
+    const body = responsesRequestBody(requests[0]!);
+    expect((body.tools as Array<{ type?: string }>).some((tool) => tool.type === "video_read")).toBe(false);
+  });
 });

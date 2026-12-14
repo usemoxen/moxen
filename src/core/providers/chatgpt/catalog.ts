@@ -44,7 +44,7 @@ export interface ChatGptModelInfo {
   readonly vision: boolean;
   /** When the catalog lists `audio` among its input modalities, or the model card says so; absent reads as no. */
   readonly audio?: boolean;
-  /** When the catalog lists `video`, or the model card says the model reads video (ChatGPT's list has no word for it); absent reads as no. */
+  /** When the catalog lists `video`, or the model card says the model reads video (answered through `video_get_metadata` / `video_view` function tools on Sign in with ChatGPT); absent reads as no. */
   readonly video?: boolean;
   readonly efforts: readonly string[];
   readonly defaultEffort?: string | undefined;
@@ -110,6 +110,7 @@ export function inferChatGptModelMetadata(
     ? raw.input_modalities.some((m) => typeof m === "string" && m.toLowerCase() === "image")
     : /^(?:gpt-4o|gpt-4\.1|gpt-5|gpt-6|o3|o4|chatgpt-4o)/.test(lower);
   // ChatGPT's list can say audio but has no word for video; the model card fills in what it leaves out.
+  // Sign in with ChatGPT uses `video_get_metadata` / `video_view` function tools rather than native `video_read`.
   const card = knownModelSpec(id);
   const audio = (Array.isArray(raw?.input_modalities)
     && raw.input_modalities.some((m) => typeof m === "string" && m.toLowerCase() === "audio")) || card?.audio === true;

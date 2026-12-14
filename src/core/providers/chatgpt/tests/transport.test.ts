@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { Effect, Stream } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { DEFAULT_CONFIG } from "../../../config.js";
@@ -160,7 +161,7 @@ describe("ChatGPT OAuth Responses transport & per-app cap errors (MXN-461)", () 
     expect(models[0]?.vision).toBe(true);
   });
 
-  it("marks a model as hearing audio only when its catalog lists audio input, and carries it to the synthesized target", () => {
+  it("marks a model as hearing audio and reading video from its catalog or model card, and carries them to the synthesized target", () => {
     expect(inferChatGptModelMetadata("gpt-6.3-astra", { input_modalities: ["text", "image", "audio"] }).audio).toBe(true);
     expect(inferChatGptModelMetadata("gpt-6.2-astra", { input_modalities: ["text", "image"] }).audio).toBeUndefined();
     // Not in the list's own words, but on the model card: GPT-6.3 Astra hears audio and reads video through ChatGPT too.
@@ -168,26 +169,92 @@ describe("ChatGPT OAuth Responses transport & per-app cap errors (MXN-461)", () 
     expect(inferChatGptModelMetadata("gpt-6.2-astra", { input_modalities: ["text", "image"] }).video).toBeUndefined();
     recordDiscoveredChatGptModels("trial", [inferChatGptModelMetadata("gpt-6.3-astra", { input_modalities: ["text", "image", "audio"] }, "trial")]);
     expect(synthesizeChatGptTarget("chatgpt/trial", "gpt-6.3-astra")?.model.audio).toBe(true);
+    expect(synthesizeChatGptTarget("chatgpt/trial", "gpt-6.3-astra")?.model.video).toBe(true);
     expect(synthesizeChatGptTarget("chatgpt/trial", "gpt-6.3-astra")?.profile.apiFormat).toBe("responses");
   });
 
-  it("sends GPT-6.3 Astra audio and video through Sign in with ChatGPT, as on the API", async () => {
-    const driver = createChatGptHarnessDriver({ video: { installed: () => true } });
+  it("reads GPT-6.3 Astra video through video_get_metadata and video_view function tools on Sign in with ChatGPT, never built-in video_read", async () => {
+    const secrets = makeMemoryKeychain();
+    await saveChatGptAuthBundle(
+      "trial",
+      {
+        clientId: "oaiapp_1",
+        accessToken: "at_live",
+        refreshToken: "rt_live",
+        expiresAt: Date.now() + 3_600_000,
+        scope: CHATGPT_OAUTH_SCOPES.join(" "),
+        grantedAt: new Date().toISOString(),
+        identity: { userId: "usr_1", email: "dev@example.test", emailVerified: true },
+      },
+      secrets,
+    );
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "moxen-chatgpt-astra-"));
+    tempDirs.push(dir);
+    const video = { name: "demo.mov", mimeType: "video/quicktime", data: "", path: path.join(dir, "demo.mov") };
+    const { videoIdFor } = await import("../../harness/video.js");
+    const ref = videoIdFor(video);
+    const seenRequests: ChatRequest[] = [];
+    let step = 0;
+    const driver = createChatGptHarnessDriver({
+      sessionsDir: path.join(dir, "sessions"),
+      home: dir,
+      video: {
+        installed: () => true,
+        reader: {
+          probe: async () => ({ duration_seconds: 6, width: 1280, height: 720, source_fps: 30, has_audio: true }),
+          frames: async (_file, _req, count) => Array.from({ length: count }, () => Buffer.from([0xff, 0xd8, 0xff])),
+          audio: async () => Buffer.from("RIFF"),
+        },
+      },
+      oauth: { secrets },
+      transport: (req) => {
+        seenRequests.push(req);
+        step += 1;
+        if (step === 1) {
+          return (async function* () {
+            yield { type: "tool.call", call: { id: "call_view_1", name: "video_view", arguments: JSON.stringify({ source_ref: ref, start: 0, end: 2, fps: 1, modalities: ["frames", "audio"] }) } };
+            yield { type: "finish", reason: "tool-calls" };
+          })();
+        }
+        return (async function* () {
+          yield { type: "text.delta", text: "Saw 2 frames and heard the audio." };
+          yield { type: "finish", reason: "stop" };
+        })();
+      },
+    });
     expect(driver.acceptsAudio({ instanceId: "chatgpt/trial", model: "gpt-6.3-astra" })).toBe(true);
     expect(driver.acceptsVideo({ instanceId: "chatgpt/trial", model: "gpt-6.3-astra" })).toBe(true);
     expect(driver.acceptsVideo({ instanceId: "chatgpt/trial", model: "gpt-6.2-astra" })).toBe(false);
-    const { VIDEO_READ_NATIVE } = await import("../../harness/video.js");
-    const video = { name: "demo.mov", mimeType: "video/quicktime", data: "", path: "/v/demo.mov" };
-    const body = responsesRequestBody({
-      baseUrl: "https://chatgpt.com/backend-api/codex",
-      model: "gpt-6.3-astra",
-      quirks: chatgptOAuthQuirks(),
-      transcript: [{ role: "user", content: "watch and listen", images: [video, { name: "a.wav", mimeType: "audio/wav", data: "UklG" }] }],
-      tools: [{ name: "video_read", description: "v", parameters: {}, native: VIDEO_READ_NATIVE }],
-    } as unknown as ChatRequest);
-    expect(body.tools).toEqual([{ type: "video_read", execution: "client" }]);
-    const user = (body.input as Array<{ role?: string; content?: Array<{ type: string }> }>).find((item) => item.role === "user")!;
-    expect(user.content!.map((part) => part.type)).toEqual(["input_text", "input_audio", "input_video_reference"]);
+
+    const done = Effect.runPromise(
+      Stream.runHead(Stream.filter(driver.streamEvents, (event) => event.type === "turn.completed")),
+    );
+    await Effect.runPromise(driver.startSession({
+      threadId: "t-astra-video-view",
+      workingDirectory: dir,
+      modelSelection: { instanceId: "chatgpt/trial", model: "gpt-6.3-astra" },
+    }));
+    await Effect.runPromise(driver.sendTurn({ threadId: "t-astra-video-view", prompt: "What happens?", images: [video] }));
+    await done;
+
+    expect(seenRequests).toHaveLength(2);
+    const firstBody = responsesRequestBody(seenRequests[0]!);
+    const firstTools = firstBody.tools as Array<{ type?: string; name?: string }>;
+    // Never emits OpenAI's built-in `video_read` type (rejected by ChatGPT OAuth).
+    expect(firstTools.some((tool) => tool.type === "video_read")).toBe(false);
+    expect(firstTools.some((tool) => tool.type === "function" && tool.name === "video_get_metadata")).toBe(true);
+    expect(firstTools.some((tool) => tool.type === "function" && tool.name === "video_view")).toBe(true);
+    // User message references the video in text rather than `input_video_reference`.
+    const userItem = (firstBody.input as Array<{ role?: string; content?: Array<{ type: string; text?: string }> }>).find((item) => item.role === "user")!;
+    expect(userItem.content!.some((part) => part.type === "input_video_reference")).toBe(false);
+    expect(userItem.content![0]?.text).toContain(ref);
+
+    // Second request carries `function_call_output` with JPEG frames (`input_image`) and WAV audio (`input_audio`).
+    const secondBody = responsesRequestBody(seenRequests[1]!);
+    const toolOut = (secondBody.input as Array<{ type?: string; call_id?: string; output?: Array<{ type: string }> }>).find(
+      (item) => item.type === "function_call_output" && item.call_id === "call_view_1",
+    )!;
+    expect(toolOut.output!.map((part) => part.type)).toEqual(["input_text", "input_image", "input_image", "input_audio"]);
   });
 
   it("parses ChatGPT OAuth `{ models: [{ slug, display_name, visibility, ... }] }` payloads", async () => {

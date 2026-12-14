@@ -989,6 +989,42 @@ export async function imagesOf(attachments: readonly StoredAttachment[]): Promis
   return images.filter((image): image is ProviderImage => image !== null);
 }
 
+/** Whether `driver` reads attached videos natively for `selection`. */
+export function driverReadsVideo(driver: TurnDriver, selection?: ModelSelection): boolean {
+  if (driver.capabilities?.videoInput !== true) return false;
+  if (selection !== undefined && driver.acceptsVideo?.(selection) === false) return false;
+  return true;
+}
+
+/**
+ * When a driver or model cannot read video natively, strip video entries out of
+ * `images` (so non-video drivers never receive `data: ""` video placeholders)
+ * and append each video's local path to `prompt` so the agent can inspect it
+ * via contact sheets, individual frames (e.g. with ffmpeg), or its file tools.
+ */
+export function fallbackVideosForPrompt(
+  prompt: string,
+  images: readonly ProviderImage[] | undefined,
+  driver: TurnDriver,
+  selection?: ModelSelection,
+): { prompt: string; images: readonly ProviderImage[] | undefined } {
+  if (!images?.length || driverReadsVideo(driver, selection)) return { prompt, images };
+  const videos = images.filter((media) => isVideoMime(media.mimeType));
+  if (videos.length === 0) return { prompt, images };
+  const kept = images.filter((media) => !isVideoMime(media.mimeType));
+  const note = videos
+    .map((video) =>
+      video.path
+        ? `[Attached video: ${video.name} at ${video.path} — inspect it by extracting a contact sheet or individual frames (e.g. with ffmpeg) or reading it with your tools]`
+        : `[Attached video: ${video.name}]`,
+    )
+    .join("\n");
+  return {
+    prompt: prompt.length > 0 ? `${prompt}\n\n${note}` : note,
+    images: kept.length > 0 ? kept : undefined,
+  };
+}
+
 /**
  * Hand a promotion this runner cannot run back to the queue, held for the
  * admission path. The requeue and its `turn.held` record commit as ONE
@@ -2176,10 +2212,14 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
     if (!args.driverTurnId && unheard.length > 0 && driver.capabilities?.audioInput !== true) {
       throw new CliError("ATTACHMENT_UNSUPPORTED", `This provider cannot take audio (${unheard.map((media) => media.name).join(", ")}). Choose a model that accepts audio input, such as GPT-6.3 Astra.`);
     }
-    const unseen = (args.images ?? []).filter((media) => isVideoMime(media.mimeType));
-    if (!args.driverTurnId && unseen.length > 0 && driver.capabilities?.videoInput !== true) {
-      throw new CliError("ATTACHMENT_UNSUPPORTED", `This provider cannot take video (${unseen.map((media) => media.name).join(", ")}). Choose a model that reads video, such as GPT-6.3 Astra.`);
-    }
+    const media = args.driverTurnId
+      ? { prompt: dispatchPrompt, images: args.images }
+      : fallbackVideosForPrompt(dispatchPrompt, args.images, driver, args.modelSelection);
+    const developerMedia = developerText === undefined
+      ? undefined
+      : args.driverTurnId
+        ? developerText
+        : fallbackVideosForPrompt(developerText, args.images, driver, args.modelSelection).prompt;
     let sent: { turnId: string; warningChannel?: UsageNoticeChannel };
     try {
       sent = args.driverTurnId
@@ -2187,11 +2227,11 @@ async function runExecuteTurnInner(args: ExecuteTurnArgs): Promise<void> {
         : await Effect.runPromise(
             driver.sendTurn({
               threadId,
-              prompt: developerText ?? dispatchPrompt,
+              prompt: developerMedia ?? media.prompt,
               ...(developer || warningAtSend ? { storeTurnId } : {}),
-              ...(developer ? { notices: developer.notices, fallbackPrompt: dispatchPrompt } : {}),
+              ...(developer ? { notices: developer.notices, fallbackPrompt: media.prompt } : {}),
               ...(warningAtSend ? { warningAtSend } : {}),
-              ...(args.images?.length ? { images: args.images } : {}),
+              ...(media.images?.length ? { images: media.images } : {}),
               ...(args.modelSelection ? { modelSelection: args.modelSelection } : {}),
               ...(args.runtimeMode ? { runtimeMode: args.runtimeMode } : {}),
               ...(args.interactionMode ? { interactionMode: args.interactionMode } : {}),

@@ -84,7 +84,7 @@ import type { ChatRequest } from "./transport/chat.js";
 import { conversationFields, streamModel } from "./transport/model.js";
 import { ResponsesWsSession } from "./transport/responses-ws.js";
 import type { ModelUsage, ToolCall, ToolDefinition, TranscriptMessage } from "./types.js";
-import { ffmpegReader, videosIn, videoTools, videoToolsInstalled, type VideoReader } from "./video.js";
+import { ffmpegReader, VIDEO_GET_METADATA_TOOL, videoIdFor, videosIn, videoTools, videoToolsInstalled, videoViewTools, type VideoReader } from "./video.js";
 import { lowestEffort, subagentEfforts } from "./persistent.js";
 import { ffmpegListener, listenTool, recordingsIn, type Listener } from "./listen.js";
 
@@ -200,6 +200,8 @@ interface HarnessSession {
   readonly modelNotes: Array<{ readonly taskId: string; readonly text: string }>;
   /** Persistent WebSocket session for OpenAI Responses API continuation (`previous_response_id`). */
   readonly responsesSession: ResponsesWsSession;
+  /** Local video files registered through `video_get_metadata`, keyed by `source_ref`. */
+  readonly videoRefs: Map<string, string>;
   /** Things to tell the user at the next turn (a server that did not come up); a session has no turn to attach them to before. */
   readonly notices: Array<{ readonly title: string; readonly detail: string | null }>;
 }
@@ -262,9 +264,19 @@ function hearsAudio(target: ResolvedHarnessTarget): boolean {
   return target.profile.apiFormat === "responses" && target.model.audio === true;
 }
 
-/** Whether a target can be given video: a Responses server and a model marked as reading it. */
+/** Whether a target uses OpenAI's built-in `video_read` tool: API-key Responses servers with a video-capable model. */
+function usesNativeVideoRead(target: ResolvedHarnessTarget): boolean {
+  return target.profile.apiFormat === "responses" && !target.quirks.chatgptOAuth && target.model.video === true;
+}
+
+/** Whether a target reads video through standard `video_get_metadata` / `video_view` function tools (Sign in with ChatGPT rejects `video_read`). */
+function usesFunctionVideoView(target: ResolvedHarnessTarget): boolean {
+  return target.profile.apiFormat === "responses" && target.quirks.chatgptOAuth && target.model.video === true;
+}
+
+/** Whether a target can be given video through either native `video_read` or the `video_view` function tools. */
 function readsVideo(target: ResolvedHarnessTarget): boolean {
-  return target.profile.apiFormat === "responses" && target.model.video === true;
+  return usesNativeVideoRead(target) || usesFunctionVideoView(target);
 }
 
 /** Refuse recordings a target cannot hear, rather than sending them as images or dropping them. */
@@ -513,6 +525,7 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
         wakeStreak: 0,
         modelNotes: [],
         responsesSession: new ResponsesWsSession(),
+        videoRefs: new Map(),
         notices: mcp.problems.length > 0 ? [{ title: mcp.problems.length === 1 ? "An MCP server or tool is unavailable" : `${mcp.problems.length} MCP problems`, detail: mcp.problems.join("\n") }] : [],
       };
       if (transcript.messages.length === 0) {
@@ -795,11 +808,47 @@ export class HarnessDriver implements ProviderAdapter<CliError> {
     return [listenTool((recordingId) => recordingsIn(session.transcript.messages).get(recordingId) ?? null, this.listener)];
   }
 
-  /** The `video_read` requests, for a model that reads video: they find a video among those this conversation was given. */
+  /** Locate a video by `source_ref` across attached videos, session refs, and prior `video_get_metadata` calls (restart-safe). */
+  private locateVideo(session: HarnessSession, sourceRef: string): string | null {
+    const attached = videosIn(session.transcript.messages).get(sourceRef);
+    if (attached !== undefined) return attached;
+    const cached = session.videoRefs.get(sourceRef);
+    if (cached !== undefined) return cached;
+    for (const message of session.transcript.messages) {
+      if (message.role !== "assistant") continue;
+      for (const call of message.toolCalls ?? []) {
+        if (call.name !== VIDEO_GET_METADATA_TOOL) continue;
+        const rawPath = parseArguments(call.arguments).path;
+        if (typeof rawPath !== "string" || rawPath.trim() === "") continue;
+        const resolved = path.resolve(session.workingDirectory, rawPath.trim());
+        const ref = videoIdFor({ name: path.basename(resolved), path: resolved });
+        session.videoRefs.set(ref, resolved);
+        if (ref === sourceRef) return resolved;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Video tools for the active target:
+   * - API-key Responses: OpenAI's built-in `video_read` (only once a video is attached).
+   * - Sign in with ChatGPT: standard `video_get_metadata` and `video_view` function tools (when ffmpeg is installed).
+   */
   private videoTools(session: HarnessSession): Array<HarnessTool<never>> {
     const target = this.tryTarget(session);
-    if (target === null || !readsVideo(target)) return [];
-    return videoTools((videoId) => videosIn(session.transcript.messages).get(videoId) ?? null, this.videoReader);
+    if (target === null) return [];
+    if (usesNativeVideoRead(target)) {
+      if (videosIn(session.transcript.messages).size === 0) return [];
+      return videoTools((videoId) => videosIn(session.transcript.messages).get(videoId) ?? null, this.videoReader);
+    }
+    if (usesFunctionVideoView(target) && this.videoInstalled()) {
+      return videoViewTools(
+        (sourceRef) => this.locateVideo(session, sourceRef),
+        (sourceRef, file) => session.videoRefs.set(sourceRef, file),
+        { reader: this.videoReader, canHearAudio: hearsAudio(target) },
+      );
+    }
+    return [];
   }
 
   /** Every tool this session has, in the order the model is shown them; `turn` is null only when the definitions alone are wanted. */
