@@ -4,8 +4,12 @@
  * reads the way a person scans it.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 
 import { testHarness } from "../../../core/testing/harness.js";
+import { tempDir } from "../../../core/testing/tmp.js";
+import type { TurnDriver } from "../../../core/threads/execute.js";
 import { program } from "../../program.js";
 import { formatTurn } from "../../../core/board/present.js";
 import { parseEstimate, parseStage } from "../board.js";
@@ -73,6 +77,44 @@ describe("moxen board", () => {
     const refused = await moxen("--json", "board", "move", "LOCAL-1", "duplicate");
     expect(refused.code).toBe(2);
     expect(JSON.parse(refused.stderr)).toMatchObject({ ok: false, error: { code: "INVALID_BOARD_INPUT" } });
+  });
+
+  it("assigns an issue to a run via moxen board assign", async () => {
+    const driver: TurnDriver = {
+      hasSession: () => Effect.succeed(false),
+      startSession: () => Effect.succeed({}),
+      sendTurn: ({ threadId }) => Effect.succeed({ threadId, turnId: "t-1" }),
+      interruptTurn: () => Effect.void,
+      awaitTurn: async () => ({ status: "completed", text: "Finished the task.", usage: null, error: null }),
+      streamEvents: Stream.empty,
+    };
+    await testHarness({ drivers: { claude: () => driver } });
+    const ws = tempDir("moxen-board-cli-ws-");
+    await moxen("board", "project", "create", "MXN", "Moxen");
+    await moxen("board", "create", "--project", "MXN", "--title", "cli: assign issue", "--priority", "high", "--size", "S", "--type", "feature");
+
+    const assigned = data<{ issue: { key: string; stage: string }; run: { number: number; kind: string; status: string; effort: string | null }; threadId: string }>(
+      await moxen(
+        "--json",
+        "board",
+        "assign",
+        "MXN-1",
+        "--kind",
+        "build",
+        "--provider",
+        "claudeAgent",
+        "--model",
+        "claude-opus-5-5",
+        "--effort",
+        "high",
+        "--cwd",
+        ws,
+        "--wait",
+      ),
+    );
+    expect(assigned.issue).toMatchObject({ key: "MXN-1", stage: "picked_up" });
+    expect(assigned.run).toMatchObject({ number: 1, kind: "build", status: "done", effort: "high" });
+    expect(assigned.threadId.length).toBeGreaterThan(0);
   });
 });
 

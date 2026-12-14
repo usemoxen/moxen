@@ -9,6 +9,7 @@ import { writeFile } from "node:fs/promises";
 import { Command, Option } from "commander";
 
 import { CliError } from "../../core/errors.js";
+import { requestedInteractionMode } from "../../core/interactionmode.js";
 import {
   BOARD_ESTIMATE_LABELS,
   BOARD_ESTIMATES,
@@ -23,7 +24,7 @@ import {
   type BoardStage,
 } from "../../core/board/types.js";
 import { formatIssueDetail, formatIssueLine, formatTurn } from "../../core/board/present.js";
-import type { CliConfig } from "../../core/types.js";
+import type { CliConfig, RuntimeMode } from "../../core/types.js";
 import { cliClient } from "../infra/client.js";
 
 /** What `program.ts` lends the Board commands: its context, error handling, output and stdin. */
@@ -339,6 +340,81 @@ export function registerBoardCommands(program: Command, helpers: BoardCommandHel
         });
         writeSuccess(result, context, `Commented on ${issue}.`);
       }),
+    );
+
+  board
+    .command("assign")
+    .description("Assign an issue to a run on this machine: starts a Moxen thread, links it to the issue, and moves an Open issue to Picked up.")
+    .argument("<issue>", "The issue's key (MXN-354) or id.")
+    .addOption(new Option("--kind <kind>", "What the run does (default: build).").choices([...BOARD_RUN_KINDS]).default("build"))
+    .option("--provider <instance-id>", "Provider instance id (defaults to project/config default).")
+    .option("--model <slug>", "Model slug (defaults to project/config default).")
+    .option("--model-name <name>", "The model's display name.")
+    .option("--effort, --thinking-effort <effort>", "Reasoning/thinking effort.")
+    .addOption(new Option("--mode, --interaction-mode <mode>", "Thread mode: build (default), review, research or orchestrate.").choices(["build", "default", "review", "research", "orchestrate"]))
+    .addOption(
+      new Option("--permission, --runtime-mode <mode>", "Permission/access level.").choices(["approval-required", "auto-accept-edits", "auto", "full-access"]),
+    )
+    .option("--note <text>", "Steering note beyond the issue itself.")
+    .option("--project <projectId>", "Moxen project id (defaults to the Board project's linked workspace).")
+    .option("--cwd <path>", "Workspace directory path when no Moxen project is linked.")
+    .addOption(new Option("--checkout <mode>", "Use the checkout in place or create a git worktree.").choices(["local", "worktree"]))
+    .option("--base-branch <branch>", "Base branch when --checkout worktree is used.")
+    .option("--wait", "Wait for the opening turn to settle before returning.")
+    .action(
+      (
+        issue: string,
+        options: {
+          kind: (typeof BOARD_RUN_KINDS)[number];
+          provider?: string;
+          model?: string;
+          modelName?: string;
+          effort?: string;
+          thinkingEffort?: string;
+          mode?: string;
+          interactionMode?: string;
+          permission?: RuntimeMode;
+          runtimeMode?: RuntimeMode;
+          note?: string;
+          project?: string;
+          cwd?: string;
+          checkout?: "local" | "worktree";
+          baseBranch?: string;
+          wait?: boolean;
+        },
+      ) =>
+        action(async () => {
+          const context = await commandContext();
+          const effort = options.thinkingEffort ?? options.effort;
+          const rawMode = options.interactionMode ?? options.mode;
+          const interactionMode =
+            rawMode !== undefined
+              ? requestedInteractionMode(rawMode === "build" ? "default" : rawMode, "--mode")
+              : undefined;
+          const runtimeMode = options.runtimeMode ?? options.permission;
+          const result = await (await client(context.config)).dispatch({
+            type: "board.run.assign",
+            issue,
+            kind: options.kind,
+            ...(options.provider !== undefined ? { provider: options.provider } : {}),
+            ...(options.model !== undefined ? { model: options.model } : {}),
+            ...(options.modelName !== undefined ? { modelName: options.modelName } : {}),
+            ...(effort !== undefined ? { effort } : {}),
+            ...(interactionMode !== undefined ? { interactionMode } : {}),
+            ...(runtimeMode !== undefined ? { runtimeMode } : {}),
+            ...(options.note !== undefined ? { note: options.note } : {}),
+            ...(options.project !== undefined ? { projectId: options.project } : {}),
+            ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+            ...(options.checkout !== undefined ? { checkout: options.checkout } : {}),
+            ...(options.baseBranch !== undefined ? { baseBranch: options.baseBranch } : {}),
+            ...(options.wait === true ? { wait: true } : {}),
+          });
+          writeSuccess(
+            result,
+            context,
+            `Assigned ${result.issue.key} to run ${result.run.number} (${result.run.kind}, ${result.run.status}) on thread ${result.threadId}.`,
+          );
+        }),
     );
 
   const run = board.command("run").description("Record runs by hand: the work a thread does on an issue.");

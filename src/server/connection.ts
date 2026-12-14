@@ -179,6 +179,7 @@ import {
   readThreadView,
   resolveProjectView,
   retitleThread,
+  provisionWorktree,
   removeThreadWorktree,
   restoreThreadWorktree,
   revertThread,
@@ -204,7 +205,12 @@ import { SqliteThreadReader, READ_QUERIES } from "../core/threads/sqlite/read.js
 import { SqliteThreadStore } from "../core/threads/sqlite/store.js";
 import { BoardStore } from "../core/board/store.js";
 import { boardDatabasePath } from "../core/board/connection.js";
-import { isBoardCommand, isBoardQuery, runBoardCommand, runBoardQuery, type BoardCommand, type BoardQuery } from "./board.js";
+import { formatRunPrompt } from "../core/board/present.js";
+import { BOARD_STAGE_LABELS, isActiveRunStatus, isClosedStage, isWritingRunKind, type BoardRunStatus } from "../core/board/types.js";
+import { permissionActivityRow, userInputActivityRow, type PermissionRuntimeEvent, type UserInputRuntimeEvent } from "../core/threads/requestactivity.js";
+import { resolveWorkspace } from "../core/projects/workspace.js";
+import { runProcess } from "../core/infra/process.js";
+import { isBoardCommand, isBoardQuery, runBoardCommand, runBoardQuery, type BoardAssignedRun, type BoardCommand, type BoardQuery } from "./board.js";
 import { openStoreDatabaseReadOnly, storeDatabasePath } from "../core/threads/sqlite/connection.js";
 import type { StoreImportReport } from "../core/threads/sqlite/import.js";
 import { startImportJob, type ImportJob } from "../core/threads/sqlite/import-job.js";
@@ -549,6 +555,8 @@ export class DirectConnection implements ClientApi {
   private boardStore: BoardStore | null = null;
   /** What a read sees before the first Board write: nothing. */
   private emptyBoard: BoardStore | null = null;
+  /** Open permission/user-input requests per thread while a Board-linked run is live. */
+  private readonly boardOpenRequests = new Map<string, Map<string, string>>();
   private migrationPromise: Promise<void> | null = null;
   /** Set once an update or rollback has landed: the running code is stale. */
   private restartPending = false;
@@ -906,6 +914,15 @@ export class DirectConnection implements ClientApi {
       contextNotificationsMode: async () => contextNotificationsModeFor(await this.loadConfig()),
       driverFor: (instanceId: string) => this.driverFor(instanceId),
       ...(this.builtinMcpServers ? { builtinMcpServers: this.builtinMcpServers } : {}),
+      onThreadTurnStarted: (threadId) => {
+        this.syncBoardRunStarted(threadId);
+      },
+      onThreadTurnEvent: (threadId, event) => {
+        this.syncBoardRunFromEvent(threadId, event);
+      },
+      onThreadTurnSettled: async (threadId, turnId) => {
+        await this.syncBoardRunFromThread(threadId, { turnId }).catch(() => undefined);
+      },
     };
   }
 
@@ -2513,10 +2530,12 @@ export class DirectConnection implements ClientApi {
     if (this.closed) throw new CliError("CONNECTION_CLOSED", "The direct connection is closed.");
     const decoded = decodeCommand(command);
     if (isBoardCommand(decoded)) {
+      if (decoded.type === "board.run.assign") {
+        return (await this.assignBoardRun(decoded, options?.signal)) as CommandResult<T>;
+      }
       const board = this.board();
       const result = runBoardCommand(board, decoded, os.hostname());
-      const frame: ShellFrame = { kind: "event", event: { type: "board.changed", payload: { head: board.head() } } };
-      for (const listener of this.updateListeners) listener(frame);
+      this.emitBoardChanged(board);
       return result as CommandResult<T>;
     }
     const result = await this.run(decoded, options?.signal);
@@ -2578,6 +2597,9 @@ export class DirectConnection implements ClientApi {
             store.noteDelegationWriteFailed(cause, command.threadId);
           });
         }
+        if (result.interrupted) {
+          await this.syncBoardRunFromThread(command.threadId, { ...(command.turnId ? { turnId: command.turnId } : {}) }).catch(() => undefined);
+        }
         return accepted;
       }
       case "store.quarantine":
@@ -2633,6 +2655,7 @@ export class DirectConnection implements ClientApi {
           const deleted = await deleteThread(await this.store(), command.threadId);
           await this.freeWorktree(deleted);
           await removeScratchDir(this.storeRoot, deleted.env.path).catch(() => false);
+          this.stopBoardRunForThread(command.threadId, "Thread deleted");
         }
         return accepted;
       case "thread.meta.update":
@@ -2664,12 +2687,15 @@ export class DirectConnection implements ClientApi {
         return accepted;
       case "thread.user-input.respond":
         await this.userInputRespond(command.threadId, command.requestId, command.answers);
+        this.resolveBoardOpenRequest(command.threadId, command.requestId);
         return accepted;
       case "thread.user-input.dismiss":
         await this.userInputDismiss(command.threadId, command.requestId);
+        this.resolveBoardOpenRequest(command.threadId, command.requestId);
         return accepted;
       case "thread.permission.respond":
         await this.permissionRespond(command.threadId, command.requestId, command.decision);
+        this.resolveBoardOpenRequest(command.threadId, command.requestId);
         return accepted;
       case "app.update.apply": {
         const result = await this.updateApp(this.updateOptions(command.commandId));
@@ -3887,6 +3913,315 @@ export class DirectConnection implements ClientApi {
     return this.boardStore;
   }
 
+  private hasBoardDb(): boolean {
+    return this.boardStore !== null || existsSync(boardDatabasePath(this.storeRoot));
+  }
+
+  private emitBoardChanged(board: BoardStore): void {
+    const frame: ShellFrame = { kind: "event", event: { type: "board.changed", payload: { head: board.head() } } };
+    for (const listener of this.updateListeners) listener(frame);
+  }
+
+  private async assignBoardRun(command: CommandOf<"board.run.assign">, signal?: AbortSignal): Promise<BoardAssignedRun> {
+    const board = this.board();
+    const detail = board.issue(command.issue);
+    if (isClosedStage(detail.issue.stage)) {
+      throw new CliError(
+        "BOARD_ISSUE_CLOSED",
+        `${detail.issue.key} is ${BOARD_STAGE_LABELS[detail.issue.stage]}; reopen it before starting a run.`,
+        { exitCode: 2 },
+      );
+    }
+    if (isWritingRunKind(command.kind)) {
+      const active = detail.runs.find((candidate) => isWritingRunKind(candidate.kind) && isActiveRunStatus(candidate.status));
+      if (active !== undefined) {
+        throw new CliError(
+          "BOARD_RUN_ACTIVE",
+          `${detail.issue.key} already has an active ${active.kind} run (run ${active.number}, ${active.status}); one writing run per issue. Stop it or wait for it to finish.`,
+          { exitCode: 2, details: { runId: active.id } },
+        );
+      }
+    }
+
+    const ctx = await this.context();
+    const { store, config } = ctx;
+    const storedProjects = await listStoredProjects(this.storeRoot);
+    const targetProjectId = command.projectId ?? detail.project.workspaceProjectId ?? undefined;
+    let moxenProject = targetProjectId ? storedProjects.find((candidate) => candidate.id === targetProjectId) : undefined;
+    if (targetProjectId && !moxenProject) {
+      throw new CliError("PROJECT_NOT_FOUND", `No Moxen project exists with id ${targetProjectId}.`, {
+        exitCode: 3,
+        details: { projectId: targetProjectId },
+      });
+    }
+    if (!moxenProject && command.cwd) {
+      const ensured = await ensureProject(ctx, { cwd: command.cwd });
+      moxenProject = ensured.project;
+    }
+    if (!moxenProject) {
+      throw new CliError(
+        "BOARD_WORKSPACE_REQUIRED",
+        `Link a Moxen project to Board project ${detail.project.key} or pass a projectId/cwd to assign a run.`,
+        { exitCode: 2, details: { projectKey: detail.project.key } },
+      );
+    }
+
+    const modelSelection = command.modelSelection
+      ? applyEffortToSelection(command.modelSelection, command.effort)
+      : resolveModelSelection(moxenProject.defaultModelSelection, config, {
+          prompt: "",
+          ...(command.provider ? { provider: command.provider } : {}),
+          ...(command.model ? { model: command.model } : {}),
+          ...(command.effort ? { thinkingEffort: command.effort } : {}),
+        });
+    const effort = command.effort?.trim() || effortFromSelection(modelSelection);
+    const interactionMode = command.interactionMode ?? (command.kind === "review" ? "review" : config.interactionMode);
+    const runtimeMode = command.runtimeMode ?? defaultRuntimeMode(config, modelSelection.instanceId);
+    const threadId = randomUUID();
+
+    let worktree: Awaited<ReturnType<typeof provisionWorktree>> | null = null;
+    if (command.checkout === "worktree") {
+      const baseBranch = command.baseBranch?.trim() || (await resolveWorkspace(moxenProject.workspaceRoot, config.workspaceMode)).branch;
+      if (!baseBranch) {
+        throw new CliError(
+          "WORKTREE_BRANCH_REQUIRED",
+          `Could not determine a git branch for ${moxenProject.workspaceRoot}; pass baseBranch or use local checkout.`,
+          { exitCode: 2 },
+        );
+      }
+      worktree = await provisionWorktree({
+        projectCwd: moxenProject.workspaceRoot,
+        baseBranch,
+        startFromOrigin: false,
+        threadId,
+        storeRoot: this.storeRoot,
+        name: `${detail.issue.key} ${detail.issue.title}`,
+      });
+    }
+
+    let run: ReturnType<BoardStore["createRun"]>;
+    try {
+      run = board.createRun(
+        detail.issue.id,
+        {
+          kind: command.kind,
+          machine: os.hostname(),
+          modelInstance: modelSelection.instanceId,
+          modelId: modelSelection.model,
+          modelName: command.modelName ?? null,
+          effort,
+          note: command.note ?? null,
+          threadId,
+          status: "queued",
+        },
+        command.actor !== undefined ? { actor: command.actor } : {},
+      );
+      this.emitBoardChanged(board);
+    } catch (cause) {
+      if (worktree) {
+        await runProcess("git", ["worktree", "remove", "--force", worktree.path], { cwd: moxenProject.workspaceRoot }).catch(() => undefined);
+      }
+      throw cause;
+    }
+
+    try {
+      await createThread(store, {
+        id: threadId,
+        projectId: moxenProject.id,
+        title: `${detail.issue.key}: ${detail.issue.title}`,
+        modelSelection,
+        runtimeMode,
+        interactionMode,
+        env: worktree
+          ? {
+              mode: "worktree",
+              path: worktree.path,
+              branch: worktree.branch,
+            }
+          : {
+              mode: "local",
+              path: moxenProject.workspaceRoot,
+              branch: null,
+            },
+      });
+      const prompt = formatRunPrompt(detail, command.kind, command.note ?? null);
+      const started = await startTurn(await this.context(), {
+        threadId,
+        prompt,
+        modelSelection,
+        interactionMode,
+        onEvent: () => undefined,
+      });
+      if (command.wait === true) {
+        await this.settle(started, true, signal);
+        await this.syncBoardRunFromThread(threadId, { turnId: started.turn.id }).catch(() => undefined);
+      }
+      const updatedDetail = board.issue(detail.issue.id);
+      return {
+        issue: updatedDetail.issue,
+        run: board.run(run.id),
+        threadId,
+        turnId: started.turn.id,
+      };
+    } catch (cause) {
+      const current = board.run(run.id);
+      if (isActiveRunStatus(current.status)) {
+        const message = oneLineSummary(cause instanceof Error ? cause.message : String(cause), 500) ?? "Failed to start run";
+        board.updateRun(run.id, { status: "failed", summary: message }, { actor: "system" });
+        this.emitBoardChanged(board);
+      }
+      throw cause;
+    }
+  }
+
+  private updateBoardRunIfChanged(
+    board: BoardStore,
+    runId: string,
+    patch: { status?: BoardRunStatus; summary?: string | null },
+  ): void {
+    const beforeHead = board.head();
+    board.updateRun(runId, patch, { actor: "system" });
+    if (board.head() !== beforeHead) this.emitBoardChanged(board);
+  }
+
+  private syncBoardRunStarted(threadId: string): void {
+    if (!this.hasBoardDb()) return;
+    try {
+      const board = this.board();
+      const run = board.runForThread(threadId);
+      if (run === null || !isActiveRunStatus(run.status)) return;
+      if (run.status === "queued") {
+        this.updateBoardRunIfChanged(board, run.id, { status: "working", summary: null });
+      }
+    } catch {
+      // Never disturb turn execution for a best-effort board status update.
+    }
+  }
+
+  private syncBoardRunFromEvent(threadId: string, event: ProviderRuntimeEvent): void {
+    if (
+      event.type !== "permission.request.opened" &&
+      event.type !== "permission.request.resolved" &&
+      event.type !== "user-input.request.opened" &&
+      event.type !== "user-input.request.resolved"
+    ) {
+      return;
+    }
+    if (!this.hasBoardDb()) return;
+    try {
+      const board = this.board();
+      const run = board.runForThread(threadId);
+      if (run === null || !isActiveRunStatus(run.status)) return;
+
+      if (event.type === "permission.request.opened") {
+        const row = permissionActivityRow(event as PermissionRuntimeEvent);
+        const summary = oneLineSummary(row.summary) ?? "Waiting for approval";
+        let open = this.boardOpenRequests.get(threadId);
+        if (!open) {
+          open = new Map();
+          this.boardOpenRequests.set(threadId, open);
+        }
+        open.set(event.requestId, summary);
+        this.updateBoardRunIfChanged(board, run.id, { status: "waiting", summary });
+        return;
+      }
+      if (event.type === "user-input.request.opened") {
+        let summary = "Waiting for input";
+        try {
+          const row = userInputActivityRow(event as UserInputRuntimeEvent);
+          summary = oneLineSummary(row?.summary) ?? summary;
+        } catch {
+          // Keep fallback summary.
+        }
+        let open = this.boardOpenRequests.get(threadId);
+        if (!open) {
+          open = new Map();
+          this.boardOpenRequests.set(threadId, open);
+        }
+        open.set(event.requestId, summary);
+        this.updateBoardRunIfChanged(board, run.id, { status: "waiting", summary });
+        return;
+      }
+      this.resolveBoardOpenRequest(threadId, event.requestId);
+    } catch {
+      // Never disturb turn execution for a best-effort board status update.
+    }
+  }
+
+  private resolveBoardOpenRequest(threadId: string, requestId: string): void {
+    if (!this.hasBoardDb()) return;
+    try {
+      const open = this.boardOpenRequests.get(threadId);
+      if (open) {
+        open.delete(requestId);
+        if (open.size === 0) this.boardOpenRequests.delete(threadId);
+      }
+      const board = this.board();
+      const run = board.runForThread(threadId);
+      if (run === null || run.status !== "waiting") return;
+      const nextSummary = open && open.size > 0 ? (open.values().next().value ?? null) : null;
+      if (nextSummary !== null) {
+        this.updateBoardRunIfChanged(board, run.id, { status: "waiting", summary: nextSummary });
+      } else {
+        this.updateBoardRunIfChanged(board, run.id, { status: "working", summary: null });
+      }
+    } catch {
+      // Best effort.
+    }
+  }
+
+  private stopBoardRunForThread(threadId: string, summary: string): void {
+    this.boardOpenRequests.delete(threadId);
+    if (!this.hasBoardDb()) return;
+    try {
+      const board = this.board();
+      const run = board.runForThread(threadId);
+      if (run === null || !isActiveRunStatus(run.status)) return;
+      this.updateBoardRunIfChanged(board, run.id, { status: "stopped", summary: oneLineSummary(summary) });
+    } catch {
+      // Best effort.
+    }
+  }
+
+  private async syncBoardRunFromThread(threadId: string, options: { readonly turnId?: string } = {}): Promise<void> {
+    if (!this.hasBoardDb()) return;
+    const board = this.board();
+    const run = board.runForThread(threadId);
+    if (run === null || !isActiveRunStatus(run.status)) return;
+    const store = await this.store();
+    const turns = await store.readTurns(threadId).catch(() => [] as StoredTurn[]);
+    if (turns.length === 0) return;
+    if (turns.some((turn) => turn.status === "running")) {
+      const open = this.boardOpenRequests.get(threadId);
+      if (open && open.size > 0) {
+        const waitingSummary = open.values().next().value ?? "Waiting for approval";
+        this.updateBoardRunIfChanged(board, run.id, { status: "waiting", summary: waitingSummary });
+      } else {
+        this.updateBoardRunIfChanged(board, run.id, { status: "working", summary: null });
+      }
+      return;
+    }
+    if (turns.some((turn) => turn.status === "queued")) {
+      this.updateBoardRunIfChanged(board, run.id, { status: "queued", summary: null });
+      return;
+    }
+    this.boardOpenRequests.delete(threadId);
+    const settled = (options.turnId ? turns.find((turn) => turn.id === options.turnId) : undefined) ?? turns[turns.length - 1]!;
+    if (settled.status === "completed") {
+      const messages = await store.readMessages(threadId).catch(() => []);
+      const reply = [...messages].reverse().find((message) => message.role === "assistant" && (!settled.id || message.turnId === settled.id || message.turnId === null));
+      this.updateBoardRunIfChanged(board, run.id, { status: "done", summary: oneLineSummary(reply?.text) });
+      return;
+    }
+    if (settled.status === "failed") {
+      this.updateBoardRunIfChanged(board, run.id, { status: "failed", summary: oneLineSummary(settled.error, 500) ?? "Turn failed" });
+      return;
+    }
+    if (settled.status === "interrupted") {
+      this.updateBoardRunIfChanged(board, run.id, { status: "stopped", summary: "Interrupted" });
+    }
+  }
+
   /**
    * The board for a read. Before anything was ever written there is no
    * `board.db`, and a read must not create one (every session start asks
@@ -4501,4 +4836,32 @@ async function readContextReading(store: ThreadStore, threadId: string): Promise
     };
   }
   return { reading: null, autoCompactThreshold: null, compactsAutomatically: null };
+}
+
+function effortFromSelection(selection: ModelSelection): string | null {
+  for (const option of selection.options ?? []) {
+    if ((option.id === "reasoningEffort" || option.id === "effort" || option.id === "reasoning") && typeof option.value === "string" && option.value.trim().length > 0) {
+      return option.value.trim();
+    }
+  }
+  return null;
+}
+
+function applyEffortToSelection(selection: ModelSelection, effort: string | null | undefined): ModelSelection {
+  const trimmed = effort?.trim();
+  if (!trimmed) return selection;
+  const options = [...(selection.options ?? [])];
+  for (const id of ["reasoningEffort", "effort", "reasoning"] as const) {
+    const index = options.findIndex((entry) => entry.id === id);
+    if (index >= 0) options[index] = { id, value: trimmed };
+    else options.push({ id, value: trimmed });
+  }
+  return { ...selection, options };
+}
+
+function oneLineSummary(text: string | null | undefined, max = 200): string | null {
+  if (typeof text !== "string") return null;
+  const line = text.replace(/\r\n?/g, "\n").split("\n").map((part) => part.trim()).find((part) => part.length > 0);
+  if (!line) return null;
+  return line.length <= max ? line : `${line.slice(0, max - 1)}…`;
 }

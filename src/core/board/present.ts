@@ -10,6 +10,7 @@ import {
   BOARD_STAGE_LABELS,
   type BoardIssueDetail,
   type BoardIssueSummary,
+  type BoardRunKind,
   type BoardStage,
   type BoardTurnItem,
   type BoardTurnReason,
@@ -86,6 +87,52 @@ export function formatTurn(items: readonly BoardTurnItem[]): string {
     const run = item.run === null ? "" : `  (run ${item.run.number}, ${item.run.modelName ?? item.run.modelId}${item.run.summary !== null ? `: ${item.run.summary}` : ""})`;
     lines.push(`  ${item.issue.key}  ${item.issue.title}${run}`);
   }
+  return lines.join("\n");
+}
+
+const RUN_KIND_INSTRUCTIONS: Readonly<Record<BoardRunKind, string>> = {
+  build: "Implement this issue, verify your changes, and report what changed and what was checked.",
+  review: "Review the work for this issue and report concrete findings or whether it is ready to merge.",
+  fix: "Address the review findings or failures on this issue, verify the fix, and report what changed.",
+};
+
+/**
+ * The opening prompt a Board run starts its Moxen thread with: the issue's
+ * fields, description, sub-issues, recent comments and any steering note.
+ */
+export function formatRunPrompt(detail: BoardIssueDetail, kind: BoardRunKind, note: string | null): string {
+  const { issue } = detail;
+  const labels = [BOARD_ISSUE_TYPE_LABELS[issue.type], ...issue.areas].join(", ");
+  const lines: string[] = [
+    `Board run (${kind}) for ${issue.key}: ${issue.title}`,
+    "",
+    `Project: ${detail.project.name} (${detail.project.key})`,
+    `Stage: ${stageLabel(issue.stage)} | Priority: ${BOARD_PRIORITY_LABELS[issue.priority]} | Size: ${BOARD_ESTIMATE_LABELS[issue.estimate]} | Labels: ${labels} | Owner: @${issue.owner}`,
+  ];
+  if (detail.parent !== null) {
+    lines.push(`Parent: ${detail.parent.key} — ${detail.parent.title}`);
+  }
+  if (issue.description.trim().length > 0) {
+    lines.push("", "## Description", "", issue.description.trim());
+  }
+  if (detail.children.length > 0) {
+    lines.push("", `## Sub-issues (${issue.childrenDone}/${issue.childCount} closed)`, "");
+    for (const child of detail.children) {
+      lines.push(`- ${child.key} [${stageLabel(child.stage)}] ${child.title}`);
+    }
+  }
+  if (detail.comments.length > 0) {
+    const recent = detail.comments.slice(-6);
+    lines.push("", "## Recent comments", "");
+    for (const comment of recent) {
+      const by = comment.model !== null ? `${comment.author} (${comment.model}${comment.effort !== null ? `, ${comment.effort}` : ""})` : comment.author;
+      lines.push(`- ${comment.createdAt.slice(0, 16).replace("T", " ")} ${by}: ${comment.body}`);
+    }
+  }
+  if (note !== null && note.trim().length > 0) {
+    lines.push("", "## Steering note", "", note.trim());
+  }
+  lines.push("", RUN_KIND_INSTRUCTIONS[kind]);
   return lines.join("\n");
 }
 

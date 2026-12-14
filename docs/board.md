@@ -2,10 +2,9 @@
 
 Moxen Board tracks work as issues on the Moxen server and links each issue
 to the Moxen threads doing it. It is built in slices (LOCAL-097); this page
-describes what exists now: the store (LOCAL-098), the server, CLI and
-agent tools over it (LOCAL-099), and the TUI screens (LOCAL-100). The
-desktop app and assigning an issue to a run that starts a thread come
-next.
+describes the store (LOCAL-098), the server, CLI and agent tools over it
+(LOCAL-099), the TUI screens (LOCAL-100), and assigning an issue to a live
+run on this machine (LOCAL-102). The desktop app comes next.
 
 ## Model
 
@@ -85,11 +84,22 @@ moxen board create --project MXN --title "tui: field view" --priority high --siz
 moxen board edit MXN-354 --priority urgent --expected-version 3
 moxen board move MXN-354 in-review
 moxen board comment MXN-354 --body "Done; checked with bun run check."
+moxen board assign MXN-354 --kind build --provider claudeAgent --model claude-opus-5-5 --effort high
 moxen board run add MXN-354 --kind build --provider claudeAgent --model claude-opus-5-5
 moxen board turn
 moxen board events --issue MXN-354
 moxen board export --out board.json
 ```
+
+`board.run.assign` (`moxen board assign`) starts a Moxen thread on this
+machine in the project's linked workspace (or an explicit `--project` /
+`--cwd`, optionally in a fresh `--checkout worktree`), composes the opening
+prompt from the issue's fields, description, sub-issues, recent comments and
+optional `--note`, records the run in `board.db` (moving an Open issue to
+Picked up and refusing a second active `build`/`fix` run), and keeps the
+run's status synced with the thread's lifecycle (`queued`, `working`,
+`waiting` on tool approvals or user-input questions, `done`, `failed`,
+`stopped`), emitting `board.changed` on each transition.
 
 Agent sessions get `board_issues`, `board_issue`, `board_create`,
 `board_update` and `board_comment` once the board has a project, so a
@@ -128,7 +138,7 @@ for the event log's head every two seconds and reads again only when it
 moved.
 
 Not in the TUI yet: creating or editing an issue's fields (use
-`moxen board create` / `edit`, or an agent), assigning a run (LOCAL-102),
-moving a run to another machine, and answering an approval inline (`o`
-opens the thread instead). The mockup's `^B` became Ctrl+G, since Ctrl+B
-already toggles the sidebar.
+`moxen board create` / `edit`, or an agent), assigning a run from inside the
+TUI (use `moxen board assign`), moving a run to another machine, and
+answering an approval inline (`o` opens the thread instead). The mockup's
+`^B` became Ctrl+G, since Ctrl+B already toggles the sidebar.

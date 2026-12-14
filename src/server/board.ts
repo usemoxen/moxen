@@ -9,6 +9,8 @@
  * frame is refused before it reaches the store. See docs/board.md.
  */
 import { CliError } from "../core/errors.js";
+import { INTERACTION_MODES, requestedInteractionMode } from "../core/interactionmode.js";
+import type { InteractionMode, ModelSelection, RuntimeMode } from "../core/types.js";
 import type { BoardStore } from "../core/board/store.js";
 import {
   BOARD_ESTIMATES,
@@ -124,7 +126,47 @@ export type BoardCommand =
       readonly threadId?: string | null;
       readonly verdict?: BoardReviewVerdict | null;
       readonly summary?: string | null;
+    } & Actor)
+  | ({
+      readonly type: "board.run.assign";
+      readonly issue: string;
+      readonly kind: BoardRunKind;
+      /** Explicit model selection (e.g. from a picker). */
+      readonly modelSelection?: ModelSelection;
+      /** Provider instance id when resolving from flags/defaults instead of full modelSelection. */
+      readonly provider?: string;
+      /** Model slug when resolving from flags/defaults instead of full modelSelection. */
+      readonly model?: string;
+      /** Display name of the model, recorded on the run. */
+      readonly modelName?: string | null;
+      /** Reasoning effort override, applied to the model selection and recorded on the run. */
+      readonly effort?: string | null;
+      /** Thread interaction mode (default: "review" for review runs, else config default). */
+      readonly interactionMode?: InteractionMode;
+      /** Thread permission / runtime mode (default: provider/global default). */
+      readonly runtimeMode?: RuntimeMode;
+      /** Optional steering note beyond the issue itself. */
+      readonly note?: string | null;
+      /** Explicit Moxen project id (defaults to the Board project's linked workspaceProjectId). */
+      readonly projectId?: string;
+      /** Explicit workspace directory path (registered/resolved when no projectId is linked). */
+      readonly cwd?: string;
+      /** Checkout mode: "local" (default) uses the workspace directly; "worktree" creates a git worktree. */
+      readonly checkout?: "local" | "worktree";
+      /** Base branch when creating a worktree (defaults to the repository's current branch). */
+      readonly baseBranch?: string;
+      /** Resolve once the opening turn settles rather than at acceptance. */
+      readonly wait?: boolean;
     } & Actor);
+
+export interface BoardAssignedRun {
+  readonly issue: BoardIssueSummary;
+  readonly run: BoardRun;
+  readonly threadId: string;
+  readonly turnId: string;
+}
+
+export type StoreBoardCommand = Exclude<BoardCommand, { readonly type: "board.run.assign" }>;
 
 export interface BoardCommandResults {
   "board.project.create": BoardProject;
@@ -137,6 +179,7 @@ export interface BoardCommandResults {
   "board.comment.delete": { readonly deleted: true };
   "board.run.create": BoardRun;
   "board.run.update": BoardRun;
+  "board.run.assign": BoardAssignedRun;
 }
 
 export type BoardQuery =
@@ -186,6 +229,7 @@ export const BOARD_COMMAND_TYPES: ReadonlySet<string> = new Set<BoardCommand["ty
   "board.comment.delete",
   "board.run.create",
   "board.run.update",
+  "board.run.assign",
 ]);
 
 export const BOARD_QUERY_TYPES: ReadonlySet<string> = new Set<BoardQuery["type"]>([
@@ -288,6 +332,35 @@ function issueFields(record: Fields, type: string) {
   };
 }
 
+const BOARD_RUNTIME_MODES: readonly RuntimeMode[] = ["approval-required", "auto-accept-edits", "auto", "full-access"];
+const BOARD_CHECKOUT_MODES = ["local", "worktree"] as const;
+
+function maybeModelSelection(record: Fields, type: string): { readonly modelSelection?: ModelSelection } {
+  const value = record.modelSelection;
+  if (value === undefined) return {};
+  if (typeof value !== "object" || value === null || Array.isArray(value)) bad(type, "modelSelection must be an object with instanceId and model.");
+  const sel = value as Record<string, unknown>;
+  if (typeof sel.instanceId !== "string" || sel.instanceId.trim().length === 0 || typeof sel.model !== "string" || sel.model.trim().length === 0) {
+    bad(type, "modelSelection must include non-empty instanceId and model.");
+  }
+  const options = Array.isArray(sel.options)
+    ? sel.options.flatMap((entry) => {
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return [];
+        const row = entry as Record<string, unknown>;
+        if (typeof row.id !== "string" || row.id.trim().length === 0) return [];
+        if (typeof row.value !== "string" && typeof row.value !== "boolean") return [];
+        return [{ id: row.id, value: row.value }];
+      })
+    : [];
+  return {
+    modelSelection: {
+      instanceId: sel.instanceId.trim(),
+      model: sel.model.trim(),
+      ...(options.length > 0 ? { options } : {}),
+    },
+  };
+}
+
 export function decodeBoardCommand(record: Fields, type: string): BoardCommand {
   const actor = maybeText(record, "actor", type);
   switch (type) {
@@ -375,6 +448,26 @@ export function decodeBoardCommand(record: Fields, type: string): BoardCommand {
         ...maybeNullableOneOf(record, "verdict", BOARD_REVIEW_VERDICTS, type),
         ...nullableText(record, "summary", type),
       };
+    case "board.run.assign":
+      return {
+        type,
+        ...actor,
+        issue: text(record, "issue", type),
+        kind: oneOf(record.kind, BOARD_RUN_KINDS, "kind", type),
+        ...maybeModelSelection(record, type),
+        ...maybeText(record, "provider", type),
+        ...maybeText(record, "model", type),
+        ...nullableText(record, "modelName", type),
+        ...nullableText(record, "effort", type),
+        ...(record.interactionMode !== undefined ? { interactionMode: requestedInteractionMode(record.interactionMode, type, INTERACTION_MODES) } : {}),
+        ...maybeOneOf(record, "runtimeMode", BOARD_RUNTIME_MODES, type),
+        ...nullableText(record, "note", type),
+        ...maybeText(record, "projectId", type),
+        ...maybeText(record, "cwd", type),
+        ...maybeOneOf(record, "checkout", BOARD_CHECKOUT_MODES, type),
+        ...maybeText(record, "baseBranch", type),
+        ...maybeBoolean(record, "wait", type),
+      };
     default:
       throw new CliError("UNKNOWN_COMMAND", `Unsupported command type: ${type}.`, { details: { type } });
   }
@@ -432,7 +525,7 @@ function defined<T extends object>(value: T): Defined<T> {
   return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Defined<T>;
 }
 
-export function runBoardCommand(store: BoardStore, command: BoardCommand, machine: string): BoardCommandResults[BoardCommand["type"]] {
+export function runBoardCommand(store: BoardStore, command: StoreBoardCommand, machine: string): BoardCommandResults[StoreBoardCommand["type"]] {
   const write = defined({ actor: command.actor });
   switch (command.type) {
     case "board.project.create":
